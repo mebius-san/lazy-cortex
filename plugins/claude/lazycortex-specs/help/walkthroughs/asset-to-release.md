@@ -1,7 +1,7 @@
 ---
 chapter_type: walkthrough
 summary: Take one spec asset from a blank slate through its approved design to its publication in a product release.
-last_regen: 2026-11-27
+last_regen: 2026-11-28
 diagram_spec:
   anchor: "How the journey flows"
   request: "Sequence diagram showing the lifecycle of one asset: lazy-spec.create-asset scaffolds and authors the asset, lazy-spec.set-stage marks the design approved, lazy-spec.flip-gate closes spec_design_done, the operator ticks Start release and a release builds and tests the product, lazy-spec.sync-with-code reconciles code reality and proposes the release's spec_develop_done, and the operator's Publish tick sets the asset's spec_released."
@@ -100,6 +100,8 @@ With the design doc approved, `spec_design_done` is ready to advance:
 With `spec_design_done` closed, the asset's own ladder is done: it is design-only, and from here it waits for a release. Its folder-note shows it as awaiting a release, and it stands in the delta of the product that owns releases. On that product's folder-note the coordinator hangs a `Start release` row while the delta is non-empty and no release is open. Tick it: the product coordinator creates `releases/NNN/` with a status note of its own, lists your asset among the release's included assets, derives the version, and wakes the release. Your asset now shows as in a release.
 
 Everything about implementation — plan, build, tests, deploy — happens on the release's note, never on the asset's. Each build runs in two steps. First the architect revises the product's `architecture.md` against everything the release includes: an unchanged document lets the build continue, a revised one goes through review and the build waits for its approval. Then one `Build` job by the product's release implementer writes the work — delegating each foreign tool's share to that tool's expert — and journals it in the release's `code-report.md`. If you want a plan reviewed before the build, tick the `Write code-plan` row on the release note.
+
+You can steer how the build and the test run work with your own rules, written in plain prose. Put them under a `# Build rules` heading (for the build) or a `# Test rules` heading (for the test run) on the product note, on any folder note above the release, or on the release note itself. The releases folder note carries both empty sections from the start, and a migration step adds them to ones created earlier. Every note whose section holds text travels with the job, and the deepest note wins over a shallower one. For rules that apply across the whole vault, the `spec.build_rules` and `spec.test_rules` settings name a document of rules, which sits beneath every note-level section. These rules say how the work is done, such as how many review rounds to run or which findings may stay open. They never say what the product should do, because the spec and the guidelines hold that. `/lazy-spec.audit` warns when a configured rules document does not exist.
 
 The release's `spec_plan_done` closes once the first step is settled and its `code-plan.md` is absent or approved; `spec_develop_done` closes once `code-report.md` is accepted and the build's branch is merged; then the tester runs — against `staging` when the product declares it — and an accepted green `test-report.md` closes `spec_tests_passing`.
 

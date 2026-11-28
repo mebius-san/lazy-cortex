@@ -205,7 +205,7 @@ All products follow this shape. No concrete names appear in this rule — skills
     │           │       ├── test-plan.md     ← opt-in — the bug's test cases
     │           │       └── decisions.md     ← opt-in — lazily created
     │           ├── releases/                ← products that own releases only; outside the container tallies
-    │           │   ├── releases.md          ← group folder-note (operator-zone); its stats count the releases by state
+    │           │   ├── releases.md          ← group folder-note (operator-zone); its stats count the releases by state; carries `# Build rules` and `# Test rules`
     │           │   ├── archive/             ← closed releases, moved here when the next release is created
     │           │   │   ├── archive.md       ← group folder-note (operator-zone); its stats count the archived releases
     │           │   │   └── <NNNNN>/         ← an archived release folder, same contents as below

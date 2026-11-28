@@ -31,7 +31,7 @@ from pathlib import Path
 
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable —
 # the sibling scanner owns the scope walk both scans share
-from cli_call_scan import _candidates  # pylint: disable=import-error
+from cli_call_scan import _find_all_candidates  # pylint: disable=import-error
 
 from typing import TYPE_CHECKING
 if TYPE_CHECKING:
@@ -151,7 +151,7 @@ def scan(root: Path, *, dev: bool = False) -> list[dict[str, str | int]]:
 
   # walk every candidate, keeping only the markdown of the governed artifacts
   out: list[dict[str, str | int]] = []
-  for path in _candidates(root, dev):
+  for path in _find_all_candidates(root, dev):
     rel = path.relative_to(root)
 
     # guard: a file outside the governed artifact folders, or not markdown, is not an instruction this rule reads

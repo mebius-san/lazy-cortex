@@ -1,7 +1,7 @@
 ---
 chapter_type: block
 summary: Keep specs aligned with the product's code — sync the whole spec tree, one product or one asset with the code, and gap-scan for capabilities no asset documents.
-last_regen: 2026-11-27
+last_regen: 2026-11-28
 diagram_spec:
   anchor: "How the two skills relate"
   request: "Decision-tree showing when to reach for lazy-spec.sync-with-code vs lazy-spec.coverage — inputs are 'code changed since last sync' and 'looking for capabilities the spec tree never documented'; outputs are document rewrites, created and deleted assets, gate proposals, and gap-candidate reports with proposed category+slug."
@@ -67,6 +67,10 @@ You can also run either in isolation. Sync is for any moment source code has mov
 **A run refuses or does nothing.** A product key that is not registered is refused; register it through `/lazy-spec.product-config` and run again. A design-only product is skipped until you add its source paths the same way. A repository with no commit yet has no HEAD to record, so make the first commit first.
 
 **After sync, review the audit output.** `sync-with-code` runs `/lazy-spec.audit` at the end of each run and reports findings without auto-fixing. Review them as a follow-up step before you allow the commit.
+
+**Coverage refuses an unregistered product.** If the product key has no record in `lazy.settings.json[products]`, `coverage` refuses and names the key; register it through `/lazy-spec.product-config` and run again. With no product named, it asks which registered product to scan.
+
+**Coverage reports `structure-absent` or `domains-not-configured`.** The structure map or the domain-group tree is not built or configured for this repository. The scan still runs on the fallback over the raw source tree; for richer signal, run `/lazy-wiki.structure rebuild`, or `/lazy-wiki.configure domains` followed by `/lazy-wiki.domain-sync`.
 
 **Coverage needs a code-bound product too.** A design-only product has no code side to gap-scan — `coverage` reports "no code binding — nothing to gap-scan" and stops. Add its source paths via `/lazy-spec.product-config` first if the product does have code behind it. This also applies to a nested product: coverage reads its visible asset types from its ancestor products, but a source binding is never inherited — a nested product needs source paths of its own to be code-bound, even when its parent already has them.
 

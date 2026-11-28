@@ -1,7 +1,7 @@
 ---
 chapter_type: troubleshooting
 summary: Common failure modes across lazycortex-core skills — symptoms, likely causes, and fixes.
-last_regen: 2026-11-27
+last_regen: 2026-11-28
 diagram_spec:
   anchor: "Diagnostic flowchart"
   request: "Top-level router for the lazycortex-core troubleshooting entries: one root decision node asking which symptom group the reader is in, branching to ten group nodes and stopping there — no per-entry leaves. The groups are: install-or-setup (Python floor, plugin cache, settings writes, daemon supervisor and run_here map, scaffold registry, generic iteration loops, audit and doctor findings), agent-models (tier routing, scope flags, floor env, duplicate keys, seed data gaps), mcp-or-security (allow-mcp server resolution, mark-public gates, pre-commit hook), git-coordination (staging lock, pathspec discipline), expert-runtime (dispatch payloads, collect and cancel status, preflight validation, spawn timeouts, stream-idle watchdog re-spawns, unpinned models, plugin-path resolution, stale source paths at claim time), routines (register and unregister, name format, protocol offers), daemon-or-runtime (stale daemon, halts and recovery, remote-sync backoff, post-push hook), memory (persona marking, note frontmatter, index and reflect sources, worker import errors), log-clean (log dir resolution, commit recording), and migration (moving off the retired lazycortex-log plugin). Each group node names the section of this page the reader should jump to; the individual entry headings on the page are the leaves and are not repeated in the diagram."
@@ -42,8 +42,8 @@ source_skills:
   - lazy-runtime.preflight
   - lazy-runtime.recover
   - lazy-runtime.tick
-source_sha: ce4f4eb40b71492e32a7ae93e9e378ba050211be
-surface_sha: 61a4bd842cb505ab4e2ce62498ded5f3b5bc34e4c351cfb9de2cd62ade545416
+source_sha: a1e266e6ebbd25df6dea18b4bf8b1a7ae03ef361
+surface_sha: a6806d21d50bc6606c692c28e31e885563b69f67f78271deb553135870b38e99
 ---
 # Troubleshooting
 
@@ -151,7 +151,7 @@ Restart Claude Code, then re-run `/lazy-core.install`. For a cache problem, run 
 
 **Likely cause (cannot write the unit)**: `~/Library/LaunchAgents/` (macOS) or `~/.config/systemd/user/` (Linux) is not writable.
 
-**Likely cause (launchctl/systemctl refusal)**: The unit was written but the supervisor refused it — `launchctl bootstrap` on macOS, or the systemd user instance on Linux. The skill writes the unit only when its content differs and reloads the supervisor only when it wrote the unit or the unit is not loaded, so a running daemon whose unit did not change is never restarted; on a failure, a running daemon is left as it was.
+**Likely cause (launchctl/systemctl refusal)**: The unit was written but the supervisor refused it — `launchctl bootstrap` on macOS, or the systemd user instance on Linux. The skill writes the unit only when its content differs and reloads the supervisor only when it wrote the unit or the unit is not loaded, so a running daemon whose unit did not change is never restarted; on a failure, a running daemon is not restarted onto a unit that did not land. On macOS a refused load is not final on the first try: the skill retries it, then falls back to the legacy `launchctl load -w`, and only reports `supervisor-failed` when both fail. If that leaves the daemon unloaded, the failure is also recorded as an open `daemon-unit:<repo-id>` incident on the repo's error ledger, so it stays visible after the session ends. The next sync that loads the unit closes the incident.
 
 **Fix (no daemon section)**: Run `/lazy-core.install`, then re-run `/lazy-core.daemon-setup`.
 
@@ -159,7 +159,7 @@ Restart Claude Code, then re-run `/lazy-core.install`. For a cache problem, run 
 
 **Fix (cannot write the unit)**: Fix the permissions on the unit directory, then re-run `/lazy-core.daemon-setup`.
 
-**Fix (macOS launchctl)**: Run `launchctl print gui/$UID/com.lazycortex.runtime.<repo-id>` to read the error launchd names, correct it, then re-run `/lazy-core.daemon-setup`.
+**Fix (macOS launchctl)**: Run `launchctl print gui/$UID/com.lazycortex.runtime.<repo-id>` to read the error launchd names, correct it, then re-run `/lazy-core.daemon-setup`. A successful re-run that loads the unit closes the open `daemon-unit:<repo-id>` incident on its own; nothing needs clearing by hand.
 
 **Fix (Linux systemd)**: Run `systemctl --user status lazy-core-runtime-<repo-id>.service` to read the error it names, correct that, then re-run `/lazy-core.daemon-setup`.
 

@@ -23,9 +23,11 @@ in the sibling `lazy-python.comment-guidelines.md`.
   - Adding `TODO:`, `TMP:` or any other information about work in progress if the class or method is not finished yet.
   - Adding `DBG:`, `ref:`, `Domain(…):` or any other special comments or tags in the docstring or comments.
   - Adding sections **Args**, **Returns**, or **Yields** to any property method created with `@property` decorator.
-  - Adding implementation steps in Summary or Scope, e.g., “It validates…,” “It sets up…,” “It assigns…,” or “with the given X and Y…”.
-  - Mentioning private internal components or backing storage in Scope or Notes unless explicitly part of the public API.
-  - Rewriting Scope to include algorithms, loops, or call sequences instead of caller-visible guarantees.
+  - Adding implementation steps in Summary or Scope, e.g., “It validates…,” “It sets up…,” “It assigns…,” or “with the given X and Y…”, or a Summary that chains imperative steps (“Enter …, install …, and render …”) instead of stating one caller-visible outcome.
+  - Mentioning private internal components or backing storage in Scope or Notes unless explicitly part of the public API — whether by a name with a leading underscore or by the component's role (filter, cache, handler, registry, buffer, dispatcher).
+  - Rewriting Scope to include algorithms, loops, or call sequences instead of caller-visible guarantees. Narration phrases such as “interpolates X through Y”, “iterates over”, “by combining”, “under the hood”, “internally”, “sourced from”, “extended with” mark it.
+  - Adding speculative future plans (“Future additions can be added”, “Could be extended with”); they are not a caller contract.
+  - A dunder Summary that only restates the dunder (“Initialize the instance”, “Enter the context manager”, “Exit the context manager”) with no caller-visible purpose.
   - Grounding a rule in an example from another module (`as X does in path/to/module.py`) in `Subclassing`, `Notes`, or `Guarantees`; a docstring states the rule and stops.
   - Exciding the line length limit of 117 characters.
 - Preservation rules:
@@ -95,10 +97,11 @@ in the sibling `lazy-python.comment-guidelines.md`.
     - Do not mention any input arguments or parameters in the Scope section.
     - Do not mention base classes or inheritance details.
     - Omit internal algorithms, data structures, and implementation notes.
+    - In Summary and Scope, name no methods (say what the class does, not which methods do it), no API or protocol wiring, and no architecture jargon that tells a caller nothing about the class.
     - Omit the title 'Scope' for this section.
     - These rules override external style guides where they conflict.
     - For enums describe what the enum represents and how it is used by callers but do not use particular enum members in the description and to make descriptions more general. Description must be invariant to the addition or removal of enum members.
-    - Name the kind of answer the class gives, never the list of its answers. A sentence that walks through every measure, field, axis, case or branch the class handles, one by one, is an inventory of its members, not a description of behaviour; the Attributes section and the methods' own docstrings carry the items. The test: adding one more method, field or case must not require editing the Scope.
+    - Name the kind of answer the class gives, never the list of its answers. A sentence that walks through every measure, field, axis, case or branch the class handles, one by one, is an inventory of its members, not a description of behaviour; the Attributes section and the methods' own docstrings carry the items. The test: adding one more method, field or case must not require editing the Scope. A sentence with four or more parallel how/whether/what clauses is the usual sign.
   - For a common case:
     - Describe what the class represents and how it is used by callers.
   - For ABCs/Protocols:
@@ -256,7 +259,7 @@ in the sibling `lazy-python.comment-guidelines.md`.
   - Do not mention private components or storage (trainers, managers, caches, configs, registries) unless they are part of the public API contract.
   - Do not mention any input arguments or parameters in the Scope section.
   - Omit internal algorithms, data structures, and micro-flow details.
-  - Name the kind of answer the method gives, never the list of its answers. A sentence that walks through every measure, field, axis, case or branch the method handles, one by one, is an inventory of its members, not a description of behaviour; the Args section and the called members' own docstrings carry the items. The test: adding one more method, field or case must not require editing the Scope.
+  - Name the kind of answer the method gives, never the list of its answers. A sentence that walks through every measure, field, axis, case or branch the method handles, one by one, is an inventory of its members, not a description of behaviour; the Args section and the called members' own docstrings carry the items. The test: adding one more method, field or case must not require editing the Scope. A sentence with four or more parallel how/whether/what clauses is the usual sign.
   - Omit a Scope section for test methods named `test_...` from test classes.
   - These rules override external style guides where they conflict.
   - Style:
@@ -279,9 +282,8 @@ in the sibling `lazy-python.comment-guidelines.md`.
     - The method maintains invariants on numeric ranges, units, or validity of public attributes or results.
     - The method moves the owning object to a new lifecycle state with clearly defined invariants (e.g. fully initialized, attached, closed).
   - What to include:
-    - Stable, testable postconditions that must hold after a successful call.
+    - Stable, testable postconditions that must hold after a successful call, among them determinism under fixed inputs and seed and the ordering of return values or mutated structures.
     - Cross-collection or cross-object invariants that callers rely on to interpret data correctly (for example, index relationships, alignment, or synchronization).
-    - Determinism and ordering guarantees for return values or mutated structures.
     - Lifecycle and validity guarantees about the resulting state visible to callers.
     - Do not infer guarantees from the method body or internal control flow. The **Guarantees** section must be based only on the public protocol: the method signature, class or interface documentation, and explicit `Contract:` comments in the code.
   - What to exclude:
@@ -321,13 +323,10 @@ in the sibling `lazy-python.comment-guidelines.md`.
     - Caller context must provide permissions, ownership, thread confinement, or execution context (sync vs async) guarantees.
     - Feature flags, configuration keys, or environment conditions must be enabled or set.
     - Concurrency constraints must hold, such as “no concurrent writers,” “must be called from the main thread,” or “reentrant safe only if X.”
-    - The method changes the observable state and must guarantee specific results, ordering, or persistence after success.
-    - Collections, queues, or graphs must satisfy ordering, membership, uniqueness, or consistency properties after the call.
     - Caches or lazy fields are created, updated, or invalidated, and their new validity conditions must be stated.
     - External effects must have occurred, such as an event emitted, a file written, a transaction committed, or a job scheduled.
     - Resource or lifecycle state must advance deterministically, including handles being opened, closed, attached, or released.
     - Concurrency-related guarantees must hold after completion, such as locks released, no leaked tasks, or idempotent final state.
-    - Determinism or stability is promised under fixed inputs and seeds, and this guarantee must be explicit.
     - The method mutates any public object state or externally visible state, including registries or shared models.
     - The method performs I/O, networking, database access, inter-process calls, or enqueues work on schedulers or event buses.
     - The method logs, emits metrics or traces, or interacts with observability backends visible to operators.
@@ -343,7 +342,7 @@ in the sibling `lazy-python.comment-guidelines.md`.
     - List state mutations, I/O, logging, cache updates, RNG consumption, and interaction with global singletons.
     - State thread-safety or reentrancy constraints if relevant.
   - What to exclude:
-    - Stable postconditions and invariants that always hold after a successful call, including index alignment and cross-collection synchronization. These belong in the **Guarantees** section, not **Notes**.
+    - Stable postconditions and invariants that always hold after a successful call, including determinism, ordering, index alignment and cross-collection synchronization. These belong in the **Guarantees** section, not **Notes**.
     - Preconditions that raise exceptions; those belong under **Raises**.
     - Internal algorithms, data structures, and micro-flow details.
     - Do not restate returned values or iteration behavior; keep those in **Returns** or **Yields**.
@@ -432,6 +431,19 @@ in the sibling `lazy-python.comment-guidelines.md`.
   - Yields:\n Each chunk in read order.
   - Raises:\n ValueError: If the shape is invalid.
 
+## Pre-Return Self-Check
+Before a docstring counts as done, walk all 9 checks on every docstring written or edited. Most of them are invisible to a linter. Each check re-reads the docstring against a rule stated above.
+
+1. **WHAT, not HOW.** Re-read each Summary and Scope sentence and delete whatever answers “how does it work?”; keep what answers “what does the caller get?” (*Docstrings*, Focus).
+2. **No call sequences in Summary** — the chained-imperative-steps blocker of the *LLM Output Contract*.
+3. **No private internals in prose** — the private-components blocker of the *LLM Output Contract*.
+4. **No algorithm narration in Scope** — the Scope-algorithms blocker and its narration phrases in the *LLM Output Contract*.
+5. **No speculative future plans** — the future-plans blocker of the *LLM Output Contract*.
+6. **No tautological dunder Summary** — the dunder-Summary blocker of the *LLM Output Contract*.
+7. **Returns iff a non-`None` return** — *Method Documentation* Returns and Yields; properties omit both (*Property Documentation*).
+8. **No private attributes in `Attributes:`** — *Class Documentation* Attributes, unless the project's declared escape hatch covers the label.
+9. **No inventory in Scope** — the inventory test of *Class Documentation* and *Method Documentation* Scope.
+
 # Documentation Patterns and Good Examples
 
 ## Class Documentation Patterns and Good Examples
@@ -474,12 +486,11 @@ class ExampleForAnyClassDocstring(Generic[FeatureVectorType]):
   Planner that converts goals and context into concrete actions.
 
   Accepts high-level goals and the current resource snapshot from callers, and produces scheduled actions suitable 
-  for execution by the worker layer. Internal selection, scoring, and queuing details are intentionally omitted.
+  for execution by the worker layer.
 
   Responsibilities:
     - Prioritize goals and expand them into executable actions visible to callers.
     - Maintain a stable action queue interface and emit updates when priorities change.
-    - Coordinate with caching and time-slicing so callers see deterministic output for fixed inputs.
 
   Guarantees:
     - Produces a deterministic action sequence for identical inputs and seed.
@@ -537,6 +548,9 @@ def method_docstring_template(...):
 
   <Describe caller-visible purpose and rationale. Omit algorithms and internals.>
 
+  Guarantees:
+    - <Stable postconditions: determinism under fixed inputs and seed, ordering, cross-collection alignment.>.
+
   Overriding:
     - <Include only if special override rules apply. State whether to call super() and how contracts change.>.
     - <List strengthened or weakened preconditions, postconditions, guarantees, and ordering or side-effect differences.>.
@@ -544,7 +558,7 @@ def method_docstring_template(...):
 
   Notes:
     - <State caller preconditions beyond types, required lifecycle or context, and feature flags or environment needs.>.
-    - <List observable mutations, external I/O, events, caching changes, and determinism or stability guarantees.>.
+    - <List observable mutations, external I/O, events, and caching changes.>.
     - <Document concurrency constraints, thread safety, reentrancy, blocking, and performance caveats.>.
 
   Args:
@@ -573,7 +587,7 @@ def method_docstring_example(self) -> Iterator[BaseAction]:
 
   Select actions that advance active goals while respecting action points from the caller's perspective.
 
-  Notes:
+  Guarantees:
     - Order is stable across runs with identical context and seed.
 
   Yields:
@@ -586,9 +600,7 @@ def method_docstring_example(self) -> Iterator[BaseAction]:
 
 def __init__(self, init: float | dict[str, Any] | list[float] | str | Self | None = None):
   """
-  Initialize the instance and set the initial state.
-
-  Support multiple input formats to construct the internal state from numeric, mapping, sequence, textual, or existing-instance sources.
+  Create the value from whichever input format the caller holds.
 
   Args:
     init:
@@ -598,6 +610,27 @@ def __init__(self, init: float | dict[str, Any] | list[float] | str | Self | Non
       - float: Import as a single numeric value.
       - Self: Copy values from another instance.
       - None: Use default initialization.
+  """
+
+
+def __enter__(self) -> _ProgressBar:
+  """
+  Activate the progress bar and start suppressing competing log output.
+
+  Returns:
+    The active progress bar handle.
+  """
+
+
+def select(self, items: list[Item]) -> list[Item]:
+  """
+  Select the matching items.
+
+  Guarantees:
+    - Keeps the input order.
+
+  Returns:
+    The items the predicate accepts.
   """
 ```
 
@@ -610,6 +643,9 @@ def property_docstring_template(self) -> T:
 
   <Scope: Describe why callers use this property and what it represents at a high level.>
 
+  Guarantees:
+    - <Post-access guarantees: stability and determinism under fixed seeds.>
+
   Overriding:
     - <State how this overrides the base contract: stricter/looser guarantees, ordering, or side effects.>
     - <State whether calling super() is required anywhere in the access path (rare for getters).>
@@ -617,7 +653,6 @@ def property_docstring_template(self) -> T:
 
   Notes:
     - <Lifecycle or context preconditions required for access (e.g., "Requires an open connection.").>
-    - <Post-access guarantees and stability/determinism under fixed seeds.>
     - <Observable interactions such as cache warm/invalidations triggered by the first access.>
     - <Concurrency guarantees or restrictions (e.g., "Not thread-safe; external synchronization is required.").>
     - <Performance caveats (e.g., "O(V) on cold access; O(1) after cache is warm.").>
@@ -653,8 +688,7 @@ def property_get_set_example(self, value: "Node | None") -> None:
   """
   Set the parent node.
 
-  Scope:
-    Reparents this node under the given parent and updates bidirectional links.
+  Reparents this node under the given parent and updates bidirectional links.
 
   Notes:
     - Updates both sides of the relationship and invalidates ancestry caches.
@@ -701,6 +735,13 @@ class Template:
   """
 ```
 
+Private attributes in `Attributes:` (Self-Check 8, when no declared escape hatch covers them). Omit the section when no public attribute qualifies:
+```
+Attributes:
+  _bar: the bar being filtered.
+  _count: current progress count.
+```
+
 ## Bad Method Documentation Examples
 ```python
 def parent(self, value: "Node | None") -> None:
@@ -726,6 +767,23 @@ def parent(self, value: "Node | None") -> None:
   Returns:
   Text must be indentet under the section;
     - Text must not have any bullets, dashes, or other prefixes.
+  """
+```
+
+Tautological dunder Summary, chained steps, a private internal, no `Returns:`, single-line form (Self-Check 6, 2, 3, 7); the good form of `__enter__` is in the method good examples:
+```python
+def __enter__(self) -> _ProgressBar:
+  """Enter the context manager, install log filter, and render the initial state."""
+```
+
+Algorithm narration in Scope (Self-Check 1, 4); the good form of `select` is in the method good examples:
+```python
+def select(self, items: list[Item]) -> list[Item]:
+  """
+  Select the matching items.
+
+  Walks the iterable, applies the predicate to each element, and accumulates
+  matches into a result list which is returned at the end.
   """
 ```
 

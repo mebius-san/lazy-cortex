@@ -876,6 +876,7 @@ class IncidentActor:
     RECOVER: The halt-recovery primitives.
     DISPATCHER: The job-dispatch primitive in the expert runtime.
     RUNTIME_GC: The runtime garbage sweep.
+    SUPERVISOR_UNIT: The verb that installs and reloads a checkout's supervisor unit.
   """
 
   # The runtime daemon loop itself.
@@ -890,6 +891,8 @@ class IncidentActor:
   DISPATCHER = "dispatcher"
   # The runtime garbage sweep.
   RUNTIME_GC = "runtime_gc"
+  # The verb that installs and reloads a checkout's supervisor unit.
+  SUPERVISOR_UNIT = "daemon_unit"
 
 
 # ----------------------------------------------------------------------------------------

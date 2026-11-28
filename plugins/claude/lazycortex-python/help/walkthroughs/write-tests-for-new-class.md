@@ -1,7 +1,7 @@
 ---
 chapter_type: walkthrough
 summary: Dispatch lazy-python.test-writer against a new class and get a test file that covers all nine Paranoid-Testing categories, verified by tst-py.
-last_regen: 2026-11-27
+last_regen: 2026-11-28
 diagram_spec:
   anchor: "How test-writer walks a class"
   request: "Sequence diagram showing: user invokes lazy-python.test-writer for a target class; agent reads plugin canon (testing-guidelines + checking-guidelines) then project overlay (testing_guidelines.md, checking_guidelines.md, CLAUDE.md ## Testing section); agent identifies test targets (init paths, public methods, properties, documented guarantees, exceptions, operator overloads, Contract: blocks, Domain(...): blocks, opt: clauses); agent writes test file covering all 9 Paranoid-Testing categories; agent runs chk-py per file then chk-py all then tst-py on the module. Show the guideline read order (canon first, overlay second, CLAUDE.md ## Testing third) and the three-step toolchain verification."
@@ -9,12 +9,12 @@ source_skills:
   - lazy-python.test-writer
   - lazy-python.testing-guidelines
   - tst
-source_sha: 0044ac4308cce96cc832c6dbbbe2042b5ad738d5
-surface_sha: 2d64f952732a837a2601fba0770312f5f93a70e8a3aeb49b8ce7133847d99b43
+source_sha: c8d6f50bd6fdebd615fa6f99cab12360a3e238d0
+surface_sha: fce1621bf998895299f538668b19212cd23e26683ef79b4c8718c7a818a9a517
 ---
 # Generate tests that cover all nine Paranoid-Testing categories for a new class
 
-You've written a new class and it needs tests. The challenge isn't writing any tests — it's writing tests with a consistent shape: one that covers every corner the guidelines demand, names methods correctly, uses the right base class, and passes `chk-py` before `tst-py` ever runs. `lazy-python.test-writer` is the agent that does this: on every dispatch it reads the plugin's canonical testing and checking guidelines, then reads your project's testing overlay, then walks all nine Paranoid-Testing categories — driven by documented behavior in the docstrings and by the knowledge markers embedded in the code itself (`Contract:`, `Domain(…):`, `opt:`) — before producing the file.
+You've written a new class and it needs tests. The challenge isn't writing any tests — it's writing tests with a consistent shape: one that covers every corner the guidelines demand, names methods correctly, uses the right base class, and passes `chk-py` before `tst-py` ever runs. `lazy-python.test-writer` is the agent that does this: on every dispatch it reads the plugin's canonical testing, checking, coding, and comment guidelines, then reads your project's overlay for each of them, then walks all nine Paranoid-Testing categories — driven by documented behavior in the docstrings and by the knowledge markers embedded in the code itself (`Contract:`, `Domain(…):`, `opt:`) — before producing the file.
 
 This walkthrough takes you from a freshly written class to a verified test file that satisfies every coverage requirement.
 
@@ -69,7 +69,9 @@ Open `docs/guidelines/python/testing_guidelines.md`. Find (or add) the section t
 - Plugin classes (those inheriting from `Plugin`): inherit from `PluginBaseTest` (module: `tests.plugin_base`).
 ```
 
-The agent reads this mapping in Step 1 of its own execution. If the overlay is silent, the agent falls back to a `<YourBaseTest>` placeholder and asks you before proceeding — which interrupts the flow. Writing the mapping in advance keeps the dispatch non-interactive.
+The agent reads this mapping in Step 1 of its own execution (the `## Testing` section of your `CLAUDE.md` is the other place a project may declare it). If neither names a base class for the class's category, the agent uses a `<YourBaseTest>` placeholder and names the missing mapping in its report — you then have to substitute the real base class by hand. Writing the mapping in advance gives you a finished file on the first dispatch.
+
+The same overlay folder can also carry `coding_guidelines.md` and `comment_guidelines.md`. The agent reads those too, because a test file follows the same code style as any source file and the comment guidelines define the `Contract:`, `Domain(…):`, and `opt:` markers the marker-derived tests come from.
 
 You are editing a plain Markdown file that belongs to your project. Write natural-language prose; the agent interprets it the same way it interprets the canonical guidelines.
 
@@ -91,7 +93,7 @@ The agent's very first action is to create a task list — one task per step —
 
 The agent then runs its seven ordered steps:
 
-1. **Read guidelines** — reads the plugin canon (`lazy-python.testing-guidelines.md`, `lazy-python.checking-guidelines.md`), then your project overlay (`docs/guidelines/python/testing_guidelines.md`, `docs/guidelines/python/checking_guidelines.md`), then the `## Testing` section of `CLAUDE.md`. Outcome: `guidelines-loaded`.
+1. **Read guidelines** — reads the plugin canon (`lazy-python.testing-guidelines.md`, `lazy-python.checking-guidelines.md`, `lazy-python.coding-guidelines.md`, `lazy-python.comment-guidelines.md`), then your project overlay (the matching `testing_guidelines.md`, `checking_guidelines.md`, `coding_guidelines.md`, and `comment_guidelines.md` under `docs/guidelines/python/`, whichever exist), then the `## Testing` section of `CLAUDE.md`. Overlay rules win over the canon on conflict. Outcome: `guidelines-loaded`.
 2. **Read production class** — reads the full source file, including `Contract:`, `Domain(…):`, and `opt:` markers in method bodies, and the interface's `Contract:` blocks when the class implements one. Outcome: `read`.
 3. **Identify test targets** — enumerates `__init__` paths, public methods, properties, documented guarantees, documented exceptions, operator overloads, and every `Contract:` block, `Domain(…):` block, and `opt:` clause found in Step 2. Outcome: `<N>-targets`.
 4. **Write tests** — writes the test file covering all 9 Paranoid-Testing categories (see Step 4 below for what that means). Outcome: `<N>-tests-written`.
@@ -129,6 +131,10 @@ After the agent completes, open the test file at the mirrored path. Check:
 - **Assertion messages**: every `assert` statement should carry an f-string message showing both expected and actual values.
 - **Public contract through the public API**: the agent may test a private helper directly, but public and protected behavior is never covered only through private helpers.
 - **Stubs**: a method that is only a placeholder under a `# TODO:` comment has no test asserting its placeholder value; at most an empty test method waits under a `# TODO:` comment naming the stub.
+- **No tests of defaults or tuning values**: a test that checks a field's default, a `_def_*` class constant, or a number read from a config restates the data instead of proving behavior. The canon forbids it; the agent feeds the value in through the data or a loaded config and asserts what the code does with it.
+- **Assertion form and docstrings**: plain `assert x == y` (never `self.assertEqual`), empty-collection checks through implicit booleanness (`assert not items, ...`, never `== []`), floats rather than ints in math tests, and a comment on every hardcoded magic number. The class docstring is a multi-line-quote summary starting with `Test unit for `, each method's starts with `Test that `; a single-line `"""..."""` form is flagged.
+- **Format checks on the test file**: it passes the same `pcf` format checks as production code — the scaffold's import layout, an annotation on every test method (`tmp_path: Path`, `-> None`), and a `Returns:` section on every helper.
+- **Rule waivers**: if a test breaks a coding rule because the check itself needs a private helper or internal state that no public surface reaches, the violation carries a `# waiver:` comment on the line above naming the rule and the reason, and the checker suppression sits on the violating line, never file-wide. A violation that merely saves effort is fixed instead.
 - **Isolation and cost**: the canonical testing guidelines (which the agent reads in Step 1) require that a test never writes to a resource it does not own — the working tree, your home directory, user caches and config, a real database — and points anything the code resolves from the environment (`HOME`, `XDG_CACHE_HOME`, a connection string) at a test-owned target, usually through `monkeypatch.setenv` or `tmp_path`. Tests share no mutable data and pass in any order, so the suite stays safe to run in parallel. Tests call the code in-process, build expensive shared setup once and clone it, set timeouts and retry delays to their minimum instead of sleeping, and stay under 0.5 s per unit test. A test that breaks one of these is a finding to fix, not to accept.
 
 ### Step 6 — Run the suite yourself
@@ -172,6 +178,8 @@ The test file lives at the mirrored path and is a stable contract. The `lazy-pyt
 When a test in that file later fails, the `lazy-python.failing-tests` rule (loaded with any Python source) applies: Claude decides whether the code or the test is wrong, asks you before changing what a test asserts, and never takes a failing test out of the run with `--deselect`, `-k "not ..."`, `--ignore`, a narrowed `testpaths`, or a new `skip` marker without your yes. A test that fails stays in the run until you say otherwise.
 
 Run `/lazy-python.audit` at any time to confirm the full installation is intact. Check 7 (`Overlay scaffolding headers`) tells you whether `testing_guidelines.md` and its three sibling overlay files still open with the canonical header; the audit does not validate overlay content beyond that.
+
+Two canon policies shape later work on the file. When a bug turns up in the class, the fix starts with a failing test: dispatch the agent to write a regression test, run it against the unchanged code, confirm it fails for the reported cause, and only then change production code. The test lands as one more method under the existing test class, named for the behavior it pins — no `test_bug_1234.py` and no separate regression directory. And when a contract change you approved forces a test edit, a purely mechanical adaptation (a renamed parameter, a changed constructor argument) needs no extra approval and keeps every assertion semantically identical; changing what a test asserts, weakening it, or deleting it needs your explicit yes naming the test.
 
 If a future dispatch produces tests that contradict your project's conventions, the fix is a more explicit rule in `docs/guidelines/python/testing_guidelines.md`, not a hand-edit to the test file. The overlay is re-read on every dispatch; updating it takes effect immediately.
 

@@ -175,17 +175,16 @@ _venv_is_fresh() {
 # Returns 0 when it satisfies, 1 when uv names another interpreter, 2 when `uv python find`
 # itself fails — then uv's own stderr is printed verbatim on stderr.
 _venv_interpreter_ok() {
-  local venv="$1" found found_dir venv_dir err_file uv_status
-  err_file="$(mktemp)"
+  local venv="$1" found found_dir venv_dir uv_status
+  # no temp file buffers uv's stderr: a sandboxed job may not write the system temp dir
   uv_status=0
-  found="$(VIRTUAL_ENV="${venv}" uv python find --directory "${_project_dir}" 2>"${err_file}")" || uv_status=$?
-  # guard: a uv failure is uv's to explain, never read as a mismatch
+  found="$(VIRTUAL_ENV="${venv}" uv python find --directory "${_project_dir}" 2>/dev/null)" || uv_status=$?
+  # guard: a uv failure is uv's to explain, never read as a mismatch — the call is repeated so its stderr
+  # reaches ours verbatim
   if [ "${uv_status}" -ne 0 ]; then
-    cat "${err_file}" >&2
-    rm -f "${err_file}"
+    VIRTUAL_ENV="${venv}" uv python find --directory "${_project_dir}" >/dev/null || true
     return 2
   fi
-  rm -f "${err_file}"
   found_dir="$(cd "$(dirname "${found}")" 2>/dev/null && pwd -P)" || return 1
   venv_dir="$(cd "$(_venv_bin_dir "${venv}")" 2>/dev/null && pwd -P)" || return 1
   [ "${found_dir}" = "${venv_dir}" ]

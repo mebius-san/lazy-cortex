@@ -33,6 +33,8 @@ if str(_BIN) not in sys.path:
 import pcf  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via sys.path
 from venv_spec import VenvSpec  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via sys.path
+import overlay_adopt  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 
 # One value of a JSON settings file.
 JsonValue: TypeAlias = dict | list | str | float | bool | None
@@ -183,6 +185,8 @@ class Check3ArtifactsPresent:
     ("bin/pch.py", "pch checker"),
     ("bin/mypy_protected_access.py", "protected-access mypy plugin"),
     ("bin/python_locator.py", "plugin locator"),
+    ("bin/lazycortex-python", "plugin CLI"),
+    ("bin/overlay_adopt.py", "legacy overlay adoption"),
     ("hooks/lazy-python.check-style.sh", "PostToolUse hook"),
     ("hooks/hooks.json", "PostToolUse hook manifest"),
     ("skills/lazy-python.check-style/SKILL.md", "check-style skill"),
@@ -496,9 +500,12 @@ class Check9ClaudeMd:
     self.consumer_dir: Path = consumer_dir
 
   @staticmethod
-  def _resolve_target(consumer_dir: Path) -> Path | None:
+  def _find_target(consumer_dir: Path) -> Path | None:
     """
     Return the consumer CLAUDE.md path — repo-root copy preferred, else `.claude/CLAUDE.md`, else `None`.
+
+    Args:
+      consumer_dir: Absolute path to the consumer repository root.
 
     Returns:
       Path to the located CLAUDE.md, or `None` if neither candidate exists.
@@ -518,7 +525,7 @@ class Check9ClaudeMd:
     Returns:
       Finding dict with `severity` (PASS when a pointer is present, otherwise INFO) and a `message` string.
     """
-    claude_md = self._resolve_target(self.consumer_dir)
+    claude_md = self._find_target(self.consumer_dir)
 
     # guard: no CLAUDE.md anywhere → nothing to report; install never writes a pointer, so this is not a finding
     if claude_md is None:
@@ -597,7 +604,7 @@ class Check11Venv:
 
   def _venv_has_tools(self, venv: Path) -> bool:
     """
-    Return `True` iff the four required tool binaries are executable and the two pytest plugins import.
+    Return `True` iff every required tool binary is executable and every required pytest plugin imports.
 
     Returns:
       `True` when all probes pass, `False` on the first failure.
@@ -631,6 +638,8 @@ class Check11Venv:
     # guard: no pyproject.toml, so the key cannot be configured
     if not pyproject.exists():
       return ""
+
+    # guard: an unparseable pyproject.toml configures nothing, so the key reads as unset
     try:
       data = tomllib.loads(pyproject.read_text(encoding = "utf-8"))
     except tomllib.TOMLDecodeError:
@@ -950,7 +959,7 @@ class Check14WorktreeVenv:
     return merged
 
   @staticmethod
-  def _names_path(cmd: str, link: str, venv: Path) -> bool:
+  def _has_path_word(cmd: str, link: str, venv: Path) -> bool:
     """
     Tell whether a shell command names a venv path as one of its words.
 
@@ -1073,7 +1082,7 @@ class Check14WorktreeVenv:
     cmd = git.get("worktree_bootstrap_cmd")
 
     # the bootstrap command names the venv only by a shell word that is the venv path itself
-    named = isinstance(cmd, str) and self._names_path(cmd, link, spec.target_venv())
+    named = isinstance(cmd, str) and self._has_path_word(cmd, link, spec.target_venv())
 
     # the venv is carried as a link, or the bootstrap command names it
     if link in links or named:
@@ -1088,6 +1097,54 @@ class Check14WorktreeVenv:
                   "is in neither daemon.git.worktree_links nor daemon.git.worktree_bootstrap_cmd — "
                   "re-run /lazy-python.install"),
     }
+
+
+# ----------------------------------------------------------------------------------------
+class Check15LegacyOverlay:
+  """
+  Audit check for a Python overlay left at the legacy `docs/guidelines/` path beside or instead of the `python/` one.
+
+  Attributes:
+    ROUTE_MIGRATE: Repair route the finding names for an overlay the migration settles.
+    ROUTE_SETTLE: Repair route the finding names for a pair with real content on both sides.
+    ROUTE_FIX_PATH: Repair route the finding names for a legacy path that is not a regular file.
+    consumer_dir: Absolute path to the consumer repository root.
+  """
+
+  # The repair route each kind of legacy overlay names in the finding
+  ROUTE_MIGRATE = "run /lazy-core.migrate"
+  ROUTE_SETTLE = "settle the pair by hand, keeping one file at the docs/guidelines/python/ path"
+  ROUTE_FIX_PATH = "fix the path by hand"
+
+  def __init__(self, *, consumer_dir: Path) -> None:
+    self.consumer_dir: Path = consumer_dir
+
+  def run(self) -> dict:
+    """
+    Check that no topic keeps an overlay at the legacy path.
+
+    Returns:
+      Finding dict with `severity` (PASS or WARN) and a `message` string.
+    """
+    # each legacy overlay is named with the route that settles it
+    findings: list[str] = []
+    for topic in overlay_adopt.TOPICS:
+      old, new = overlay_adopt.make_overlay_paths(self.consumer_dir, topic)
+      try:
+        state = overlay_adopt.judge(self.consumer_dir, topic)
+      except (OSError, ValueError) as error:
+        findings.append(f"{topic}: {old} cannot be judged ({error}) — {self.ROUTE_FIX_PATH}")
+        continue
+      if state == overlay_adopt.OverlayState.KEPT_BOTH:
+        findings.append(f"{topic}: {old} and {new} both carry content — {self.ROUTE_SETTLE}")
+      elif state != overlay_adopt.OverlayState.ABSENT:
+        findings.append(f"{topic}: {old} is still at the legacy path — {self.ROUTE_MIGRATE}")
+
+    # any legacy overlay warns
+    if findings:
+      return {"severity": "WARN",
+              "message": "legacy overlay(s) outside docs/guidelines/python/: " + "; ".join(findings)}
+    return {"severity": "PASS", "message": "no overlay left at the legacy docs/guidelines/ path"}
 
 
 def main() -> int:
@@ -1117,6 +1174,7 @@ def main() -> int:
     "check12": Check12DomainDictionary,
     "check13": Check13MypyPlugin,
     "check14": Check14WorktreeVenv,
+    "check15": Check15LegacyOverlay,
   }
   handler = checks.get(check_id)
   if handler is None:

@@ -67,8 +67,9 @@ if _lazy_py_protected; then
       _venv_diag_args+=(--interpreter-mismatch)
     fi
   fi
+  # the guarded expansion passes no argument for an empty list: bash 3.2 under `set -u` rejects a bare empty one
   "${LAZYCORTEX_PYTHON:-python3}" -I "${_lazy_py_bin}/venv_spec.py" diagnose "${_project_dir}" "${_venv_dir}" \
-    "${_venv_diag_args[@]}" >&2 \
+    ${_venv_diag_args[@]+"${_venv_diag_args[@]}"} >&2 \
     || echo "[lazy-python] the project venv at ${_venv_dir} cannot be used, and the job stops;" \
       "ask the operator to run /lazy-python.install or cfg-py, then continue or rebuild the job" >&2
   return 1 2>/dev/null || exit 1

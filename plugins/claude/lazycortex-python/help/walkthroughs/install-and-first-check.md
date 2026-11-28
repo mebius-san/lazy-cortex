@@ -1,7 +1,7 @@
 ---
 chapter_type: walkthrough
 summary: Install lazycortex-python, let the install bring the project venv up to date, then run chk-py all -q and tst-py -q to prove the checker stack is clean.
-last_regen: 2026-11-27
+last_regen: 2026-11-28
 diagram_spec:
   anchor: "Install-and-first-check flow"
   request: "Sequence diagram: user runs /lazy-python.install (quiet install wizard, detail out of scope here); its last step creates or updates the project-local .venv from pyproject.toml with mypy/pylint/pytest/ruff plus pytest-clarity/pytest-sugar/pytest-xdist → user runs cli/chk-py all -q from a terminal → the shared venv resolver probes $VIRTUAL_ENV, then the target venv ([tool.lazy-python] venv or <repo>/.venv), finds it fresh and activates it (it would configure a missing or stale one itself unless protected mode or bootstrap-fallback = false forbids it) → the six-step gate runs in order: pcf, toi, cmp, mypy, rf (ruff), pylint, each reporting clean on the still-untouched repo (the guideline-review phase is deliberately NOT part of this run — it has its own cadence) → user runs cli/tst-py -q to confirm the same venv's pytest works → pytest completes with no failures."

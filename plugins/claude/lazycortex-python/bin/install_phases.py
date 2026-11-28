@@ -640,7 +640,7 @@ class Phase3Pyproject:
         in_section = True
         continue
 
-      # guard: not yet inside the target section — skip until the header line
+      # lines before the header belong to other sections and are skipped
       if not in_section:
         continue
 
@@ -739,17 +739,31 @@ class Phase5Overlay:
       # guard: never clobber a consumer-authored overlay
       if target.exists():
         continue
-      target.write_text(self._stub_content(topic), encoding = "utf-8")
+      target.write_text(self.stub_content(topic), encoding = "utf-8")
     return 0
 
   @classmethod
-  def _stub_content(cls, topic: str) -> str:
+  def stub_content(cls, topic: str) -> str:
     """
     Compose the stub file body for the given topic.
 
+    Guarantees:
+      - Returns exactly the body `Phase5Overlay.run` writes as the topic's stub.
+      - The text is byte-stable: stubs written by earlier installs are recognised only by equality with it.
+
+    Args:
+      topic: The guideline topic the stub is for.
+
     Returns:
-      A markdown string containing a canonical header and orientation comments.
+      The exact text install writes as the topic's overlay stub: a markdown header and orientation comments.
     """
+
+    # Contract:
+    # The returned text is exactly the body `Phase5Overlay.run` writes as the topic's stub, and it stays
+    # byte-stable. Stubs written by earlier installs are recognised only by equality with it, so a change
+    # to the text makes every old stub read as consumer-authored content.
+
+    # the header names the topic, the comments point at the canon
     return (
       f"# Project additions to {topic} guidelines\n"
       "\n"

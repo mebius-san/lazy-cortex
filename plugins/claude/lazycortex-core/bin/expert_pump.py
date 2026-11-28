@@ -1214,6 +1214,19 @@ def _isolation_git_env(worktree: Path, base: Mapping[str, str]) -> dict[str, str
   return env
 
 
+def _has_own_error(response: dict) -> bool:
+  """
+  Decide whether a finished job's response reports a failure together with the job's own account of its cause.
+
+  Args:
+    response: Parsed `response.json` payload, or an empty dict when the file was absent or unreadable.
+
+  Returns:
+    `True` when the outcome carries the `error` token and the payload holds an `error` mapping.
+  """
+  return JobOutcome.ERROR in outcome_tokens(response) and isinstance(response.get(JobResponseKey.ERROR), dict)
+
+
 def _verify_isolated_job(worktree: Path, pre_spawn_tip: str | None, *, unmoved_ok: bool) -> str | None:
   """
   Check an isolated job's worktree after a clean spawn for a dirty tree, a failed check or an unmoved branch.
@@ -1255,8 +1268,8 @@ def _verify_isolated_job(worktree: Path, pre_spawn_tip: str | None, *, unmoved_o
   # the run, never assumed: a continuation whose durable output already sits on the branch, and
   # whose only remaining work may produce nothing to commit (re-running a check that did not run),
   # may finish with the branch unmoved, provided it reports its work as done. A first run on a
-  # fresh branch keeps its obligation even when so marked, a run reporting failure or deferred
-  # work still fails, and a dirty tree breaks the obligation as before. A run whose agent lists
+  # fresh branch keeps its obligation even when so marked, a run reporting deferred work still
+  # fails, and a dirty tree breaks the obligation as before. A run whose agent lists
   # exclusively known read-only tools is not held to the obligation at all, since it cannot commit;
   # an absent, empty or unparsable tools list, or any write-capable tool, keeps the obligation.
 
@@ -1366,11 +1379,17 @@ def pump(repo: Path) -> dict:
     - A run is exempt from the post-run dirty-tree check only when its agent's `tools:` field lists exclusively
       known read-only tools; an absent, empty or unparsable field, or any write-capable tool, keeps the check.
     - An isolated job whose run leaves its worktree clean and its branch tip where the spawn found it is closed as
-      a logical failure, unless its branch existed before the job's first attempt, its `config.json` carries
-      `allow_no_commit: true`, and its `response.json` carries an outcome none of whose tokens is `error` or
-      `deferred`; such a job reaches `DONE` with its response intact. A first run on a freshly created branch (its
-      retries included), a job that ran before its first attempt's answer was kept, a dirty
-      worktree whatever its config says, and a config without the key are all held to the commit obligation.
+      a logical failure, unless one of two exceptions holds. First: its branch existed before the job's first
+      attempt, its `config.json` carries `allow_no_commit: true`, and its `response.json` carries an outcome none
+      of whose tokens is `error` or `deferred`; such a job reaches `DONE` with its response intact. Second: its
+      `response.json` carries an outcome with the `error` token and an `error` mapping, the job's own account of
+      the cause; such a job is not replaced by the pump's logical failure, its response is kept as written, it
+      reaches `DONE`, and a `job_error` incident with the job's own category as its cause is opened in the error
+      ledger. The second exception holds on a first run on a freshly created branch too and needs no
+      `allow_no_commit`. A dirty worktree whatever the config or the response says, an `error` outcome without an
+      `error` mapping, and a `deferred` outcome are all held to the commit obligation; a first run on a freshly
+      created branch (its retries included), a job that ran before its first attempt's answer was kept, and a
+      config without the key are held to it too, unless the second exception applies.
     - A job's `source/` and `context/` buckets only ever receive entries from inside the work tree; an entry
       resolving outside it is refused and the job fails logically.
     - A directory entry of those buckets lands under `<parent-directory-name>-<directory-name>`, never under its
@@ -1451,11 +1470,17 @@ def pump(repo: Path) -> dict:
 
   # Contract:
   # An isolated job whose run leaves its worktree clean and its branch tip where the spawn found it MUST
-  # be closed as a logical failure, unless its branch existed before the job's first attempt, its `config.json`
-  # carries `allow_no_commit: true`, and its `response.json` carries an outcome none of whose tokens is `error`
-  # or `deferred`; such a job reaches `DONE` with its response intact. A first run on a freshly created branch
-  # (its retries included), a job that ran before its first attempt's answer was kept, a dirty worktree whatever
-  # the config says, and a config without the key MUST all be held to the commit obligation.
+  # be closed as a logical failure, unless one of two exceptions holds. First: its branch existed before the
+  # job's first attempt, its `config.json` carries `allow_no_commit: true`, and its `response.json` carries an
+  # outcome none of whose tokens is `error` or `deferred`; such a job reaches `DONE` with its response intact.
+  # Second: its `response.json` carries an outcome with the `error` token and an `error` mapping, the job's own
+  # account of the cause; such a job is NOT replaced by the pump's logical failure, its response is kept as
+  # written, it reaches `DONE`, and a `job_error` incident with the job's own category as its cause is opened
+  # in the error ledger. The second exception holds on a first run on a freshly created branch too and needs no
+  # `allow_no_commit`. A dirty worktree whatever the config or the response says, an `error` outcome without an
+  # `error` mapping, and a `deferred` outcome MUST all be held to the commit obligation; a first run on a freshly
+  # created branch (its retries included), a job that ran before its first attempt's answer was kept, and a
+  # config without the key MUST be held to it too, unless the second exception applies.
 
   # Contract:
   # A job's `source/` and `context/` buckets MUST only ever receive entries from inside the work tree;
@@ -2893,14 +2918,17 @@ def _process_one(repo: Path, expert_name: str, jdir: Path) -> None:
       # post-spawn verification splits by isolation: an isolated job is judged inside its own
       # worktree (dirty tree OR an unmoved branch = job failure, never a daemon halt — the
       # primary checkout was untouched throughout; an unmoved branch is accepted only when the
-      # dispatcher allowed a commitless finish and the run reports success); a non-isolated job keeps the daemon-wide
+      # dispatcher allowed a commitless finish and the run reports success, and a run that reported
+      # its own error with its cause keeps that error); a non-isolated job keeps the daemon-wide
       # dirty-tree halt, whose rationale is exactly that it shares the operator's tree. A
       # read-only agent never writes or commits, so it is exempt on both arms — an isolated
       # read-only job would otherwise always fail the unmoved-branch check.
       if not _agent_is_read_only(agent_path):
         if worktree_dir is not None:
-          # an unmoved branch is excused only where a commitless finish is open and the run reports success
-          allow_unmoved = commitless_ok and is_success(read_response(jdir))
+          # the tree check excuses an unmoved branch where a commitless finish is open and the run reports
+          # success; a run that failed with a cause of its own is settled after the check
+          response = read_response(jdir)
+          allow_unmoved = commitless_ok and is_success(response)
 
           # the run is finished and its response is on disk — a failure of the tree check itself is the
           # checkout's, and must not be charged to the job by overwriting that response
@@ -2915,6 +2943,24 @@ def _process_one(repo: Path, expert_name: str, jdir: Path) -> None:
           # checkout as a check that raised, and the job keeps its finished response
           if failure == _TREE_CHECK_FAILED:
             raise _PumpEnvironmentError(f"work tree check after the run failed: {failure}")
+
+          # Domain(runtime.job-execution):
+          # # Own cause of a failed run
+          # A run that itself reports failure together with its own account of the cause needs no
+          # second verdict for a branch that did not move: that verdict would only replace the real
+          # cause with a generic one. The run keeps the cause it gave, the job closes, and the failure
+          # still reaches the error ledger, recorded under the run's own cause. The excuse is narrow.
+          # A failure reported without a cause of its own gets none, a run reporting deferred work
+          # gets none, and a dirty tree fails the run whatever its response says.
+
+          # a run that already failed with a cause of its own keeps its response: the unmoved-branch verdict
+          # would only replace that cause with a generic one; the job closes and its own cause is recorded
+          if failure == _NO_NEW_COMMITS_FAILURE and _has_own_error(response):
+            own_error = response[JobResponseKey.ERROR]
+            _record_job_error(jdir, str(own_error.get(JobResponseKey.CATEGORY, JobErrorCategory.LOGICAL)),
+                              str(own_error.get(JobResponseKey.MESSAGE, "")))
+            (jdir / JobMarker.DONE).touch()
+            return
 
           # the isolated job broke its commit obligation — fail it, keep the queue moving
           if failure is not None:
@@ -3613,6 +3659,19 @@ def _write_error(jdir: Path, category: str, message: str) -> None:
   else:
     (jdir / JobMarker.DONE).touch()
 
+  # every path records the ledger incident
+  _record_job_error(jdir, category, message)
+
+
+def _record_job_error(jdir: Path, category: str, message: str) -> None:
+  """
+  Open a job-error incident in the error ledger for a job's failure.
+
+  Args:
+    jdir: Path to the job directory the failure belongs to.
+    category: Error category, recorded as the incident's cause.
+    message: Human-readable failure text; its head is recorded as the incident's detail.
+  """
   # job dirs always live at <repo>/.experts/.jobs/<expert>/<job> — derive the repo root
   # waiver: inline numeric/default literal, not a domain constant
   error_ledger.record(jdir.parents[3], {

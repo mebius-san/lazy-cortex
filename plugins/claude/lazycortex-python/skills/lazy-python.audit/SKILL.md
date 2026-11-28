@@ -6,7 +6,7 @@ user-invocable: true
 ---
 # Audit lazycortex-python
 
-Read-only health check that walks the 14 invariants the Python surface promises to hold. Each check is a separate sub-process call against `bin/audit_checks.py`; the skill aggregates `{severity, message}` payloads into a single report. Findings are surfaced; nothing is mutated, and every finding carries its own repair route.
+Read-only health check that walks the 15 invariants the Python surface promises to hold. Each check is a separate sub-process call against `bin/audit_checks.py`; the skill aggregates `{severity, message}` payloads into a single report. Findings are surfaced; nothing is mutated, and every finding carries its own repair route.
 
 The run follows the shared audit shape in `plugins/claude/lazycortex-core/references/lazy-core.audit-contract.md` — severity vocabulary, finding shape, and the read-only boundary come from there.
 
@@ -14,7 +14,7 @@ A check that reports `FAIL` is a finding, and its exit code stays 0. A non-zero 
 
 ## Execution discipline (MANDATORY — read before any action)
 
-This skill has 14 ordered steps (14 checks plus the log write). The executing agent MUST NOT skip, merge, reorder, or silently omit any step. To make dropped steps structurally impossible:
+This skill has 15 ordered steps, one per check. The executing agent MUST NOT skip, merge, reorder, or silently omit any step. To make dropped steps structurally impossible:
 
 1. **Before calling any other tool**, write out the step ledger — one line per step below, each marked `pending` — no merging, no abbreviation, no renaming. The canonical list (use these titles verbatim):
    - `Check 1 — Rules mirror integrity`
@@ -31,6 +31,7 @@ This skill has 14 ordered steps (14 checks plus the log write). The executing ag
    - `Check 12 — Domain-groups dictionary`
    - `Check 13 — Protected-access mypy plugin wired`
    - `Check 14 — Job worktrees reach the project venv`
+   - `Check 15 — Legacy overlay path`
 2. **Re-emit the ledger line for each step — `in_progress` on enter, `completed` on exit.** "Completed" means "I executed the step's logic AND captured an outcome word for it" — `PASS` / `WARN` / `FAIL` for the check steps.
 3. **Do not reach the Report block until the ledger shows every prior task `completed`.** A still-`pending` task is a bug — stop and execute it first.
 4. **The Report block is a structural verifier.** Its output MUST contain one line per check above with its severity. A missing line is a bug; do not render the report with gaps.
@@ -203,9 +204,21 @@ Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/audit_checks.py"
 
 Outcome: `PASS` (no `workspace: branch` expert, a venv at an absolute path outside the checkout, or a venv the worktrees reach) / `WARN` (a `workspace: branch` expert exists, the venv lies inside the checkout, and its path is in neither `worktree_links` nor `worktree_bootstrap_cmd` → re-run `/lazy-python.install`, whose Step 7.7 lists it; a `workspace: branch` expert exists and the venv is a relative path outside the checkout → make `[tool.lazy-python].venv` an absolute path; a settings file or `pyproject.toml` that does not parse → fix the file by hand).
 
+## Check 15: Legacy overlay path
+
+Report every topic (`coding`, `documenting`, `testing`, `checking`) whose overlay still sits at the legacy `<consumer>/docs/guidelines/<topic>_guidelines.md`, beside or instead of `<consumer>/docs/guidelines/python/<topic>_guidelines.md`. No reader sees the legacy path: the writer agents, the rules, Check 7 and the `chk-py review` overlay layer read only `docs/guidelines/python/`. A legacy overlay with the new path absent or holding only the install stub, and a legacy overlay that is itself only the stub, are settled by the lazycortex-python migration step. A pair where both files carry real content stays for the operator, who keeps one file at the new path.
+
+Run:
+
+```
+Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/audit_checks.py" check15 ${CLAUDE_PROJECT_DIR})
+```
+
+Outcome: `PASS` (no overlay at the legacy path) / `WARN` (a legacy overlay the migration can settle → run `/lazy-core.migrate`; both files of a topic carry real content → settle the pair by hand, merging what matters into `docs/guidelines/python/<topic>_guidelines.md` and deleting the legacy file; a legacy path that is not a regular file → fix the path by hand).
+
 ## Report
 
-One line per check in the canonical list, with its severity and the repair route that check's own outcome names — the contract's `[<SEVERITY>] <path-or-artifact> — <what is wrong>; <repair route>` shape, laid out as the fixed-width table below so fourteen checks read as one block. A missing line is a bug, and a route repeated across several lines stays repeated — there is no trailing recommendations section. The closing line is the contract's summary, its verdict the highest severity present with `INFO` counting as `PASS`.
+One line per check in the canonical list, with its severity and the repair route that check's own outcome names — the contract's `[<SEVERITY>] <path-or-artifact> — <what is wrong>; <repair route>` shape, laid out as the fixed-width table below so fifteen checks read as one block. A missing line is a bug, and a route repeated across several lines stays repeated — there is no trailing recommendations section. The closing line is the contract's summary, its verdict the highest severity present with `INFO` counting as `PASS`.
 
 ```
 Check  1 — Rules mirror integrity         [<sev>] <message> | <route>
@@ -222,6 +235,7 @@ Check 11 — Venv bootstrap state           [<sev>] <message> | <route>
 Check 12 — Domain-groups dictionary       [<sev>] <message> | <route>
 Check 13 — Protected-access mypy plugin   [<sev>] <message> | <route>
 Check 14 — Worktrees reach the venv       [<sev>] <message> | <route>
+Check 15 — Legacy overlay path            [<sev>] <message> | <route>
 
 audit: <PASS|WARN|FAIL> (<n> findings)   pass=<n> info=<n> warn=<n> fail=<n>
 ```

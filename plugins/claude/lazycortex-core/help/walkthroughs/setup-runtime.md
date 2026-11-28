@@ -1,7 +1,7 @@
 ---
 chapter_type: walkthrough
 summary: Bootstrap the per-repo runtime daemon, then recover it with /lazy-runtime.recover from any of its halt reasons.
-last_regen: 2026-11-27
+last_regen: 2026-11-28
 diagram_spec:
   - anchor: "Install and daemon setup"
     request: "Sequence diagram: User runs /lazy-core.install, which writes .claude/bin/lazy.runtime.sh + lazy.settings.json[experts] + flat daemon and routines sections with daemon.enabled false and never touches the daemon; then runs /lazy-core.daemon-setup, answers yes to enabling the daemon and to driving it from this checkout, and the skill installs the supervisor unit."
@@ -16,8 +16,8 @@ source_skills:
   - lazy-core.install
   - lazy-core.daemon-setup
   - lazy-runtime.recover
-source_sha: ebfb485e33c56f106f3f0952e6753075e46419f6
-surface_sha: 39edfb37c0474abde36c20f1d23f0149766f3191896ee5350235c9f7fee288d6
+source_sha: a1e266e6ebbd25df6dea18b4bf8b1a7ae03ef361
+surface_sha: 8817d368c564e90bb73bf47937a0f27be190abe6dbf9e3538967d9f5ed0b8b70
 ---
 # How do I bootstrap the runtime daemon and recover it if it halts?
 

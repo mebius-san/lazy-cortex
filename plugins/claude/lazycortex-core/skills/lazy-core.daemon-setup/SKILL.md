@@ -164,7 +164,7 @@ It prints one JSON line — `state`, `unit`, `repo_id`, `login_shell`, `env_file
 
 - Exit 0 → `state` is **launchd-installed** / **launchd-refreshed** / **launchd-unchanged** or **systemd-installed** / **systemd-refreshed** / **systemd-unchanged**. State it, appending **-dev-mode** / **-login-shell** / **-env-files** for each option that is on, **-reloaded** when `reloaded` is true, and **legacy-unit-migrated** when `legacy_removed` is true.
 - Exit 1 with `state` **refused** → the gates the verb re-checks (`daemon.enabled`, `daemon.run_here` naming this host and this checkout, a supported platform) do not hold; print `reason` and state **supervisor-refused**.
-- Exit 1 with `state` **failed** → a write or a supervisor command failed; print `reason` verbatim and state **supervisor-failed**. The running daemon, if any, was not restarted on a unit that did not land.
+- Exit 1 with `state` **failed** → a write or a supervisor command failed; print `reason` verbatim and state **supervisor-failed**. The running daemon, if any, was not restarted on a unit that did not land. On launchd a failed load is tried again and then by the legacy load before the verb gives up; a daemon left unloaded is also an open `daemon-unit:<repo_id>` incident in the error ledger, closed by the next sync that loads it.
 
 ### 5c. Teardown when the map does not name this checkout
 

@@ -1,7 +1,7 @@
 ---
 chapter_type: block
 summary: Canonical Python file skeletons — python-template.py for regular files, init-template.py for __init__.py — installed once via /lazy-python.install Step 6.
-last_regen: 2026-11-27
+last_regen: 2026-11-28
 diagram_spec:
   anchor: "How the templates reach your project"
   request: "Flow showing python-template.py, init-template.py, and scaffold.entries.json shipping from the plugin, scaffold-sync copying both templates into .claude/templates/python/ in the consumer project, and the lazy-core.scaffold rule matching a new *.py file against python-template.py or, when the file is an __init__.py, against init-template.py instead (the more specific glob wins)"
@@ -35,9 +35,9 @@ Both templates are install-managed mirrors, not consumer-owned config: the plugi
 
 ## Common adjustments
 
-Do not hand-edit `.claude/templates/python/python-template.py` or `init-template.py` directly expecting the change to stick — as install-managed mirrors, both are overwritten the next time `/lazy-python.install` runs and finds them diverged from the shipped source. If you want different starting content, author your own template file and register it under the `_local` key in your project's `lazy-core.scaffold.md` instead: a `_local` entry wins over the plugin's `lazycortex-python` entry at equal glob specificity, and the sync never touches `_local` entries on any re-run. Use this to add project-specific header comments, swap the example class for a base class from your own codebase, or adjust the package-docstring shape `init-template.py` expects.
+Do not hand-edit `.claude/templates/python/python-template.py` or `init-template.py` directly expecting the change to stick — as install-managed mirrors, both are overwritten the next time `/lazy-python.install` runs and finds them diverged from the shipped source. If you want different starting content, author your own template file and register it as a `_local` entry by running `/lazy-core.scaffold-local` instead of editing the scaffold registry by hand: a `_local` entry wins over the plugin's `lazycortex-python` entry at equal glob specificity, and the sync never touches `_local` entries on any re-run. Use this to add project-specific header comments, swap the example class for a base class from your own codebase, or adjust the package-docstring shape `init-template.py` expects.
 
-The globs the scaffold rule registers are intentionally broad (`**/*.py` and `**/__init__.py`). If you want a template applied only in a subtree (e.g. `src/**/*.py`), adjust the corresponding glob in your project's `lazy-core.scaffold.md` under the `lazycortex-python` key after install. That key is yours once written; subsequent sync runs will not overwrite it unless you explicitly re-run the sync.
+The globs the scaffold rule registers are intentionally broad (`**/*.py` and `**/__init__.py`). If you want a template applied only in a subtree (e.g. `src/**/*.py`), register a `_local` entry with that narrower glob through `/lazy-core.scaffold-local`: the glob with more wildcard-free path segments is the more specific one, so it wins inside that subtree, while the plugin's own entries stay as the install wrote them and are refreshed by every re-run.
 
 ## Where this fits
 

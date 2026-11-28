@@ -18,6 +18,11 @@ for Python projects that adopt these conventions.
 - **Changing what a test asserts, weakening an assertion, or deleting a test requires explicit, contemporaneous user approval naming the test.** A failing assertion means one side drifted — decide which first. Code that broke a contract still in force is fixed; a test that encodes a contract the code changed on purpose is shown to the user with the proposed diff and the reason, and the code is never bent back to satisfy it. Unsure which side is wrong — ask, never settle it by editing either side.
 - Adding new test files is always allowed.
 
+## Tests from the Documented Contract
+- Docstrings are the specification; the implementation may be buggy, incomplete, or wrong. A test verifies documented behaviour: each Summary, Scope, Guarantees, Args, Returns and Raises statement is a testable claim.
+- Derive expected values from the documented contract, never by reverse-engineering the implementation.
+- A test that follows the documented contract and fails is evidence against the code, never a reason to bend the test to it. Whether the code or the documentation drifted is decided under the test-edit policy above.
+
 
 ## Test Directory Structure and file naming
 - Mirror the source code structure in the test directory, examples:
@@ -27,11 +32,13 @@ for Python projects that adopt these conventions.
 - Do not name test files other than files named in the original source code you are making tests for.
 - Do not add any extra files to the test directory that are not directly testing a specific source code file.
 - Do not combine tests for different source code files into a single test file.
+  - The one exception is an aggregate test file the project overlay declares: a single file that validates many sibling classes of one module (for example through `BaseClass.__subclasses__()` auto-discovery). The overlay names the patterns that qualify; the classes such a file covers need no test file of their own. It sits at the root of the test directory of the module it covers (`tests/<module>/<aggregate>.py` for `src/<module>/`), never in a subfolder.
 - Do not add test methods or classes to the files inside the test root folders like `tests/test_*` — those files exist only to combine tests for different source code files into a single test file.
 - Use `tests/<module_name>` folders to put test files for a specific module.
 
 ## Test Class Inheritance
 - Inherit test classes from the project's base test class (referred to below as `<YourBaseTest>`) — the project-specific base test class appropriate for the class under test. When a project ships specialized base test classes for a given category (entities, data sets, etc.), use those.
+- The project overlay (`docs/guidelines/python/testing_guidelines.md` and the `## Testing` section of the project's `CLAUDE.md`) declares which base class goes with which production-class category, for example plain classes versus subclasses of a shared framework base. When the overlay is silent, use the `<YourBaseTest>` placeholder and say that the overlay names no mapping for that category.
 
 ## Test Class Naming
 - Name test classes after the production class they test:
@@ -80,7 +87,6 @@ class TestMatrix(<YourBaseTest>):
   def test_matrix_property_is_valid_yes(self): ...
   def test_matrix_string_representation(self): ...
   def test_matrix_spawn_no_proto(self): ...
-  def test_spawn__proto_not_found(self): ...
 ```
 - Wrong (using __variation without variations):
 ```python
@@ -89,10 +95,12 @@ def test_init__defaults__case1(self): ...
 
 ## Numeric & Geometry Tests
 - Always use **floats** (not ints) in math/geometry tests unless specifically testing integer behavior.
+- A hardcoded magic number carries a comment explaining the value.
 
 ## Logging in Tests
 - Do **not** wrap test code in `with with_log_level(LogLevel.DEBUG):`.
 - If warnings or errors are expected, use: `with with_log_level(LogLevel.CRITICAL):` block to suppress the logs, see the Logging Suppression in Tests Pattern section below.
+- When the project exposes no such log-level helper, the overlay declares the equivalent.
 
 ## Test Method Docstrings
 - Every test method should have a short descriptive docstring like production code.
@@ -100,6 +108,7 @@ def test_init__defaults__case1(self): ...
 
 ## Assert Statements
 - **Assert statements are only allowed in unit tests.** Never use `assert` in production code — use explicit checks (e.g., `if`/`raise`, guard clauses, or type narrowing) instead.
+- Use the plain pytest form `assert x == y`, never `self.assertEqual` or another `unittest` assertion method.
 - All assert statements **must** include descriptive messages:
 ```python
 assert isinstance(transform, Matrix), f"expected Matrix instance, got {type(transform)}"
@@ -117,8 +126,11 @@ assert transform.n_dim == 2, f"expected n_dim=2, got {transform.n_dim}"
   - Wrong: `assert items == (), ...`
 
 ## Test Organization
+- One test class per production class; add further test classes only for complex fixture scenarios.
 - Group related tests in the same test class.
 - Use fixtures for a common test setup.
+- Import test generators from the project's `gen` package when it has one; the overlay declares the import path.
+- A test file passes the same `pcf` format checks as production code when its directory is checked: the import layout of the Python scaffold template (`from __future__ import annotations`, stdlib imports, the `if TYPE_CHECKING:` block, two blank lines before code), an annotation on every test method (`tmp_path: Path`, `-> None`), and a `Returns:` section on every helper.
 - Test error conditions and edge cases with `pytest.raises`:
 ```python
 with pytest.raises(ValueError, match = "Matrix must be square"):
@@ -127,8 +139,22 @@ with pytest.raises(ValueError, match = "Matrix must be square"):
 
 ## Test Coverage
 - Aim for comprehensive test coverage.
+- Cover `__init__` paths, all public methods, all public properties, and at least **2** edge cases and **2** error conditions per method.
 - Test integration between different components.
 - Private methods and helpers may be tested directly. Such tests never replace tests of the public contract: public and protected behaviour is always covered through the public API.
+
+## Paranoid Testing Strategy
+Every class under test is covered in **all 9 categories**; none is skipped.
+
+1. **Happy path** — every public method and property with valid arguments; every public method gets at least one happy-path test.
+2. **Wrong or invalid arguments** — `None`, wrong types, empty strings, empty collections, negative numbers, zero where a positive value is expected. At least 2 per method that accepts arguments.
+3. **Boundary values** — `min`, `max`, one beyond the boundary, single-element collections, `float('inf')` and `float('nan')` where numeric. At least 2 per method with numeric or collection parameters.
+4. **Error conditions** — every `Raises` entry of the docstring gets its own test, asserting the exact exception type and matching the message pattern, as in the `pytest.raises` example of *Test Organization*.
+5. **State transitions** — when the class has lifecycle states (initialized → active → closed, etc.), test the valid transitions and attempt the invalid ones.
+6. **Operator overloading** — when the class defines `__add__`, `__matmul__`, `__eq__`, etc., test wrong operand types and expect the `TypeError` of the `NotImplemented` protocol, as in *Sampling and Randomness Testing Notes*.
+7. **Documented guarantees and contracts** — every bullet of a docstring's `Guarantees` section gets its own test; the `Contract:` blocks are covered per *Knowledge-derived tests*.
+8. **Domain mechanics** — the `Domain(…):` blocks, per *Knowledge-derived tests*.
+9. **Optimization assumptions** — the `opt:` clauses, per *Knowledge-derived tests*.
 
 ## Forbidden Test Patterns
 - Never assert a default or a tuning value. A test that checks a field's default, a `_def_*` class constant, or a number read from a config restates the data instead of proving behaviour; it breaks on every tuning change and catches nothing. Feed the value under test in through the data or a loaded config and assert what the code does with it.
@@ -179,6 +205,7 @@ with pytest.raises(TypeError, match = "unsupported operand type.*@.*Matrix.*str"
 - Every test class should have a docstring describing what is being tested in that class.
 - Always start the summary line with `Test unit for ` word.
 - Omit any specific section, keep the Summary line only and make it short and simple.
+- Test class and test method docstrings use the multi-line quote form *Docstrings* (Style) of `lazy-python.documenting-guidelines.md` requires; a single-line `"""Test unit for X."""` is a D1 finding.
 
 ## Test method docstrings
 - Every test method should have a short descriptive docstring like production code.

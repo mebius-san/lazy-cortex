@@ -1,7 +1,7 @@
 ---
 chapter_type: walkthrough
 summary: Register a documentation-guideline clause in the project overlay, then confirm lazy-python.docstring-writer honors it in the generated docstring.
-last_regen: 2026-11-27
+last_regen: 2026-11-28
 diagram_spec:
   - anchor: "Registration and dispatch"
     request: "Sequence diagram, registration and dispatch: the user registers an extra_docstring_sections entry (name/style/anchor/ref_exempt) plus optional d2_exempt_marker_attrs / private_name_allowlist in the pyproject.toml [tool.pcf] block, writes the section's content rules in the overlay docs/guidelines/python/documenting_guidelines.md, and dispatches the lazy-python.docstring-writer agent. Participants: user, pyproject.toml [tool.pcf] block, overlay documenting_guidelines.md, docstring-writer agent."
@@ -16,8 +16,8 @@ source_skills:
   - lazy-python.install
   - lazy-python.docstring-writer
   - lazy-python.coding-guidelines
-source_sha: 0044ac4308cce96cc832c6dbbbe2042b5ad738d5
-surface_sha: e7c0a0a97cf34ad62cca327cac96a5e56bd0ebea7e2668c9c49f972f5eae568c
+source_sha: c8d6f50bd6fdebd615fa6f99cab12360a3e238d0
+surface_sha: 0496ec68bb19f6ea8b327f35a02ca4bf9b2ff934cd43d67eb67278828efc2f6f
 ---
 # Add a project-specific documentation-guideline clause and confirm the docstring writer honors it
 
@@ -62,11 +62,11 @@ The install also makes the project venv reachable from isolated job worktrees. W
 
 `lazy-python.docstring-writer`'s own Step 1 reads three layers, every dispatch, in this order:
 
-1. The plugin's canonical `lazy-python.documenting-guidelines.md` — the docstring section order, style rules, and zero-tolerance blockers that hold regardless of project.
-2. `docs/guidelines/python/documenting_guidelines.md` — your project overlay, read next; it overrides the canon on conflict.
+1. The plugin's canonical `lazy-python.documenting-guidelines.md` (together with `lazy-python.comment-guidelines.md`) — the docstring section order, style rules, and zero-tolerance blockers that hold regardless of project.
+2. `docs/guidelines/python/documenting_guidelines.md` (and `comment_guidelines.md` beside it, if you have one) — your project overlay, read next; it overrides the canon on conflict.
 3. `CLAUDE.md`'s `## Documenting` section if present — a third layer for project-wide notes that don't belong to a single topic.
 
-The agent is dispatched fresh each time and does not inherit the main session's loaded rules, so it re-reads all three layers on every run — there is nothing to restart or reload after you edit the overlay.
+The agent carries no copy of these rules in its own body: the canon is the single source, and your overlay is the only place a project-specific rule can come from. It is dispatched fresh each time and does not inherit the main session's loaded rules, so it re-reads all three layers on every run — there is nothing to restart or reload after you edit the overlay.
 
 This same canon-then-overlay layering is how every `docs/guidelines/python/<topic>_guidelines.md` file works — `coding_guidelines.md`, `testing_guidelines.md`, and `checking_guidelines.md` follow the identical pattern for their own writer and checker consumers. The coding canon's Knowledge Marker Rules — never remove or alter `TODO:`, `TMP:`, `DBG:`, `ref:`, `Decision:`, `Domain(…):`, `Contract:` comments — apply here too: `lazy-python.docstring-writer`'s own Special Comment Handling rules mirror them. It ignores `Domain(…):`, `ref:` and `DBG:` tags when writing a docstring, and treats code marked `Decision:` as settled, never carrying its rationale into the docstring. A class's markers therefore keep their meaning as its docstring evolves under this walkthrough.
 
@@ -108,7 +108,7 @@ Pick (or write) a class the new clause applies to — for instance, a class unde
 Dispatch the lazy-python.docstring-writer agent against <path/to/file.py>
 ```
 
-The agent's Step 1 re-reads the three layers from Step 2 above, including your edited overlay and the `pyproject.toml` registration. Its Step 2 reads the target file, Step 3 identifies non-compliant or missing docstrings, and Step 4 writes them — following your overlay's content rule for the new `Field Semantics` section at the position and style you registered.
+The agent's Step 1 re-reads the three layers from Step 2 above, including your edited overlay and the `pyproject.toml` registration. Its Step 2 reads the target file. Step 3 walks every class, method and property and lists the docstrings that are missing or break the canon's docstring sections or your overlay. Step 4 writes them from the canon's good-example patterns, avoiding its bad examples, and follows your overlay's content rule for the new `Field Semantics` section at the position and style you registered. It changes docstrings only, never code.
 
 ### Step 5 — Verify the clause took effect
 
@@ -118,13 +118,13 @@ Read the docstring the agent wrote (or edited). Confirm:
 - Its content follows the style you declared (`bulleted`, in the example) and the wording rule you wrote in the overlay.
 - Every other section still follows the canon's ordinary rules — the overlay only adds to the section machinery, it doesn't relax the zero-tolerance blockers. Among them: no inventory in Summary or Scope (a sentence walking through the fields, axes or cases one by one), no private attributes in `Attributes` unless your declared escape hatch covers them, and the 117-character line limit.
 
-Before that, the agent's Step 5 self-check walks every docstring it wrote against its checklist (what-not-how, no private internals in prose, no inventory, no private names in `Attributes`), so most semantic slips are caught before the checker runs. The agent's own Step 6 then runs `chk-py all <file>.py -q` against the changed file as part of its dispatch — a clean run confirms the file passes the deterministic checks; it does not by itself confirm your new section's wording, which is your judgment call at this step.
+Before that, the agent's Step 5 walks every docstring it wrote against the canon's nine-check Pre-Return Self-Check and rewrites any docstring a check fails. The checks cover what-not-how, no call sequences in Summary, no private internals in prose, no algorithm narration in Scope, no speculative future plans, no tautological dunder Summary, Returns only for a non-`None` return, no private names in `Attributes`, and no inventory in Scope. Most semantic slips are therefore caught before the checker runs. The agent's own Step 6 then runs `chk-py all <file>.py -q` against the changed file as part of its dispatch — a clean run confirms the file passes the deterministic checks; it does not by itself confirm your new section's wording, which is your judgment call at this step.
 
 If the section is missing, confirm the registration in `pyproject.toml` uses the exact section `name` your overlay heading uses — a mismatch means the agent has no rule to follow for a section it isn't told exists.
 
 ### Step 6 — Iterate and expand
 
-Once the first clause is confirmed, add more as your project's documentation conventions grow — further sections, escape-hatch registrations (`d2_exempt_marker_attrs` for private attributes your API intentionally exposes, `private_name_allowlist` for private identifiers your narrative legitimately names), or additional prose in `documenting_guidelines.md`. Rules about how code itself is written go in the sibling `coding_guidelines.md` overlay, which `lazy-python.code-reviewer` reads alongside the canon when it judges changed code. Because `lazy-python.docstring-writer` re-reads both files on every dispatch, each new clause takes effect immediately without touching plugin code.
+Once the first clause is confirmed, add more as your project's documentation conventions grow — further sections, escape-hatch registrations (`d2_exempt_marker_attrs` for private attributes your API intentionally exposes, `d2_exempt_attr_names` for private labels you allow in any class's `Attributes` section, `private_name_allowlist` for private identifiers your narrative legitimately names), or additional prose in `documenting_guidelines.md`. Rules about how code itself is written go in the sibling `coding_guidelines.md` overlay, which `lazy-python.code-reviewer` reads alongside the canon when it judges changed code. Because `lazy-python.docstring-writer` re-reads both files on every dispatch, each new clause takes effect immediately without touching plugin code.
 
 ## After you're done
 

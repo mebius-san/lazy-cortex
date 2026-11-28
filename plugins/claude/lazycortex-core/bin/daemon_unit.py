@@ -10,7 +10,13 @@ from pathlib import Path
 from xml.sax.saxutils import escape
 
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
-from constants import DaemonKey, SettingsFile, SettingsKey, SupervisorKey  # pylint: disable=import-error
+from constants import (  # pylint: disable=import-error
+  DaemonKey, IncidentActor, IncidentKey, IncidentKind, IncidentPhase, IncidentSeverity, IncidentState, SettingsFile,
+  SettingsKey,
+  SupervisorKey,
+)
+# waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
+import error_ledger  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 from install_cli import compute_repo_id, evaluate_run_here  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
@@ -63,6 +69,12 @@ _FLAG_ENV_FILE = "--env-file"
 _FLAG_DEV_MODE = "--dev-mode"
 # The repo-relative directory whose plugin manifests mark a checkout that authors plugins.
 _PLUGINS_DIR = Path("plugins") / "claude"
+# The error-ledger incident a failed supervisor reload opens, by repo id
+_RELOAD_INCIDENT = "daemon-unit:{}"
+# The stable cause of that incident
+_RELOAD_FAILED_CAUSE = "unit_reload_failed"
+# The resolution recorded when a later reload loads the unit again
+_RELOAD_RESOLUTION = "reloaded"
 # The manifest a plugin directory carries.
 # waiver: external Claude Code plugin manifest location, not a reusable domain key
 _PLUGIN_MANIFEST = Path(".claude-plugin") / "plugin.json"
@@ -104,6 +116,10 @@ class _Cmd:
   BOOTOUT = "bootout"
   # The launchd word that loads a plist into a domain.
   BOOTSTRAP = "bootstrap"
+  # The legacy launchd word that loads a plist by path, the fallback when bootstrap keeps failing.
+  LOAD = "load"
+  # The `load` flag that also clears a plist's disabled mark.
+  WRITE_ENABLED = "-w"
   # The systemd word that stops enabling a unit at login.
   DISABLE = "disable"
   # The systemd switch that also stops or starts the unit at once.
@@ -510,24 +526,116 @@ class SupervisorUnit:
     """
     Make the supervisor run the unit as it now stands on disk.
 
+    Guarantees:
+      - A reload either leaves the unit loaded or raises; a failure opens one error-ledger incident for the
+        checkout, and a later reload that loads the unit closes it.
+
+    Notes:
+      - Runs supervisor commands that restart the supervised daemon.
+      - Writes the checkout's error ledger when a reload fails, or when it succeeds after one that failed.
+
+    Raises:
+      UnitSyncError: A failure, when launchd reports the unit not loaded after the reload, a systemd command exits
+        non-zero, or the supervisor's tool is not installed.
+    """
+
+    # Contract:
+    # A reload either leaves the unit loaded or raises; a failure opens one error-ledger incident for the
+    # checkout, and a later reload that loads the unit closes it.
+
+    # the supervisor's own reload, whose failure the ledger records before it propagates
+    try:
+      self._reload_supervisor()
+    except UnitSyncError as error:
+      self._open_reload_incident(error.reason)
+      raise
+
+    # a reload that loaded the unit closes the incident an earlier failed one left open
+    self._close_reload_incident()
+
+  def _reload_supervisor(self) -> None:
+    """
+    Run the supervisor commands that load the unit as it now stands on disk.
+
     Notes:
       - Runs supervisor commands that restart the supervised daemon.
 
     Raises:
-      UnitSyncError: A failure, when a supervisor command the reload needs exits non-zero, or the supervisor's
-        tool is not installed.
+      UnitSyncError: A failure, when launchd reports the unit not loaded afterwards, a systemd command exits
+        non-zero, or the supervisor's tool is not installed.
     """
+
+    # Domain(install.reconciliation):
+    # # A launchd reload falls back before it gives up
+    # launchd can refuse to load a unit right after unloading it, with an input/output error that a second try
+    # clears. A reload that gave up on that first refusal would leave the daemon unloaded and silent, so it tries
+    # the modern load once more, then the legacy load by path, and counts as done only once launchd reports the
+    # label loaded.
+
     # launchd keeps an old plist in memory, so the label is booted out first; a non-zero exit means not loaded
     if self.is_launchd:
       domain = f"gui/{os.getuid()}"
       _run([ _Cmd.LAUNCHCTL, _Cmd.BOOTOUT, f"{domain}/{_LAUNCHD_LABEL.format(self.repo_id)}" ])
-      _run_checked([ _Cmd.LAUNCHCTL, _Cmd.BOOTSTRAP, domain, str(self.unit_path) ])
+
+      # bootstrap, once more, then the legacy load by path, stopping at the first that exits cleanly
+      failures: list[str] = []
+      for args in ( [ _Cmd.LAUNCHCTL, _Cmd.BOOTSTRAP, domain, str(self.unit_path) ],
+                    [ _Cmd.LAUNCHCTL, _Cmd.BOOTSTRAP, domain, str(self.unit_path) ],
+                    [ _Cmd.LAUNCHCTL, _Cmd.LOAD, _Cmd.WRITE_ENABLED, str(self.unit_path) ] ):
+        done = _run(args)
+        if done.returncode == 0:
+          break
+        failures.append(f"{' '.join(args)} exited {done.returncode}: {(done.stderr or done.stdout).strip()}")
+
+      # guard: the reload counts only once launchd reports the label loaded
+      if not self.query_loaded():
+        raise UnitSyncError("; ".join(failures) or f"{_LAUNCHD_LABEL.format(self.repo_id)} not loaded after reload")
       return
 
     # systemd rereads the unit, enables it at login, and restarts it on the new bytes
     _run_checked([ _Cmd.SYSTEMCTL, _Cmd.USER, _Cmd.DAEMON_RELOAD ])
     _run_checked([ _Cmd.SYSTEMCTL, _Cmd.USER, _Cmd.ENABLE, self.unit_path.name ])
     _run_checked([ _Cmd.SYSTEMCTL, _Cmd.USER, _Cmd.RESTART, self.unit_path.name ])
+
+  def _open_reload_incident(self, reason: str) -> None:
+    """
+    Open the checkout's error-ledger incident for a reload that left the unit unloaded.
+
+    Notes:
+      - Appends an event to the checkout's error ledger.
+
+    Args:
+      reason: Why the reload failed, carried as the incident's detail.
+    """
+    # the incident is keyed on the checkout, so every failed reload of it folds into one
+    error_ledger.record(self.root, {
+      IncidentKey.INCIDENT: _RELOAD_INCIDENT.format(self.repo_id), IncidentKey.PHASE: IncidentPhase.OPENED,
+      IncidentKey.KIND: IncidentKind.DAEMON_ERROR, IncidentKey.CAUSE: _RELOAD_FAILED_CAUSE,
+      IncidentKey.SEVERITY: IncidentSeverity.ERROR, IncidentKey.ACTOR: IncidentActor.SUPERVISOR_UNIT,
+      IncidentKey.DETAIL: " ".join(reason.split()),
+    })
+
+  def _close_reload_incident(self) -> None:
+    """
+    Close the checkout's reload incident when one is open.
+
+    Notes:
+      - Reads the checkout's error ledger and appends a resolved event only when the incident is open.
+    """
+    key = _RELOAD_INCIDENT.format(self.repo_id)
+
+    # guard: a ledger that cannot be read leaves the incident as it is, since reporting never breaks the work
+    try:
+      rows = error_ledger.read_incidents(self.root, state = IncidentState.OPEN)
+    except (OSError, ValueError):
+      return
+
+    # guard: no open incident for this checkout, so a sync that finds the unit loaded writes nothing
+    if not any(row.get(IncidentKey.INCIDENT) == key for row in rows):
+      return
+
+    # the unit is loaded again, so the incident closes
+    error_ledger.resolve(self.root, key, resolution = _RELOAD_RESOLUTION)
 
   def sync(self) -> dict[str, str | bool | list[str]]:
     """
@@ -537,10 +645,11 @@ class SupervisorUnit:
       - A refused checkout is left untouched: nothing is written or reloaded, and the gate reads only its settings.
       - A unit already holding the rendered bytes is never rewritten, and a loaded one is never reloaded.
       - A tracked file of the checkout is never written.
+      - A sync that leaves the unit loaded, reloaded or not, closes the checkout's open reload incident.
 
     Notes:
       - Reads settings and the shipped template, writes or removes unit files, and runs supervisor commands.
-      - A reload restarts the supervised daemon.
+      - A reload restarts the supervised daemon; one that fails opens an error-ledger incident for the checkout.
 
     Returns:
       The report mapping: the outcome word prefixed by the supervisor kind, the unit path, the repo id, the
@@ -559,6 +668,9 @@ class SupervisorUnit:
 
     # Contract:
     # A tracked file of the checkout is never written.
+
+    # Contract:
+    # A sync that leaves the unit loaded, reloaded or not, closes the checkout's open reload incident.
 
     # Domain(install.reconciliation):
     # # A supervisor is restarted only when its unit changed or it is not running
@@ -583,6 +695,9 @@ class SupervisorUnit:
     reloaded = state != UnitState.UNCHANGED or not self.query_loaded()
     if reloaded:
       self.reload()
+    else:
+      # a unit found loaded without a reload, loaded by the operator or at login, closes an incident left open
+      self._close_reload_incident()
 
     # the report names the supervisor kind with the outcome
     # waiver: CLI report fields and supervisor-kind prefixes read by the calling skills, not reusable domain keys

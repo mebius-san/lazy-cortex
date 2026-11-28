@@ -1,7 +1,7 @@
 ---
 chapter_type: faq
 summary: Common questions about installing lazycortex-experts, the class map, composing specialists, auditing the composition, and the sixteen generic agents' lane boundaries.
-last_regen: 2026-11-27
+last_regen: 2026-11-28
 no_diagram: true
 source_skills:
   - lazy-experts.install
@@ -22,8 +22,8 @@ source_skills:
   - lazy-experts.researcher
   - lazy-experts.editor
   - lazy-experts.fiction-editor
-source_sha: 404f9d6cb02e45105fff227bc34115e9ce895471
-surface_sha: 3e32f2c55f03aa4b7cd842b9a01dc826b4f4686c6de23934bef09e4697e5b867
+source_sha: 7b892877aebad59f4c795ae70b5036d8b10e31ba
+surface_sha: 00f5c1324099b2739f7d6b597e66e6f156046592cab056c59352b52ec13741fc
 ---
 # Frequently asked questions
 

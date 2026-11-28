@@ -4,6 +4,12 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 
 ## lazycortex-core
 
+### 12.1.1 — 2026-11-28 UTC
+
+- An isolated expert job's own error is no longer lost when its branch did not move, and it now reaches the error ledger.
+- Daemon-unit sync retries a launchd load that was refused and falls back to `load -w`. A daemon left unloaded is now recorded as an open error-ledger incident.
+- The bare-CLI-call check now also covers the `experts` and `python` CLIs, so unwrapped calls to them are flagged.
+
 ### 12.1.0 — 2026-11-27 UTC
 
 - A language plugin can now declare the canon each role reads. Every expert job receives it, guidelines accept plugin keys, and Python overlays move to `docs/guidelines/python/`.
@@ -876,6 +882,12 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 - `lazy-log.audit` verifies the logging rule is installed and coherent.
 
 ## lazycortex-specs
+
+### 17.0.0 — 2026-11-28 UTC
+
+- **Breaking:** A product's `releases/releases.md` note gains two sections for operator-written rules, `# Build rules` and `# Test rules`. Notes written before this version have neither. `/lazy-core.setup` runs the `migrate-release-rules` migration, which adds each missing section with its tag right after `# Coordinator rules`. It keeps existing sections and every other byte of the note, and never commits. Headings inside code fences are ignored. A note that is unreadable, not UTF-8, or has an unclosed code fence is refused with exit 2 and an error naming the note. Headings with trailing whitespace are matched correctly.
+- Release builds and test runs now follow the operator's rules from the `# Build rules` and `# Test rules` sections and from the `spec.build_rules` and `spec.test_rules` settings. The coordinator hands them to the build and test jobs.
+- New releases group notes are created with the `# Build rules` and `# Test rules` sections already in place. `lazy-spec.audit` now accounts for them.
 
 ### 16.0.0 — 2026-11-27 UTC
 
@@ -2304,6 +2316,10 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 
 ## lazycortex-experts
 
+### 3.0.1 — 2026-11-28 UTC
+
+- The developer expert's guideline review now stops after at most seven rounds by default, and sooner once a round reports no `FAIL`. A `FAIL` still open after round seven no longer fails the job. The work continues, and the journal lists each such finding as an open problem. Rules that the job's protocol or the operator hands the job replace this default.
+
 ### 3.0.0 — 2026-11-27 UTC
 
 - **Breaking:** The tester no longer needs a job branch or commit rights, so updating strips `workspace` and `can_commit_in_repo` from every expert that uses the tester agent. This applies to the tracked `.claude/lazy.settings.json` and to the local overlay `.claude/lazy.settings.local.json`, if the overlay exists. Other keys, key order and experts pointed at another agent are left alone. `/lazy-core.setup` applies this.
@@ -2572,6 +2588,12 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 - `lazy-experts.install` skill and `lazy-experts.help` command are included: `install` registers the plugin's agents and aspects into the active project; `help` surfaces available experts and usage patterns.
 
 ## lazycortex-python
+
+### 6.0.0 — 2026-11-28 UTC
+
+- **Breaking:** Updating moves each project overlay (`coding`, `documenting`, `testing`, `checking`) from `docs/guidelines/<topic>_guidelines.md` to `docs/guidelines/python/<topic>_guidelines.md`. A real overlay replaces the empty stub that install scaffolds at the new path, and a leftover old copy of a stub is removed. If both paths hold real content, both files stay in place and `/lazy-python.audit` keeps reporting the pair until you settle it. Run `/lazy-core.setup` to apply it.
+- The docstring and test writer agents now read the canon instead of carrying their own copies of its rules. The canon holds the paranoid test categories and the docstring self-check, and the testing guidelines state determinism and ordering under Guarantees. The docstring writer lists public class constants per the canon.
+- The venv check no longer writes a temp file, and the protected-mode diagnosis no longer fails on an empty argument list under bash 3.2.
 
 ### 5.0.0 — 2026-11-27 UTC
 

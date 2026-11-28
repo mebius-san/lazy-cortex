@@ -1,7 +1,7 @@
 ---
 chapter_type: faq
-summary: FAQ on products, assets, vision/design docs, gates, release specialists, requests, decisions, coverage gaps, and spec lookups.
-last_regen: 2026-11-27
+summary: FAQ on products, assets, vision/design docs, gates, release specialists and build/test rules, requests, decisions, and lookups.
+last_regen: 2026-11-28
 no_diagram: true
 source_skills:
   - lazy-spec.install
@@ -31,8 +31,8 @@ source_skills:
   - lazy-spec.request-classify
   - lazy-spec.request-find-candidates
   - lazy-spec.resolve-dependency
-source_sha: 0044ac4308cce96cc832c6dbbbe2042b5ad738d5
-surface_sha: c0ffd936660e46b0679e09db583c2f70de115e7f1ecb28fd10a88358bdde50a1
+source_sha: 7b892877aebad59f4c795ae70b5036d8b10e31ba
+surface_sha: eb6cfb912e820a07ecb0e0f03443608b9b8b49534db07314d57bbbf712964c1d
 ---
 # Frequently asked questions
 
@@ -392,6 +392,16 @@ Assets no longer carry a tool set: implementation belongs to the release, and it
 An earlier version of the plugin landed a release's build and test journals exactly as the job wrote them, so a journal could carry none of the keys every spec document carries: no `spec_role`, no `spec_doc_type`, no product tag, no `wiki_pinned_topics`, no `iconize_icon`. Without them the type's icon never matches, a journal parked for you shows no icon at all, and the tag and topic views leave it out. Journals landing now get the same frontmatter a freshly seeded document of that type carries, and a type that has no stages never receives `spec_stage` or `spec_source_requests`.
 
 Journals already on disk are healed by the `migrate-journals` verb of the specs CLI, run through the interpreter with `--cwd <repo-root>`: `"${LAZYCORTEX_PYTHON:-python3}" <specs-cli> migrate-journals --cwd <repo-root>`. It keeps every key a journal already has, review keys included, and leaves the body untouched. `/lazy-core.setup` runs it for you as migration step 015 after you update the plugin; the same verb with `--check` exits 1 once no `code-report.md` or `test-report.md` in a release folder lacks `spec_role`.
+
+---
+
+## How do I tell a release's build or test run how to work — review rounds, which findings may stay open?
+
+Write the rules down as operator text, in one of two places. The first is the product's releases group note, `releases/releases.md`: it carries a `# Build rules` section for the build and a `# Test rules` section for the test run, each beside `# Coordinator rules` and each empty until you write into it. The same two sections may appear on any product note, container note or release note. The second is a vault-wide document: the `spec.build_rules` and `spec.test_rules` settings each name a repo-relative path to a document of rules that applies to every release in the vault. Both settings are optional; absent means no vault-wide rules.
+
+Every time the coordinator dispatches a release's `Build` or `Test` job, or continues one, it collects the layers that hold text, outermost first: the vault-wide document, then the notes of the enclosing products and the owning product, the container notes down to the release, and the release note itself. A note whose section is empty contributes nothing. The job reads them as rules for how the work goes, never as rules for the material: what the code or data must look like stays with the guidelines, and the tester's criteria stay with the test plan. A deeper layer wins over a shallower one, and every layer wins over the job's own defaults.
+
+A releases group note written before this version has neither section. Run `/lazy-core.setup` after updating the plugin: its migration step 019 adds each missing section, with its tag, right after `# Coordinator rules`, keeps any section already there, and commits nothing. If the migration stops, the message names the releases note it could not read or write, or one with a code fence left open above the place the sections go; settle that note and run it again. `/lazy-spec.audit` warns with "Rule document not found" when `spec.coordination_rules`, `spec.build_rules` or `spec.test_rules` names a path that is not a file; the build or the test run then gets no vault-wide rules from it until the setting is corrected or the document is created.
 
 ---
 

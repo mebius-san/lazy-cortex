@@ -36,7 +36,7 @@ from pathlib import Path
 
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable —
 # the sibling scanner owns the scope walk and the code-context reading, which both scans must share
-from cli_call_scan import _candidates, _in_code  # pylint: disable=import-error
+from cli_call_scan import _find_all_candidates, _is_in_code  # pylint: disable=import-error
 
 from typing import TYPE_CHECKING
 if TYPE_CHECKING:
@@ -90,8 +90,8 @@ def _is_inline_at(line: str, *, fenced: bool) -> bool:
   # both spellings of an inline program are tried; the first hit that sits in code settles it
   for pattern in (_INLINE, _HEREDOC):
     for hit in pattern.finditer(line):
-      # guard: a hit in code context is an inline program — the line is settled
-      if _in_code(line, hit.start(), fenced):
+      # a hit in code context is an inline program — the line is settled
+      if _is_in_code(line, hit.start(), fenced):
         return True
 
   # every hit sat in prose
@@ -115,11 +115,11 @@ def _is_shell_script_at(line: str, fence_lang: str | None) -> bool:
   if fence_lang in _SHELL_FENCES:
     return bool(_SHELL_KEYWORD.search(line))
 
-  # guard: a fence of another language is not shell
+  # a fence of another language is not shell
   if fence_lang:
     return False
 
-  # guard: an untyped fence line that opens a shell construct is a script line
+  # an untyped fence line that opens a shell construct is a script line
   if fence_lang == "" and _SHELL_LINE.search(line):
     return True
 
@@ -139,11 +139,11 @@ def _is_in_call(line: str, pos: int) -> bool:
     True inside the parentheses of a `Bash(` call that has not closed before `pos`, or inside a
     backtick span.
   """
-  # guard: a code span is code wherever it sits
+  # a code span is code wherever it sits
   if any(span.start() < pos < span.end() for span in _CODE_SPAN.finditer(line)):
     return True
 
-  # guard: no call opened before the position means prose
+  # no call opened before the position means prose
   if (opened := line.rfind(_BASH_CALL, 0, pos)) < 0:
     return False
 
@@ -230,7 +230,7 @@ def scan(root: Path, *, dev: bool = False) -> list[dict[str, str | int]]:
 
   # walk every candidate, keeping only the markdown an agent reads as instructions
   out: list[dict[str, str | int]] = []
-  for path in _candidates(root, dev):
+  for path in _find_all_candidates(root, dev):
     # guard: shell and YAML sources are code that lives on disk, which is the allowed form, and a
     # help page instructs a person, not the agent
     if path.suffix != _MARKDOWN or _HELP_DIR in f"/{path.relative_to(root).as_posix()}":

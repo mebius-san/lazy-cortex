@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import sys
 from pathlib import Path
@@ -29,7 +30,7 @@ if TYPE_CHECKING:
 
 
 # waiver: the CLI entry names the marketplace ships, not reusable domain keys
-_CLI_NAMES = "core|specs|wiki|review|obsidian"
+_CLI_NAMES = "core|specs|wiki|review|obsidian|experts|python"
 # a bare or path-prefixed CLI name followed by a verb; a `lazycortex-x:agent` reference has no
 # space after the name and never matches
 _BARE = re.compile(rf'(?<![\w/.-])(?:[^\s"\'`()]*/)?lazycortex-(?:{_CLI_NAMES})\s+(?P<verb>[a-z][a-z-]*)')
@@ -71,7 +72,7 @@ def _is_verb(word: str) -> bool:
   return "-" in word or word in _SINGLE_WORD_VERBS
 
 
-def _in_code(line: str, at: int, fenced: bool) -> bool:
+def _is_in_code(line: str, at: int, fenced: bool) -> bool:
   """
   Report whether a position on a line sits in code rather than prose.
 
@@ -83,14 +84,14 @@ def _in_code(line: str, at: int, fenced: bool) -> bool:
   Returns:
     True inside a fence, a backtick span, or a `Bash(` call.
   """
-  # guard: a fenced line and a `Bash(` call are code wherever the match sits
+  # a fenced line and a `Bash(` call are code wherever the match sits
   # waiver: the Claude Code tool-call spelling, not a reusable domain key
   if fenced or "Bash(" in line[:at]:
     return True
   return any(span.start() < at < span.end() for span in _CODE_SPAN.finditer(line))
 
 
-def _call_at(line: str, fenced: bool) -> bool:
+def _has_bare_call(line: str, fenced: bool) -> bool:
   """
   Report whether a line runs a CLI without an interpreter.
 
@@ -107,7 +108,7 @@ def _call_at(line: str, fenced: bool) -> bool:
       if _INTERPRETED.search(line[:hit.start()]):
         continue
       # waiver: the named group every pattern above declares
-      if _is_verb(hit.group("verb")) and _in_code(line, hit.start(), fenced):
+      if _is_verb(hit.group("verb")) and _is_in_code(line, hit.start(), fenced):
         return True
   return False
 
@@ -130,13 +131,13 @@ def _scan_text(path: Path, text: str) -> list[dict]:
     if line.lstrip().startswith(_FENCE):
       fenced = not fenced
       continue
-    if _call_at(line, fenced):
+    if _has_bare_call(line, fenced):
       # waiver: JSON report keys read by the doctor skill and the test
       out.append({ "path": str(path), "line": number, "text": line.strip() })
   return out
 
 
-def _candidates(root: Path, dev: bool) -> list[Path]:
+def _find_all_candidates(root: Path, dev: bool) -> list[Path]:
   """
   List the files the scan reads, in path order.
 
@@ -150,10 +151,11 @@ def _candidates(root: Path, dev: bool) -> list[Path]:
   trees = [ root / _LOCAL_ROOT ] + ([ root / _DEV_ROOT ] if dev else [])
   files = [ root / name for name in _ROOT_FILES if (root / name).is_file() ]
   for tree in trees:
-    files += [
-        p for p in tree.rglob("*")
-        if p.suffix in _SUFFIXES and p.is_file() and not p.name.startswith(_SKIP_PREFIX)
-    ]
+    for base, _dirs, names in os.walk(tree):
+      files += [
+          path for path in ( Path(base) / name for name in names )
+          if path.suffix in _SUFFIXES and path.is_file() and not path.name.startswith(_SKIP_PREFIX)
+      ]
   return sorted(set(files))
 
 
@@ -162,21 +164,23 @@ def scan(root: Path, dev: bool = False) -> list[dict]:
   Scan a repo for CLI calls that bypass the interpreter.
 
   Guarantees:
-    - A line whose match is preceded by `LAZYCORTEX_PYTHON`, `python3 ` or `sys.executable`
-      is never reported.
-    - Paths in the report are relative to `root`, in path order.
+    - The report is empty exactly when every scanned line either names no CLI or hands it to an interpreter.
 
   Args:
     root: Repo root.
     dev: Whether to include the plugin sources under `plugins/claude/*/`.
 
   Returns:
-    The findings described in the module docstring.
+    The findings described in the module docstring, with paths relative to `root` and in path order.
   """
-  # Contract: the report is empty exactly when every scanned line either names no CLI or hands
+
+  # Contract:
+  # The report is empty exactly when every scanned line either names no CLI or hands
   # it to an interpreter; the repo test and the doctor check both rely on that reading.
+
+  # every candidate file contributes the findings of its own lines
   out: list[dict] = []
-  for path in _candidates(root, dev):
+  for path in _find_all_candidates(root, dev):
     # waiver: stdlib encoding idiom
     out += _scan_text(path.relative_to(root), path.read_text(encoding = "utf-8", errors = "replace"))
   return out
@@ -200,8 +204,10 @@ def main(argv: list[str] | None = None) -> int:
   parser.add_argument("--dev", action = "store_true", help = "also scan plugin sources under plugins/claude/*/")
   args = parser.parse_args(argv)
 
-  # guard: a repo path that is not a directory is a usage error, not an empty report
+  # the repo root the scan reads, as an absolute path
   repo = Path(args.repo).resolve()
+
+  # guard: a repo path that is not a directory is a usage error, not an empty report
   if not repo.is_dir():
     print(f"error: not a directory: {repo}", file = sys.stderr)
     return 2

@@ -1,7 +1,7 @@
 ---
 chapter_type: troubleshooting
 summary: Symptoms, causes, and fixes for lazycortex-python install, audit, style checks, the guideline-review gate, and writer agents.
-last_regen: 2026-11-27
+last_regen: 2026-11-28
 diagram_spec:
   anchor: "Diagnostic flowchart"
   request: "Decision-tree routing install/audit/check-style/review/writer failures: top-level branch on skill invoked (install vs audit vs check-style vs review vs docstring-writer vs test-writer); install branch splits on phase (source-not-found, rule-read-only, wrapper-template-missing, pyproject-absent, pch-no-inspect-sh, scaffold-sync-fails, env-source-multiple-candidates, wrapper-cannot-resolve-active-install); audit branch splits on check number (check-crash, check1 drift, check2 broken-pointer, check3 artifact-missing, check4 placeholder, check10 invalid-json, check11 venv-degraded, check12 domain-groups-dictionary-missing); check-style branch splits on step (step3-manual-vs-chk, step5-test-gate, step6-violations-persist); pcf branch splits on new-violations-after-upgrade: (a) D2/D5/D7/D9 firing on previously-passing docstrings because project-neutral defaults dropped a project's implicit Generation Rules / Value Ranges / _field_filters conventions, needing [tool.pcf] extra_docstring_sections / d2_exempt_marker_attrs / private_name_allowlist declared; (b) check_language flagging comments/docstrings written outside [tool.pcf] allowed_languages (default english-only), needing translation, allowed_languages, or a # waiver:; (c) project_package autodetection resolving to nothing on an ambiguous src/ + root layout, misclassifying first-party imports, needing [tool.pcf] project_package declared explicitly; review branch splits on: chk-py-all-no-longer-runs-review (review left chk-py all as of 4.0.0 and needs its own chk-py review dispatch, mandatory at the end of a planned-work cycle) vs chk-py-review-base-ref-unresolvable (typo'd or unfetched --base ref, fetch or use git merge-base) vs chk-py-review-render-still-fails-with-FAIL-finding (fix the code, re-run — new scope key re-manifests); docstring-writer branch (step6-chk-violations); test-writer branch (step6-fails-flag, step7-tst-py-fails); each leaf names the fix action"
@@ -19,8 +19,8 @@ source_skills:
   - lazy-python.knowledge-sweep
   - lazy-python.domain-writer
   - lazy-python.contract-writer
-source_sha: 0044ac4308cce96cc832c6dbbbe2042b5ad738d5
-surface_sha: ff0db2be7a90d2b3710d67952eeaee91bb514e4cbdfcdb0d582fd932e2a765ff
+source_sha: c8d6f50bd6fdebd615fa6f99cab12360a3e238d0
+surface_sha: aea220a10cb6a5b4f6140ed1490be7b7f6eb937701d7e512c52fe1f18c1065fd
 ---
 # Troubleshooting
 
@@ -457,6 +457,16 @@ Re-run `chk-py all -q` after saving; the newly-declared config keys restore the 
 **Likely cause**: The target method's body is a placeholder under a `# TODO:` comment. The agent writes no test asserting a placeholder value, because such a test would pin down behaviour that is about to be replaced. A test method that has to exist anyway stays empty, with the `TODO:` comment naming the stub.
 
 **Fix**: Implement the method, then re-dispatch `lazy-python.test-writer` against it so it derives a real test from the finished behaviour. Do not ask it to assert the placeholder.
+
+---
+
+## `lazy-python.test-writer` uses a `<YourBaseTest>` placeholder as the test base class
+
+**Symptom**: The tests the agent wrote inherit from a literal `<YourBaseTest>` placeholder instead of a real base class, and its report says the project names no base-class mapping for the class's category.
+
+**Likely cause**: The agent picks the test base class from the project's own mapping of production-class categories (plain classes, subclasses of a shared framework base, and so on) to base classes. That mapping lives in the project's testing overlay (`docs/guidelines/python/testing_guidelines.md`) or the `## Testing` section of the project's `CLAUDE.md`. When neither names a base class for the category, the agent does not invent one: it uses the placeholder and says so in the report.
+
+**Fix**: Declare the mapping for that category in the testing overlay or in the `## Testing` section of `CLAUDE.md`, then re-dispatch `lazy-python.test-writer` against the class. Until the mapping exists, replace the placeholder with the base class your project uses before running `tst-py`.
 
 ---
 

@@ -1,7 +1,7 @@
 ---
 chapter_type: faq
 summary: Answers to common questions about installing, running, and customising lazycortex-python across style, docstrings, knowledge markers, tests, and the checker stack.
-last_regen: 2026-11-27
+last_regen: 2026-11-28
 no_diagram: true
 source_skills:
   - lazy-python.install
@@ -22,8 +22,8 @@ source_skills:
   - review.py
   - lazy-python.coding-guidelines
   - lazy-python.checking-guidelines
-source_sha: 0044ac4308cce96cc832c6dbbbe2042b5ad738d5
-surface_sha: 3aa6bc24a5658a34ae350559a8b1fe971243ec9099a465effce745492a590f21
+source_sha: c8d6f50bd6fdebd615fa6f99cab12360a3e238d0
+surface_sha: 72403dbdf4474d04ee9aeffa8a2416e9ffbf5bb02eadfc7a837829e291e34168
 ---
 # Frequently asked questions
 
@@ -241,6 +241,8 @@ The D2 check no longer exempts a private label just because the class declares a
 
 Always use the `lazy-python.docstring-writer` agent. The canon enforces section ordering, a Zero-Tolerance Blocker list, a nine-point semantic Pre-Return Self-Check (checking for algorithm narration, private-internal references, tautological summaries, inventory sentences, etc.), and an overlay merge from `docs/guidelines/python/documenting_guidelines.md`. Writing docstrings by hand from session memory of the canon reliably misses at least one of those checks. Dispatch the agent and let it own the result.
 
+The agent re-reads the documenting and comment canons, your two overlays for them, and the `## Documenting` section of `CLAUDE.md` on every dispatch, edits docstrings only and never code, and runs `chk-py all <file>.py -q` on each file it changed. It does not run the guideline review (`chk-py review`); that stays with the session that dispatched it. Its report carries one line per step with an outcome word.
+
 ---
 
 ## The docstring-writer agent shortened my class Scope sentence that listed every case. Why?
@@ -346,6 +348,8 @@ Check 13 verifies three things: `cli/mypy/protected_access.py` is listed under `
 ## Should I write tests by hand, or always use the agent?
 
 Always use the `lazy-python.test-writer` agent. The agent applies the Paranoid Testing Strategy (9 mandatory test categories per class), selects the correct base test class from your project overlay, enforces 2-space indentation and the 117-character line limit, derives expected values from docstring contracts rather than implementation, and runs `chk-py` plus `tst-py` as a verification gate. The last two categories come from the knowledge markers in the method bodies it reads, not the docstring: every `Contract:` block (including one inherited from an interface declaration) gets a test per guarantee, every `Domain(…):` block gets expected values worked out by hand from its formula or rule, and every `opt:` clause gets a test that violates the named assumption and checks the result stays correct or the cache is dropped. Hand-writing tests from session memory reliably skips categories or picks the wrong base class.
+
+The agent re-reads the testing, checking, coding and comment canons, your four overlays, and the `## Testing` section of `CLAUDE.md` (where a project declares its base test class mapping) on every dispatch. When your overlay names no base-class mapping for the class's category, the agent names the missing mapping in its report instead of guessing. It verifies in order: `chk-py all` on each changed test file, `chk-py all -q` over the project, then `tst-py <module> -q`. It does not run the guideline review (`chk-py review`); the dispatching session owns that. The report has one line per step and ends with `Status: done`, or `Status: blocked` when any test follows the documented contract yet fails against the code.
 
 ---
 

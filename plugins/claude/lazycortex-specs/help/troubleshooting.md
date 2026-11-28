@@ -1,7 +1,7 @@
 ---
 chapter_type: troubleshooting
 summary: Common failure modes across lazycortex-specs skills — symptoms, likely causes, and targeted fixes.
-last_regen: 2026-11-27
+last_regen: 2026-11-28
 no_diagram: true
 source_skills:
   - lazy-spec.add-asset-type
@@ -23,8 +23,8 @@ source_skills:
   - lazy-spec.sync-with-code
   - lazy-spec.upstream-run
   - lazy-spec.audit
-source_sha: ce4f4eb40b71492e32a7ae93e9e378ba050211be
-surface_sha: ba4235720635d63ffe00948ed857099c810e510308707910f939321b58d108df
+source_sha: 7b892877aebad59f4c795ae70b5036d8b10e31ba
+surface_sha: 5c47c66891c84158daaa01c57509f399fc13674d93136e53dd64696441a31c3e
 ---
 # Troubleshooting
 
@@ -257,6 +257,36 @@ surface_sha: ba4235720635d63ffe00948ed857099c810e510308707910f939321b58d108df
 **Likely cause**: The catalog was registered before the mandatory-vault-spec contract landed, or `/lazy-spec.install` was never re-run afterward — the content-root `vision.md` that every product split is a consequence of was never seeded. If a content-root `design.md` exists but no `vision.md` sits beside it, doctor reports `[INFO] pre-vision vault` instead — a legal starting state, migrated by hand whenever you're ready, not a WARN.
 
 **Fix**: Re-run `/lazy-spec.install` — its Step 6.9 seeds a draft `vision.md` at the content-root when neither file exists — then fill it in. This is a WARN, not a FAIL: the rest of the catalog keeps working while it's absent.
+
+---
+
+## `/lazy-spec.audit` warns that a rule document was not found
+
+**Symptom**: The report includes a WARN naming one of the settings keys `spec.coordination_rules`, `spec.build_rules` or `spec.test_rules` together with a path, saying the path does not resolve to a file.
+
+**Likely cause**: The key points at a vault-wide rule document that is not in the repository: the file was moved, renamed or never created, or the path is mistyped. The audit looks for the file under the repository root. Until it resolves, the coordinator (for `spec.coordination_rules`), the build (for `spec.build_rules`) or the test run (for `spec.test_rules`) gets no vault-wide rules from it. Nothing else breaks, which is why this is a WARN.
+
+**Fix**: Create the document at the path the finding names, or change that setting so it points at the file that holds the rules, then re-run `/lazy-spec.audit` to confirm the WARN clears. A key you never set is not reported.
+
+---
+
+## A releases note has no `# Build rules` or `# Test rules` section
+
+**Symptom**: You want to write rules for how a release is built or tested, but a product's `releases/releases.md` note has neither a `# Build rules` section nor a `# Test rules` section after its `# Coordinator rules` section.
+
+**Likely cause**: The note was written before these two sections existed. New releases group notes carry both, each with its tag, right after `# Coordinator rules`. The coordinator hands the two sections to the build and test jobs, so an old note without them has nowhere for you to put those rules, and the headings and tags are not yours to type by hand.
+
+**Fix**: Run `/lazy-core.setup` after updating the plugin, or run `/lazy-core.migrate` — both apply the migration step `019-release-rule-sections`, which adds each missing section (a section already there is kept exactly as it is, and nothing else in the note changes). The verb never commits, so read the diff and commit it yourself. To preview the result first, run `"${LAZYCORTEX_PYTHON:-python3}" <specs-cli> migrate-release-rules --check`: exit code 1 means every product's note already carries both sections.
+
+---
+
+## The release-rule-sections migration exits `2` and names a releases note
+
+**Symptom**: The migration step `019-release-rule-sections` (or its `--check` form) exits with code `2` instead of `1`, and standard error names a `releases/releases.md` note.
+
+**Likely cause**: That note cannot be read or written, is not UTF-8 text, or holds a code fence that was opened and never closed above the place the new sections go. Exit `2` is an error under every flag, never a clean result. A note that fails to read refuses the whole run before any note is written; a note that fails to write leaves the notes processed before it already rewritten.
+
+**Fix**: Settle the note the error names — fix its permissions, repair the file's encoding, or close the open code fence — then run the step again (`/lazy-core.migrate`, or the verb named in the previous entry). Notes already rewritten are left as they are, and the re-run adds only what is still missing.
 
 ---
 

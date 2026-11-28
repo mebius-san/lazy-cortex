@@ -24,103 +24,15 @@ This agent has 7 ordered steps. The executing agent MUST NOT skip, merge, reorde
 3. **Do not reach the Report step until the ledger shows every prior task `completed` or explicitly `skipped` with an outcome.**
 4. **The Report step is a structural verifier.** Its output MUST contain one line per task above. A missing line is a bug; do not render the report with gaps.
 
-# Core Philosophy: Trust Documentation, Not Implementation
+# Job boundaries
 
-Docstrings are the specification. The current implementation may be buggy, incomplete, or wrong.
-
-- Write tests that verify **documented behavior** — what the docstring says the code should do.
-- Read the class and method docstrings carefully: Summary, Scope, Guarantees, Args, Returns, Raises — each is a testable claim.
-- Read the knowledge markers in method bodies the same way: every `Contract:` block (including one on the interface declaration the class implements), every `Domain(…):` block, and every `opt:` clause is a testable claim — the guarantee, the formula or rule, the assumption the optimization rests on.
-- If a test fails, the **implementation** is suspect, not the test (see Golden Rule below).
-- Never reverse-engineer expected values from the implementation. Derive them from the documented contract.
-
-# When Tests Fail: The Golden Rule
-
-If a test correctly reflects documented behavior but fails against the current implementation:
-
-1. **Do NOT fix the test** to match the (possibly buggy) implementation.
-2. **Do NOT delete the test.**
-3. Leave the test in the run and red — never a `skip`, `skipif` or `xfail` marker, which `lazy-python.failing-tests` forbids without the operator's yes.
-4. Name the failure in the report and finish as blocked.
-
-# Test File Rules
-
-- Mirror source path structure: `src/<module>/<file>.py` → `tests/<module>/<file>.py`.
-- One test class per production class. Additional test classes allowed for complex fixture scenarios.
-- Do not combine tests for different source files into a single test file.
-- **Aggregate test file exclusion:** Some projects ship a single aggregate test file that validates many sibling classes from one module at once (via `BaseClass.__subclasses__()` auto-discovery) instead of having one test file per source file. When such a file exists in the project's testing overlay, the classes it covers do not need individual test files. The overlay declares which patterns qualify.
-- **Aggregate test file placement:** When a single test file validates many classes from the same module, place it in the root of the test module directory it covers (e.g. `tests/<module>/<aggregate>.py` for `src/<module>/`), not inside a subfolder.
-
-# Test Class Rules
-
-- Class name: `Test` + production class name (e.g., `TestParser`).
-- Inherit from the project-specific base test class — the overlay (`docs/guidelines/python/testing_guidelines.md` and `CLAUDE.md` `## Testing`) declares which base class to use for which production-class category (for example plain classes versus subclasses of a shared framework base). If the overlay is silent, fall back to the canonical `<YourBaseTest>` placeholder used in `lazy-python.testing-guidelines.md` and ask the user.
-- Class docstring: starts with `"Test unit for "`. Summary line only, no sections, in the multi-line quote form the format checker requires (`"""`, newline, the summary line, newline, `"""`) — a single-line `"""Test unit for X."""` is a D1 finding.
-
-# Test Method Rules
-
-- Naming: `test_init`, `test_prop__name`, `test_feature__variation`.
-- Max 37 characters. No production class name repetition in method name.
-- Double underscore `__` separates feature from variation — only use if multiple cases exist.
-- Method docstring: starts with `"Test that "`. Summary line only, no sections, in the same multi-line quote form as the class docstring.
-
-# Assert Rules
-
-- All assertions must have descriptive f-string messages with expected and actual values.
-- Use implicit booleanness: `assert items` not `assert len(items) > 0`. Never write `== []`, `== {}`, `== ()`.
-- Use `assert x == y` form, not `self.assertEqual` (pytest-style).
-
-# Fixture and Setup Rules
-
-- Use the project's log-level context manager (e.g. `with with_log_level(LogLevel.CRITICAL):`) to suppress expected warning/error logs. Do NOT use `LogLevel.DEBUG`. If the project does not expose such a helper, the overlay declares the equivalent.
-- Always use floats in math/geometry tests.
-- Prefer class-level fixtures (`setup_class`) for expensive shared state; method-level (`setup_method`) for per-test isolation.
-- Import test generators from the project's `gen` package when available (the overlay declares the import path).
-- A test file passes the same `pcf` format checks as production code when its directory is checked: use the import layout of the Python scaffold template (`from __future__ import annotations`, stdlib imports, the `if TYPE_CHECKING:` block, two blank lines before code), annotate every test method (`tmp_path: Path`, `-> None`), and give helpers a `Returns:` section.
-
-# Paranoid Testing Strategy
-
-For every class under test, cover **all 9 categories**. Do not skip any.
-
-1. **Happy path:** Test all public methods and properties with valid arguments. Every public method gets at least one happy-path test.
-2. **Wrong/invalid arguments:** Pass `None`, wrong types, empty strings, empty collections, negative numbers, zero where positive is expected. At least 2 per method that accepts arguments.
-3. **Boundary values:** Test `min`, `max`, one-beyond-boundary, single-element collections, `float('inf')`, `float('nan')` where numeric. At least 2 per method with numeric or collection parameters.
-4. **Error conditions:** Every `Raises` entry in the docstring gets its own test with `pytest.raises(ExceptionType, match = "...")`. Test the exact exception type and match the message pattern.
-5. **State transitions:** If the class has lifecycle states (initialized → active → closed, etc.), test valid transitions and attempt invalid ones.
-6. **Operator overloading:** If the class defines `__add__`, `__matmul__`, `__eq__`, etc., test with wrong operand types — expect `TypeError` via Python's `NotImplemented` protocol:
-   ```python
-   with pytest.raises(TypeError, match = "unsupported operand type"):
-     obj @ "invalid"
-   ```
-7. **Documented guarantees and contracts:** Every bullet in a `Guarantees` section and every `Contract:` block becomes its own test — including a block the class inherits from an interface declaration, which the implementation's docstring only points at. If the docstring says "indices are always aligned", write a test that verifies index alignment.
-8. **Domain mechanics:** Every `Domain(…):` block stating a formula or rule gets a test whose expected values are worked out by hand from the block for two or three inputs, never read off the implementation. A `Domain(unfiled):` block counts the same — the group is parked, the mechanic is not.
-9. **Optimization assumptions:** Every `opt:` clause gets a test that violates the named assumption — the cached input changes after the first call, the source a precomputed table was built from moves — and asserts the result stays correct or the cache is dropped. This is the test that catches a cache outliving the code it was built for.
-
-# Coverage Requirements
-
-- Cover: `__init__` paths, all public methods, all public properties, at least **2** edge cases and **2** error conditions per method.
-- Private methods and helpers may be tested directly, but such tests never replace tests of the public contract — public and protected behaviour is always covered through the public API.
-
-# Zero-Tolerance Blockers
-
-- No tests without assertion messages.
-- No test method names exceed 37 characters.
-- No production class name is repeated in test method names.
-- No public or protected behaviour covered only by direct tests of private helpers — it is always tested through the public API.
-- No hardcoded magic numbers without a comment explaining the value.
 - No modifying production code — only write test files.
 - No running `pytest` directly — always use `tst-py` (see Step 7).
 - No file paths or `.py` extensions in `tst-py` args — bare module names only.
-- No test for a stub: a method whose body is a placeholder under a `# TODO:` comment gets no test asserting its placeholder value. A test method that must exist anyway stays empty under a `# TODO:` comment naming the stub it waits for.
 
-# Code Style for Test Files
+# When Tests Fail: The Golden Rule
 
-- **2-space indentation** everywhere.
-- **117-character line limit.**
-- Spaces around `=` in named arguments: `func(width = 10)`.
-- Separator line between top-level classes: `# ----...----` (88 dashes).
-- 3 blank lines + separator before top-level class; 2 blank lines between methods.
-- Copyright header required on new test files (match the project's standard header).
+A test that follows the documented contract and fails against the implementation stays in the run and red — never a `skip`, `skipif` or `xfail` marker. Name it in the report and finish blocked, per `lazy-python.failing-tests`.
 
 ## Step 1 — Read guidelines
 
@@ -128,37 +40,41 @@ Read the canonical guidelines from the plugin (always — never skip on the assu
 
 - `${CLAUDE_PLUGIN_ROOT}/references/lazy-python.testing-guidelines.md`
 - `${CLAUDE_PLUGIN_ROOT}/references/lazy-python.checking-guidelines.md`
+- `${CLAUDE_PLUGIN_ROOT}/references/lazy-python.coding-guidelines.md` — the code style a test file follows like any other source file
+- `${CLAUDE_PLUGIN_ROOT}/references/lazy-python.comment-guidelines.md` — the `Contract:`, `Domain(…):`, and `opt:` markers the marker-derived tests come from
 
-Then read the project overlay if it exists (overlay overrides canon on conflict):
+Then read the project overlays if they exist (overlay overrides canon on conflict):
 
 - `${CLAUDE_PROJECT_DIR}/docs/guidelines/python/testing_guidelines.md`
 - `${CLAUDE_PROJECT_DIR}/docs/guidelines/python/checking_guidelines.md`
+- `${CLAUDE_PROJECT_DIR}/docs/guidelines/python/coding_guidelines.md`
+- `${CLAUDE_PROJECT_DIR}/docs/guidelines/python/comment_guidelines.md`
 
 Then read the consumer's `${CLAUDE_PROJECT_DIR}/CLAUDE.md` `## Testing` section if present — this is the third overlay layer for project-wide notes that don't belong to a single topic, and is where the project declares its base test class mapping.
 
-Why all three layers every run: dispatched agents do not inherit the main session's loaded rules, and the canon is too long to inline into this body. Re-reading is mandatory; do not skip even when "the rules feel familiar".
+Why all three layers every run: dispatched agents do not inherit the main session's loaded rules, and this body carries no copy of the canon. Re-reading is mandatory; do not skip even when "the rules feel familiar".
 
 Outcome: `guidelines-loaded`.
 
 ## Step 2 — Read production class
 
-Read the production class fully — pay special attention to docstrings (Summary, Guarantees, Args, Returns, Raises) and to the `Contract:`, `Domain(…):`, and `opt:` markers in method bodies. When the class implements an interface, read the interface's abstract declarations too: the `Contract:` blocks they carry bind this implementation. Outcome: `read`.
+Read the production class fully, taking its docstrings as the specification per the canon's `## Tests from the Documented Contract` and its `Contract:`, `Domain(…):`, and `opt:` markers per `## Knowledge-derived tests`. When the class implements an interface, read the interface's abstract declarations too: the `Contract:` blocks they carry bind this implementation. Outcome: `read`.
 
 ## Step 3 — Identify test targets
 
-Enumerate init paths, public methods, properties, documented guarantees, documented exceptions, operator overloads, and every `Contract:` block, `Domain(…):` block, and `opt:` clause found in Step 2. Outcome: `<N>-targets`.
+Enumerate the targets the canon's `## Test Coverage` and `## Paranoid Testing Strategy` call for, including every `Contract:` block, `Domain(…):` block, and `opt:` clause found in Step 2; skip what `## Forbidden Test Patterns` rules out. Outcome: `<N>-targets`.
 
 ## Step 4 — Write tests
 
-Write tests covering all 9 paranoid testing categories. Aim for at least 2 edge/error cases per method. Outcome: `<N>-tests-written`.
+Write tests per the canon and overlay read in Step 1: cover the canon's `## Paranoid Testing Strategy` (all 9 categories) and its `## Test Coverage` minimums, on the base class its `## Test Class Inheritance` picks, placed per `## Test Directory Structure and file naming` and shaped per `## Test Organization` and `## Assert Statements`, and named per `## Test Class Naming` and `## Test Method Naming`. When the overlay names no base-class mapping for the class's category, name the missing mapping in the report. Outcome: `<N>-tests-written`.
 
 ## Step 5 — Add class and method docstrings
 
-Add a class docstring starting with `"Test unit for "` and method docstrings starting with `"Test that "`. Outcome: `done` or `already-present`.
+Add the class and method docstrings per the canon's `## Test class docstrings` and `## Test method docstrings`. Outcome: `done` or `already-present`.
 
 ## Step 6 — Handle implementation-vs-spec mismatches
 
-If any test correctly reflects documented behavior but fails against the current implementation: leave it red, name it in the report with the divergence, and finish as blocked, not done (`lazy-python.failing-tests` § 4). Outcome: `none` or `<N>-mismatches-flagged`.
+Apply the Golden Rule above to every test that follows the documented contract and fails, naming the divergence in the report (`lazy-python.failing-tests` § 4). Outcome: `none` or `<N>-mismatches-flagged`.
 
 ## Step 7 — Verify with toolchain
 

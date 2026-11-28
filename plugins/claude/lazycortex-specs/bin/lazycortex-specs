@@ -57,6 +57,8 @@ _SUB_RELEASE_VERSION = "release-version"
 _SUB_RELEASE_DELTA = "release-delta"
 _SUB_RELEASE_TYPE_GUIDELINES = "release-type-guidelines"
 _SUB_JOB_GUIDELINES = "job-guidelines"
+_SUB_JOB_RULES = "job-rules"
+_SUB_MIGRATE_RELEASE_RULES = "migrate-release-rules"
 _SUB_RELEASE_SCAFFOLD = "release-scaffold"
 _SUB_RELEASE_DEPLOY = "release-deploy"
 _SUB_RELEASE_PUBLISH = "release-publish"
@@ -178,6 +180,9 @@ _USAGE = (
     "  job-guidelines <note> --role <role>\n"
     "                                  print the guideline paths a job of the role reads on the note: the enabled\n"
     "                                  plugins' canon, then the product's role, asset-type and wildcard ones\n"
+    "  job-rules <release-note> --kind build|test\n"
+    "                                  print the documents and notes that carry the rules of the release's build\n"
+    "                                  or test job, outermost layer first\n"
     "  release-scaffold <product-key> --bump <part> | --refresh <release-note> [--no-architecture]\n"
     "                                  create the next release from the delta, or pull new approvals\n"
     "                                  into an open release\n"
@@ -284,6 +289,10 @@ _USAGE = (
     "                                  put the build entries of release report journals newest first, once\n"
     "                                  (no commit); --check exits 0 when a journal would change, 1 when none\n"
     "                                  would, 2 on failure\n"
+    "  migrate-release-rules [--check] [--cwd DIR]\n"
+    "                                  add the # Build rules and # Test rules sections to every product's\n"
+    "                                  releases group note that lacks them (no commit); --check exits 0 when a\n"
+    "                                  note would change, 1 when none would, 2 on failure\n"
     "  cancel-sweep [--dry-run | --check] [--cwd DIR]\n"
     "                                  apply the cancel cascade to cancelled assets whose documents an earlier\n"
     "                                  version left behind, one commit per asset; --check exits 0 when an asset\n"
@@ -335,6 +344,7 @@ _ROUTES: dict[str, tuple[str, str]] = {
     _SUB_RELEASE_DELTA: ( "release_delta", _MAIN ),
     _SUB_RELEASE_TYPE_GUIDELINES: ( "release_delta", "main_type_guidelines" ),
     _SUB_JOB_GUIDELINES: ( "job_guidelines", _MAIN ),
+    _SUB_JOB_RULES: ( "job_rules", _MAIN ),
     _SUB_RELEASE_SCAFFOLD: ( "release_scaffold", _MAIN ),
     _SUB_RELEASE_DEPLOY: ( "release_deploy", _MAIN ),
     _SUB_RELEASE_PUBLISH: ( "release_publish", _MAIN ),
@@ -366,6 +376,7 @@ _ROUTES: dict[str, tuple[str, str]] = {
     _SUB_MIGRATE_LEGACY_GATES: ( "legacy_gates_migrate", _MAIN ),
     _SUB_MIGRATE_REPORT_CLASS: ( "report_class_migrate", _MAIN ),
     _SUB_MIGRATE_REPORT_ORDER: ( "report_order_migrate", _MAIN ),
+    _SUB_MIGRATE_RELEASE_RULES: ( "job_rules", "main_migrate" ),
     _SUB_CANCEL_SWEEP: ( "cancel_sweep", _MAIN ),
     _SUB_MIGRATE_JOURNALS: ( "seed_doc", "main_journals" ),
     _SUB_DOCTOR: ( "spec_doctor", _MAIN ),
