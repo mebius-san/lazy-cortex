@@ -352,7 +352,7 @@ def require_plugin_cli(name: str, repo: Path) -> Path:
 
   Args:
     name: Name of the CLI binary to look for under each plugin directory's `bin/` folder.
-    repo: The repository root whose own plugin tree is searched.
+    repo: The repository root whose main checkout selects the install registry records the lookup may use.
 
   Returns:
     Absolute path to the resolved binary.
@@ -389,7 +389,7 @@ def find_plugin_cli(name: str, repo: Path) -> Path | None:
 
   Args:
     name: Name of the CLI binary to look for under each plugin directory's `bin/` folder.
-    repo: The repository root whose own plugin tree is searched.
+    repo: The repository root whose main checkout selects the install registry records the lookup may use.
 
   Returns:
     Absolute path to the resolved binary, or None when no lookup stage finds the plugin.
@@ -437,7 +437,7 @@ def resolve_core_cli(repo: Path) -> Path:
   Find the `lazycortex-core` CLI binary or raise.
 
   Args:
-    repo: The repository root whose own plugin tree is searched.
+    repo: The repository root whose main checkout selects the install registry records the lookup may use.
 
   Returns:
     Absolute path to the resolved `lazycortex-core` binary.

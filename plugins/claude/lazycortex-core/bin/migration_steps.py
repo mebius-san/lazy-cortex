@@ -756,7 +756,7 @@ def _run_verb(argv: list[str], repo: Path, home: Path) -> tuple[bool, str]:
 
   # guard: no stage resolves the plugin
   try:
-    resolved = lazy_setup.plugin_root(plugin, repo, home)
+    resolved = lazy_setup.resolve_plugin_root(plugin, repo, home)
   except plugin_locator.PluginNotFoundError:
     return False, _ReasonKind.PLUGIN_MISSING
 

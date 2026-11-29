@@ -48,6 +48,17 @@ Budget depends on load profile:
 - `paths:`-scoped rules > 10 KB → `WARN`. They load only when matching files are touched, so some breathing room is fine — but content > 10 KB should still move to `<plugin>/skills/<skill>/references/*.md` and be `Read` on demand.
 - `paths:`-scoped rules > 25 KB → `FAIL` regardless of scope.
 
+### 2.1 `size-waiver:` — a per-file ceiling for a `paths:`-scoped rule
+
+A `paths:`-scoped rule that works better whole than split declares its own ceiling in frontmatter, as a block mapping:
+
+`size-waiver:` with `reason: "<why the rule stays whole, naming the files whose reads load it>"` and `max_bytes: <integer>` on the two indented lines below it.
+
+- While the file is at most `max_bytes`, the 10 KB `WARN` and the 25 KB `FAIL` stand down; the audit reports `INFO` with the size, the ceiling and the reason.
+- Above `max_bytes` → `FAIL`: the ceiling is what stops the file from growing unchecked. Raising it is an edit to the waiver, made on purpose.
+- An empty or boolean `reason`, a missing `max_bytes`, or a `max_bytes` not above 10240 → `FAIL` (invalid waiver), and the normal budget applies.
+- Per file, never a moved threshold, and never for an `always_loaded:` rule. It waives the size budget and nothing else.
+
 The installed `lazy-core.scaffold.md` is graded on its authored text alone. Install writes its `## Registry` block from the enabled plugins' manifests and the repo's `_local` entries, so the block's size follows the repo's configuration, not an author's choice. Those bytes still count toward the always-loaded total.
 
 ## 3. No large code blocks

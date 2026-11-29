@@ -19,6 +19,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -33,6 +34,8 @@ import expert_runtime  # pylint: disable=import-error
 import external_dirs  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 import frontmatter_parser  # pylint: disable=import-error
+# waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
+import inbox_items  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 import plugin_dirs  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
@@ -76,6 +79,14 @@ TRANSIENT_RETRY_AGE_SEC = 3600.0
 # import needs), so the default is a day rather than the transient path's hour; a routine
 # overrides it with `deferred_retry_sec`.
 DEFERRED_RETRY_AGE_SEC = 86400.0
+
+# The inbox steps a failed tick names in its fixed error text: running the consumer, dispatching the job
+_INBOX_CONSUMER_STEP = "consumer"
+_INBOX_DISPATCH_STEP = "job dispatch"
+# The fixed error text of a tick whose inbox bookkeeping could not be written
+_INBOX_STATE_FAILED = "inbox: state write failed"
+# The fault reason of an item whose move into quarantine failed
+_QUARANTINE_MOVE_FAILED = "quarantine move failed"
 
 
 VALID_GIT_WATCH = {
@@ -156,7 +167,7 @@ SCHEMAS = {
   "inbox": {
     "required": { "inbox_dir", "interval_sec" },
     "optional": {
-      "command", "expert", "request", "timeout_sec", "filter", "deferred_retry_sec",
+      "command", "expert", "request", "timeout_sec", "filter", "deferred_retry_sec", "folder_glob",
     },
   },
   "schedule": {
@@ -750,6 +761,17 @@ def validate_routine_entry(name: str, cfg: dict) -> None:
       not isinstance(hooks, list) or not all(isinstance(entry, str) for entry in hooks)):
     raise RoutineConfigError(f"routine '{name}': 'hooks_enabled' must be a list of strings")
 
+  # the folder masks are matched one by one against folder names, so a bare string would match
+  # character by character and an empty mask would match nothing an operator could mean
+  # waiver: routine-config schema field name, single-source set in SCHEMAS, not a reusable cross-module key
+  globs = cfg.get("folder_glob")
+
+  # guard: folder_glob, when present, must be a list of non-empty strings
+  # waiver: routine-config schema field name, single-source set in SCHEMAS, not a reusable cross-module key
+  if "folder_glob" in cfg and (
+      not isinstance(globs, list) or not all(isinstance(entry, str) and entry for entry in globs)):
+    raise RoutineConfigError(f"routine '{name}': 'folder_glob' must be a list of non-empty strings")
+
   # the git identity reaches the subprocess environment as two strings, so a malformed block
   # would silently stamp empty or nonsense author fields on every commit the routine makes
   author = cfg.get(RoutineKey.GIT_AUTHOR)
@@ -1281,12 +1303,28 @@ def _file_fingerprint(path: Path) -> str | None:
   )
 
 
+def _item_fingerprint(path: Path) -> str | None:
+  """
+  Build the identity token of an inbox item, a file or a folder asset.
+
+  Args:
+    path: Path-like reference to the item.
+
+  Returns:
+    An opaque token comparable with `_is_same_file`, or `None` when the item cannot be read.
+  """
+  # a folder is identified by its directory and its manifest, a file by its own metadata
+  if path.is_dir() and not path.is_symlink():
+    return inbox_items.FolderManifest.query_fingerprint(path)
+  return _file_fingerprint(path)
+
+
 def _is_same_file(path: Path, fingerprint: str | None) -> bool:
   """
-  Decide whether a path still holds the file a recorded fingerprint was taken from.
+  Decide whether a path still holds the inbox item, a file or a folder, a recorded fingerprint was taken from.
 
-  A caller about to destroy an input asks this first, so a fresh file that landed
-  under a name already processed is left alone instead of being drained as if the
+  A caller about to destroy or quarantine an input asks this first, so a fresh item that landed
+  under a name already processed is left alone instead of being treated as if the
   work on it were done.
 
   Notes:
@@ -1294,73 +1332,68 @@ def _is_same_file(path: Path, fingerprint: str | None) -> bool:
       answer is then the historical one, `True`, so an in-flight queue keeps draining.
 
   Args:
-    path: Path-like reference to the file about to be acted on.
-    fingerprint: Token previously produced by `_file_fingerprint`, or `None`.
+    path: Path-like reference to the item about to be acted on.
+    fingerprint: Token previously taken from the item, or `None`.
 
   Returns:
-    `True` when the file is the recorded one or when no record exists.
+    `True` when the item is the recorded one or when no record exists.
   """
   # guard: bundle carries no fingerprint (dispatched before the field existed)
   if fingerprint is None:
     return True
-  return _file_fingerprint(path) == fingerprint
+  return _item_fingerprint(path) == fingerprint
 
 
 def dispatch_inbox(repo: Path, name: str, cfg: dict) -> dict:
   """
-  Scan `cfg["inbox_dir"]` and dispatch one job per non-hidden file found.
+  Scan the routine's inbox directory and hand each ready item to the routine's expert or command.
 
-  Two sub-shapes (validator enforces exactly-one):
-
-    - `expert + request`: each tick performs a reconcile pass followed by a
-      dispatch pass. The reconcile pass drains succeeded jobs by unlinking the
-      input file and consuming the bundle, but only when the path still holds
-      the same file the job ran on; a succeeded job whose input was replaced
-      in the meantime is retired without draining, so the replacement is
-      dispatched on its own on a later pass. Failed jobs are left parked — the
-      unconsumed bundle's dedup key blocks re-dispatch until an operator
-      triages the dead letter. Two kinds of parked bundle age out instead of
-      waiting for a triage: a transient failure, once older than
-      `TRANSIENT_RETRY_AGE_SEC`, and a deferral, once older than the routine's
-      `deferred_retry_sec` (default `DEFERRED_RETRY_AGE_SEC`). Both are retired
-      without draining the input, so the same tick re-dispatches the file. The
-      dispatch pass submits one job per remaining file, keyed on the file's
-      absolute path via `dedup_key` and the `{file}` placeholder in `request`.
-      A candidate whose identity cannot be read is left in the inbox for a
-      later tick instead of being dispatched, since a job whose input identity
-      is unknown could not later be reconciled safely. The inbox is the source
-      of truth; the file is never copied into the job bundle.
-    - `command`: spawn `command + [<absolute-path-to-inbox-file>]` as a
-      blocking subprocess per file. The file stays in the inbox until the
-      consumer command moves or deletes it — the routine never removes the
-      input file itself. A consumer that exits non-zero fails that file; the
-      failed file is listed under `errors`.
-
-  A consumer run or a job dispatch that fails for one file does not end the tick at that file: every file
-  gets its turn, and the tick then reports the failures under `errors`, with a fixed-text `error` and a count.
+  An item is a visible file, or a folder matching the routine's `folder_glob` that is complete per its manifest,
+  and passes the routine's `filter`. A routine with an expert submits one job per item and settles finished jobs
+  against the item they ran on; a routine with a command runs it once per item. An item that fails for good is
+  moved into the inbox's quarantine subfolder, and a failed item never ends the tick for the items after it.
+  The per-case rules are in the Guarantees below and in `lazy-core.routine-types-schema.md`, section `inbox`.
 
   Guarantees:
-    - The inbox file is never copied into a dispatched job; the file at its original path is the
+    - An item is a visible regular file in the inbox root or, when the routine declares `folder_glob`, a
+      matching folder in the inbox root that is complete per its manifest. An incomplete folder waits in
+      place and is never handed to the consumer; dot-named entries, symlinks and the quarantine subfolder are
+      never items.
+    - The inbox item is never copied into a dispatched job; the item at its original path is the
       single source of truth for that unit of work.
-    - In the `expert + request` shape, the file is unlinked only after a job whose bundle still
-      names the exact file that was dispatched finishes successfully; a failed job, a bundle whose
-      identity no longer matches the file at that path, or a file whose identity could not be read
-      at dispatch time all leave the file untouched.
-    - In the `command` shape, the routine never removes the input file itself.
-    - A file is dispatched only when it passes the routine's composite `filter`: an absent or empty
-      filter accepts every file, declared sub-conditions must all pass, and under `any_of` passing
-      any one alternative suffices.
-    - A file that fails — a consumer command that cannot run or exits non-zero, or a job dispatch that
-      raises — never stops the files after it in the same tick. The tick result then carries a non-zero
-      `exit` and a fixed-text `error` field with the number of failed files, so the daemon records a
-      `routine_error`; a tick with a failed file is never reported as clean. The failed files NEVER
-      appear in `error`; they are listed under `errors` (path, exit code and reason per file, capped),
-      with the total under `errors_count`.
+    - In the `expert + request` shape, an item is removed, a file unlinked or a folder removed whole, only after
+      a job finished successfully whose bundle still names the identical item. An item whose identity changed
+      since the job was dispatched is never removed or moved on the strength of that job, and an item whose
+      identity cannot be read is never dispatched.
+    - In the `expert + request` shape, a failed job never destroys its item: the item either stays in the
+      inbox, after a fresh transient failure or a deferral, or is moved whole into the inbox's quarantine
+      subfolder, at once after a non-transient failure and after the fifth consecutive stale transient failure.
+    - In the `command` shape, the routine never removes the input item itself.
+    - In the `command` shape, a consumer that exits non-zero has its item moved to quarantine and does not fail
+      the tick, unless the item is already gone or cannot be moved. A consumer that cannot be spawned fails
+      the tick and counts against its item; the fifth such failure in a row moves the item to quarantine.
+    - An item is dispatched only when it passes the routine's composite `filter`: an absent or empty
+      filter accepts every item, declared sub-conditions must all pass, under `any_of` passing any one
+      alternative suffices, and a folder is judged by an empty frontmatter.
+    - An item that fails — a consumer command that cannot be spawned, a consumer that exits non-zero while its
+      item cannot be quarantined, a job dispatch that raises, or a quarantine move that fails — never stops
+      the items after it in the same tick. The tick result then carries a non-zero `exit` and a fixed-text
+      `error` field with only the number of failed items, so the daemon records a `routine_error`; a tick
+      with a failed item is never reported as clean. Item names never appear in `error`; they are listed
+      under `errors` (path, exit code and reason per item, capped), with the total under `errors_count`.
+    - A tick that cannot write the routine's state file never reports as clean: `exit` is `-1`, the failed write
+      is listed under `errors` beside any failed item and counted in `errors_count`. A tick that already failed
+      for an item keeps its own fixed `error` text; otherwise `error` is the fixed text
+      `inbox: state write failed`. No item name appears in `error`.
 
   Notes:
     - On every tick over an existing inbox directory, removes empty harness bookkeeping
       directories left inside that folder; a directory still holding real content is left
-      untouched. This removal targets only those bookkeeping directories, never the input file.
+      untouched. This removal targets only those bookkeeping directories, never an input item.
+    - Records its bookkeeping in `.runtime/lazy-core.inbox.<routine>.json` and opens and closes error
+      incidents in the error ledger for hung folders and quarantined items.
+    - An item that left the inbox loses its spawn-failure count, so a later item under the same name starts
+      from zero.
 
   Args:
     repo: Path-like reference to the repository.
@@ -1371,30 +1404,64 @@ def dispatch_inbox(repo: Path, name: str, cfg: dict) -> dict:
     The standard tick result dict — `exit = 0` and `dispatched_count = N` on
     success, `exit = -1` and a fixed-text `error` field with the number of failed files on failure; the failed
     files are listed under `errors` (path, exit code and reason, capped), with the total under `errors_count`.
+    When the state file cannot be written, the tick has `exit = -1` and the write failure is listed under
+    `errors` beside any failed item. The `error` text stays the item failure's when one exists; otherwise it is
+    the fixed text `inbox: state write failed`.
   """
 
   # Contract:
-  # The inbox file is never copied into a dispatched job — the file at its original path is the
-  # single source of truth for that unit of work. In the `expert + request` shape, the file is
-  # unlinked only after a job whose bundle still names the exact file that was dispatched (identity
-  # checked by a stat-based fingerprint) finishes successfully; a failed job, a bundle whose
-  # fingerprint no longer matches the file at that path, or a file whose identity could not be read
-  # at dispatch time all leave the file untouched. In the `command` shape, the routine NEVER removes
-  # the input file itself — the spawned command owns moving or deleting it.
+  # An inbox item is a visible regular file in the inbox root or, when the routine declares
+  # `folder_glob`, a folder in the inbox root whose name matches one of its masks and that is
+  # complete per its manifest. An incomplete folder waits in place and is never handed to the
+  # consumer; dot-named entries, symlinks and the quarantine subfolder are never items.
 
   # Contract:
-  # A file is dispatched only when it passes the routine's composite `filter`. An absent or empty
-  # filter accepts every file; every declared sub-condition (`frontmatter`, `folder_note`,
-  # `basename`) must pass; under `any_of`, passing any one alternative composite suffices.
+  # The inbox item is never copied into a dispatched job — the item at its original path is the
+  # single source of truth for that unit of work.
 
   # Contract:
-  # One file that fails — a consumer command that cannot run or exits non-zero, or a job dispatch
-  # that raises — never stops the files after it in the same tick. The tick result then carries a
-  # non-zero `exit` and a fixed-text `error` field with the number of failed files, so the daemon
-  # records a `routine_error`; a tick with a failed file is never reported as clean. The failed
-  # files NEVER appear in `error`, because the daemon classifies that text and a file name in it
-  # could be read as a cause that halts the daemon; they are listed under `errors`, one entry per
-  # failed file with its path, exit code and reason, capped, with the total under `errors_count`.
+  # In the `expert + request` shape, an item is removed — a file unlinked, a folder removed whole —
+  # only after a job finished successfully whose bundle still names the identical item (matched by
+  # fingerprint). An item whose identity changed since the job was dispatched is never removed or
+  # moved on the strength of that job, and an item whose identity cannot be read is never dispatched.
+
+  # Contract:
+  # In the `expert + request` shape, a failed job NEVER destroys its item: the item either stays in
+  # the inbox — after a fresh transient failure or a deferral — or is moved whole into
+  # the inbox's quarantine subfolder, at once after a non-transient failure and after the fifth
+  # consecutive stale transient failure.
+
+  # Contract:
+  # In the `command` shape, the routine NEVER removes the input item itself — the spawned command
+  # owns moving or deleting it.
+
+  # Contract:
+  # In the `command` shape, a consumer that exits non-zero has its item moved to quarantine and does
+  # not fail the tick, unless the item is already gone or cannot be moved. A consumer that cannot be
+  # spawned fails the tick and counts against its item; the fifth such failure in a row moves the
+  # item to quarantine.
+
+  # Contract:
+  # An item is dispatched only when it passes the routine's composite `filter`. An absent or empty
+  # filter accepts every item; every declared sub-condition (`frontmatter`, `folder_note`,
+  # `basename`) must pass; under `any_of`, passing any one alternative composite suffices. A folder
+  # is judged by an empty frontmatter.
+
+  # Contract:
+  # One item that fails — a consumer command that cannot be spawned, a consumer that exits non-zero
+  # while its item cannot be quarantined, a job dispatch that raises, or a quarantine move that
+  # fails — never stops the items after it in the same tick. The tick result then carries a non-zero
+  # `exit` and a fixed-text `error` field with only the number of failed items, so the daemon records
+  # a `routine_error`; a tick with a failed item is never reported as clean. Item names NEVER appear
+  # in `error`, because the daemon classifies that text by substring and a name in it could be read
+  # as a cause that halts the daemon; they are listed under `errors`, one entry per failed item with
+  # its path, exit code and reason, capped, with the total under `errors_count`.
+
+  # Contract:
+  # A tick that cannot write the routine's state file NEVER reports as clean: `exit` is `-1`. The
+  # failed write is listed under `errors` beside any failed item and counted in `errors_count`. When
+  # the tick already failed for an item, its own fixed `error` text stays; otherwise `error` is the
+  # fixed text `inbox: state write failed`. No item name appears in `error`.
 
   started = time.time()
   repo = Path(repo)
@@ -1425,25 +1492,38 @@ def dispatch_inbox(repo: Path, name: str, cfg: dict) -> dict:
   # left behind by an agent that touched it must not accumulate there
   _remove_harness_artifacts(inbox_dir)
 
+  # the routine's bookkeeping: waiting folders, spawn-failure counters, quarantine incidents
+  book = inbox_items.InboxBook(repo = repo, routine = name, inbox_dir = inbox_dir)
+  # waiver: routine-config schema field name, single-source set in SCHEMAS, not a reusable cross-module key
+  folder_globs = list(cfg.get("folder_glob") or [])
+
   # sorted for deterministic dispatch order
-  candidates = []
+  candidates: list[Path] = []
+  folders: list[Path] = []
   for entry in sorted(inbox_dir.iterdir()):
-    # only visible entries are collected
-    if entry.name.startswith("."):
+    # only visible entries are collected, and the quarantine folder never is
+    if entry.name.startswith(".") or entry.name == inbox_items.QUARANTINE_DIR:
       continue
 
     # a symlink is operator state and is never collected or moved
     if entry.is_symlink():
       continue
 
-    # only regular files are collected, never subdirectories
+    # a folder is an item only when its name matches a declared mask
+    if entry.is_dir():
+      if any(fnmatch.fnmatchcase(entry.name, pattern) for pattern in folder_globs):
+        folders.append(entry)
+      continue
+
+    # only regular files are collected besides the masked folders
     if not entry.is_file():
       continue
     candidates.append(entry)
 
   # Optional composite filter — same matcher md-scan / git use. A non-markdown or
   # unreadable item parses to {}, so a `None`-accepting frontmatter predicate keeps
-  # it; a value-requiring predicate naturally drops non-frontmatter items.
+  # it; a value-requiring predicate naturally drops non-frontmatter items. A folder
+  # carries no frontmatter of its own and is judged with an empty one.
   # waiver: routine-config schema field name, single-source set in SCHEMAS, not a reusable cross-module key
   flt = cfg.get("filter", {})
   if flt:
@@ -1460,80 +1540,193 @@ def dispatch_inbox(repo: Path, name: str, cfg: dict) -> dict:
         continue
       kept.append(entry)
     candidates = kept
+    folders = [ folder for folder in folders if _match_filter(flt, {}, folder) ]
 
-  # a command routine runs a subprocess, an expert routine dispatches a job per file
-  use_command = RoutineKey.COMMAND in cfg
-  if use_command:
-    timeout_sec = cfg.get(RoutineKey.TIMEOUT_SEC, DEFAULT_TIMEOUT_SEC)
-    try:
-      resolved_cmd = list(plugin_dirs.resolve_routine_command(list(cfg[RoutineKey.COMMAND]), repo))
-    except Exception as error:
-      return {
-        TickResultKey.NAME: name, TickResultKey.EXIT: -1,
-        TickResultKey.DURATION_SEC: time.time() - started,
-        TickResultKey.ERROR: f"inbox command resolution failed: {error}",
-      }
-    subprocess_env = { **os.environ, **build_routine_subprocess_env(cfg) }
-    dispatched = 0
+  # a folder becomes an item only once its manifest says it is complete; until then it waits
+  unready: set[str] = set()
+  for folder in folders:
+    reason = inbox_items.FolderManifest.query_unready(folder)
+    if reason is not None:
+      unready.add(str(folder))
+      book.note_unready(folder, reason)
+      continue
+    candidates.append(folder)
+  candidates.sort()
 
-    # the files whose consumer could not be run — candidates are sorted, so stopping at the first
-    # would retry that same file first on every tick and never reach the files behind it
-    faults: list[dict] = []
-    for candidate in candidates:
-      try:
-        # blocking — one process at a time, no parallel spawns
-        proc = subprocess.run(
-          [ *resolved_cmd, str(candidate.resolve()) ],
-          cwd = str(repo),
-          timeout = timeout_sec,
-          capture_output = True,
-          text = True,
-          env = subprocess_env,
-          check = False, encoding = "utf-8",
-          # waiver: stdlib decode-error mode, not a domain constant
-          errors = "replace"
-        )
-      except Exception as error:
-        faults.append({
-          "file": str(candidate),
-          TickResultKey.EXIT: -1,
-          "stderr_tail": f"spawn failed: {error}",
-        })
-        continue
+  # folders that stopped waiting and items that left the quarantine folder close their incidents;
+  # an item that left the inbox no longer carries a failure count
+  book.settle(unready)
+  book.forget_departed()
 
-      # a consumer that ran and reported failure through its exit code failed this file
-      if proc.returncode != 0:
-        faults.append({
-          "file": str(candidate),
-          TickResultKey.EXIT: proc.returncode,
-          "stderr_tail": (proc.stderr or "")[-_STDERR_TAIL_CHARS:].strip(),
-        })
-        continue
-      dispatched += 1
+  # a command routine runs a subprocess, an expert routine dispatches a job per item
+  if RoutineKey.COMMAND in cfg:
+    result = _run_inbox_commands(repo, name = name, cfg = cfg, candidates = candidates, book = book,
+                                 started = started)
+  else:
+    result = _dispatch_inbox_jobs(repo, name = name, cfg = cfg, candidates = candidates, book = book,
+                                  started = started)
+  failure = book.save()
 
-    # some consumer run faulted — the tick is a failure, reported after every file had its turn;
-    # the count alone goes into `error`: the daemon classifies that text by substring, and a file
-    # name or a consumer's own output in it could be read as a cause — both stay under `errors`
-    if faults:
-      return {
-        TickResultKey.NAME: name, TickResultKey.EXIT: -1,
-        TickResultKey.DURATION_SEC: time.time() - started,
-        "dispatched_count": dispatched,
-        "errors_count": len(faults),
-        "errors": faults[:_ERRORS_REPORTED_MAX],
-        TickResultKey.ERROR: f"inbox: consumer failed for {len(faults)} file(s)",
-      }
+  # guard: a tick that saved its bookkeeping reports as it stands
+  if failure is None:
+    return result
+
+  # the bookkeeping could not be written: it is listed beside any failed item, and a tick that was clean
+  # fails with a fixed text naming no item
+  # waiver: tick-result field the daemon reads, written as a literal by every inbox tick result
+  faults: list[dict] = list(result.get("errors") or [])
+  _add_fault(faults, item = book.path, code = -1, reason = failure)
+  return {
+    **result, TickResultKey.EXIT: -1,
+    # waiver: tick-result field the daemon reads, written as a literal by every inbox tick result
+    "errors_count": int(result.get("errors_count") or 0) + 1,
+    "errors": faults[:_ERRORS_REPORTED_MAX],
+    TickResultKey.ERROR: result.get(TickResultKey.ERROR) or _INBOX_STATE_FAILED,
+  }
+
+
+def _add_fault(faults: list[dict], *, item: Path, code: int, reason: str) -> None:
+  """
+  Add one failed inbox item to the tick's fault list.
+
+  Args:
+    faults: The tick's fault list.
+    item: The inbox item that failed.
+    code: The exit code reported for it.
+    reason: Why it failed.
+  """
+  faults.append({ "file": str(item), TickResultKey.EXIT: code, "stderr_tail": reason })
+
+
+def _build_inbox_tick_result(name: str, *, started: float, dispatched: int, faults: list[dict], what: str) -> dict:
+  """
+  Build an inbox tick result.
+
+  Args:
+    name: Routine name.
+    started: Unix time the tick started.
+    dispatched: Items handed to the consumer on this tick.
+    faults: Items that failed on this tick.
+    what: What failed, named in the fixed error text.
+
+  Returns:
+    The tick result: clean when nothing failed, `exit = -1` with the failed items listed otherwise.
+  """
+  # a tick without faults is clean and reports only how many items went out
+  if not faults:
     return {
       TickResultKey.NAME: name, TickResultKey.EXIT: 0,
       TickResultKey.DURATION_SEC: time.time() - started,
       "dispatched_count": dispatched,
     }
 
-  # the expert branch renders one request per candidate file
+  # the count alone goes into `error`: the daemon classifies that text by substring, and a file
+  # name or a consumer's own output in it could be read as a cause — both stay under `errors`
+  return {
+    TickResultKey.NAME: name, TickResultKey.EXIT: -1,
+    TickResultKey.DURATION_SEC: time.time() - started,
+    "dispatched_count": dispatched,
+    "errors_count": len(faults),
+    "errors": faults[:_ERRORS_REPORTED_MAX],
+    TickResultKey.ERROR: f"inbox: {what} failed for {len(faults)} file(s)",
+  }
+
+
+def _run_inbox_commands(repo: Path, *, name: str, cfg: dict, candidates: list[Path], book: inbox_items.InboxBook,
+                        started: float) -> dict:
+  """
+  Run the routine's command once per inbox item.
+
+  Args:
+    repo: Repository root.
+    name: Routine name.
+    cfg: Routine configuration dict.
+    candidates: The items of this tick, files and ready folders.
+    book: The routine's inbox bookkeeping.
+    started: Unix time the tick started.
+
+  Returns:
+    The tick result.
+  """
+  timeout_sec = cfg.get(RoutineKey.TIMEOUT_SEC, DEFAULT_TIMEOUT_SEC)
+  try:
+    resolved_cmd = list(plugin_dirs.resolve_routine_command(list(cfg[RoutineKey.COMMAND]), repo))
+  except Exception as error:
+    return {
+      TickResultKey.NAME: name, TickResultKey.EXIT: -1,
+      TickResultKey.DURATION_SEC: time.time() - started,
+      TickResultKey.ERROR: f"inbox command resolution failed: {error}",
+    }
+  subprocess_env = { **os.environ, **build_routine_subprocess_env(cfg) }
+  dispatched = 0
+
+  # the items whose consumer could not be run — candidates are sorted, so stopping at the first
+  # would retry that same item first on every tick and never reach the items behind it
+  faults: list[dict] = []
+  for candidate in candidates:
+    try:
+      # blocking — one process at a time, no parallel spawns
+      proc = subprocess.run(
+        [ *resolved_cmd, str(candidate.resolve()) ],
+        cwd = str(repo),
+        timeout = timeout_sec,
+        capture_output = True,
+        text = True,
+        env = subprocess_env,
+        check = False, encoding = "utf-8",
+        # waiver: stdlib decode-error mode, not a domain constant
+        errors = "replace"
+      )
+    except Exception as error:
+      # a consumer that could not start is retried, up to the limit, then the item is quarantined
+      attempts = book.add_transient_failure(candidate)
+      reason = f"spawn failed: {error}"
+      if attempts >= inbox_items.TRANSIENT_LIMIT and book.quarantine(candidate, attempts = attempts,
+                                                                       reason = reason):
+        continue
+      _add_fault(faults, item = candidate, code = -1, reason = reason)
+      continue
+
+    # a consumer that ran and reported failure through its exit code sends the item to quarantine
+    if proc.returncode != 0:
+      tail = (proc.stderr or "")[-_STDERR_TAIL_CHARS:].strip()
+      reason = f"exit {proc.returncode}: {tail}" if tail else f"exit {proc.returncode}"
+
+      # an item the consumer already moved away, or one the move fails on, fails the tick instead
+      if not book.quarantine(candidate, attempts = book.transient.get(str(candidate), 0) + 1, reason = reason):
+        _add_fault(faults, item = candidate, code = proc.returncode, reason = tail)
+      continue
+    book.reset(candidate)
+    dispatched += 1
+
+  # some consumer run faulted — the tick is a failure, reported after every item had its turn
+  return _build_inbox_tick_result(name, started = started, dispatched = dispatched, faults = faults,
+                                  what = _INBOX_CONSUMER_STEP)
+
+
+def _dispatch_inbox_jobs(repo: Path, *, name: str, cfg: dict, candidates: list[Path], book: inbox_items.InboxBook,
+                         started: float) -> dict:
+  """
+  Reconcile finished inbox jobs, then dispatch one job per remaining inbox item.
+
+  Args:
+    repo: Repository root.
+    name: Routine name.
+    cfg: Routine configuration dict.
+    candidates: The items of this tick, files and ready folders.
+    book: The routine's inbox bookkeeping.
+    started: Unix time the tick started.
+
+  Returns:
+    The tick result.
+  """
+  # the expert branch renders one request per candidate item
   expert = cfg[RoutineKey.EXPERT]
   # waiver: routine-config schema field name, single-source set in SCHEMAS, not a reusable cross-module key
   request_template = cfg["request"]
   protocols = routine_protocols(cfg)
+  folder_protocols = protocols if inbox_items.INBOX_PROTOCOL in protocols else [ *protocols,
+                                                                                 inbox_items.INBOX_PROTOCOL ]
 
   # the dispatch surface takes a real path; symlinks are resolved so a daemon started through a
   # symlinked checkout writes the same bundle paths as one started through the canonical one
@@ -1543,82 +1736,23 @@ def dispatch_inbox(repo: Path, name: str, cfg: dict) -> dict:
   # waiver: routine-config schema field name, single-source set in SCHEMAS, not a reusable cross-module key
   deferred_window = float(cfg.get("deferred_retry_sec", DEFERRED_RETRY_AGE_SEC))
 
-  # Domain(runtime.routines):
-  # # Inbox dead-letter aging
-  # An inbox item that failed keeps its dispatch slot occupied so the same input is never resubmitted
-  # while an operator has not yet looked at it — the parked result is a dead letter waiting on triage.
-  # Two kinds of parked result age out and re-dispatch on their own instead of waiting for triage
-  # indefinitely. A spawn-level fault, where the work never actually ran, retries after a short fixed
-  # window on the order of an hour, on the assumption that whatever caused the spawn to fail has
-  # likely cleared by then. A deferral, where the work ran but decided the input is not actionable
-  # yet, waits on something outside the system to change — typically an operator creating a record the
-  # work depends on — so its window defaults to a full day and can be widened per routine; retiring it
-  # sooner would just re-observe the same unchanged world on every tick.
-
-  # Domain(runtime.routines):
-  # # Same-path item identity in a destructive inbox queue
-  # A file arriving at a location an inbox routine has already seen is not necessarily the same
-  # unit of work as before — an external producer can drop an unrelated file under a name it has
-  # reused. Before a completed job's success is allowed to destroy the input it was dispatched
-  # against, the item's identity at that path is checked against the identity recorded at dispatch
-  # time; a mismatch means a different file has since taken that name, so the completed result is
-  # discarded without touching the file, leaving the fresh arrival to be picked up as its own unit
-  # of work on a later tick. A job dispatched before identities were recorded has nothing to
-  # compare against, so its input is taken to be the same file and is drained as before.
-
-  # Reconcile finished work against the inbox. The input file is never copied
-  # into the job bundle (only its path is passed), so the inbox is the single
-  # source of truth: a succeeded job drains its input here; a failed job is
-  # left parked — its bundle stays DONE-but-unconsumed so the dedup key keeps
-  # the file from re-dispatching (a dead-letter the operator triages). Success
-  # means an explicit finished outcome in the response — anything less counts
-  # as failed, because the input is destroyed here and nowhere else. Two parked
-  # shapes age out on their own instead: a stale transient error (the spawn
-  # faulted rather than the work) and a deferral (the expert postponed the work
-  # and left the input alone). Both are retired without draining the input, so
-  # the loop below re-dispatches the same file on this very tick.
+  # the items whose quarantine move failed, reported with the dispatch faults
+  faults: list[dict] = []
   for done_job in expert_runtime.completed_dedup_jobs(target_repo, expert):
-    # stale transient failure — retire the bundle so the input re-dispatches
-    if _is_retryable_transient(done_job):
-      expert_runtime.consume_job(target_repo, expert, done_job[JobCollectKey.JOB_ID])
-      continue
-
-    # the deferral has waited out its window — offer the input to the queue again
-    if _is_returnable_deferral(done_job, window_sec = deferred_window):
-      expert_runtime.consume_job(target_repo, expert, done_job[JobCollectKey.JOB_ID])
-      continue
-
-    # a failed or still-waiting deferred job leaves the input parked behind its bundle
-    if done_job[JobCollectKey.STATUS] != JobStatus.DONE:
-      continue
-    src = Path(done_job[JobCollectKey.DEDUP_KEY])
-
-    # the path now holds a different file than the one the job processed — an
-    # operator dropped a fresh file under a name the inbox has seen before (bank
-    # exports reuse names), and draining it here would destroy work never done
-    if not _is_same_file(src, done_job.get(JobCollectKey.DEDUP_FINGERPRINT)):
-      expert_runtime.consume_job(target_repo, expert, done_job[JobCollectKey.JOB_ID])
-      continue
-    try:
-      # the expert may have filed the input away itself on success; a missing
-      # original is the expected post-success state, so unlink is best-effort
-      src.unlink()
-    except OSError:
-      pass
-    expert_runtime.consume_job(target_repo, expert, done_job[JobCollectKey.JOB_ID])
+    fault = _reconcile_inbox_job(target_repo, expert = expert, done_job = done_job, book = book,
+                                 deferred_window = deferred_window)
+    if fault is not None:
+      faults.append(fault)
 
   # every surviving candidate becomes one dispatched job
   dispatched = 0
-
-  # the files whose dispatch raised — collected, so the files behind a bad one still go out
-  dispatch_faults: list[dict] = []
   for candidate in candidates:
-    # guard: reconcile (or an external actor) drained this file — nothing to send
+    # guard: reconcile (or an external actor) drained or quarantined this item — nothing to send
     if not candidate.exists():
       continue
-    fingerprint = _file_fingerprint(candidate)
+    fingerprint = _item_fingerprint(candidate)
 
-    # guard: the file's identity cannot be read, so the retire pass would have nothing to
+    # guard: the item's identity cannot be read, so the retire pass would have nothing to
     # check the path against before deleting it — leave it for a later tick rather than
     # dispatch work whose input can be swapped out underneath it unnoticed
     if fingerprint is None:
@@ -1627,41 +1761,136 @@ def dispatch_inbox(repo: Path, name: str, cfg: dict) -> dict:
     try:
       result = expert_runtime.dispatch_job(
         target_repo, expert, request,
-        protocols = protocols,
+        protocols = folder_protocols if candidate.is_dir() else protocols,
         dedup_key = str(candidate),
         dedup_fingerprint = fingerprint,
       )
     except Exception as error:
-      dispatch_faults.append({
-        "file": str(candidate),
-        TickResultKey.EXIT: -1,
-        "stderr_tail": f"dispatch raised: {error}",
-      })
+      _add_fault(faults, item = candidate, code = -1, reason = f"dispatch raised: {error}")
       continue
 
-    # an in-flight or parked (dead-letter) bundle already owns this file
+    # an in-flight or parked bundle already owns this item
     if result.get(JobCollectKey.STATUS) == JobStatus.ALREADY_QUEUED:
       continue
     dispatched += 1
 
-  # some dispatch raised — the tick is a failure, reported after every file had its turn; the
-  # count alone goes into `error`, the file names and the reasons stay under `errors`
-  if dispatch_faults:
-    return {
-      TickResultKey.NAME: name, TickResultKey.EXIT: -1,
-      TickResultKey.DURATION_SEC: time.time() - started,
-      "dispatched_count": dispatched,
-      "errors_count": len(dispatch_faults),
-      "errors": dispatch_faults[:_ERRORS_REPORTED_MAX],
-      TickResultKey.ERROR: f"inbox: job dispatch failed for {len(dispatch_faults)} file(s)",
-    }
+  # some dispatch or quarantine failed — the tick is a failure, reported after every item had its turn
+  return _build_inbox_tick_result(name, started = started, dispatched = dispatched, faults = faults,
+                                  what = _INBOX_DISPATCH_STEP)
 
-  # the tick result reports how many jobs went out this pass
-  return {
-    TickResultKey.NAME: name, TickResultKey.EXIT: 0,
-    TickResultKey.DURATION_SEC: time.time() - started,
-    "dispatched_count": dispatched,
-  }
+
+def _reconcile_inbox_job(repo: Path, *, expert: str, done_job: dict, book: inbox_items.InboxBook,
+                         deferred_window: float) -> dict | None:
+  """
+  Settle one finished inbox job against the item it ran on.
+
+  Args:
+    repo: Resolved repository root that hosts the job queue.
+    expert: Expert name.
+    done_job: One finished-bundle descriptor as returned by `completed_dedup_jobs`.
+    book: The routine's inbox bookkeeping.
+    deferred_window: Seconds a deferred bundle stays parked before its item returns.
+
+  Returns:
+    A fault entry when the item had to be quarantined and could not be moved, `None` otherwise.
+  """
+
+  # Domain(runtime.routines):
+  # # Inbox failure handling and retry aging
+  # A failed inbox item is not left in the inbox as a dead letter waiting for triage: what happens to it depends
+  # on the kind of failure. A failure of the work itself moves the item at once into the inbox's quarantine
+  # folder and reports it, so the operator hears of it and the inbox is not clogged by input that cannot be
+  # processed. A spawn-level fault, where the work never actually ran, is retried: once its result is about an
+  # hour old the item is dispatched again, on the assumption that whatever broke the spawn has likely cleared
+  # by then. Such faults are counted per item, in a row; the fifth consecutive one quarantines the item, since a
+  # cause that survives five attempts will not clear on its own, and a success clears the count. A deferral,
+  # where the work ran but found the input not actionable yet, waits on something outside the system, typically
+  # an operator creating a record the work depends on. Its window defaults to a full day and can be widened per
+  # routine; retiring it sooner would only re-observe the same unchanged world on every tick. A deferral
+  # neither counts toward the quarantine limit nor resets the count.
+
+  item = Path(done_job[JobCollectKey.DEDUP_KEY])
+  status = done_job[JobCollectKey.STATUS]
+  job_id = done_job[JobCollectKey.JOB_ID]
+
+  # the deferral has waited out its window — offer the item to the queue again, its counter as it was
+  if _is_returnable_deferral(done_job, window_sec = deferred_window):
+    expert_runtime.consume_job(repo, expert, job_id)
+    return None
+
+  # a still-waiting deferral and a fresh spawn fault stay parked behind their bundle
+  transient = done_job.get(JobCollectKey.CATEGORY) == JobErrorCategory.TRANSIENT
+  if status == JobStatus.DEFERRED or (status != JobStatus.DONE and transient
+                                      and not _is_retryable_transient(done_job)):
+    return None
+
+  # Domain(runtime.routines):
+  # # Same-path item identity in a destructive inbox queue
+  # An item arriving at a location an inbox routine has already seen is not necessarily the same unit of work
+  # as before: an external producer can drop an unrelated file or folder under a name it has reused. An item's
+  # identity is taken at dispatch time. A file is identified by its own metadata. A folder asset is identified
+  # by the directory itself together with the content of its manifest, which lists the size and digest of every
+  # file in it, so a replaced directory and a changed manifest both read as a different folder. Before a
+  # finished job is allowed to act on the input it was dispatched against, whether to remove it after success
+  # or to quarantine it after failure, the item's identity at that path is checked against the recorded one. A
+  # mismatch means a different item has since taken that name, so the finished result is discarded without
+  # touching the item, its failure count starts from scratch, and the fresh arrival is picked up as its own
+  # unit of work on a later tick. A job dispatched before identities were recorded has nothing to compare
+  # against, so its input is taken to be the same item and is handled as before. An item whose identity cannot
+  # be read is not dispatched at all.
+
+  # the path now holds a different item than the one the job processed — an operator dropped a
+  # fresh one under a name the inbox has seen before (bank exports reuse names), and draining or
+  # quarantining it here would act on work never done; the stale bundle retires and the fresh
+  # item counts from scratch
+  if not _is_same_file(item, done_job.get(JobCollectKey.DEDUP_FINGERPRINT)):
+    expert_runtime.consume_job(repo, expert, job_id)
+    book.reset(item)
+    return None
+
+  # success drains the item: a file is unlinked, a folder removed whole
+  if status == JobStatus.DONE:
+    _remove_inbox_item(item)
+    book.reset(item)
+    expert_runtime.consume_job(repo, expert, job_id)
+    return None
+
+  # a stale spawn fault re-dispatches the item until the limit, then the item is quarantined
+  if transient:
+    attempts = book.add_transient_failure(item)
+    if attempts < inbox_items.TRANSIENT_LIMIT:
+      expert_runtime.consume_job(repo, expert, job_id)
+      return None
+  else:
+    attempts = book.transient.get(str(item), 0) + 1
+
+  # a failure of the work itself, or the last spawn fault, sends the item to quarantine; an item still in
+  # place that could not be moved stays parked behind its bundle with its count, and fails the tick
+  reason = done_job.get(JobCollectKey.MESSAGE) or f"job {job_id} failed"
+  if not book.quarantine(item, attempts = attempts, reason = reason) and (item.exists() or item.is_symlink()):
+    return { "file": str(item), TickResultKey.EXIT: -1, "stderr_tail": _QUARANTINE_MOVE_FAILED }
+  expert_runtime.consume_job(repo, expert, job_id)
+  return None
+
+
+def _remove_inbox_item(item: Path) -> None:
+  """
+  Remove an inbox item whose work is done.
+
+  Notes:
+    - Failures are ignored; the expert may have filed the item away itself.
+
+  Args:
+    item: The inbox item, a file or a folder.
+  """
+  try:
+    # a folder goes whole, a file is unlinked; a missing item is the expected post-success state
+    if item.is_dir() and not item.is_symlink():
+      shutil.rmtree(item)
+    else:
+      item.unlink()
+  except OSError:
+    pass
 
 
 def dispatch_schedule(repo: Path, name: str, cfg: dict) -> dict:

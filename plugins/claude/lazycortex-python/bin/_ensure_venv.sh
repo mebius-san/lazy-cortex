@@ -2,18 +2,19 @@
 # Shared venv resolver for chk / tst.
 #
 # Verifies the project venv and activates it; configures it (creates / updates) only
-# when it is missing or stale and installing is allowed. The configure logic, the
-# freshness test and the target-venv resolution live in `_cfg_venv.sh` (shared with
-# `bin/cfg`, the `cfg-py` command) — see its header for what "configured" means.
+# when it is missing or unusable and installing is allowed. The configure logic, the
+# usability test and the target-venv resolution live in `_cfg_venv.sh` (shared with
+# `bin/cfg`, the `cfg-py` command) — see its header for what "usable" and "configured" mean.
 #
 # Probe order:
 #   1. $VIRTUAL_ENV carrying the checker tools → used as is (the user's explicit choice;
-#      no freshness check, nothing installed).
+#      no requirement check, nothing installed).
 #   2. The target venv: [tool.lazy-python].venv when set, else <project>/.venv.
-#      Fresh (tools present AND its `.lazy-python-cfg` stamp matches the current
-#      pyproject requirement digest) → activated. Missing or stale →
-#        - protected mode (LAZYCORTEX_PROTECTED set): fail, telling to run `cfg-py`
-#          outside protected mode — nothing is installed;
+#      Usable (tools present AND every requirement the project declares met by what is
+#      installed) → activated, in protected and normal mode alike, its stamp left as it is.
+#      Missing or unusable →
+#        - protected mode (LAZYCORTEX_PROTECTED set): fail, naming the cause and telling to
+#          run `cfg-py` outside protected mode — nothing is installed;
 #        - [tool.lazy-python] bootstrap-fallback = false: fail, pointing at `cfg-py`;
 #        - otherwise: run cfg-py's logic (create / recreate / update + stamp), then activate.
 #
@@ -42,16 +43,16 @@ if [ -n "${VIRTUAL_ENV:-}" ]; then
   fi
 fi
 
-# ---- Probe 2: target venv, fresh ---------------------------------------------
+# ---- Probe 2: target venv, usable --------------------------------------------
 _venv_dir="$(_target_venv)"
-if _venv_is_fresh "${_venv_dir}"; then
+if _venv_is_usable "${_venv_dir}"; then
   _activate "${_venv_dir}"
   return 0 2>/dev/null || exit 0
 fi
 
-# ---- Missing or stale: protected mode installs nothing -----------------------
-# the failure states the actual cause — no venv, a missing tool, an outdated stamp and what
-# changed, an interpreter that does not match — then that the job stops and the operator acts
+# ---- Missing or unusable: protected mode installs nothing --------------------
+# the failure states the actual cause — no venv, a missing tool, each unmet requirement, an
+# interpreter that does not match — then that the job stops and the operator acts
 if _lazy_py_protected; then
   _venv_missing=""
   _venv_missing_tool "${_venv_dir}" >/dev/null && _venv_missing="$(_venv_missing_tool "${_venv_dir}")"
@@ -67,6 +68,14 @@ if _lazy_py_protected; then
       _venv_diag_args+=(--interpreter-mismatch)
     fi
   fi
+  # the venv's own report of the requirements it does not meet; a venv that cannot check itself gives none
+  _venv_report=""
+  if [ "${_venv_missing}" != "python" ]; then
+    _venv_report="$(_venv_check "${_venv_dir}" 2>/dev/null)" || true
+  fi
+  if [ -n "${_venv_report}" ]; then
+    _venv_diag_args+=(--usability "${_venv_report}")
+  fi
   # the guarded expansion passes no argument for an empty list: bash 3.2 under `set -u` rejects a bare empty one
   "${LAZYCORTEX_PYTHON:-python3}" -I "${_lazy_py_bin}/venv_spec.py" diagnose "${_project_dir}" "${_venv_dir}" \
     ${_venv_diag_args[@]+"${_venv_diag_args[@]}"} >&2 \
@@ -75,15 +84,16 @@ if _lazy_py_protected; then
   return 1 2>/dev/null || exit 1
 fi
 
-# ---- Missing or stale: automatic configure opted out --------------------------
+# ---- Missing or unusable: automatic configure opted out ----------------------
 if [ "$(_read_pyproject_key bootstrap-fallback)" = "false" ]; then
-  echo "[lazy-python] the project venv at ${_venv_dir} is missing or stale and bootstrap-fallback = false" >&2
+  echo "[lazy-python] the project venv at ${_venv_dir} is missing or does not meet the project's requirements" \
+    "and bootstrap-fallback = false" >&2
   echo "[lazy-python] options:" >&2
   echo "  - run cfg-py to create / update it from pyproject.toml" >&2
   echo "  - activate a venv with mypy/pylint/pytest/ruff + pytest-clarity/pytest-sugar/pytest-xdist (sets \$VIRTUAL_ENV)" >&2
   return 1 2>/dev/null || exit 1
 fi
 
-# ---- Missing or stale: configure it (cfg-py's logic) -------------------------
+# ---- Missing or unusable: configure it (cfg-py's logic) ----------------------
 _cfg_venv "${_venv_dir}" || { return 1 2>/dev/null || exit 1; }
 _activate "${_venv_dir}"

@@ -1,7 +1,7 @@
 ---
 chapter_type: troubleshooting
 summary: Symptoms, causes, and fixes for lazycortex-python install, audit, style checks, the guideline-review gate, and writer agents.
-last_regen: 2026-11-28
+last_regen: 2026-11-29
 diagram_spec:
   anchor: "Diagnostic flowchart"
   request: "Decision-tree routing install/audit/check-style/review/writer failures: top-level branch on skill invoked (install vs audit vs check-style vs review vs docstring-writer vs test-writer); install branch splits on phase (source-not-found, rule-read-only, wrapper-template-missing, pyproject-absent, pch-no-inspect-sh, scaffold-sync-fails, env-source-multiple-candidates, wrapper-cannot-resolve-active-install); audit branch splits on check number (check-crash, check1 drift, check2 broken-pointer, check3 artifact-missing, check4 placeholder, check10 invalid-json, check11 venv-degraded, check12 domain-groups-dictionary-missing); check-style branch splits on step (step3-manual-vs-chk, step5-test-gate, step6-violations-persist); pcf branch splits on new-violations-after-upgrade: (a) D2/D5/D7/D9 firing on previously-passing docstrings because project-neutral defaults dropped a project's implicit Generation Rules / Value Ranges / _field_filters conventions, needing [tool.pcf] extra_docstring_sections / d2_exempt_marker_attrs / private_name_allowlist declared; (b) check_language flagging comments/docstrings written outside [tool.pcf] allowed_languages (default english-only), needing translation, allowed_languages, or a # waiver:; (c) project_package autodetection resolving to nothing on an ambiguous src/ + root layout, misclassifying first-party imports, needing [tool.pcf] project_package declared explicitly; review branch splits on: chk-py-all-no-longer-runs-review (review left chk-py all as of 4.0.0 and needs its own chk-py review dispatch, mandatory at the end of a planned-work cycle) vs chk-py-review-base-ref-unresolvable (typo'd or unfetched --base ref, fetch or use git merge-base) vs chk-py-review-render-still-fails-with-FAIL-finding (fix the code, re-run — new scope key re-manifests); docstring-writer branch (step6-chk-violations); test-writer branch (step6-fails-flag, step7-tst-py-fails); each leaf names the fix action"
@@ -19,8 +19,8 @@ source_skills:
   - lazy-python.knowledge-sweep
   - lazy-python.domain-writer
   - lazy-python.contract-writer
-source_sha: c8d6f50bd6fdebd615fa6f99cab12360a3e238d0
-surface_sha: aea220a10cb6a5b4f6140ed1490be7b7f6eb937701d7e512c52fe1f18c1065fd
+source_sha: 0f7bd5a43f90b801c81b838142cc0b5010f9edba
+surface_sha: 8ed2195e43a897712b41cecf670352ffd6e6a44e7e3519eb56bd517782a58b70
 ---
 # Troubleshooting
 
@@ -91,6 +91,16 @@ surface_sha: aea220a10cb6a5b4f6140ed1490be7b7f6eb937701d7e512c52fe1f18c1065fd
 **Likely cause**: The home wrapper deployed by Step 2b walks up from the current working directory looking for the nearest `<repo>/cli/chk-py`, and gives up at the filesystem root when it never finds one. This fires whenever the current directory is outside any repo that has completed `/lazy-python.install` Step 2 (the step that plants `cli/chk-py`) — including a repo where `cli/` was later deleted, renamed, or never committed.
 
 **Fix**: `cd` into (or below) a repo where `/lazy-python.install` has already run, or run `/lazy-python.install` in the current repo to deploy `cli/chk-py` there first.
+
+---
+
+## `/lazy-python.install` Step 4 reports `pyproject-manual-edit`
+
+**Symptom**: Install finishes, but Step 4 ends with `pyproject-manual-edit` (or a `+manual-edit` suffix on another outcome) and the report lists one or more `manual_edits` notes. Some checker sections or the mypy `plugins` entry are reported as `manual-edit` instead of `installed` or `extended`.
+
+**Likely cause**: The install writes only edits it can make safely. It leaves `pyproject.toml` untouched, and says so in a note, when the file does not parse as TOML, when `tool` is not a table, when a section has no header line of its own, or when the mypy `plugins` value is not a list. In those cases every affected section comes back `manual-edit` rather than risk corrupting the file.
+
+**Fix**: Make the change each `manual_edits` note names, in `pyproject.toml` itself (it is your file, not a skill-managed one), then re-run `/lazy-python.install`; the sections it can now merge come back `installed` or `extended`, and `/lazy-python.audit` check 5 and check 13 confirm the result.
 
 ---
 
@@ -207,6 +217,36 @@ Re-run `chk-py all -q` after saving; the newly-declared config keys restore the 
 **Likely cause**: `tst` now checks that `tests/<module>/` exists before invoking pytest at all, so an unknown or mistyped module name is refused up front with the available module list rather than handed to pytest as a path it cannot find. `all` is also recognized explicitly as the whole-suite module name now — `tst-py all` and a bare `tst-py` (or `tst-py -q`) run the exact same suite.
 
 **Fix**: Check the module name against the list the error prints — a typo, or a module that was renamed or removed under `tests/`, is the usual cause. Run `tst-py` with no argument, or `tst-py all`, to run the whole suite instead of one module.
+
+---
+
+## `tst-py` stops with "unexpected extra arg" or ignores a pytest option I passed
+
+**Symptom**: `tst-py core -k parser` (or any call with a second positional argument or a pytest flag) exits `1` with `tst: unexpected extra arg: <arg>` and prints the usage text. The only flag it accepts is `-q`, which is a no-op.
+
+**Likely cause**: `tst-py` is a module-scoped runner: it takes at most one module name (or `all`) and builds the pytest target `tests/<module>/` itself, so it has nowhere to forward extra arguments.
+
+**Fix**: Run the module through `tst-py <module> -q` and narrow further from pytest directly if you need `-k` or a single file. A project whose own test runner calls `tst-py` and needs every argument forwarded unchanged sets the passthrough variable described in the next entry instead.
+
+---
+
+## A project's own test runner calling `tst-py` gets the wrong tests or no `-q`
+
+**Symptom**: A wrapper script of your own runs `tst-py` with pytest arguments (node ids, markers, `--co`). Depending on the setup, it is refused with "no such module", or the arguments it sent are ignored and the whole suite runs instead of the selection.
+
+**Likely cause**: Without a switch, `tst-py` treats its first argument as a module under `tests/` and always runs `pytest -q` against that directory. Passthrough mode is opt-in: when the environment variable `LAZYCORTEX_TST_PASSTHROUGH_PY` is set to anything but empty or `0`, every argument goes to pytest exactly as given — no module check, no added `-q`, no help shortcut. The only addition is the CPU-yield plugin, and the re-export dedup plugin is not loaded, so the set of tests the caller selects is exactly what runs. In that mode the caller owns what is run and what is refused, so a bad module name or path is a pytest error, not a `tst:` message.
+
+**Fix**: Set `LAZYCORTEX_TST_PASSTHROUGH_PY=1` in the environment of the runner that calls `tst-py` when you want pytest's own argument handling, and leave it unset for ordinary `tst-py <module> -q` use. If the variable is set by accident in your shell, `tst-py <module>` stops behaving as a module runner; unset it.
+
+---
+
+## `tst-py` refuses with "LAZYCORTEX_TOOL_PYTEST names no file"
+
+**Symptom**: `tst-py` exits `1` immediately with `tst: LAZYCORTEX_TOOL_PYTEST names no file: <path>`, before any test runs.
+
+**Likely cause**: `LAZYCORTEX_TOOL_PYTEST` is set in the environment and points at a path that is not a file. When it is set, `tst-py` runs that pytest executable instead of the project venv's, skips the venv resolver entirely, and puts the executable's directory first on `PATH` the way an activated venv would. A path that does not exist (a moved or deleted venv, a typo, a variable left over from another project) is refused up front rather than falling back silently.
+
+**Fix**: Correct the path to an existing pytest executable, or unset `LAZYCORTEX_TOOL_PYTEST` so `tst-py` goes back to resolving the project venv. Remember that while the variable is set the venv freshness checks do not run, so a stale-venv message will not appear for that run.
 
 ---
 

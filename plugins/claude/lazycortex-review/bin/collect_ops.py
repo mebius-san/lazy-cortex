@@ -75,6 +75,7 @@ from __future__ import annotations
 from typing import NamedTuple
 
 import argparse
+import contextlib
 import json
 import os
 import re
@@ -136,8 +137,8 @@ import reapply as _reapply  # noqa: E402  # pylint: disable=import-error,wrong-i
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
 from keys import (  # noqa: E402  # pylint: disable=import-error,wrong-import-position
-    CoreCommand, EnvVar, JobFile, JobKey, JobMarker, JobStatus, Outcome, Phase, ReportVerdictKind, ReviewKey,
-    ReviewProtocol, Tag,
+    CoreCommand, EnvVar, JobFile, JobKey, JobMarker, JobStatus, Outcome, Paths, Phase, ReportVerdictKind, ReviewKey,
+    Tag,
 )
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
@@ -185,9 +186,6 @@ _DIRTY_ATTACHMENT_REASON = "an attachment would replace a file git cannot give b
 # landing; the paths follow it.
 _UNASKED_ATTACHMENT_REASON = "held back, git was not asked about an attachment path"
 
-# The protocols of this plugin one of which every review dispatch attaches to its job: the writer's wire contract
-# and the coordinator's playbook.
-_REVIEW_PROTOCOLS: Final = frozenset({ ReviewProtocol.DOC_REVIEW, ReviewProtocol.COORDINATION_PLAYBOOK })
 # The stderr line a finished review job is named with when neither its request nor the job markers name its
 # document.
 _ORPHAN_REVIEW_REASON = "a review job whose document nothing names; kept for the operator"
@@ -1707,31 +1705,75 @@ def _is_review_active(doc: Path) -> bool:
 
 def _is_review_bundle(jdir: Path) -> bool:
   """
-  Report whether a finished bundle is the review plugin's own, judged from its core job manifest.
+  Report whether a finished bundle is the review plugin's own, judged from the mark its dispatch set.
 
   Args:
     jdir: The job-bundle directory.
 
   Returns:
-    True when the manifest lists one of the review plugin's own protocols; False when the bundle has no manifest,
-    the manifest is no JSON object, or it lists none of them.
+    True when the bundle's request carries the review plugin's own mark; False when the bundle has no request, the
+    request is no JSON object, or it carries no such mark.
 
   Raises:
-    OSError: When the manifest exists but cannot be read right now.
+    OSError: When the request exists but cannot be read right now.
   """
-  manifest = jdir / JobFile.CONFIG
+  request_path = jdir / JobFile.REQUEST
 
-  # guard: a bundle without a manifest carries no mark of this plugin
-  if not manifest.is_file():
+  # guard: a bundle without a request carries no mark of this plugin
+  if not request_path.is_file():
     return False
 
-  # a manifest that cannot be read right now raises to the caller's boundary: that says nothing about whose job
+  # a request that cannot be read right now raises to the caller's boundary: that says nothing about whose job
   # it is, so it is never read as "another plugin's"
-  config = _read_json_object(manifest)
-  protocols = config.get(JobKey.PROTOCOLS) if config is not None else None
+  request = _read_json_object(request_path)
 
-  # every review dispatch attaches one of this plugin's own protocols to the job
-  return isinstance(protocols, list) and any(ref in _REVIEW_PROTOCOLS for ref in protocols)
+  # only this plugin's own dispatch sets the mark; a protocol list is no mark, since other jobs copy it
+  return request is not None and request.get(JobKey.REVIEW_JOB) is True
+
+
+def _read_reported_orphans(repo: Path) -> set[str]:
+  """
+  Read the orphan review jobs a sweep has already reported.
+
+  Args:
+    repo: The repository root.
+
+  Returns:
+    The job-bundle paths already named once; an empty set when the record is absent or cannot be read.
+  """
+  # guard: a record that is absent or unreadable forgets nothing it must keep; the orphans are named again
+  try:
+    data = json.loads((repo / Paths.RUNTIME_DIR / Paths.ORPHANS_SIDECAR).read_text(encoding = "utf-8"))
+  except (OSError, ValueError):
+    return set()
+
+  # the record is a list of bundle paths
+  return { entry for entry in data if isinstance(entry, str) } if isinstance(data, list) else set()
+
+
+def _write_reported_orphans(repo: Path, reported: set[str]) -> None:
+  """
+  Record the orphan review jobs already reported, keeping only those still on disk.
+
+  Notes:
+    - Writes the record under the repository's runtime directory.
+    - A record that cannot be written is dropped without an error; the orphans are then named again next sweep.
+
+  Args:
+    repo: The repository root.
+    reported: The job-bundle paths named so far.
+  """
+  path = repo / Paths.RUNTIME_DIR / Paths.ORPHANS_SIDECAR
+  kept = sorted(entry for entry in reported if Path(entry).is_dir())
+
+  # guard: nothing to remember and no record to clear, so no file is written
+  if not kept and not path.exists():
+    return
+
+  # a record the sweep cannot write only means the orphans are named again on the next sweep
+  with contextlib.suppress(OSError):
+    path.parent.mkdir(parents = True, exist_ok = True)
+    _atomic_io.write_bytes_atomic(path, json.dumps(kept).encode("utf-8"))
 
 
 def _read_json_object(path: Path) -> dict | None:
@@ -1819,11 +1861,11 @@ def collect_tick(repo: Path) -> dict:
   retires the bundle. A finished bundle whose own request can never be used (not a
   request object, or naming a target that cannot be turned into a path) is named once and retired; when core
   refuses that consume it is named and tried again next sweep. A finished bundle that cannot be resolved to a
-  document, the job-marker sidecar having been read as a store, is skipped silently only when it is not the review's
-  own (its manifest lists no review protocol); a review bundle whose document nothing names is named in `error` on
-  every pass and kept. A finished bundle with no `response.json` is skipped silently; when the sidecar cannot be read
-  or reads but is no store, a bundle addressed only through it is left untouched and named in `error`. A sidecar
-  that reads but is no store is set aside at the end of every pass.
+  document, the job-marker sidecar having been read as a store, is skipped silently when it is not the review's
+  own (its request carries no review ownership mark); a review bundle whose document nothing names is named in
+  `error` on the first sweep that sees it only and kept. A finished bundle with no `response.json` is skipped
+  silently; when the sidecar cannot be read or reads but is no store, a bundle addressed only through it is left
+  untouched and named in `error`. A sidecar that reads but is no store is set aside at the end of every pass.
   A job queue root that cannot be listed ends the sweep with zero counts and an `error` naming
   it. An expert folder that cannot be listed is named in `error` while the others are swept.
 
@@ -1849,13 +1891,15 @@ def collect_tick(repo: Path) -> dict:
       file reads. A result entry that is a symlink is passed over by this check: the landing judges it. Other
       finished bundles of the same document are still handed over.
     - A DONE job bundle that cannot be resolved to a target file, the job-marker sidecar having been read as a
-      store, is judged by its own core manifest. A bundle whose manifest lists one of the review plugin's own
-      protocols is the review's own: it is named in the summary's `error` and on stderr on every pass, and is
-      never consumed, never counted, never woken for and never skipped silently, until the operator resolves it.
-      A bundle without a manifest, or whose manifest lists no review protocol, belongs to another plugin's
-      pipeline and is skipped silently: never counted, never written to stderr, and never surfaced as an `error`.
-      A manifest that cannot be read right now is never read as another plugin's: the bundle is named in `error`
-      and kept. Neither kind blocks the rest of the batch.
+      store, is the review's own only when its request carries the review ownership mark, which only the review
+      plugin's own dispatch sets; a list of review protocols in the bundle's config is never such a
+      mark. A bundle without a request, or whose request carries no such mark, belongs to another plugin and is
+      skipped silently: never counted, never written to stderr, and never surfaced as an `error`. An own orphan
+      is named in the summary's `error` and on stderr on the first sweep that sees it only; later sweeps stay
+      silent about it and do not fail because of it. It is never consumed, never counted and never woken for.
+      The memory of reported orphans lives under the repository's `.runtime/`, never in a tracked file, and
+      forgets a bundle whose directory is gone. A request that cannot be read right now is never read as another
+      plugin's: the bundle is named in `error` and kept. Neither kind blocks the rest of the batch.
     - A job-marker sidecar that exists but cannot be read, or that reads but is no store, is never read as
       "no row": a bundle addressed only through it is never skipped silently as foreign. It is left untouched, not
       consumed, not counted, with no wake raised and not retired, and is named in the summary's `error`.
@@ -1910,6 +1954,9 @@ def collect_tick(repo: Path) -> dict:
   # 16 self-fed coordinator wakes).
   targets: dict[Path, list[str]] = {}
   broken: list[str] = []
+
+  # the orphan review jobs earlier sweeps already named, each named once only
+  reported = _read_reported_orphans(repo)
 
   # guard: a queue root that cannot be listed leaves nothing to sweep; the sweep reports it and ends
   try:
@@ -2004,13 +2051,16 @@ def collect_tick(repo: Path) -> dict:
 
         # Contract:
         # A DONE job bundle whose `request.json` carries no `_target_file` and whose job id has no row in the
-        # review job-markers sidecar, the sidecar having been read as a store, is judged by its own core manifest.
-        # A bundle whose manifest lists one of the review plugin's own protocols is the review's own: it is named
-        # in the summary's `error` and by one stderr line on EVERY pass, and it is NEVER consumed, NEVER counted,
-        # NEVER woken for and NEVER skipped silently, until the operator resolves it.
-        # A bundle without a manifest, or whose manifest lists no review protocol, belongs to another plugin's
-        # pipeline and is skipped silently: never counted, never written to stderr, never surfaced as an `error`.
-        # A manifest that cannot be read right now is NEVER read as "another plugin's": the bundle is named in
+        # review job-markers sidecar, the sidecar having been read as a store, is the review's own only when its
+        # `request.json` carries the ownership mark `_review_job: true`, which only the review plugin's own dispatch
+        # sets. A list of review protocols in the bundle's `config.json` is NEVER such a mark.
+        # A bundle without a request, or whose request carries no such mark, belongs to another plugin and is
+        # skipped silently: never counted, never written to stderr, never surfaced as an `error`.
+        # An own orphan is named in the summary's `error` and by one stderr line on the FIRST sweep that sees it
+        # only; later sweeps stay silent about it and do not fail because of it. It is NEVER consumed, NEVER
+        # counted and NEVER woken for. The memory of reported orphans lives under the repository's `.runtime/`,
+        # never in a tracked file, and forgets a bundle whose directory is gone.
+        # A request that cannot be read right now is NEVER read as "another plugin's": the bundle is named in
         # `error` and kept.
         # Neither kind of bundle ever blocks collection of the rest of the batch.
 
@@ -2019,12 +2069,13 @@ def collect_tick(repo: Path) -> dict:
         # row": a bundle addressed only through it is NEVER skipped silently as foreign. It is left untouched, NOT
         # consumed, NOT counted, no wake is raised, it is NOT retired, and it is named in the summary's `error`.
 
-        # no `_target_file` and no marker link: the bundle's own manifest decides whose job it is. One that
-        # carries a review protocol is this plugin's and is named on every pass; any other is skipped silently
+        # no `_target_file` and no marker link: the ownership mark of the bundle's request decides whose job it is.
+        # This plugin's own orphan is named on the first sweep only; any other bundle is skipped silently
         if resolved is None:
-          if _is_review_bundle(jdir):
+          if _is_review_bundle(jdir) and str(jdir) not in reported:
             sys.stderr.write(f"collect-tick: {jdir}: {_ORPHAN_REVIEW_REASON}\n")
             broken.append(str(jdir))
+            reported.add(str(jdir))
           continue
 
         # Contract:
@@ -2140,6 +2191,9 @@ def collect_tick(repo: Path) -> dict:
   # waiver: 'files'/'dispatched' are this sweep's own wire-shape keys, not keys.py-promoted constants
   summary: dict[str, int | str] = {"files": len(targets), "dispatched": dispatched}
   errors = broken + failed
+
+  # the orphans named so far are remembered, and those whose bundle is gone are forgotten
+  _write_reported_orphans(repo, reported)
 
   # a sweep with failures must not report success via exit 0 (the error-ledger contract)
   if errors:

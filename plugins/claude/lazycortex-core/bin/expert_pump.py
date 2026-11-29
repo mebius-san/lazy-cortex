@@ -18,6 +18,7 @@ import sys
 import threading
 import time
 import traceback
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path
@@ -41,7 +42,8 @@ from plugin_dirs import is_cache_root  # pylint: disable=import-error
 # pylint: disable-next=import-error
 from job_response import classify_response, is_job_bundle, is_success, outcome_tokens, read_response
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
-from worktree_tasks import WorktreeStartError, WorktreeTaskManager  # pylint: disable=import-error
+# pylint: disable-next=import-error
+from worktree_tasks import BaseMerge, WorktreeMergeError, WorktreeStartError, WorktreeTaskManager
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 from provider_env import ProviderKey, apply_spawn_env, resolve_token  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
@@ -54,7 +56,7 @@ import recover  # pylint: disable=import-error
 import sandbox_scope  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 from constants import (  # pylint: disable=import-error
-  ClaudeSettingsFile, ClaudeSettingsKey,
+  BaseMergeKey, ClaudeSettingsFile, ClaudeSettingsKey,
   DaemonKey, EnvVar, GitConfigKey, HaltKey, HaltReason, IncidentActor, IncidentKey, IncidentKind, IncidentPhase,
   IncidentSeverity, JobArtifact, JobConfigKey, JobErrorCategory, JobFile, JobIODir, JobLogOutcome, JobMarker,
   JobOutcome, JobRequestKey, JobResponseKey, JobStatus, RateLimitGuardKey, RateLimitRecordKey, RuntimeFile,
@@ -90,6 +92,8 @@ _FORBIDDEN_COMMIT_FAILURE = (
 )
 # The temp file a claim's copy record is written into before it is renamed over the record itself.
 _CLAIM_COPIES_TMP = f"{JobArtifact.CLAIM_COPIES}.tmp"
+# The temp file, beside the buckets, a base-merge record is written into before it is renamed over the record itself.
+_BASE_MERGE_TMP = f"{JobFile.BASE_MERGE}.tmp"
 
 # Idle-watchdog defaults. A `claude -p` stream whose stdout is silent longer than
 # _STREAM_IDLE_TIMEOUT_DEFAULT seconds is treated as a transient freeze; the spawn's
@@ -144,7 +148,7 @@ RATE_LIMIT_BLIND_TEMPLATE = (
 # Runtime bookkeeping files the dead-job record leaves out of the expert's partial output.
 _DEAD_JSON_INTERNAL_FILES = {
   JobMarker.READY, JobMarker.PID, JobFile.REQUEST, JobMarker.DEAD, JobMarker.DEAD_CANDIDATE,
-  JobArtifact.DEAD_JSON, JobArtifact.CLAIM_COPIES, _CLAIM_COPIES_TMP,
+  JobArtifact.DEAD_JSON, JobArtifact.CLAIM_COPIES, _CLAIM_COPIES_TMP, _BASE_MERGE_TMP,
 }
 # Job-liveness classification thresholds (seconds): a job that died faster than
 # _STARTUP_CRASH_SEC with no output likely crashed at startup; one alive longer
@@ -1069,6 +1073,232 @@ def _resolve_base_branch(repo: Path) -> str | None:
   daemon = load_section(repo / SettingsFile.REL, SettingsKey.DAEMON)
   git_cfg = daemon.get(DaemonKey.GIT) or {}
   return git_cfg.get(GitConfigKey.BASE_BRANCH)
+
+
+
+# ----------------------------------------------------------------------------------------
+@dataclass(frozen = True)
+class _JobWorktree:
+  """
+  An isolated job's worktree, ready for the spawn.
+
+  Attributes:
+    path: The worktree directory.
+    branch_created: Whether this attempt created the job branch.
+    branch_preexisted: Whether the branch existed before the job's first attempt.
+    pre_spawn_tip: The branch tip after the base merge and before the spawn; None when the tip cannot be read.
+  """
+
+  # The worktree directory.
+  path: Path
+  # Whether this attempt created the job branch.
+  branch_created: bool
+  # Whether the branch existed before the job's first attempt.
+  branch_preexisted: bool
+  # The branch tip after the base merge and before the spawn; None when it cannot be read.
+  pre_spawn_tip: str | None
+
+
+
+# ----------------------------------------------------------------------------------------
+def _start_job_worktree(jdir: Path,
+                        mgr: WorktreeTaskManager,
+                        cfg: dict,
+                        *,
+                        branch: str,
+                        start_point: str | None,
+                        base_ref: str,
+                        bootstrap_cmd: str | None) -> _JobWorktree | None:
+  """
+  Provide a ready worktree for an isolated job, its branch carrying base and its environment bootstrapped.
+
+  The record of the base merge is written into the job's `context/` as soon as the merge lands, and a merge whose
+  record cannot be written is taken back off the branch. A damaged record of an earlier claim fails the job before
+  anything is created.
+
+  Args:
+    jdir: Job bundle directory a failure is written to.
+    mgr: Manager of the repository's job worktrees.
+    cfg: Parsed `config.json` of the job.
+    branch: The job branch, created when absent.
+    start_point: Commit-ish a fresh branch forks off, or None for fresh base.
+    base_ref: The ref base is merged from.
+    bootstrap_cmd: The configured bootstrap command, or None.
+
+  Returns:
+    The ready worktree, or None when a step failed or an earlier claim's record is damaged; the job error is then
+    written and the removal of any worktree created is attempted; one whose removal fails is left for the orphan
+    collection.
+
+  Raises:
+    OSError: When the bundle cannot record the branch origin or the base merge, or git cannot be run; the worktree is
+      removed first. A base merge whose record cannot be written is taken back off the branch, or the error says it
+      could not be.
+  """
+  # the record of an earlier claim's merge is read before anything is created, so a damaged one costs no merge
+  try:
+    earlier = _read_base_merge_conflicts(jdir)
+  except ValueError as error:
+    _write_error(jdir, JobErrorCategory.LOGICAL, str(error))
+    return None
+
+  # the job's own worktree on its branch, fresh or continued
+  try:
+    worktree_dir, branch_created = mgr.create(jdir.name, branch, start_point = start_point)
+  except WorktreeStartError as error:
+    _write_error(jdir, JobErrorCategory.LOGICAL, f"workspace: branch worktree failed: {error}")
+    return None
+
+  # whether the job continues earlier work is fixed at its first attempt, before anything can fail it, and base comes
+  # into the branch before anything else sees the tree, so the merge commit never counts as the job's own work; the
+  # worktree already exists, so none of these steps may leave it behind
+  try:
+    branch_preexisted = _ensure_branch_origin(jdir, branch_created = branch_created)
+    base_merge = mgr.merge_base_into_branch(worktree_dir, base_ref, author = _parse_merge_author(cfg))
+
+    # the record is written as soon as the merge lands, so a failure later in this claim cannot lose it; a record
+    # that cannot be written takes the merge back off the branch, so the next claim merges and records it again
+    try:
+      _write_base_merge(jdir, base_merge, earlier)
+    except OSError as error:
+      undo_failure = mgr.undo_merge(worktree_dir, base_merge)
+
+      # a merge left on the branch unrecorded is named in the failure, never left silent
+      if undo_failure is not None:
+        raise OSError(f"{JobFile.BASE_MERGE} could not be written ({error}), and the merge could not be taken back "
+                      f"off the branch: {undo_failure}") from error
+      raise
+  except WorktreeMergeError as error:
+    mgr.remove(worktree_dir)
+    _write_error(jdir, JobErrorCategory.TRANSIENT, f"workspace: branch base merge failed: {error}")
+    return None
+  except OSError:
+    mgr.remove(worktree_dir)
+    raise
+
+  # rebuild the gitignored execution environment the worktree does not materialise
+  bootstrap_error = mgr.bootstrap(worktree_dir, bootstrap_cmd)
+
+  # guard: a broken environment must fail the job before the spawn, not confuse the agent mid-run
+  if bootstrap_error is not None:
+    mgr.remove(worktree_dir)
+    _write_error(jdir, JobErrorCategory.TRANSIENT, f"workspace: branch {bootstrap_error}")
+    return None
+
+  # the tip before the spawn anchors the did-anything-land check — on a continuation the
+  # branch already carries earlier rounds' commits, so "commits over base" would not do
+  return _JobWorktree(worktree_dir, branch_created, branch_preexisted, _worktree_head(worktree_dir))
+
+
+def _parse_merge_author(cfg: dict) -> tuple[str, str] | None:
+  """
+  Return the identity a job's base merge commit is authored under.
+
+  Args:
+    cfg: Parsed `config.json` of the job.
+
+  Returns:
+    The name and email of the job's `git_author`, or None when either is missing or not a non-empty string.
+  """
+  git_author = cfg.get(JobConfigKey.GIT_AUTHOR)
+
+  # guard: a `git_author` of any other shape names no identity
+  if not isinstance(git_author, dict):
+    return None
+
+  # the two parts of the identity, as the expert's own commit environment reads them
+  # waiver: keys of the `git_author` block, shared with the expert's own commit environment
+  name, email = git_author.get("name"), git_author.get("email")
+
+  # both parts must be usable, or the ambient identity applies
+  return (name, email) if isinstance(name, str) and isinstance(email, str) and name and email else None
+
+
+def _read_base_merge_conflicts(jdir: Path) -> list | None:
+  """
+  Return the conflict entries of the base-merge record an earlier claim of the bundle wrote.
+
+  Args:
+    jdir: Job bundle directory.
+
+  Returns:
+    The entries as recorded, or None when the bundle holds no record.
+
+  Raises:
+    ValueError: When a record exists but cannot be read or holds no list of conflicts.
+  """
+  record = jdir / JobIODir.CONTEXT / JobFile.BASE_MERGE
+  try:
+    conflicts = json.loads(record.read_text(encoding = "utf-8"))[BaseMergeKey.CONFLICTS]
+  except FileNotFoundError:
+    # no record: no earlier claim of this bundle merged base
+    return None
+  except (OSError, ValueError, KeyError, TypeError) as error:
+    # a record that is there but unreadable leaves what earlier claims lost unknown, which is never read as nothing
+    raise ValueError(f"{JobFile.BASE_MERGE} of an earlier claim cannot be read: {type(error).__name__}: {error}") \
+      from error
+
+  # guard: the entries must be a list for the next record to carry them on
+  if not isinstance(conflicts, list):
+    raise ValueError(f"{JobFile.BASE_MERGE} of an earlier claim holds no list of conflicts")
+  return conflicts
+
+
+def _write_base_merge(jdir: Path, merge: BaseMerge, earlier: list | None) -> None:
+  """
+  Record the base merge of a job's claim in its `context/`, for the expert to redo what the branch lost.
+
+  A claim that made no merge commit keeps a record an earlier claim of the same bundle wrote, since that record
+  still describes the last merge into the branch. A claim that made a merge commit writes that merge's top-level
+  fields and lists the conflicts of the earlier record ahead of its own, each entry carrying the branch tip from
+  before the merge that lost its path. A write that fails leaves the earlier record as it was.
+
+  Args:
+    jdir: Job bundle directory.
+    merge: What the claim's base merge did.
+    earlier: The conflict entries of the record an earlier claim wrote, or None when there is none.
+
+  Raises:
+    OSError: When the record cannot be written; an earlier record is then left intact.
+  """
+
+  # Domain(runtime.job-execution):
+  # # What a retried job still has to redo after base merges
+  # A job may be claimed more than once before it finishes, and base may move between the claims. The record of
+  # what base overrode therefore belongs to the job, not to one claim: a claim that merged nothing leaves the
+  # record as it stands, and a claim that merged again adds what it overrode after what the earlier claims
+  # overrode, each path with the branch state from before the merge that lost it, so nothing the job still has to
+  # redo drops out of the list.
+
+  # a claim that merged nothing keeps the record of an earlier claim's merge, which still counts
+  if merge.merge_commit is None and earlier is not None:
+    return
+
+  # the record is written whole into a temp file beside the buckets and renamed over the record, so a write that
+  # fails midway leaves the earlier record as it was; the bucket may not exist when the job declared no context
+  record = jdir / JobIODir.CONTEXT / JobFile.BASE_MERGE
+  record_tmp = jdir / _BASE_MERGE_TMP
+  record.parent.mkdir(exist_ok = True)
+  text = json.dumps({
+    BaseMergeKey.BASE_REF: merge.base_ref,
+    BaseMergeKey.BASE_COMMIT: merge.base_commit,
+    BaseMergeKey.PRE_MERGE_TIP: merge.pre_merge_tip,
+    BaseMergeKey.MERGE_COMMIT: merge.merge_commit,
+    BaseMergeKey.CONFLICTS: [ *(earlier or []), *(
+      {
+        BaseMergeKey.PATH: conflict.path,
+        BaseMergeKey.KIND: conflict.kind,
+        BaseMergeKey.PRE_MERGE_TIP: merge.pre_merge_tip,
+      } for conflict in merge.conflicts
+    ) ],
+  }, indent = 2)
+  try:
+    record_tmp.write_text(text, encoding = "utf-8")
+    os.replace(record_tmp, record)
+  except OSError:
+    # the half-written temp file is dropped; the failure itself goes up to the claim
+    record_tmp.unlink(missing_ok = True)
+    raise
 
 
 def _worktree_head(worktree: Path) -> str | None:
@@ -2456,7 +2686,10 @@ def _process_one(repo: Path, expert_name: str, jdir: Path) -> None:
     OSError: When the expert process cannot be started although the binary is on PATH; it is the job's own failure.
       Also when an isolated job's bundle cannot hold the branch-origin record written right after its worktree is
       created, or holds a record that cannot be read; in both cases the worktree is removed before the error
-      propagates. Also when the job tree cannot be read while the claim records the orphans it overlaps.
+      propagates. Also when the bundle cannot hold the record of the base merge, in which case the merge is taken
+      back off the branch, or the error says it could not be, and the worktree is removed; and when git cannot be
+      run during the base merge, in which case the worktree is removed too. Also when the job tree cannot be read
+      while the claim records the orphans it overlaps.
   """
   # the idle-watchdog settings are read per job, a cheap single-file read that keeps each spawn on the live config
   daemon = load_section(repo / SettingsFile.REL, SettingsKey.DAEMON)
@@ -2611,32 +2844,30 @@ def _process_one(repo: Path, expert_name: str, jdir: Path) -> None:
       worktree_root = git_cfg.get(GitConfigKey.WORKTREE_ROOT, ".worktrees"),
       worktree_links = git_cfg.get(GitConfigKey.WORKTREE_LINKS) or (),
     )
-    try:
-      worktree_dir, branch_created = mgr.create(jdir.name, job_branch, start_point = branch_from)
-    except WorktreeStartError as error:
-      _write_error(jdir, JobErrorCategory.LOGICAL, f"workspace: branch worktree failed: {error}")
+
+    # the ref base is merged from at every claim; resolved first, so a base that names nothing creates nothing
+    base_ref = mgr.find_base_ref()
+
+    # guard: the configured base resolves neither as its remote tracking ref nor locally — the operator's to fix
+    if base_ref is None:
+      # waiver: one-off human-facing message
+      _write_error(jdir, JobErrorCategory.LOGICAL, f"workspace: branch base {base_branch!r} resolves to no commit")
       return
 
-    # whether the job continues earlier work is fixed at its first attempt, before anything can fail it; the
-    # worktree already exists, so a bundle that cannot hold the record must not leave it behind
-    try:
-      branch_preexisted = _ensure_branch_origin(jdir, branch_created = branch_created)
-    except OSError:
-      mgr.remove(worktree_dir)
-      raise
+    # the worktree is created, brought up to base and bootstrapped; a failure has already been written to the job
+    started = _start_job_worktree(
+      jdir, mgr, cfg, branch = job_branch, start_point = branch_from, base_ref = base_ref,
+      bootstrap_cmd = git_cfg.get(GitConfigKey.WORKTREE_BOOTSTRAP_CMD),
+    )
 
-    # rebuild the gitignored execution environment the worktree does not materialise
-    bootstrap_error = mgr.bootstrap(worktree_dir, git_cfg.get(GitConfigKey.WORKTREE_BOOTSTRAP_CMD))
-
-    # guard: a broken environment must fail the job before the spawn, not confuse the agent mid-run
-    if bootstrap_error is not None:
-      mgr.remove(worktree_dir)
-      _write_error(jdir, JobErrorCategory.TRANSIENT, f"workspace: branch {bootstrap_error}")
+    # guard: the worktree could not be started — the job error is written and the worktree removal attempted
+    if started is None:
       return
 
-    # the tip before the spawn anchors the did-anything-land check — on a continuation the
-    # branch already carries earlier rounds' commits, so "commits over base" would not do
-    pre_spawn_tip = _worktree_head(worktree_dir)
+    # the started worktree's facts drive the spawn below
+    worktree_dir = started.path
+    branch_created, branch_preexisted = started.branch_created, started.branch_preexisted
+    pre_spawn_tip = started.pre_spawn_tip
 
   # a commitless finish is open only to a continuation of a branch that existed before the job's first attempt,
   # in a bundle its dispatcher marked — a first run keeps its commit obligation, retried or not

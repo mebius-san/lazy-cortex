@@ -73,8 +73,8 @@ Subcommands:
                  core; prints `{job_id, status, warnings}`, or `{error}` on a refusal).
 - `core-cli` — print the absolute path of the `lazycortex-core` CLI this plugin resolves
                  for the repository the working directory belongs to: `$LAZYCORTEX_PLUGIN_DIRS`,
-                 the dev-vault sibling, the checkout's own plugin tree, then the install the
-                 registry records for this repository or the user; the coordinator agent holds
+                 the dev-vault sibling, then the install the registry records for this
+                 repository or the user; the coordinator agent holds
                  it as `<core-cli>` for the wake.
 """
 from __future__ import annotations
@@ -935,7 +935,8 @@ def cmd_clear_multi_ticks(args: argparse.Namespace) -> int:
   # waiver: type: ignore — a whole-project mypy run binds `note_ops` to
   # `lazycortex-specs/bin/note_ops.py`, so this review module's attributes are unknown to it
   report = note_ops.build_report(lf_text)  # type: ignore[attr-defined]
-  # waiver: 'multi_ticked_questions'/'both_ticked_candidates' are parse-note's own wire-shape keys (note_ops docstring)
+  # waiver: 'multi_ticked_questions'/'both_ticked_candidates' are parse-note's own wire-shape keys (note_ops
+  # docstring)
   cleared = len(report["multi_ticked_questions"]) + len(report["both_ticked_candidates"])
 
   # write only when a question or a candidate was cleared, so a repeat call is a no-op on disk
@@ -1489,7 +1490,8 @@ def build_parser() -> argparse.ArgumentParser:
   p_decisions.add_argument("file")
   p_decisions.set_defaults(func = cmd_decisions_context)
 
-  # `guidelines-context` — the role's plugin canon and the product guideline paths for a main / barrier writer dispatch
+  # `guidelines-context` — the role's plugin canon and the product guideline paths for a main / barrier writer
+  # dispatch
   # waiver: argparse CLI signature, not a domain key
   p_guidelines = sub.add_parser(
       "guidelines-context", help = "print the guideline paths one expert carries on one file",

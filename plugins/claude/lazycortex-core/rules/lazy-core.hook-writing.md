@@ -4,6 +4,9 @@ paths:
   - ".claude/hooks/**"
   - ".claude/templates/core/hook-template.py"
   - ".githooks/**"
+size-waiver:
+  reason: "Loads only when a hook script is read; the authoring contract works better whole than split."
+  max_bytes: 11154
 ---
 # Hook Authoring
 

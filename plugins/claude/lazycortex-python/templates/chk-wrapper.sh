@@ -26,9 +26,8 @@ _run() {
 }
 
 # Locate the plugin through the shared locator deployed beside this wrapper: the exported plugin
-# directories, then this checkout's own plugins/claude/ tree (a worktree's own tree inside a worktree),
-# last the install the registry records for this repository or for the whole user — never another
-# project's install. A miss prints the locator's error naming every place searched, and the wrapper stops.
+# directories, then the install the registry records for this repository or for the whole user — never
+# another project's install, and never this checkout's own plugins/claude/ tree unless an export names it. A miss prints the locator's error naming every place searched, and the wrapper stops.
 _here=$(cd "$(dirname "$0")" && pwd)
 _locator="$_here/lazy_python_locator.py"
 if [ ! -f "$_locator" ]; then

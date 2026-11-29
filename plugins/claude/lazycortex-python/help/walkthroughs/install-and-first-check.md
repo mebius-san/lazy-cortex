@@ -1,7 +1,7 @@
 ---
 chapter_type: walkthrough
 summary: Install lazycortex-python, let the install bring the project venv up to date, then run chk-py all -q and tst-py -q to prove the checker stack is clean.
-last_regen: 2026-11-28
+last_regen: 2026-11-29
 diagram_spec:
   anchor: "Install-and-first-check flow"
   request: "Sequence diagram: user runs /lazy-python.install (quiet install wizard, detail out of scope here); its last step creates or updates the project-local .venv from pyproject.toml with mypy/pylint/pytest/ruff plus pytest-clarity/pytest-sugar/pytest-xdist → user runs cli/chk-py all -q from a terminal → the shared venv resolver probes $VIRTUAL_ENV, then the target venv ([tool.lazy-python] venv or <repo>/.venv), finds it fresh and activates it (it would configure a missing or stale one itself unless protected mode or bootstrap-fallback = false forbids it) → the six-step gate runs in order: pcf, toi, cmp, mypy, rf (ruff), pylint, each reporting clean on the still-untouched repo (the guideline-review phase is deliberately NOT part of this run — it has its own cadence) → user runs cli/tst-py -q to confirm the same venv's pytest works → pytest completes with no failures."
@@ -11,8 +11,8 @@ source_skills:
   - chk
   - tst
   - pcf.py
-source_sha: 0044ac4308cce96cc832c6dbbbe2042b5ad738d5
-surface_sha: 41a6ab6e495989683fab3e3b566f5504d289e820401e6a0ec0811c34a8a801ec
+source_sha: 0f7bd5a43f90b801c81b838142cc0b5010f9edba
+surface_sha: 26b538150b5d374d2f91a7879ccba7ecfb4ecbdc22385909a54198feca03e6e6
 ---
 # Bootstrap the plugin in a clean repo and confirm the checker stack is wired up
 
@@ -69,6 +69,8 @@ bash ./cli/tst-py -q
 ```
 
 `tst-py` uses the same venv resolver as `chk-py`, so it activates the venv the previous step reused (and would configure it the same way if it were missing or stale), then runs `pytest -q` across everything under `tests/` (a bare `tst-py` and `tst-py all` are the same whole-suite run; `tst-py <module>` scopes to `tests/<module>/`). It also loads a small dedup plugin so a test collected twice through re-export shims runs only once, and a CPU-yield plugin that lowers the test run's priority so the machine stays responsive. Because `pytest` (plus the `pytest-clarity`, `pytest-sugar` and `pytest-xdist` plugins) is already in the project venv, this step should activate instantly with no new installs. Same as Step 2, a bare `tst-py -q` works instead once `~/.local/bin` is on your `$PATH`.
+
+Two environment variables change the run, and neither is needed for this first check. Setting `LAZYCORTEX_TST_PASSTHROUGH_PY` to anything but empty or `0` switches `tst-py` to passthrough mode, meant for a project's own test runner that calls it: every argument goes to pytest as given, with no module check, no `-q` handling and no dedup plugin, so the caller owns what runs. Setting `LAZYCORTEX_TOOL_PYTEST` to the path of a pytest executable skips the venv resolver and runs that pytest instead; a path that names no file is refused. If your repo records a bootstrap script as `python.env_source` (the install does this when it finds exactly one of `cli/env`, `.env.sh` or `scripts/env.sh`), both `chk-py` and `tst-py` source it after the venv is active.
 
 **Verification gate**: on a repo with no `tests/` directory yet, `tst-py` refuses up front with a "does not exist" message instead of handing pytest a missing path — that is expected on a fresh repo and not a venv problem; create a `tests/` directory (or add your first test) and re-run. The same refusal fires for `tst-py <module>` when `tests/<module>/` is missing, and it lists the modules that do exist. On a repo with existing tests, confirm the run completes with `0 failed` (whatever the passed/skipped counts happen to be). Either outcome confirms the venv resolver and the pytest wiring both work. If a test does fail on a repo with existing tests, the failing-tests rule installed in Step 1 applies: the failure is judged first, and no test is edited or excluded from the run without your explicit yes. A hard error here (e.g. `pytest: command not found`) means the project venv didn't build correctly; run `bash ./cli/cfg-py` to rebuild it and re-run `bash ./cli/chk-py all -q` to diagnose before moving on.
 

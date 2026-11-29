@@ -1,7 +1,7 @@
 ---
 chapter_type: walkthrough
 summary: Bootstrap the per-repo runtime daemon, then recover it with /lazy-runtime.recover from any of its halt reasons.
-last_regen: 2026-11-28
+last_regen: 2026-11-29
 diagram_spec:
   - anchor: "Install and daemon setup"
     request: "Sequence diagram: User runs /lazy-core.install, which writes .claude/bin/lazy.runtime.sh + lazy.settings.json[experts] + flat daemon and routines sections with daemon.enabled false and never touches the daemon; then runs /lazy-core.daemon-setup, answers yes to enabling the daemon and to driving it from this checkout, and the skill installs the supervisor unit."
@@ -16,8 +16,8 @@ source_skills:
   - lazy-core.install
   - lazy-core.daemon-setup
   - lazy-runtime.recover
-source_sha: a1e266e6ebbd25df6dea18b4bf8b1a7ae03ef361
-surface_sha: 8817d368c564e90bb73bf47937a0f27be190abe6dbf9e3538967d9f5ed0b8b70
+source_sha: 0f7bd5a43f90b801c81b838142cc0b5010f9edba
+surface_sha: 524634e5723c42fb3e47f796ab6cf67d3815360e699a0233efc207007ce20016
 ---
 # How do I bootstrap the runtime daemon and recover it if it halts?
 
@@ -57,7 +57,7 @@ Run `/lazy-core.daemon-setup`. This is the one skill that owns the daemon, and y
 - **Enable the daemon.** While `daemon.enabled` is `false` it asks whether a background daemon should supervise this project. Answer no and nothing is written and it stops there; routines keep running through `/lazy-runtime.tick`, and a later run asks again because the flag is still `false`.
 - **Pick the driving checkout.** It asks whether this checkout on this machine drives the daemon and records the answer in `daemon.run_here`, a map from hostname to checkout path. Answer no and it records an empty map: no supervisor starts anywhere until a checkout is named. A machine or checkout the map already names is not asked again, and a map left in an old boolean or bare host-list shape is replaced by the answer. A machine or checkout the map does not name gets no supervisor, and the daemon refuses to start there. When the map names a different checkout for this machine, the skill does not ask: it prints the path the map names and removes this checkout's own supervisor unit, since a unit for a checkout that must not run here keeps a duplicate daemon alive. Re-pointing the map is a deliberate edit you make yourself. **The checkout you name must be a git-only clone outside Dropbox** — the daemon refuses to start in any checkout whose resolved path has a component named `Dropbox`, starting with `Dropbox` (`Dropbox (Personal)`, `~/Library/CloudStorage/Dropbox…`), or ending in ` Dropbox` (`Auriglaci Dropbox`), printing a one-line refusal and recording a `dropbox_denied` incident instead of ever attempting to run — see **After you're done** below for the fix if your working checkout already lives on Dropbox.
 - **Inbox ownership guard.** Before any supervisor exists, it refuses to go on when two checkouts would end up driving the same physical inbox directory — the duplicate imports are not automatically reversible. It names the other checkout and tells you the two projects' `daemon.run_here` maps must not both name a checkout on this host. Which checkout drives a shared inbox is your decision; the skill never resolves it for you. A checkout the map does not name skips this check, since the daemon already refuses to start there on its own.
-- **Install the supervisor.** It derives everything else itself — a launchd unit on macOS, a systemd user unit on Linux, whether this repo ships plugin sources (dev-mode), and the interpreter the unit runs — and installs the unit, replacing an old basename-only unit for the same checkout. The unit runs the absolute interpreter the skill resolves (an interpreter you pinned for the project if it still exists, otherwise `python3`), and honours any login-shell or env-file options already recorded for the supervisor, so a headless host can still see its token and `PATH`. On a machine or checkout the map does not name, it instead removes this checkout's unit if one is loaded.
+- **Install the supervisor.** It derives everything else itself — a launchd unit on macOS, a systemd user unit on Linux, and the interpreter the unit runs — and installs the unit, replacing an old basename-only unit for the same checkout. The unit runs the absolute interpreter the skill resolves (an interpreter you pinned for the project if it still exists, otherwise `python3`), and honours any login-shell or env-file options already recorded for the supervisor, so a headless host can still see its token and `PATH`. Whether the daemon runs from the installed plugins or from this checkout's own plugin sources is never derived, asked, or written by the skill: it is the operator's own `daemon.supervisor.dev_mode` key, and only the literal `true` runs the daemon from the checkout's sources — absent, or any other value, runs it from the installed plugins. The skill only reports which way that key currently reads. On a machine or checkout the map does not name, it instead removes this checkout's unit if one is loaded.
 - **Metrics.** Once a supervisor is installed it asks once whether to enable the Prometheus-compatible `/metrics` endpoint. On yes it picks a free loopback port automatically (recorded per machine, not in the tracked file) and refreshes the host's scrape-targets file. On no it records the decline and does not ask again.
 
 The skill ends with a report line per step. When it wrote the tracked `lazy.settings.json` — it carries the gates to every clone — commit that file.

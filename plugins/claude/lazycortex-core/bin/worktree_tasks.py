@@ -1,18 +1,20 @@
 """
-Lifecycle for job-isolated git worktrees: create-or-reuse, provision, bootstrap, remove, sweep.
+Lifecycle for job-isolated git worktrees, and the base merge that brings each job branch up to date.
 
 An isolated expert job runs on its own branch inside a linked worktree under
 `<repo>/<worktree_root>/job-<job_id>/`, so the primary checkout never leaves the base branch and
 an agent's dirt or crash cannot touch the operator's tree. The manager creates the worktree off
-fresh base (or off the job's existing branch on a continuation), copies the gitignored local
-config in, runs the operator's bootstrap command, and removes the worktree once the job ends —
-the branch always survives; reintegration belongs to the coordinator, never to the runtime.
+fresh base (or off the job's existing branch on a continuation), merges base into the branch at every claim,
+copies the gitignored local config in, runs the operator's bootstrap command, and removes the worktree once the
+job ends — the branch always survives; reintegration into base belongs to the coordinator, never to the runtime.
 """
 from __future__ import annotations
 
 import os
 import shutil
 import subprocess
+from dataclasses import dataclass
+from enum import StrEnum
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
@@ -23,6 +25,7 @@ if TYPE_CHECKING:
   from collections.abc import Sequence
 
 
+# ----------------------------------------------------------------------------------------
 class WorktreeStartError(RuntimeError):
   """
   Raised when a job worktree cannot be created or provisioned.
@@ -33,15 +36,107 @@ class WorktreeStartError(RuntimeError):
   """
 
 
+
+# ----------------------------------------------------------------------------------------
+class WorktreeMergeError(RuntimeError):
+  """
+  Failure to merge the base branch into a job branch inside its worktree.
+
+  Reported for any way the merge cannot be completed, whether git refused it or it could not be concluded for base;
+  the job branch is then left at its tip from before the merge, unless git cannot abort the merge or move the branch
+  back, which the error then says.
+  """
+
+
+
+# ----------------------------------------------------------------------------------------
+class ConflictKind(StrEnum):
+  """
+  The kinds of conflict a base merge records, named from the job branch's side.
+
+  Attributes:
+    BOTH_MODIFIED: Branch and base changed the same file in ways git could not merge on its own.
+    BOTH_ADDED: Branch and base each added the file with different content.
+    DELETED_BY_BRANCH: The branch deleted the file and base modified it.
+    DELETED_BY_BASE: The branch modified the file and base deleted it.
+    ADDED_BY_BRANCH: Only the branch has the path, the branch's side of a rename both sides made differently.
+    ADDED_BY_BASE: Only base has the path, base's side of a rename both sides made differently.
+    DELETED_BY_BOTH: The common ancestor's path that both sides renamed away differently.
+  """
+
+  # Branch and base changed the same file in ways git could not merge on its own.
+  BOTH_MODIFIED = "both-modified"
+  # Branch and base each added the file with different content.
+  BOTH_ADDED = "both-added"
+  # The branch deleted the file and base modified it.
+  DELETED_BY_BRANCH = "deleted-by-branch"
+  # The branch modified the file and base deleted it.
+  DELETED_BY_BASE = "deleted-by-base"
+  # Only the branch has the path, the branch's side of a rename both sides made differently.
+  ADDED_BY_BRANCH = "added-by-branch"
+  # Only base has the path, base's side of a rename both sides made differently.
+  ADDED_BY_BASE = "added-by-base"
+  # The common ancestor's path that both sides renamed away differently.
+  DELETED_BY_BOTH = "deleted-by-both"
+
+
+
+# ----------------------------------------------------------------------------------------
+@dataclass(frozen = True)
+class MergeConflict:
+  """
+  One path where a base merge overrode the job branch's side.
+
+  Attributes:
+    path: Path relative to the worktree root, as git lists it.
+    kind: The kind of conflict.
+  """
+
+  # Path relative to the worktree root, as git lists it.
+  path: str
+  # The kind of conflict.
+  kind: ConflictKind
+
+
+
+# ----------------------------------------------------------------------------------------
+@dataclass(frozen = True)
+class BaseMerge:
+  """
+  Outcome of a base merge into a job branch.
+
+  Attributes:
+    base_ref: The ref that was merged, `origin/<base>` or the local base branch.
+    base_commit: The commit `base_ref` resolved to.
+    pre_merge_tip: The branch tip before the merge.
+    merge_commit: The merge commit the merge created; None when the branch already contained base or was
+      fast-forwarded to it.
+    conflicts: The paths where base's side replaced the branch's, sorted by path.
+  """
+
+  # The ref that was merged.
+  base_ref: str
+  # The commit the merged ref resolved to.
+  base_commit: str
+  # The branch tip before the merge.
+  pre_merge_tip: str
+  # The merge commit; None when the branch already contained base or was fast-forwarded to it.
+  merge_commit: str | None
+  # The paths where base's side replaced the branch's, sorted by path.
+  conflicts: tuple[MergeConflict, ...]
+
+
+
+# ----------------------------------------------------------------------------------------
 class WorktreeTaskManager:
   """
   Owns the linked-worktree lifecycle for isolated expert jobs.
 
-  Each job gets one worktree directory named after its job id, checked out on the job's own
-  branch. The manager never merges, never opens pull requests, and never registers state: a
-  worktree lives exactly as long as the pump's synchronous run over one job, and anything left
-  behind by a crash is an orphan the hourly `sweep` collects. The daemon's main loop is serial
-  by contract, so no live worktree exists while `sweep` runs.
+  Each job gets one worktree directory named after its job id, checked out on the job's own branch. The manager
+  brings base into a job branch at every claim, but never merges a branch back into base, never opens pull requests,
+  and never registers state: a worktree lives exactly as long as the pump's synchronous run over one job, and
+  anything left behind by a crash is an orphan the hourly orphan collection removes. The daemon's main loop is
+  serial by contract, so no live worktree exists while that collection runs.
   """
 
   _LOCAL_CONFIG = ( ".claude/settings.local.json", ".claude/lazy.settings.local.json" )
@@ -62,6 +157,24 @@ class WorktreeTaskManager:
   _LEAD_CHARS = b"!#"
   # The path segment that climbs out of a directory.
   _PARENT_SEGMENT = ".."
+  # The ref of the commit a worktree has checked out.
+  _HEAD = "HEAD"
+  # The message of the merge commit that brings base into a job branch.
+  _MERGE_MESSAGE = "Merge {base_ref} into the job branch"
+  # Git options every base-merge command carries: a recorded resolution is never replayed, and a path is a literal.
+  _MERGE_OPTIONS = ( "-c", "rerere.enabled=false", "--literal-pathspecs" )
+  # The index stage that holds base's side of an unmerged path during a merge into the job branch.
+  _BASE_STAGE = 3
+  # The conflict kind of each set of index stages an unmerged path holds: 1 the common ancestor, 2 the branch, 3 base.
+  _KIND_BY_STAGES = {
+    frozenset({ 1, 2, 3 }): ConflictKind.BOTH_MODIFIED,
+    frozenset({ 2, 3 }): ConflictKind.BOTH_ADDED,
+    frozenset({ 1, 3 }): ConflictKind.DELETED_BY_BRANCH,
+    frozenset({ 1, 2 }): ConflictKind.DELETED_BY_BASE,
+    frozenset({ 2 }): ConflictKind.ADDED_BY_BRANCH,
+    frozenset({ 3 }): ConflictKind.ADDED_BY_BASE,
+    frozenset({ 1 }): ConflictKind.DELETED_BY_BOTH,
+  }
 
   def __init__(self,
                repo: Path,
@@ -95,7 +208,8 @@ class WorktreeTaskManager:
            *args: str,
            cwd: Path | None = None,
            # waiver: stdlib decode-error mode, not a domain constant
-           errors: str = "replace") -> subprocess.CompletedProcess:
+           errors: str = "replace",
+           env: dict[str, str] | None = None) -> subprocess.CompletedProcess:
     """
     Run one git subcommand and return its completed process.
 
@@ -104,6 +218,7 @@ class WorktreeTaskManager:
       cwd: Working directory for the invocation; the repository root by default.
       errors: How undecodable output bytes are decoded — replaced by default, kept as surrogate escapes when
         the caller reads paths.
+      env: Full environment for the invocation, or None to inherit this process's own.
 
     Returns:
       The completed process, with stdout and stderr captured as text. The caller
@@ -111,7 +226,8 @@ class WorktreeTaskManager:
     """
     # the output is taken as bytes and decoded here: text mode would turn a carriage return inside a listed
     # name into a line feed, and a name has to come back exactly as git wrote it
-    done = subprocess.run([ "git", *args ], cwd = str(cwd or self._repo), capture_output = True, check = False)
+    done = subprocess.run([ "git", *args ], cwd = str(cwd or self._repo), capture_output = True, check = False,
+                          env = env)
     return subprocess.CompletedProcess(
       done.args, done.returncode,
       done.stdout.decode("utf-8", errors = errors), done.stderr.decode("utf-8", errors = errors),
@@ -141,8 +257,9 @@ class WorktreeTaskManager:
     Create and provision a worktree for one job, on a fresh or an existing branch.
 
     A fresh dispatch names a branch that does not exist yet — it is created off `start_point` when one is given,
-    else off fresh base (`origin/<base>` when a remote tracking ref exists, else the local base branch). A
-    continuation names the branch a prior dispatch already created, reuses it as-is, and ignores `start_point`.
+    else off fresh base: the ref `find_base_ref` names, or the base branch name as given when that resolves
+    nowhere, which git then reports. A continuation names the branch a prior dispatch already created, reuses it
+    as-is, and ignores `start_point`.
 
     Guarantees:
       - The worktree root directory gains its own self-ignoring `.gitignore` before any
@@ -159,7 +276,7 @@ class WorktreeTaskManager:
     Args:
       job_id: Job identifier; names the worktree directory.
       branch: Branch the worktree checks out, created when absent.
-      start_point: Commit-ish a fresh branch forks off, replacing `origin/<base>` and the local base branch; it
+      start_point: Commit-ish a fresh branch forks off, replacing fresh base; it
         must resolve to a commit and must not begin with `-`, both for a fresh branch only. Ignored when the branch
         already exists.
 
@@ -225,11 +342,9 @@ class WorktreeTaskManager:
       # waiver: git CLI vocabulary, not a domain constant
       add = self._git("worktree", "add", str(wt), branch)
     else:
-      # fresh dispatch: fork off the named start point, else fresh base — prefer origin/<base> when a remote exists
-      fork_point = start_point or f"origin/{self._base}"
-      # waiver: git CLI vocabulary, not a domain constant
-      if not start_point and self._git("rev-parse", "--verify", "--quiet", fork_point).returncode != 0:
-        fork_point = self._base
+      # fresh dispatch: fork off the named start point, else fresh base; a base that resolves nowhere is handed to
+      # git as named, so the worktree add reports it
+      fork_point = start_point or self.find_base_ref() or self._base
       # waiver: git CLI vocabulary, not a domain constant
       add = self._git("worktree", "add", str(wt), "-b", branch, fork_point)
 
@@ -257,6 +372,423 @@ class WorktreeTaskManager:
       Path to the job's worktree directory, which need not exist.
     """
     return self._root / f"job-{job_id}"
+
+  def find_base_ref(self) -> str | None:
+    """
+    Return the ref that stands for fresh base: the remote tracking branch when one exists, else the local base.
+
+    Guarantees:
+      - `origin/<base>` is always preferred over the local base branch whenever it resolves to a commit, so local
+        base work that was not pushed is never picked up.
+
+    Returns:
+      `origin/<base>` when it resolves to a commit, else the local base branch when that does, else None.
+    """
+
+    # Contract:
+    # `origin/<base>` is ALWAYS preferred over the local base branch whenever it resolves to a commit, so neither a
+    # fresh branch's fork point nor a claim's base merge ever picks up local base work that was not pushed.
+
+    # the remote tracking ref is preferred, being what the daemon last fetched
+    for ref in ( f"origin/{self._base}", self._base ):
+      # waiver: git CLI vocabulary, not a domain constant
+      if self._git("rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}").returncode == 0:
+        return ref
+
+    # neither the remote tracking ref nor the local branch names a commit
+    return None
+
+  def merge_base_into_branch(self, wt: Path, base_ref: str, *, author: tuple[str, str] | None = None) -> BaseMerge:
+    """
+    Bring base into the job branch checked out in a worktree, resolving every conflict in favour of base.
+
+    Guarantees:
+      - A branch that already contains base is left as it is; a branch with no commits of its own beyond an older
+        base is fast-forwarded to base; any other branch gets a merge commit whose parents are its tip and base.
+      - Every conflict is resolved for base: a conflicting hunk takes base's text, a path base deleted is removed,
+        a path base has takes base's version. Changes of the branch that do not conflict stay.
+      - Every path where base's side replaced the branch's is reported in the returned conflicts, with its kind of
+        conflict.
+      - On every failure no merge is left in progress in the worktree and the branch stays exactly at its tip from
+        before the call, a merge commit that landed but cannot be read back included; only when git cannot abort the
+        merge or move the branch back does the raised error say so.
+      - A merge commit is the only way the call moves the branch other than a fast-forward to base.
+
+    Args:
+      wt: Path to the job's worktree, checked out on the job branch.
+      base_ref: The ref to merge, as `find_base_ref` returned it.
+      author: Name and email the merge commit is authored under, or None for the ambient identity.
+
+    Returns:
+      What the merge did, with the branch tip before it, the merged commit, the merge commit when one was made,
+      and the paths where base won a conflict.
+
+    Raises:
+      WorktreeMergeError: When the branch tip or the base commit cannot be read, git refuses the merge for a reason
+        other than a conflict, a conflict cannot be resolved for base, the concluding commit fails, or the merge
+        commit that landed cannot be read back.
+    """
+
+    # Contract:
+    # On every failure `merge_base_into_branch` leaves no merge in progress in the worktree and the job branch EXACTLY
+    # at its tip from before the call, a merge commit that landed but cannot be read back included — unless git cannot abort the
+    # merge or move the branch back, which the raised error then says; a merge commit is the only way the call moves
+    # the branch other than a fast-forward to base.
+
+    # Contract:
+    # A branch that already contains base is NEVER touched; a branch with no commits of its own beyond an older base
+    # is fast-forwarded to base; any other branch gets ONE merge commit whose parents are its tip and base. Every
+    # conflict is resolved for base, the branch's non-conflicting changes stay, and EVERY path where base's side
+    # replaced the branch's is reported in `conflicts` with its kind — the job redoes exactly what that list names.
+
+    # Domain(runtime.job-execution):
+    # # Base merged into a job branch at every claim
+    # Whenever an isolated job is claimed on its own branch, the base branch is merged into that branch first, so
+    # the work starts from everything already accepted, and a conflict with base shows up at once instead of after
+    # the work has been reviewed. Base is already accepted and the branch is not, so every conflict is decided for
+    # base: a conflicting passage takes base's text, a file base deleted goes, a file base has takes base's version,
+    # while the branch's changes that do not collide stay as they were. Each path where base's side replaced the
+    # branch's is recorded with the kind of collision and the branch tip from before the merge, so the job can redo
+    # what the branch lost on top of base's version. A branch that already contains base gets no merge, and one with
+    # no work of its own simply moves forward to base.
+
+    # the branch tip and the base commit the merge works from
+    pre_merge_tip = self._find_commit(wt, self._HEAD)
+    base_commit = self._find_commit(wt, f"{base_ref}^{{commit}}")
+
+    # guard: without both commits there is nothing to compare, and the branch is not touched
+    if pre_merge_tip is None or base_commit is None:
+      raise WorktreeMergeError(f"could not read the branch tip or the commit of {base_ref}")
+
+    # the answer of every path that makes no merge commit
+    nothing = BaseMerge(base_ref, base_commit, pre_merge_tip, None, ())
+
+    # a branch that already contains base is left as it is
+    if self._is_ancestor(wt, base_commit, pre_merge_tip):
+      return nothing
+
+    # a branch with no own commits beyond an older base moves forward to base; no conflict is possible
+    if self._is_ancestor(wt, pre_merge_tip, base_commit):
+      # waiver: git CLI vocabulary, not a domain constant
+      self._merge_step(wt, "merge", "--ff-only", "-q", base_commit, what = "fast-forward")
+      return nothing
+
+    # a first merge, aborted, names every conflict before the second resolves them for base
+    conflicts = self._probe_conflicts(wt, base_commit)
+    message = self._MERGE_MESSAGE.format(base_ref = base_ref)
+    env = self._make_author_env(author)
+    merge = self._git(
+      # waiver: git CLI vocabulary, not a domain constant
+      *self._MERGE_OPTIONS, "merge", "--no-ff", "--no-edit", "-X", "theirs", "-m", message, base_commit,
+      cwd = wt, env = env,
+    )
+
+    # a merge that stopped on conflicts `-X theirs` cannot settle is finished by hand, for base
+    if merge.returncode != 0:
+      self._conclude(wt, message, env, merge)
+
+    # the branch now ends in the merge commit
+    merge_commit = self._find_commit(wt, self._HEAD)
+
+    # guard: the commit landed but its hash cannot be read — the branch goes back to its tip, never reported as no merge
+    if merge_commit is None:
+      raise self._undo_merge_commit(wt, pre_merge_tip)
+    return BaseMerge(base_ref, base_commit, pre_merge_tip, merge_commit, conflicts)
+
+  def undo_merge(self, wt: Path, merge: BaseMerge) -> str | None:
+    """
+    Move a job branch back to its tip from before a base merge that landed.
+
+    Args:
+      wt: Path to the job's worktree, checked out on the job branch.
+      merge: What the base merge did.
+
+    Returns:
+      None when the branch is back at its earlier tip, else a one-line failure description.
+    """
+    return self._reset_branch(wt, merge.pre_merge_tip)
+
+  def _reset_branch(self, wt: Path, tip: str) -> str | None:
+    """
+    Reset the branch checked out in a worktree, its index and its tree to a commit.
+
+    Args:
+      wt: Path to the worktree directory.
+      tip: The commit the branch is reset to.
+
+    Returns:
+      None when the reset succeeded, else the tail of git's output.
+    """
+    # waiver: git CLI vocabulary, not a domain constant
+    done = self._git("reset", "-q", "--hard", tip, cwd = wt)
+    return None if done.returncode == 0 else self._format_tail(done)
+
+  def _undo_merge_commit(self, wt: Path, pre_merge_tip: str) -> WorktreeMergeError:
+    """
+    Move a job branch back to its tip from before a merge commit that cannot be read back.
+
+    Args:
+      wt: Path to the worktree directory.
+      pre_merge_tip: The branch tip before the merge.
+
+    Returns:
+      The error for the caller to raise, saying whether the branch could be moved back.
+    """
+    # the branch, its index and its tree return to the tip from before the merge
+    failure = self._reset_branch(wt, pre_merge_tip)
+
+    # the error names the unreadable merge commit, and the branch left on it when the reset failed too
+    if failure is not None:
+      return WorktreeMergeError(f"the merge commit cannot be read back, and the branch could not be moved back to "
+                                f"{pre_merge_tip}: {failure}")
+    # waiver: one-off human-facing message
+    return WorktreeMergeError("the merge commit cannot be read back")
+
+  def _find_commit(self, wt: Path, ref: str) -> str | None:
+    """
+    Return the commit a ref resolves to in a worktree.
+
+    Args:
+      wt: Path to the worktree directory.
+      ref: The ref or revision expression to resolve.
+
+    Returns:
+      The full commit hash, or None when the ref does not resolve.
+    """
+    # waiver: git CLI vocabulary, not a domain constant
+    done = self._git("rev-parse", "--verify", "--quiet", ref, cwd = wt)
+    return done.stdout.strip() if done.returncode == 0 else None
+
+  def _is_ancestor(self, wt: Path, older: str, newer: str) -> bool:
+    """
+    Tell whether one commit is an ancestor of another, or the same commit.
+
+    Args:
+      wt: Path to the worktree directory.
+      older: The commit that may be the ancestor.
+      newer: The commit whose history is searched.
+
+    Returns:
+      True when `older` is reachable from `newer`.
+    """
+    # waiver: git CLI vocabulary, not a domain constant
+    return self._git("merge-base", "--is-ancestor", older, newer, cwd = wt).returncode == 0
+
+  @staticmethod
+  def _make_author_env(author: tuple[str, str] | None) -> dict[str, str] | None:
+    """
+    Return the environment a merge commit is made in, carrying the given author.
+
+    Args:
+      author: Name and email of the author, or None for the ambient identity.
+
+    Returns:
+      The environment with the author set, or None to inherit this process's own.
+    """
+    # guard: no author given — the merge commit takes the ambient identity
+    if author is None:
+      return None
+
+    # the inherited environment with the author pinned on top
+    # waiver: git environment-variable names, not domain constants
+    return { **os.environ, "GIT_AUTHOR_NAME": author[0], "GIT_AUTHOR_EMAIL": author[1] }
+
+  def _is_merge_in_progress(self, wt: Path) -> bool:
+    """
+    Tell whether a merge is in progress in a worktree.
+
+    Args:
+      wt: Path to the worktree directory.
+
+    Returns:
+      True when the worktree has a merge head.
+    """
+    # waiver: git ref name of a merge in progress, not a domain constant
+    return self._find_commit(wt, "MERGE_HEAD") is not None
+
+  def _abort_merge(self, wt: Path) -> None:
+    """
+    Abort the merge in progress in a worktree, if any, returning the tree to the branch tip.
+
+    Args:
+      wt: Path to the worktree directory.
+
+    Raises:
+      WorktreeMergeError: When a merge is in progress and the abort fails.
+    """
+    # guard: nothing in progress — nothing to abort
+    if not self._is_merge_in_progress(wt):
+      return
+
+    # the abort returns the tree and the index to the branch tip
+    # waiver: git CLI vocabulary, not a domain constant
+    done = self._git("merge", "--abort", cwd = wt)
+
+    # guard: a merge that cannot be aborted leaves the worktree mid-merge — reported, never ignored
+    if done.returncode != 0:
+      raise WorktreeMergeError(f"merge --abort failed: {self._format_tail(done)}")
+
+  def _abort_with_error(self, wt: Path, reason: str) -> WorktreeMergeError:
+    """
+    Abort the merge in progress and return the error that reports the reason.
+
+    Args:
+      wt: Path to the worktree directory.
+      reason: One-line cause of the failure.
+
+    Returns:
+      The error for the caller to raise.
+
+    Raises:
+      WorktreeMergeError: When aborting the merge in progress fails.
+    """
+    # the merge goes first, so the branch is left at its earlier tip whatever the caller does next
+    self._abort_merge(wt)
+    return WorktreeMergeError(reason)
+
+  @staticmethod
+  def _format_tail(done: subprocess.CompletedProcess) -> str:
+    """
+    Return the last part of a failed git command's output, on one line.
+
+    Args:
+      done: The completed git process.
+
+    Returns:
+      Up to 300 characters of its error output, or of its standard output when that is empty.
+    """
+    return " ".join((done.stderr or done.stdout).split())[-300:]
+
+  def _merge_step(self, wt: Path, *args: str, what: str) -> None:
+    """
+    Run one git step of a base merge, failing the merge when it fails.
+
+    Args:
+      wt: Path to the worktree directory.
+      *args: The git subcommand and its arguments.
+      what: Name of the step, used in the failure message.
+
+    Raises:
+      WorktreeMergeError: When the step exits non-zero; any merge in progress is aborted first.
+    """
+    done = self._git(*self._MERGE_OPTIONS, *args, cwd = wt)
+
+    # guard: the step failed — the merge is undone before the failure goes up
+    if done.returncode != 0:
+      raise self._abort_with_error(wt, f"{what} failed: {self._format_tail(done)}")
+
+  def _read_unmerged(self, wt: Path) -> dict[str, frozenset[int]]:
+    """
+    Return the unmerged paths of a worktree's index with the stages each one holds.
+
+    Args:
+      wt: Path to the worktree directory.
+
+    Returns:
+      Each unmerged path, as git lists it, mapped to its index stages.
+
+    Raises:
+      WorktreeMergeError: When the listing cannot be read; any merge in progress is aborted first.
+    """
+    # waiver: git CLI vocabulary and stdlib decode-error mode, not domain constants
+    done = self._git("ls-files", "-u", "-z", cwd = wt, errors = "surrogateescape")
+
+    # guard: a failed listing is never read as "nothing unmerged"
+    if done.returncode != 0:
+      raise self._abort_with_error(wt, f"could not list the unmerged paths: {self._format_tail(done)}")
+
+    # each NUL-terminated record is `<mode> <object> <stage>\t<path>`
+    stages: dict[str, set[int]] = {}
+    # waiver: git record separators, not domain constants
+    for record in filter(None, done.stdout.split("\0")):
+      meta, path = record.split("\t", 1)
+      stages.setdefault(path, set()).add(int(meta.split()[-1]))
+    return { path: frozenset(found) for path, found in stages.items() }
+
+  def _probe_conflicts(self, wt: Path, base_commit: str) -> tuple[MergeConflict, ...]:
+    """
+    Name every path where merging base into the branch conflicts, leaving the worktree as it was.
+
+    Args:
+      wt: Path to the worktree directory.
+      base_commit: The base commit to merge.
+
+    Returns:
+      The conflicting paths with their kinds, sorted by path.
+
+    Raises:
+      WorktreeMergeError: When git refuses the trial merge for a reason other than a conflict, its conflicts cannot
+        be listed, or it cannot be aborted.
+    """
+    # a plain merge that commits nothing stops on every conflict `-X theirs` would otherwise settle silently
+    # waiver: git CLI vocabulary, not a domain constant
+    trial = self._git(*self._MERGE_OPTIONS, "merge", "--no-commit", "--no-ff", base_commit, cwd = wt)
+
+    # guard: no merge in progress after a failed trial — git refused it before any conflict arose
+    if trial.returncode != 0 and not self._is_merge_in_progress(wt):
+      raise WorktreeMergeError(f"merge failed: {self._format_tail(trial)}")
+
+    # the conflicts are read before the trial is aborted, which returns the tree to the branch tip
+    unmerged = self._read_unmerged(wt)
+    self._abort_merge(wt)
+    return tuple(MergeConflict(path, self._KIND_BY_STAGES[stages]) for path, stages in sorted(unmerged.items()))
+
+  def _conclude(self,
+                wt: Path,
+                message: str,
+                env: dict[str, str] | None,
+                merge: subprocess.CompletedProcess) -> None:
+    """
+    Finish a base merge that stopped on conflicts, resolving them for base.
+
+    Args:
+      wt: Path to the worktree directory.
+      message: The merge commit's message.
+      env: The environment carrying the merge commit's author, or None for the ambient one.
+      merge: The merge command that stopped.
+
+    Raises:
+      WorktreeMergeError: When the merge stopped for a reason other than a conflict, a path cannot be settled, or
+        the commit fails; the merge is aborted first.
+    """
+    # guard: no merge in progress — git refused the merge before it started
+    if not self._is_merge_in_progress(wt):
+      raise WorktreeMergeError(f"merge failed: {self._format_tail(merge)}")
+
+    # what the stopped merge left unmerged, with the index stages each path holds
+    unmerged = self._read_unmerged(wt)
+
+    # guard: a stopped merge with nothing unmerged was refused for another reason, a hook for one
+    if not unmerged:
+      raise self._abort_with_error(wt, f"merge failed: {self._format_tail(merge)}")
+
+    # the paths split by whether base has them: base's own stage decides
+    take = sorted(path for path, stages in unmerged.items() if self._BASE_STAGE in stages)
+    drop = sorted(path for path, stages in unmerged.items() if self._BASE_STAGE not in stages)
+
+    # a path base has takes base's version and is marked resolved
+    if take:
+      # waiver: git CLI vocabulary, not a domain constant
+      self._merge_step(wt, "checkout", "--theirs", "--", *take, what = "taking base's version")
+      # waiver: git CLI vocabulary, not a domain constant
+      self._merge_step(wt, "add", "--", *take, what = "taking base's version")
+
+    # a path base lacks is removed from the tree and the index
+    if drop:
+      # waiver: git CLI vocabulary, not a domain constant
+      self._merge_step(wt, "rm", "-q", "-f", "--", *drop, what = "removing what base deleted")
+
+    # guard: a path still unmerged would make the commit fail or carry conflict markers
+    if self._read_unmerged(wt):
+      raise self._abort_with_error(wt, "unmerged paths remain after resolving for base")
+
+    # the merge commit concludes the merge under the given author
+    # waiver: git CLI vocabulary, not a domain constant
+    done = self._git(*self._MERGE_OPTIONS, "commit", "-q", "--no-edit", "-m", message, cwd = wt, env = env)
+
+    # guard: the commit failed, a hook or a missing identity among the causes
+    if done.returncode != 0:
+      raise self._abort_with_error(wt, f"merge commit failed: {self._format_tail(done)}")
 
   def _provision(self, wt: Path) -> str | None:
     """
@@ -756,6 +1288,7 @@ class WorktreeTaskManager:
     # `read_recorded_paths` fails closed: a missing git directory, a missing record or an unreadable one answers an
     # empty set, so nothing is ever excused from the dirty check by a record nobody wrote.
 
+    # the record sits in the worktree's private git directory
     record = WorktreeTaskManager._record_file(wt)
 
     # guard: no private git directory — nothing is recorded
@@ -790,6 +1323,7 @@ class WorktreeTaskManager:
     # `remove` NEVER raises, even when the underlying git removal fails; a failed removal
     # is left for `sweep` to collect instead of surfacing to the caller.
 
+    # the forced removal drops the directory and git's bookkeeping, the branch untouched
     # waiver: git CLI vocabulary, not a domain constant
     self._git("worktree", "remove", "--force", str(wt))
 

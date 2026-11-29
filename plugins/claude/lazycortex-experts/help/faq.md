@@ -1,7 +1,7 @@
 ---
 chapter_type: faq
 summary: Common questions about installing lazycortex-experts, the class map, composing specialists, auditing the composition, and the sixteen generic agents' lane boundaries.
-last_regen: 2026-11-28
+last_regen: 2026-11-29
 no_diagram: true
 source_skills:
   - lazy-experts.install
@@ -22,8 +22,8 @@ source_skills:
   - lazy-experts.researcher
   - lazy-experts.editor
   - lazy-experts.fiction-editor
-source_sha: 7b892877aebad59f4c795ae70b5036d8b10e31ba
-surface_sha: 00f5c1324099b2739f7d6b597e66e6f156046592cab056c59352b52ec13741fc
+source_sha: 17934896b2eeb518abbb577d191e582167329350
+surface_sha: b0b1604bae31e4c4de748038287720dbb1f6bdb1661a92a7ea4304e5a031892b
 ---
 # Frequently asked questions
 
@@ -85,7 +85,7 @@ No. When an entry is already in your `lazy.settings.json` and differs from the u
 
 ## /lazy-experts.install reported a "missing" system expert I didn't ask for. What is that?
 
-That's the install skill's completeness check for **system experts** — entries other LazyCortex plugins register through their own install skills (for example `wiki.curator` from `lazycortex-wiki`, or `review.doc_doctor` from `lazycortex-review`). `/lazy-experts.install` never seeds or edits these itself; it discovers which keys to check by reading each installed plugin's own manifest — a plugin that registers system experts declares the keys its install seeds in a `provides_experts` list in its `.claude-plugin/plugin.json`, so a sibling plugin update that ships a new system expert is picked up automatically without this skill needing an edit. For each sibling plugin enabled in your project, the check confirms its declared keys are present in your `experts` section and reports a gap. A `missing` line names the fix — the owning plugin's own install skill (e.g. `/lazy-wiki.install`) — or you can ignore it if that plugin's feature is deliberately unconfigured in your project. A key already present in your `experts` section that no installed plugin's manifest declares is reported separately as `unknown` — informational only, and expected if you removed the plugin that used to declare it.
+That's the install skill's completeness check for **system experts** — entries other LazyCortex plugins register through their own install skills (for example `wiki.curator` from `lazycortex-wiki`, or `review.doc_doctor` from `lazycortex-review`). `/lazy-experts.install` never seeds or edits these itself; it builds its list of keys to check from the plugins your repo enables. It asks `setup discover` which plugins are enabled in the repo's `.claude/settings.json` or `settings.local.json` and have sources on this machine, then reads each one's own manifest — a plugin that registers system experts declares the keys its install seeds in a `provides_experts` list in its `.claude-plugin/plugin.json`, so a sibling plugin update that ships a new system expert is picked up automatically without this skill needing an edit. For each enabled sibling plugin, the check confirms its declared keys are present in your `experts` section and reports a gap. A plugin that is enabled but has no sources on this machine is reported as `skipped: <plugin> not installed` and contributes no keys; a plugin your repo does not enable contributes none either. A `missing` line names the fix — the owning plugin's own install skill (e.g. `/lazy-wiki.install`) — or you can ignore it if that plugin's feature is deliberately unconfigured in your project. A key already present in your `experts` section that no enabled plugin's manifest declares is reported separately as `unknown` — informational only, and expected if you removed or disabled the plugin that used to declare it.
 
 ---
 

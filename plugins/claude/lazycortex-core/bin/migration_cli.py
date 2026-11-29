@@ -179,7 +179,7 @@ def cmd_migrate_plan(argv: list[str]) -> int:
   for name in lazy_setup.discover(repo, home)[_ReportProp.PLUGINS]:
     # guard: a plugin this repo cannot resolve has no migrations to read
     try:
-      roots[name] = Path(lazy_setup.plugin_root(name, repo, home)[_ROOT])
+      roots[name] = Path(lazy_setup.resolve_plugin_root(name, repo, home)[_ROOT])
     except plugin_locator.PluginNotFoundError:
       continue
 

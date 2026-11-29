@@ -52,7 +52,7 @@ class StructureMap:
   Guarantees:
     - A batch that is refused leaves no partial result: a `JobRefusedError` is raised and no text is returned.
     - An unknown operation, or an operation whose anchor entry is absent or occurs more than once, is refused as a
-      technical failure.
+      technical failure, except a remove of an absent entry the caller asked to drop.
     - A missing map is refused as a logical failure and is never recreated.
   """
 
@@ -62,7 +62,8 @@ class StructureMap:
 
   # Contract:
   # An unknown operation, and an operation whose anchor entry is absent from the map
-  # or occurs in it more than once, are refused with the technical category.
+  # or occurs in it more than once, are refused with the technical category. The one exception is a
+  # remove of an absent entry when the caller asks to drop such removes: it is dropped, never refused.
 
   # Contract:
   # A missing map file is refused with the logical category, never the technical one,
@@ -78,7 +79,11 @@ class StructureMap:
     # the map file the operations apply to
     self._path = Path(path)
 
-  def apply(self, operations: list[dict], *, moves: list[tuple[str, str]] | None = None) -> str:
+  def apply(self,
+            operations: list[dict],
+            *,
+            moves: list[tuple[str, str]] | None = None,
+            drop_absent_removes: bool = False) -> str:
     """
     Return the map text after the directory moves and the operations are applied.
 
@@ -94,13 +99,17 @@ class StructureMap:
       operations: Operations in order; each carries an `op` of enter, update or remove, a `path`, and for enter
         and update a `description`.
       moves: Pairs of old and new directory prefixes, applied before the operations.
+      drop_absent_removes: Whether a remove of a path with no entry is dropped instead of refused, as for the old
+        paths of a rename.
 
     Returns:
       The complete new map text.
 
     Raises:
       JobRefusedError: With the logical category when the map file is missing; with the technical category when an
-        operation is unknown or an entry it anchors to is absent or occurs more than once.
+        operation is unknown or an entry it anchors to is absent or occurs more than once, except a remove of an
+        absent entry when `drop_absent_removes` is set.
+
     """
 
     # Contract:
@@ -124,7 +133,9 @@ class StructureMap:
     # one incremental entry would present a single path as the whole repository.
     # When a directory is renamed, the version history reports only the files that moved, so the directory's
     # own entry would keep naming a path that no longer exists while the new directory went undescribed. The
-    # entry of a vanished directory therefore follows the rename to its new name, description and all.
+    # entry of a vanished directory therefore follows the rename to its new name, description and all. A file of
+    # that directory which never had an entry of its own leaves nothing to remove, so its removal is dropped
+    # rather than stopping the rename.
     # A line may write its path in backticks or plain, and the two spellings are one and the same entry: every
     # lookup — updating, removing, entering, finding a parent, moving a directory — reads the path without the
     # backticks. Changing a line, whether its description, a re-entry or a directory move, keeps the spelling that
@@ -155,6 +166,9 @@ class StructureMap:
         index = self._index_of(lines, path)
         lines[index] = self._rerender(lines[index], path, description)
       elif kind == _OP_REMOVE:
+        # guard: a remove the caller asked to drop when its entry is absent leaves nothing to remove
+        if drop_absent_removes and self._count(lines, path) == 0:
+          continue
         del lines[self._index_of(lines, path)]
       else:
         raise _job_response.JobRefusedError(

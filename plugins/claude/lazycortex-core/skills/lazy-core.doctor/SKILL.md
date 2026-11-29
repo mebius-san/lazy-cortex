@@ -64,7 +64,7 @@ Findings from plugin sources must carry a `source: plugin` marker so Phase 2.6 c
 
 Checks the agent performs:
 
-- **Rules files** (`.claude/rules/*.md`, `$HOME/.claude/rules/*.md`): contract defined by `lazy-core.rule-writing`. Agent runs the checks enumerated there — mandatory frontmatter (`description` + `paths:` scope OR `always_loaded:` waiver), size budget (3 KB for `always_loaded:`, 10 KB WARN / 25 KB FAIL for `paths:`-scoped), no code blocks > 10 lines, dot-namespace filename, broken-artifact-reference scan, narrative-padding heuristic. Severities as defined in that rule. `lazy-core.rule-writing` auto-loads on this scan because the rule's `paths:` glob matches `.claude/rules/**`.
+- **Rules files** (`.claude/rules/*.md`, `$HOME/.claude/rules/*.md`): contract defined by `lazy-core.rule-writing`. Agent runs the checks enumerated there — mandatory frontmatter (`description` + `paths:` scope OR `always_loaded:` waiver), size budget (3 KB for `always_loaded:`, 10 KB WARN / 25 KB FAIL for `paths:`-scoped, or a `paths:` rule's own `size-waiver:` `max_bytes` per `lazy-core.rule-writing` § 2.1), no code blocks > 10 lines, dot-namespace filename, broken-artifact-reference scan, narrative-padding heuristic. Severities as defined in that rule. `lazy-core.rule-writing` auto-loads on this scan because the rule's `paths:` glob matches `.claude/rules/**`.
 - **Agents** (`.claude/agents/*.md`):
   - `[FAIL]` missing / malformed frontmatter (`name`, `description`, `tools`)
   - `[WARN]` references a missing rules file

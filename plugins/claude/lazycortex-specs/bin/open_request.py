@@ -269,7 +269,7 @@ def _resolve_review_cli(repo: Path) -> Path:
   Resolve the `lazycortex-review` CLI binary, failing hard when it cannot be found.
 
   Args:
-    repo: The repository root whose own plugin tree is searched.
+    repo: The repository root whose main checkout selects the install registry records the lookup may use.
 
   Returns:
     The resolved binary path.

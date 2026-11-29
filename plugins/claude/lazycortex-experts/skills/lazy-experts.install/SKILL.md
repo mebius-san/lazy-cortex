@@ -245,20 +245,28 @@ Each plugin declares the expert keys its own install registers, in its `.claude-
 "provides_experts": ["wiki.curator", "wiki.terms-curator", "wiki.tag-curator", "wiki.structure-curator", "wiki.domain-writer"]
 ```
 
-Build the registry at run time: for every installed plugin, read `provides_experts` from its manifest under the root `"${LAZYCORTEX_PYTHON:-python3}" <core-cli> plugin-root <plugin> --cwd <repo-root>` prints and take the union, remembering which plugin declared each key. The plugin's own install skill is the fix for any key it declares.
+Build the registry at run time from the plugins this repo enables. Take the enabled set from the discovery the setup chain itself runs:
+
+```
+Bash("${LAZYCORTEX_PYTHON:-python3}" <core-cli> setup discover <repo-root>)
+```
+
+Its JSON `plugins` maps every plugin enabled in `<repo-root>/.claude/settings.json` or `settings.local.json` that this machine has sources for to its source root; `skipped` lists the enabled plugins with no sources. For every plugin in `plugins`, read `provides_experts` from `<root>/.claude-plugin/plugin.json`, `<root>` being the source root the JSON maps it to, and take the union, remembering which plugin declared each key. The plugin's own install skill is the fix for any key it declares.
+
+**Do NOT use `detect-scope` to decide whether a sibling plugin is enabled.** It answers where a plugin's config lands, and when no settings file enables the plugin it falls back to the install record's own scope — so a plugin installed once for this repo and never enabled here still answers `project`, and its experts would be expected where the plugin does not run.
 
 A hardcoded table here would name only the roles that existed when someone last edited this step, so every role added since reads as `unknown` — a false alarm on a healthy install and silence on a real absence. `lazy-core.hygiene` § Dynamic content forbids exactly that; the manifest is the machine-readable source it requires. A plugin with no `provides_experts` key declares no system experts, which is a valid answer and not a finding.
 
 ### The check
 
-For each declared key, resolve whether the declaring plugin is enabled at the current scope: `Bash("${LAZYCORTEX_PYTHON:-python3}" <core-cli> detect-scope <plugin>@lazycortex --cwd <repo-root>)` — treat `project`/`user` as enabled, `not-installed` as disabled (skip its keys, state `skipped: <plugin> not installed`).
+For each plugin in the discovery's `skipped` list, state `skipped: <plugin> not installed`; it contributes no keys. A plugin the repo does not enable is in neither list and contributes no keys either.
 
-For each enabled plugin's declared keys, check presence in the loaded `experts` section:
+For each key the registry holds, check presence in the loaded `experts` section:
 
 - **present** → state `system: <key> (present)`.
 - **missing** → state `system: <key> (missing — run /<plugin-namespace>.install to register, or ignore if the feature is deliberately unconfigured)`. Do NOT seed it yourself.
 
-Additionally, list any system entry (from the Step 3 partition) whose key no installed plugin declares as `system: <key> (unknown — declared by no installed plugin's manifest)`. Informational only; a key left by a plugin the operator removed lands here legitimately.
+Additionally, list any system entry (from the Step 3 partition) whose key no enabled plugin declares as `system: <key> (unknown — declared by no enabled plugin's manifest)`. Informational only; a key left by a plugin the operator removed or disabled lands here legitimately.
 
 Outcome: `system-experts: complete` or `system-experts: <N> missing`.
 

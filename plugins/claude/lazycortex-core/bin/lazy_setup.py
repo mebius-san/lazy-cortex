@@ -10,8 +10,6 @@ Discovery primitive for the `lazy-core.setup` install chain and its headless twi
 
 `discover` prints one JSON object describing the chain a repo needs, resolved against that repo alone:
 
-- `dev_mode` — whether the repo authors plugins itself (`plugins/claude/*/.claude-plugin/plugin.json`);
-  in dev-mode an enabled plugin's in-repo sources outrank its cached copy.
 - `plugins` — every enabled plugin name mapped to the source root the chain reads it from.
 - `skills` — the ordered chain: `dispatch` (`<plugin>:<ns>.<name>`), `phase`, `path`,
   `plugin`, `live_session` (the skill declares `requires_live_session: true`, so a headless
@@ -19,7 +17,7 @@ Discovery primitive for the `lazy-core.setup` install chain and its headless twi
   then per-plugin with `lazy-core.install` first, then post-install; alphabetical inside each band,
   except that the one skill of a band declaring `lazy_setup_last: true` closes it. Two such skills in
   one band are an error, never a tie.
-- `skipped` — enabled plugins the machine has no sources for, with the reason.
+- `skipped` — enabled plugins no resolution stage finds a source root for, with the reason.
 
 Enablement is the union of `enabledPlugins` in `.claude/settings.json` and
 `.claude/settings.local.json` under the repo; `installed_plugins.json` under the home directory
@@ -51,10 +49,10 @@ no violations; a caller commits nothing otherwise.
 
 `plugin-root` prints the one directory a plugin's sources are read from, resolved by the shared plugin
 locator in the order every skill must follow and none may reorder: the `$LAZYCORTEX_PLUGIN_DIRS` entry for
-the plugin, then the dev-vault sibling beside core's own plugin tree, then the current checkout's own
-`plugins/claude/<plugin>/`, and last the install `installed_plugins.json` records for this repo's main
-checkout or for the whole user. The plugin name may carry its `@<marketplace>` suffix. The verb exits 1 with
-an `error:` line naming every searched stage when no stage resolves.
+the plugin, then the dev-vault sibling beside core's own plugin tree, and last the install
+`installed_plugins.json` records for this repo's main checkout or for the whole user. The plugin name may
+carry its `@<marketplace>` suffix. The verb exits 1 with an `error:` line naming every searched stage when
+no stage resolves.
 """
 
 from __future__ import annotations
@@ -101,19 +99,23 @@ _FIRST_INSTALL = "lazy-core.install"
 _NOT_INSTALLED = "plugin not installed for this repo or the user"
 # waiver: JSON report keys read by the skill and the agent
 _K_DISPATCH, _K_PHASE, _K_LAST = "dispatch", "phase", "last"
+# waiver: JSON report key of the plugin-root verb, read by the skills
+_K_ROOT = "root"
 
 # Decision: the prefixes the install chain and the checkup repairs write to are fixed here, not
 # derived per run — a headless agent needs the verdict BEFORE any installer runs, and every
-# installer documents its writes under these roots (`.claude/` mirrors and settings, the
-# plugin-authoring tree, Obsidian and git-hook bootstraps, run logs, daemon state, tracked
-# migration stamps, the Python runner wrappers, `pyproject.toml` and guideline overlays, the
-# git and lazy ignore/attribute files). The one root an operator can move, the spec content
-# root, is read from the repo's settings on every call and added to these.
+# installer documents its writes under these roots (`.claude/` mirrors and settings, Obsidian
+# and git-hook bootstraps, run logs, daemon state, tracked migration stamps, the Python runner
+# wrappers, `pyproject.toml` and guideline overlays, the git and lazy ignore/attribute files).
+# The plugin-authoring tree `plugins/claude/` is not among them: installers and repairs only
+# read plugin sources there, so an operator's dirty plugin source never blocks a headless run.
+# The one root an operator can move, the spec content root, is read from the repo's settings
+# on every call and added to these.
 
 # waiver: repo-relative roots the install chain owns, not reusable domain keys
 WRITE_SCOPE = (
-    ".claude/", "plugins/claude/", ".obsidian/", ".githooks/", ".experts/", ".logs/", ".runtime/", ".state/",
-    "cli/", "docs/guidelines/", ".gitignore", ".gitattributes", ".lazyignore", "pyproject.toml")
+    ".claude/", ".obsidian/", ".githooks/", ".experts/", ".logs/", ".runtime/", ".state/", "cli/",
+    "docs/guidelines/", ".gitignore", ".gitattributes", ".lazyignore", "pyproject.toml")
 # waiver: the lazycortex settings file and the spec plugin's content-root key (lazycortex-specs `spec_paths`)
 _LAZY_SETTINGS_REL, _SPEC_SECTION, _SPEC_ROOT_KEY = ".claude/lazy.settings.json", "spec", "vault_root"
 # waiver: the spec plugin's default content root (lazycortex-specs `spec_paths.DEFAULT_VAULT_ROOT`)
@@ -170,7 +172,9 @@ def read_enabled_plugins(repo: Path) -> set[str]:
   # A plugin applies to a repo only when that repo's tracked or local settings switch it on; the
   # later file overrides the earlier one key by key. The machine-wide install registry spans
   # every project on the host, so it can say where a plugin's sources live but never whether
-  # this repo wants them. In a repo that authors plugins, its own sources outrank a cached copy.
+  # this repo wants them. Where an enabled plugin is read from is the shared plugin lookup's call:
+  # explicitly exported development sources, else the source tree the setup itself runs from, else
+  # the install. A repo merely carrying plugin sources does not make them win.
 
   # merge the tracked and the local map, the local one overriding key by key
   merged: dict = {}
@@ -210,7 +214,7 @@ def _list_subdirs(base: Path) -> list[Path]:
   return sorted(child for child in (base / name for name in os.listdir(base)) if child.is_dir())
 
 
-def _skill_entry(plugin: str, skill_md: Path) -> dict | None:
+def _read_skill_entry(plugin: str, skill_md: Path) -> dict | None:
   """
   Describe one `SKILL.md` as a chain entry, or nothing when it does not participate.
 
@@ -224,8 +228,8 @@ def _skill_entry(plugin: str, skill_md: Path) -> dict | None:
   # a declared phase wins; otherwise the `*.install` naming convention makes it an installer
   name = skill_md.parent.name
   # waiver: stdlib encoding idiom
-  fm = parse_frontmatter(skill_md.read_text(encoding = "utf-8"))
-  phase = fm.get(_PHASE_KEY)
+  frontmatter = parse_frontmatter(skill_md.read_text(encoding = "utf-8"))
+  phase = frontmatter.get(_PHASE_KEY)
   if phase not in _PHASES:
     phase = _PHASES[1] if name.endswith(_INSTALL_SUFFIX) else None
 
@@ -237,7 +241,8 @@ def _skill_entry(plugin: str, skill_md: Path) -> dict | None:
   return {
       # waiver: JSON report keys read by the skill and the agent
       _K_DISPATCH: f"{plugin}:{name}", _K_PHASE: phase, "path": str(skill_md),
-      "plugin": plugin, "live_session": fm.get(_LIVE_KEY) is True, _K_LAST: fm.get(_LAST_KEY) is True,
+      "plugin": plugin, "live_session": frontmatter.get(_LIVE_KEY) is True,
+      _K_LAST: frontmatter.get(_LAST_KEY) is True,
   }
 
 
@@ -247,7 +252,7 @@ def _order_key(entry: dict) -> tuple:
   among installers.
 
   Args:
-    entry: A chain entry from `_skill_entry`.
+    entry: A chain entry from `_read_skill_entry`.
 
   Returns:
     The sort tuple.
@@ -265,12 +270,15 @@ def discover(repo: Path, home: Path | None = None, *, settings_root: Path | None
   """
   Build the install chain for a repo.
 
-  Cached sources count only from installs made for the repo's main checkout or for the whole user.
+  Each enabled plugin's source root is resolved through the shared plugin lookup: the daemon's exported plugin
+  directories first, then a dev-vault sibling, then the install registry. The repo's own `plugins/claude/*`
+  sources are not a stage. Registry installs count only when made for the repo's main checkout or for the whole
+  user.
 
   Guarantees:
     - `skills` is ordered by phase band, the band's `lazy_setup_last` skill closing it, with
       `lazy-core.install` first among installers and the dispatch string deciding the rest.
-    - An enabled plugin's in-repo sources outrank its cached copy.
+    - An enabled plugin that no stage resolves is listed in `skipped` and contributes no skills.
 
   Args:
     repo: Repo root the chain targets.
@@ -290,26 +298,21 @@ def discover(repo: Path, home: Path | None = None, *, settings_root: Path | None
   # skill after every other skill of the band, then `lazy-core.install` ahead of every other installer,
   # then dispatch string; the setup skill relies on that order verbatim. A band never has two closers.
 
-  # both source kinds, in-repo first
-  dev = find_dev_plugins(repo)
-  cached = plugin_locator.installed_plugin_roots(repo, home)
-
-  # resolve every enabled plugin to one source root, reporting the ones not installed for this repo or the user
+  # resolve every enabled plugin through the shared lookup, reporting the ones no stage finds
   roots: dict[str, Path] = {}
   skipped: list[dict] = []
   for plugin in sorted(read_enabled_plugins(settings_root or repo)):
-    root = dev.get(plugin) or cached.get(plugin)
-    if root is None:
+    try:
+      roots[plugin] = Path(resolve_plugin_root(plugin, repo, home)[_K_ROOT])
+    except plugin_locator.PluginNotFoundError:
       # waiver: JSON report keys read by the skill and the agent
       skipped.append({ "plugin": plugin, "reason": _NOT_INSTALLED })
-      continue
-    roots[plugin] = root
 
   # collect the participating skills of every resolved plugin, then order the chain
   skills = [
       entry for plugin, root in roots.items()
       for skill_dir in _list_subdirs(root / _SKILLS_DIR) if (skill_dir / _SKILL_FILE).is_file()
-      if (entry := _skill_entry(plugin, skill_dir / _SKILL_FILE)) is not None
+      if (entry := _read_skill_entry(plugin, skill_dir / _SKILL_FILE)) is not None
   ]
   skills.sort(key = _order_key)
 
@@ -322,7 +325,7 @@ def discover(repo: Path, home: Path | None = None, *, settings_root: Path | None
   # the report the skill and the agent read
   return {
       # waiver: JSON report keys read by the skill and the agent
-      "dev_mode": bool(dev), "plugins": { name: str(root) for name, root in roots.items() },
+      "plugins": { name: str(root) for name, root in roots.items() },
       "skills": skills, "skipped": skipped,
   }
 
@@ -600,16 +603,16 @@ def verify(repo: Path, snapshot: Path) -> dict:
   }
 
 
-def plugin_root(plugin: str, repo: Path, home: Path | None = None) -> dict:
+def resolve_plugin_root(plugin: str, repo: Path, home: Path | None = None) -> dict:
   """
   Resolve the directory a plugin's sources are read from.
 
   Guarantees:
     - Stages run in a fixed order: the exported plugin directories, then the dev-vault sibling, then the
-      current checkout's own tree, then the install registry. The first hit wins, and no stage is reordered
-      or skipped.
+      install registry. The first hit wins, and no stage is reordered or skipped.
     - When no stage finds the plugin, the call raises `plugin_locator.PluginNotFoundError` naming every stage
       searched; it never returns None or a fallback.
+    - The current checkout's own plugin tree is never a stage of its own.
 
   Args:
     plugin: Plugin name, with or without its `@<marketplace>` suffix.
@@ -617,16 +620,16 @@ def plugin_root(plugin: str, repo: Path, home: Path | None = None) -> dict:
     home: Home directory whose plugin registry resolves the installed copy; the default registry when omitted.
 
   Returns:
-    `{"plugin", "root", "source"}` with `source` one of `env` / `sibling` / `repo` / `cache`.
+    `{"plugin", "root", "source"}` with `source` one of `env` / `sibling` / `cache`.
 
   Raises:
     plugin_locator.PluginNotFoundError: No stage resolves the plugin; the message names every stage searched.
   """
 
   # Contract:
-  # The stages run export, then dev-vault sibling, then the current checkout's tree, then the install
-  # registry, and the first hit wins; every skill that reads a plugin's sources relies on this order,
-  # so no caller may reorder or skip a stage.
+  # The stages run export, then dev-vault sibling, then the install registry, and the first hit wins; the
+  # current checkout's own plugin tree is never a stage. Every skill that reads a plugin's sources relies on
+  # this order, so no caller may reorder or skip a stage.
 
   # Contract:
   # When no stage finds the plugin, the call MUST raise `plugin_locator.PluginNotFoundError` naming every
@@ -637,7 +640,7 @@ def plugin_root(plugin: str, repo: Path, home: Path | None = None) -> dict:
 
   # the report the CLI prints and the skills read
   # waiver: JSON report keys read by the skills
-  return { "plugin": plugin.split("@", 1)[0], "root": str(root), "source": source }
+  return { "plugin": plugin.split("@", 1)[0], _K_ROOT: str(root), "source": source }
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -688,8 +691,8 @@ def main(argv: list[str] | None = None) -> int:
   # waiver: argparse surface strings, not reusable domain keys
   root.add_argument("plugin", help = "plugin name, with or without its @<marketplace> suffix")
   # waiver: argparse surface strings, not reusable domain keys
-  root.add_argument("--repo", default = None, help = "directory inside the repo checked for authored sources "
-                    "(default: $LAZY_REPO_ROOT, then the cwd)")
+  root.add_argument("--repo", default = None, help = "directory inside the repo whose install-registry records "
+                    "may be used (default: $LAZY_REPO_ROOT, then the cwd)")
   # waiver: argparse surface strings, not reusable domain keys
   root.add_argument("--home", default = None, help = "home directory (default: the current user's)")
   args = parser.parse_args(argv)
@@ -717,7 +720,7 @@ def main(argv: list[str] | None = None) -> int:
   elif args.verb == _VERB_ROOT:
     # guard: an unresolved plugin is a failure the caller must see, not an empty report
     try:
-      report = plugin_root(args.plugin, repo, home)
+      report = resolve_plugin_root(args.plugin, repo, home)
     except plugin_locator.PluginNotFoundError as error:
       print(f"error: {error}", file = sys.stderr)
       return 1

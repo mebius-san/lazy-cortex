@@ -607,14 +607,19 @@ def _resolve_trigger(current_report: dict,
 
 def core_dispatch_job(repo: Path, bundle: dict) -> dict:
   """
-  Queue a new coordinator job via the `lazycortex-core dispatch-job` CLI.
+  Queue a new review job, coordinator or writer, via the `lazycortex-core dispatch-job` CLI.
 
   The sole inter-plugin contract this module uses (`dev.plugin-boundaries.md` § 1c) — JSON in
   via stdin, JSON out via stdout, no Python import of a sibling plugin's module.
 
+  Guarantees:
+    - Every queued job's payload carries the review ownership mark, whatever payload the caller supplied, so the
+      collector can tell this plugin's jobs from those of another plugin.
+
   Args:
     repo: Repository root, exported as `LAZY_REPO_ROOT` for the CLI's own settings resolution.
-    bundle: The job-bundle wire body (`expert` / `payload` / `source` / `dedup_key` / `protocols`).
+    bundle: The job-bundle wire body (`expert` / `payload` / `source` / `dedup_key` / `protocols`). It is sent
+      with the review ownership mark added to its payload; the caller's dict itself is not mutated.
 
   Returns:
     Parsed JSON response dict from the CLI's stdout.
@@ -624,6 +629,16 @@ def core_dispatch_job(repo: Path, bundle: dict) -> dict:
     OSError: When the CLI cannot be launched.
     ValueError: When the CLI exited 0 and its stdout is not UTF-8 text or not JSON.
   """
+
+  # Contract:
+  # Every job queued through this function carries the review ownership mark in its payload,
+  # whatever payload the caller supplied; the collector relies on it to tell this plugin's jobs
+  # from another plugin's.
+
+  # every job this plugin queues carries its ownership mark, so the collector tells it from a job of another
+  # plugin that lists the same protocols
+  bundle = { **bundle, JobKey.PAYLOAD: { **(bundle.get(JobKey.PAYLOAD) or {}), JobKey.REVIEW_JOB: True } }
+
   # the output is taken as bytes, so the exit code is read before anything the CLI printed is decoded
   env = os.environ.copy()
   env[EnvVar.LAZY_REPO_ROOT] = str(repo)

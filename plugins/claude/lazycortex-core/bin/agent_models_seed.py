@@ -194,7 +194,7 @@ def _resolve_sot_path(root: Path, prefix: str) -> Path:
   # guard: the tier table ships with the core plugin, found the same way the `plugin-root` verb finds it; an
   # unresolved core plugin has no tier table to read
   try:
-    report = lazy_setup.plugin_root(_CORE_PLUGIN, root)
+    report = lazy_setup.resolve_plugin_root(_CORE_PLUGIN, root)
   except plugin_locator.PluginNotFoundError as error:
     raise SeedError(SeedReasonKind.SOT_MISSING, _sot_missing_message(prefix)) from error
   return Path(report["root"]) / _SOT_REL

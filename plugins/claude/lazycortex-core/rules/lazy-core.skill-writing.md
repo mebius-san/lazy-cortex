@@ -5,6 +5,9 @@ paths:
   - ".claude/commands/**"
   - ".claude/templates/core/skill-template.md"
   - ".claude/templates/core/command-template.md"
+size-waiver:
+  reason: "Loads only when a skill or command file is read; the authoring contract works better whole than split."
+  max_bytes: 27004
 ---
 # Skill / Command Authoring
 

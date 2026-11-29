@@ -214,7 +214,7 @@ One line per `templates` entry (`<group>/<file>: <state>`), then the `status` va
 For each installed rule file:
 
 - Read it back and confirm its `---` frontmatter parses
-- Confirm its size against the `lazy-core.rule-writing` § 2 budget: a rule carrying `always_loaded:` must be under 3 KB; a `paths:`-scoped rule gets a WARN above 10 KB and a FAIL above 25 KB, and is never measured against the 3 KB line
+- Confirm its size against the `lazy-core.rule-writing` § 2 budget: a rule carrying `always_loaded:` must be under 3 KB; a `paths:`-scoped rule gets a WARN above 10 KB and a FAIL above 25 KB, and is never measured against the 3 KB line. A `paths:`-scoped rule carrying a valid `size-waiver:` (`lazy-core.rule-writing` § 2.1) is measured against its own `max_bytes` instead: at or under it, report `INFO <file> <bytes> B — size waived up to <max_bytes> B: <reason>`; above it, FAIL; an invalid waiver is a FAIL and the normal budget applies
 
 ## Step 6: Seed lazy.settings.json
 

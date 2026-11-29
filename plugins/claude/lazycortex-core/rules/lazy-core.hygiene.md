@@ -6,8 +6,7 @@ always_loaded: constrains main agent on every artifact create/edit
 
 ## Scope: project-local by default
 
-- Create artifacts at the project level (`.claude/`), never under `~/.claude/` without an explicit request.
-- Never modify global `~/.claude/` config without the user's explicit command; only truly cross-project artifacts belong globally — even then, ask first.
+- Create artifacts at the project level (`.claude/`). Create or change anything under `~/.claude/` only on the user's explicit request, and only for a truly cross-project artifact.
 
 ## Naming: dot-namespaces for all artifacts
 

@@ -1,12 +1,12 @@
 ---
 chapter_type: block
 summary: Assemble a named specialist by pairing one generic agent with aspects in lazy.settings.json[experts], following the technical/fiction class map.
-last_regen: 2026-11-27
+last_regen: 2026-11-29
 no_diagram: true
 source_skills:
   - lazy-experts.install
-source_sha: c62919c72a6d3499974376ed0e26faac142a6a9a
-surface_sha: 2b91a895107ff2e69ce8db926a6fbdf784e689c840f1f2f688cb9ea063cb5b81
+source_sha: 17934896b2eeb518abbb577d191e582167329350
+surface_sha: 52d7a037697c65269963ae1caccf2488e0f0d2a7e667c8319cceb61089da0af6
 ---
 # Assembling a specialist from agents and aspects
 

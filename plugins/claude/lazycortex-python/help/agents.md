@@ -1,7 +1,7 @@
 ---
 chapter_type: block
 summary: Manual review via /lazy-python.check-style, the chk-py review guideline phase and its lazy-python.code-reviewer agent, the free-hunt lazy-python.bug-hunter, docstring/test/Domain/Contract writers, and the knowledge-sweep backfill skill.
-last_regen: 2026-11-28
+last_regen: 2026-11-29
 diagram_spec:
   anchor: "How the eight members fit together"
   request: "Overview flow of the eight members as entry points only — what each one is entered by and what they share, never the steps inside any of them. Eight entry nodes: /lazy-python.check-style (manual review), lazy-python.docstring-writer, lazy-python.test-writer, lazy-python.domain-writer, lazy-python.contract-writer, lazy-python.code-reviewer (named for dispatch by chk-py review), lazy-python.bug-hunter (dispatched as a free bug hunt, a task of its own), and /lazy-python.knowledge-sweep. Every one of the eight first passes through one shared node: read the canon guidelines plus the project overlay. From that shared node the work fans back out and every member ends at one shared node: verify with chk-py and tst-py. Keep it to those ten nodes and no decision diamonds — the per-member steps are prose in the chapter, not part of this diagram. Label the shared read node 'Read canon guidelines + project overlay' and the shared verify node 'Verify with chk-py / tst-py'."

@@ -55,9 +55,9 @@ First run `Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazyc
 
 Same configuration gates. `structure-resolve` lists the new paths the map describes; an old path's removal on an excluded path is dropped by `structure-apply`. Nothing listed and no old path carrying an entry → `noop`.
 
-1. Remove each old path's entry.
+1. Remove the entry of each old path that has one in the map. An old path with no entry of its own gets no `remove`: its directory's entry is carried by the verb, and `structure-apply` drops a `remove` of an absent entry on `rename` anyway.
 2. Enter each new path the verb listed at the depth it returned — it resolves the **new** path, because a rename can move a file across class boundaries.
-3. Write `result/structure.json` (one `remove` and one `enter` per surviving pair) and finish exactly as `curate` steps 4–5: `structure-apply` commits the map once for the batch. A directory whose files all moved and which no longer exists on disk has its own entry carried to the new name by the verb, description and all — you need not enter it again.
+3. Write `result/structure.json` (a `remove` for each old path with an entry, and an `enter` per new path) and finish exactly as `curate` steps 4–5: `structure-apply` commits the map once for the batch. A directory whose files all moved and which no longer exists on disk has its own entry carried to the new name by the verb, description and all — you need not enter it again.
 
 ## kind = `report`
 
@@ -84,7 +84,7 @@ Configuration findings — exclusion gaps, routine wiring, overlapping profile g
 
 ## Error handling
 
-`structure-apply` itself writes `response.json` at the job dir root on every outcome, its refusals included. On a failure in `curate` / `rename` before that call, write `response.json` at the job dir root immediately and stop:
+`structure-apply` itself writes `response.json` at the job dir root on every outcome, its refusals included; once you have called it, never write or rewrite `response.json` yourself. On a failure in `curate` / `rename` before that call, write `response.json` at the job dir root immediately and stop:
 
 ```json
 {"outcome": "error", "error": {"category": "logical|transient|technical", "message": "…"}}

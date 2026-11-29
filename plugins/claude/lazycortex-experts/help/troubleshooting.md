@@ -1,7 +1,7 @@
 ---
 chapter_type: troubleshooting
 summary: Common failure modes during lazycortex-experts setup — symptoms, likely causes, and fixes.
-last_regen: 2026-11-28
+last_regen: 2026-11-29
 no_diagram: true
 source_skills:
   - lazy-experts.install
@@ -22,8 +22,8 @@ source_skills:
   - lazy-experts.editor
   - lazy-experts.fiction-writer
   - lazy-experts.fiction-editor
-source_sha: 7b892877aebad59f4c795ae70b5036d8b10e31ba
-surface_sha: 00f5c1324099b2739f7d6b597e66e6f156046592cab056c59352b52ec13741fc
+source_sha: 17934896b2eeb518abbb577d191e582167329350
+surface_sha: b0b1604bae31e4c4de748038287720dbb1f6bdb1661a92a7ea4304e5a031892b
 ---
 # Troubleshooting
 
@@ -101,7 +101,7 @@ surface_sha: 00f5c1324099b2739f7d6b597e66e6f156046592cab056c59352b52ec13741fc
 
 **Symptom**: The final report from `/lazy-experts.install` ends with a line like `system-experts: 2 missing`, followed by entries such as `system: review.doc_doctor (missing — run /lazy-review.install to register, or ignore if the feature is deliberately unconfigured)`.
 
-**Likely cause**: Every sibling plugin that ships a system expert declares the keys its own install skill registers in a `provides_experts` array in its own `.claude-plugin/plugin.json` — `lazy-experts.install` builds the check's registry at run time from every installed plugin's manifest, rather than from a hardcoded list, so a plugin that adds a new system expert later is picked up automatically without this skill needing an update. It only checks keys declared by sibling plugins that are enabled at the current scope, and reports a gap when a sibling plugin is enabled but has never run its own install.
+**Likely cause**: Every sibling plugin that ships a system expert declares the keys its own install skill registers in a `provides_experts` array in its own `.claude-plugin/plugin.json` — `lazy-experts.install` builds the check's registry at run time from the plugins this repo enables, rather than from a hardcoded list, so a plugin that adds a new system expert later is picked up automatically without this skill needing an update. The enabled set comes from the same discovery the setup chain runs: every plugin enabled in the repo's `settings.json` or `settings.local.json` that this machine has sources for. A plugin that is enabled but has no sources on this machine is reported as `skipped: <plugin> not installed` and contributes no keys; a plugin the repo does not enable contributes none either. A gap is reported when an enabled sibling plugin has never run its own install.
 
 **Fix**: `/lazy-experts.install` never seeds these entries itself — the owning plugin's install is the sole writer. Run the fix command the report names for the missing entry (e.g. `/lazy-review.install`, `/lazy-core.install`, `/lazy-spec.install`, `/lazy-wiki.install`, `/lazy-python.install`), or leave it alone if you deliberately haven't configured that plugin's feature yet.
 

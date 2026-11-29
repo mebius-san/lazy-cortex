@@ -1,7 +1,7 @@
 ---
 chapter_type: walkthrough
 summary: Register a documentation-guideline clause in the project overlay, then confirm lazy-python.docstring-writer honors it in the generated docstring.
-last_regen: 2026-11-28
+last_regen: 2026-11-29
 diagram_spec:
   - anchor: "Registration and dispatch"
     request: "Sequence diagram, registration and dispatch: the user registers an extra_docstring_sections entry (name/style/anchor/ref_exempt) plus optional d2_exempt_marker_attrs / private_name_allowlist in the pyproject.toml [tool.pcf] block, writes the section's content rules in the overlay docs/guidelines/python/documenting_guidelines.md, and dispatches the lazy-python.docstring-writer agent. Participants: user, pyproject.toml [tool.pcf] block, overlay documenting_guidelines.md, docstring-writer agent."
@@ -16,8 +16,8 @@ source_skills:
   - lazy-python.install
   - lazy-python.docstring-writer
   - lazy-python.coding-guidelines
-source_sha: c8d6f50bd6fdebd615fa6f99cab12360a3e238d0
-surface_sha: 0496ec68bb19f6ea8b327f35a02ca4bf9b2ff934cd43d67eb67278828efc2f6f
+source_sha: 0f7bd5a43f90b801c81b838142cc0b5010f9edba
+surface_sha: c55f328f5870a63f7bdb4842bfd8ea4b0633877a2120a88d8641d8c33544861a
 ---
 # Add a project-specific documentation-guideline clause and confirm the docstring writer honors it
 
@@ -57,6 +57,8 @@ The install is idempotent and quiet: Step 5 creates only the missing stub files 
 The same run also refreshes the plugin's always-loaded rules in `.claude/rules/` (Step 1) — `lazy-python.style`, `lazy-python.docstrings`, `lazy-python.tests`, and `lazy-python.failing-tests`, the rule for how a failing test is judged before anything is fixed. Those mirrors are plugin-owned and overwritten on every install; your overlay files are the project-owned layer, so put project rules there rather than in the mirrors.
 
 The install also makes the project venv reachable from isolated job worktrees. When your venv lives inside the checkout (the default `.venv/`), install lists it among the paths that every job worktree carries from the checkout, so `chk-py` and `tst-py` keep working inside an expert job that runs in its own worktree. A venv at an absolute path outside the checkout needs nothing. If `[tool.lazy-python].venv` is a relative path that climbs out of the checkout, install reports a warning; make that value absolute and re-run `/lazy-python.install`. You never edit the worktree list by hand — the install records it.
+
+The install's last step also brings the project venv up to date: a fresh venv is left alone, a missing or stale one is configured from `pyproject.toml`, and when this host's daemon runs in another checkout with a different venv, that one is refreshed too. This matters for Step 5 below, because the `chk-py` run the docstring writer performs needs a working venv — a failure here is reported as `venv-refresh-failed`, and the fix is whatever the reported detail names (for example `uv` missing from `PATH`), then a re-run of `/lazy-python.install`.
 
 ### Step 2 — Understand what lazy-python.docstring-writer reads
 

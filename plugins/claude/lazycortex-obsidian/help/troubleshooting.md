@@ -1,7 +1,7 @@
 ---
 chapter_type: troubleshooting
 summary: Symptoms, likely causes, and fixes for lazycortex-obsidian — install, iconize, diagram render, plugin updates, tag pages, and vault manifest capture/deploy.
-last_regen: 2026-11-27
+last_regen: 2026-11-29
 diagram_spec:
   anchor: "Diagnostic flowchart"
   request: "Decision tree branching first on which skill aborted or misbehaved (install / iconize-install / iconize-config / iconize-sync / diagram-install / update-plugin / gen-tag-pages); each branch then splits on the specific symptom; each leaf names the troubleshooting entry that resolves it"
@@ -16,8 +16,8 @@ source_skills:
   - lazy-obsidian.audit
   - lazy-obsidian.capture
   - lazy-obsidian.deploy
-source_sha: ebfb485e33c56f106f3f0952e6753075e46419f6
-surface_sha: 2f2431ed5e60a5f76159702a62fce3065de115fdea5333d81067563dce77651e
+source_sha: 0f7bd5a43f90b801c81b838142cc0b5010f9edba
+surface_sha: ada74149fac49f6f8d0ea5790d36b4c70941ce244c7ee05f6d98fc130bfdb508
 ---
 # Troubleshooting
 

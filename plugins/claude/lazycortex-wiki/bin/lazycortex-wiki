@@ -8641,7 +8641,10 @@ class Cli:
       # symbolic link, so a link at it or above it refuses the job before the write
       _RunLanding.validate_no_links(repo, [ _structure.MAP_PATH ])
       map_path = repo / _structure.MAP_PATH
-      text = _structure_map.StructureMap(path = map_path).apply(operations, moves = moves)
+      # on a rename an old path that had no entry of its own needs no remove, so such a remove is dropped
+      text = _structure_map.StructureMap(path = map_path).apply(
+        operations, moves = moves, drop_absent_removes = rename,
+      )
       _textfile.TextFile(path = map_path).write(text)
       try:
         commit = self._commit_guarded(

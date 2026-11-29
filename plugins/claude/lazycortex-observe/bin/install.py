@@ -39,7 +39,8 @@ _BIN = Path(__file__).resolve().parent
 if str(_BIN) not in sys.path:
   sys.path.insert(0, str(_BIN))
 
-# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via sys.path
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
 import observe_locator as _plugin_locator  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 
 
@@ -838,8 +839,9 @@ def resolve_core_cli(start: Path) -> Path:
 
   Guarantees:
     - Discovery runs in a fixed order and the first hit wins: the plugin directories exported in
-      `$LAZYCORTEX_PLUGIN_DIRS`, the source tree beside this plugin, the current checkout's own plugin tree, then the
-      install registry record for this repository or the user, never another project's.
+      `$LAZYCORTEX_PLUGIN_DIRS`, the source tree beside this plugin, then the install registry record for this
+      repository or the user, never another project's. The current checkout's own plugin tree is never a stage of
+      its own; it is read only as the sibling tree when this plugin itself runs from it.
     - A miss raises `RuntimeError` naming every stage searched, and a found root without the CLI binary raises too;
       no fallback path is ever returned.
 
@@ -865,8 +867,9 @@ def resolve_core_cli(start: Path) -> Path:
 
   # Contract:
   # Discovery runs in a fixed order and the first hit wins: the plugin directories exported in
-  # `$LAZYCORTEX_PLUGIN_DIRS`, the source tree beside this plugin, the current checkout's own plugin tree, then the
-  # install registry record for this repository or the user, never another project's. A miss MUST raise
+  # `$LAZYCORTEX_PLUGIN_DIRS`, the source tree beside this plugin, then the install registry record for this
+  # repository or the user, never another project's; the current checkout's own plugin tree is never a stage of
+  # its own (it is read only as the sibling tree when this plugin itself runs from it). A miss MUST raise
   # `RuntimeError` naming every stage searched, and a found root without the CLI binary MUST raise too; no fallback
   # path is ever returned.
 
@@ -1115,9 +1118,9 @@ def detect_existing_coverage() -> dict[str, object]:
   # collector service being known to the host's service manager (loaded on macOS, active on Linux, so
   # on macOS a loaded service counts even if it is not currently running) or a live network
   # connection into a metrics port, and weak signals, such as a process that merely looks like a
-  # known scraper by name and could just as easily be serving something unrelated. The host counts as already covered when even one
-  # strong signal is present, or when at least two independent weak signals show up together; a single
-  # weak signal alone is never enough to call the host covered, since it could be a false positive.
+  # known scraper by name and could just as easily be serving something unrelated. The host counts as already
+  # covered when even one strong signal is present, or when at least two independent weak signals show up together;
+  # a single weak signal alone is never enough to call the host covered, since it could be a false positive.
 
   # verdict: any strong signal, or two independent process signals, means covered
   covered = strong > 0 or process_hits >= 2

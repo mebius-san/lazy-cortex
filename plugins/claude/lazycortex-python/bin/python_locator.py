@@ -26,8 +26,8 @@ _CONFIG_DIR_NAME = ".claude"
 _SETTINGS_REL = Path(_CONFIG_DIR_NAME) / "lazy.settings.json"
 # waiver: the install registry under Claude Code's config directory, an external filesystem location
 _REGISTRY_REL = Path("plugins") / "installed_plugins.json"
-# waiver: the repo layout of a plugin-authoring checkout and a plugin's manifest, not reusable domain keys
-_DEV_ROOT, _MANIFEST = Path("plugins") / "claude", Path(".claude-plugin") / "plugin.json"
+# waiver: a plugin's manifest location, not a reusable domain key
+_MANIFEST = Path(".claude-plugin") / "plugin.json"
 # waiver: external Claude Code registry field names, not internal keys
 _K_PLUGINS, _K_INSTALL, _K_VERSION = "plugins", "installPath", "version"
 # waiver: external Claude Code registry field names, not internal keys
@@ -38,7 +38,7 @@ _SCOPES_PROJECT = frozenset({ "project", "local" })
 # The separator between a plugin name and its marketplace in a registry key
 _MARKETPLACE_SEP = "@"
 # waiver: stage names of a resolved plugin root, read by the callers' reports
-STAGE_ENV, STAGE_SIBLING, STAGE_REPO, STAGE_CACHE = "env", "sibling", "repo", "cache"
+STAGE_ENV, STAGE_SIBLING, STAGE_CACHE = "env", "sibling", "cache"
 # The line prefix `git worktree list --porcelain` puts before each worktree path
 _WORKTREE_PREFIX = "worktree "
 # waiver: argparse sub-command names, surface strings rather than domain keys
@@ -218,7 +218,8 @@ def find_git_common_dir(start: Path) -> Path | None:
 
   Returns:
     The repository's shared git directory, absolute and resolved — the main checkout's `.git` from a linked
-    worktree too; None when git names none — outside a repository, for a missing directory, or without a git binary.
+    worktree too; None when git names none — outside a repository, for a missing directory, or without a git
+    binary.
   """
 
   # Contract:
@@ -356,24 +357,24 @@ def query_settings_root(start: Path | str | None = None) -> Path:
   # Domain(repo.checkout-resolution):
   # # The settings a command reads
   # A project's plugin settings come from the nearest settings file, looked for from the place a command starts and
-  # then in each directory above it. That place is chosen in the same order of precedence as the repository the command
-  # works in: the place it was explicitly pointed at, else the repository the runtime assigned to its processes, else
-  # the place it runs in. The search never goes above the checkout that place sits in, a linked worktree's own root
-  # included, so a settings file above the repository, or above a worktree's root, is never read. When no settings
-  # file is found on the way, the settings belong to the root of the checkout. A plain subdirectory therefore reads
-  # the settings of its checkout's root, while a nested project that keeps a settings file of its own keeps its own
-  # settings. Outside any repository no search is made: the place a command starts from is its own settings root,
-  # even when a directory above it holds a settings file, because such a directory may be the user's home, whose
-  # settings file is the user's own and not a project's.
+  # then in each directory above it. That place is chosen in the same order of precedence as the repository the
+  # command works in: the place it was explicitly pointed at, else the repository the runtime assigned to its
+  # processes, else the place it runs in. The search never goes above the checkout that place sits in, a linked
+  # worktree's own root included, so a settings file above the repository, or above a worktree's root, is never read.
+  # When no settings file is found on the way, the settings belong to the root of the checkout. A plain subdirectory
+  # therefore reads the settings of its checkout's root, while a nested project that keeps a settings file of its own
+  # keeps its own settings. Outside any repository no search is made: the place a command starts from is its own
+  # settings root, even when a directory above it holds a settings file, because such a directory may be the user's
+  # home, whose settings file is the user's own and not a project's.
 
   # Contract:
   # The directory the search starts from is the explicit argument when given, else `LAZY_REPO_ROOT`, else the process
   # working directory; an empty value counts as not given.
 
   # Contract:
-  # The answer MUST be the nearest directory, from that start upward, that holds `.claude/lazy.settings.json`, and the
-  # search MUST never go above the root of the checkout the start sits in, a linked worktree's own root included, so
-  # a nested project with its own settings keeps them. Outside git there is no checkout to bound the search, so
+  # The answer MUST be the nearest directory, from that start upward, that holds `.claude/lazy.settings.json`, and
+  # the search MUST never go above the root of the checkout the start sits in, a linked worktree's own root included,
+  # so a nested project with its own settings keeps them. Outside git there is no checkout to bound the search, so
   # nothing is searched and the answer MUST be the start itself, resolved, even when a directory above it holds
   # `.claude/lazy.settings.json`: that directory may be the home directory, whose settings file is the user-scope
   # one, and project keys MUST never land there.
@@ -587,9 +588,11 @@ def plugin_root(name: str, start: Path, *, sibling_base: Path | None = None,
   Resolve the directory a plugin's sources are read from.
 
   Guarantees:
-    - Stages run in a fixed order and the first hit wins: the exported plugin directories, the sibling source
-      tree, the current checkout's own plugin tree, the install registry. No stage is reordered or skipped,
-      except the sibling stage when no sibling base is given.
+    - Three stages run in a fixed order and the first hit wins: the exported plugin directories, the sibling source
+      tree, the install registry. No stage is reordered or skipped, except the sibling stage when no sibling base
+      is given.
+    - The current checkout's own plugin tree is never a stage of its own; it is read only as the sibling tree when
+      the calling plugin itself runs from it.
     - A miss raises, naming every stage searched.
 
   Args:
@@ -599,7 +602,7 @@ def plugin_root(name: str, start: Path, *, sibling_base: Path | None = None,
     home: Home directory holding the registry; when omitted, `$CLAUDE_CONFIG_DIR` or the current user's.
 
   Returns:
-    The plugin root and the stage that found it: `env`, `sibling`, `repo`, or `cache`.
+    The plugin root and the stage that found it: `env`, `sibling`, or `cache`.
 
   Raises:
     PluginNotFoundError: No stage finds the plugin.
@@ -608,19 +611,21 @@ def plugin_root(name: str, start: Path, *, sibling_base: Path | None = None,
 
   # Domain(plugin.boundaries):
   # # Order of locating a plugin
-  # A plugin's sources are looked for in four places and the first hit wins. First the plugin directories the
-  # runtime hands its processes for development source trees. Then the source tree sitting beside the asking plugin
-  # in a development checkout. Then the plugin tree of the checkout the command runs in, a worktree's own tree
-  # included. Last the install the registry records for this repository or for the whole user. Sources at hand are
-  # never shadowed by an installed copy: a development checkout and a background job must run the sources being
-  # edited, or a stale installed copy would silently answer in place of the code under development. The install
-  # stays the last place so that a consumer, who has no exported directories and no development tree, still
-  # reaches the plugin. When no place has the plugin, the lookup fails and names every place it searched; it never
-  # carries on without the plugin.
+  # A plugin's sources are looked for in three places and the first hit wins. First the plugin directories the
+  # runtime explicitly hands its processes for development source trees. Then the source tree sitting beside the
+  # asking plugin, when the asking code itself runs from a development source tree. Last the install the registry
+  # records for this repository or for the whole user. By default everything runs from the installed plugins: a
+  # checkout's own plugin sources are used only when explicitly requested, through the exported directories that
+  # the operator switches on with the daemon's dev-mode setting, or when the caller itself runs from that source
+  # tree. Merely carrying plugin sources in the checkout does not make them win. The install stays the last place
+  # so that a consumer, who has no exported directories and no development tree, still reaches the plugin. When no
+  # place has the plugin, the lookup fails and names every place it searched; it never carries on without the
+  # plugin.
 
   # Contract:
-  # The stages run env, sibling, repo tree, registry, and the first hit wins; no stage is reordered or skipped
-  # except the sibling stage when no sibling base is given. A miss MUST raise, naming every stage searched.
+  # The stages run env, sibling, registry, and the first hit wins; no stage is reordered or skipped except the
+  # sibling stage when no sibling base is given. The checkout's own plugin tree is NEVER a stage: in-repo sources
+  # are read only when the env or the sibling stage names them. A miss MUST raise, naming every stage searched.
 
   # stage one: the exported plugin directories, matched on the directory name
   exported = os.environ.get(_PLUGIN_DIRS_ENV, "")
@@ -633,12 +638,7 @@ def plugin_root(name: str, start: Path, *, sibling_base: Path | None = None,
   if sibling is not None and (sibling / _MANIFEST).is_file():
     return sibling.resolve(), STAGE_SIBLING
 
-  # stage three: the plugin tree of the checkout the command runs in
-  tree = query_checkout_toplevel(start) / _DEV_ROOT / bare
-  if (tree / _MANIFEST).is_file():
-    return tree.resolve(), STAGE_REPO
-
-  # stage four: the install the registry records for this repository or the user
+  # stage three: the install the registry records for this repository or the user
   installed = installed_plugin_root(bare, start, home)
   if installed is not None:
     return installed.resolve(), STAGE_CACHE
@@ -647,7 +647,6 @@ def plugin_root(name: str, start: Path, *, sibling_base: Path | None = None,
   raise PluginNotFoundError(name, [
       (f"${_PLUGIN_DIRS_ENV}", exported or "(unset)"),
       ("sibling", str(sibling) if sibling is not None else "(none)"),
-      ("repo tree", str(tree)),
       ("install registry", f"{registry_path(home)} (records for {query_main_checkout(start)} or the user)"),
   ])
 

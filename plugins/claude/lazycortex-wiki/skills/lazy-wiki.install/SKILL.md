@@ -56,7 +56,7 @@ Scope = **where the plugin is actually enabled**, not where `/plugin install` la
 
 Then resolve `<settings-root>`, the directory whose `.claude/lazy.settings.json` this install seeds with the plugin's own sections — the nearest one from the start upward within its checkout, the checkout's root when none is nearer: a headless run takes `Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/wiki_locator.py" settings-root --start <repo-root>)`, an interactive run `Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/wiki_locator.py" settings-root)`. The sections the daemon reads — `experts`, `agent_models` and `routines` — stay in the settings of `<repo-root>`, the checkout's root, as do the rules and templates directories and `settings.local.json`.
 
-**Resolve `<core-cli>` once, before the first call.** It is the core plugin's `bin/lazycortex-core` file; `Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-wiki" core-cli)` prints its absolute path — this plugin's own resolver tries the daemon's `$LAZYCORTEX_PLUGIN_DIRS`, then the dev-vault sibling `plugins/claude/lazycortex-core/`, then the install `~/.claude/plugins/installed_plugins.json` records; exit 1 with an `error:` line means core is not installed — abort and say so. Hold the absolute path and run every verb as `Bash("${LAZYCORTEX_PYTHON:-python3}" <core-cli> <verb> …)` — never as a bare command: the file carries no exec bit and no plugin `bin/` is on `PATH`.
+**Resolve `<core-cli>` once, before the first call.** It is the core plugin's `bin/lazycortex-core` file; `Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-wiki" core-cli --repo <repo-root>)` prints its absolute path — this plugin's own resolver tries the daemon's `$LAZYCORTEX_PLUGIN_DIRS`, then the dev-vault sibling `plugins/claude/lazycortex-core/`, then the install `~/.claude/plugins/installed_plugins.json` records. The `--repo <repo-root>` flag is required: without it the resolver searches the current directory, and a headless run whose current directory is another checkout would run that checkout's core sources against this repository; exit 1 with an `error:` line means core is not installed — abort and say so. Hold the absolute path and run every verb as `Bash("${LAZYCORTEX_PYTHON:-python3}" <core-cli> <verb> …)` — never as a bare command: the file carries no exec bit and no plugin `bin/` is on `PATH`.
 
 ```
 Bash("${LAZYCORTEX_PYTHON:-python3}" <core-cli> detect-scope lazycortex-wiki@lazycortex --cwd <repo-root>)
@@ -116,7 +116,7 @@ Bash("${LAZYCORTEX_PYTHON:-python3}" <core-cli> file-sync --src <installPath>/ru
 
 The navigation rule is excluded here and composed below, because its Coverage section is derived and the shipped copy carries only a placeholder.
 
-`<core-cli>` is the core plugin's `bin/lazycortex-core` file, the path `Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-wiki" core-cli)` prints (the authoring repo's sources first, then the daemon's export, then the install `installed_plugins.json` records); it runs through the interpreter because the file carries no exec bit — `lazycortex-core` is a hard dependency of this plugin, so the CLI is always present.
+`<core-cli>` is the core plugin's `bin/lazycortex-core` file, the path `Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-wiki" core-cli --repo <repo-root>)` prints (the authoring repo's sources first, then the daemon's export, then the install `installed_plugins.json` records); it runs through the interpreter because the file carries no exec bit — `lazycortex-core` is a hard dependency of this plugin, so the CLI is always present.
 
 The command creates the destination directory, copies absent targets (**installed**), byte-compares the rest (**unchanged**), overwrites every stale target from the shipped source (**refreshed**), and reports owned targets with no source as **kept-orphan** (left in place, never deleted). Exit code 3 with a non-empty `failed` array means a write did not verify — report it as **failed**, never as applied.
 
@@ -455,8 +455,8 @@ No `can_commit_in_repo` here, unlike the curators: the writer returns its files 
 The consumer is deterministic (no expert dispatch), so no protocol is attached to it. The two dispatching routines dispatch `wiki.domain-writer` jobs that write markdown docs with formulas, so attach the markdown-style protocol to each (idempotent union, exactly like `lazy-wiki.scan` in the protocol sub-step below):
 
 ```
-Bash("${LAZYCORTEX_PYTHON:-python3}" <core-cli> add-protocols --routine lazy-wiki.domain-scan --ids lazycortex-core:lazy-core.markdown-style)
-Bash("${LAZYCORTEX_PYTHON:-python3}" <core-cli> add-protocols --routine lazy-wiki.domain-full --ids lazycortex-core:lazy-core.markdown-style)
+Bash("${LAZYCORTEX_PYTHON:-python3}" <core-cli> add-protocols --routine lazy-wiki.domain-scan --ids lazycortex-core:lazy-core.markdown-style --cwd <daemon-root>)
+Bash("${LAZYCORTEX_PYTHON:-python3}" <core-cli> add-protocols --routine lazy-wiki.domain-full --ids lazycortex-core:lazy-core.markdown-style --cwd <daemon-root>)
 ```
 
 ### Mirror-sync routines (only for scopes with a `mirror` block)
@@ -524,8 +524,8 @@ Every expert entry this step changed was already written by its own `settings-se
 `lazy-wiki.scan` and `lazy-wiki.relink-weekly` dispatch curator jobs that write into vault notes (`wiki_summary`, tag values, the glossed `# See also` block), so both carry one mandatory protocol. Attach it after the routine registration, whatever the `reconcile-routine` verb reported — the union is idempotent and never removes what the operator added:
 
 ```
-Bash("${LAZYCORTEX_PYTHON:-python3}" <core-cli> add-protocols --routine lazy-wiki.scan --ids lazycortex-core:lazy-core.markdown-style)
-Bash("${LAZYCORTEX_PYTHON:-python3}" <core-cli> add-protocols --routine lazy-wiki.relink-weekly --ids lazycortex-core:lazy-core.markdown-style)
+Bash("${LAZYCORTEX_PYTHON:-python3}" <core-cli> add-protocols --routine lazy-wiki.scan --ids lazycortex-core:lazy-core.markdown-style --cwd <daemon-root>)
+Bash("${LAZYCORTEX_PYTHON:-python3}" <core-cli> add-protocols --routine lazy-wiki.relink-weekly --ids lazycortex-core:lazy-core.markdown-style --cwd <daemon-root>)
 ```
 
 `lazy-wiki.scan-deletes` gets nothing: `prune-node` is deterministic and dispatches no expert, so a protocol there would be dead config.

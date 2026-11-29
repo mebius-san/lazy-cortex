@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import hashlib
 import json
 import os
@@ -27,6 +28,68 @@ _INTERPRETERS = ( Path("bin") / "python", Path("Scripts") / "python.exe" )
 
 
 # ----------------------------------------------------------------------------------------
+@dataclasses.dataclass(frozen = True, kw_only = True)
+class Usability:
+  """
+  Whether a venv meets the project's requirements, as judged inside the venv's own interpreter.
+
+  Attributes:
+    unmet: One line per requirement the venv does not meet, as the operator reads it.
+    interpreter_mismatch: Whether the venv's interpreter falls outside the Python version the project asks for.
+  """
+
+  unmet: tuple[str, ...] = ()
+  interpreter_mismatch: bool = False
+
+  @property
+  def usable(self) -> bool:
+    """
+    Whether the venv can run the checks: every requirement met and an interpreter the project accepts.
+    """
+    return not self.unmet and not self.interpreter_mismatch
+
+  def to_json(self) -> str:
+    """
+    Write the report as one line of JSON.
+
+    Returns:
+      The JSON object text `from_json` reads back.
+    """
+    return json.dumps({ "unmet": list(self.unmet), "interpreter_mismatch": self.interpreter_mismatch })
+
+  @classmethod
+  def from_json(cls, text: str) -> Usability | None:
+    """
+    Read a report written by `to_json`.
+
+    Args:
+      text: The JSON text.
+
+    Returns:
+      The report, or `None` when the text is not a JSON object carrying both fields with their types.
+    """
+    # guard: text that is not JSON carries no report
+    try:
+      data = json.loads(text)
+    except ValueError:
+      return None
+
+    # guard: only an object can carry the fields
+    if not isinstance(data, dict):
+      return None
+
+    # guard: an unmet list that is missing or holds anything but text is no report
+    unmet, mismatch = data.get("unmet"), data.get("interpreter_mismatch")
+    if not isinstance(unmet, list) or not all(isinstance(item, str) for item in unmet):
+      return None
+
+    # guard: an interpreter verdict that is missing or not a flag is no report
+    if not isinstance(mismatch, bool):
+      return None
+    return cls(unmet = tuple(unmet), interpreter_mismatch = mismatch)
+
+
+# ----------------------------------------------------------------------------------------
 class Diagnosis:
   """
   The texts that tell why a venv cannot be used and what happens next, filled in with the venv path.
@@ -38,6 +101,10 @@ class Diagnosis:
     STAMP: The venv was configured against other requirements; `changed` names the inputs that changed.
     STAMP_UNKNOWN: The venv was configured against other requirements, and it does not record which inputs.
     INTERPRETER: The venv's interpreter does not satisfy the project's Python requirement.
+    REQUIREMENT: The venv does not meet the project's declared requirements; `unmet` lists each one that fails.
+    UNMET_ABSENT: One unmet requirement whose distribution is not installed, named by `requirement`.
+    UNMET_VERSION: One unmet requirement whose distribution is installed at `version`, outside its specifier.
+    UNMET_INVALID: One declared requirement that cannot be read as a requirement at all.
     STOP: What happens next: the job stops, the operator brings the environment up to date, then continues or
       rebuilds.
   """
@@ -57,6 +124,14 @@ class Diagnosis:
   # The venv's interpreter does not satisfy the project's Python requirement.
   INTERPRETER = ("[lazy-python] the Python in {venv} does not match the Python version the project asks for "
                  "(requires-python or .python-version)")
+  # The venv does not meet the project's declared requirements; each failing one is listed.
+  REQUIREMENT = "[lazy-python] the project venv at {venv} does not meet the project's requirements: {unmet}"
+  # One unmet requirement: its distribution is not installed.
+  UNMET_ABSENT = "{requirement} is not installed"
+  # One unmet requirement: its distribution is installed at a version outside the specifier.
+  UNMET_VERSION = "{requirement} has {version} installed"
+  # One declared requirement that cannot be read as a requirement.
+  UNMET_INVALID = "{requirement} cannot be read as a requirement"
   # What happens next.
   STOP: tuple[str, ...] = (
     "[lazy-python] The job stops here. It does not repair or set up the environment itself.",
@@ -75,7 +150,8 @@ class VenvSpec:
     - Name the project's dependency groups and the package-installer arguments that bring a venv to
       the project's requirements plus the checker tools.
     - Fingerprint the requirement inputs and record or compare that fingerprint inside a venv.
-    - Explain why a venv cannot be used as it stands, naming the requirement inputs that changed when it can.
+    - Explain why a venv cannot be used as it stands: by the requirements the venv's own report found unmet, and only
+      when the venv could not check itself by the record of its setup, naming the inputs that changed when it can.
 
   Guarantees:
     - A project without `pyproject.toml` reads as one declaring no requirements.
@@ -235,12 +311,14 @@ class VenvSpec:
 
     # Domain(install.reconciliation):
     # # Venv freshness inputs
-    # A configured environment stays current until one of the inputs that decide its content
-    # changes: the project's supported Python range, its dependencies, its optional extras, its
-    # dependency groups, a pinned Python version file beside the project, and the list of checker
-    # tools added on top. Any other edit to the project file — a tool's own settings, metadata,
-    # build configuration — leaves the environment current, so it is never rebuilt for a change
-    # that cannot alter what it holds.
+    # The setup command treats a configured environment as current until one of the inputs that
+    # decide its content changes: the project's supported Python range, its dependencies, its
+    # optional extras, its dependency groups, a pinned Python version file beside the project, and
+    # the list of checker tools added on top. Any other edit to the project file — a tool's own
+    # settings, metadata, build configuration — leaves the environment current, so the setup command
+    # never reinstalls for a change that cannot alter what it holds. Whether the checks may run in an
+    # environment is not decided by this record but by what the environment actually holds; the record
+    # explains an environment only when it cannot check its own requirements.
 
     # one fingerprint over every input together
     return self._hash(self._read_inputs())
@@ -301,8 +379,8 @@ class VenvSpec:
     current = self._read_inputs()
     return [ key for key in INPUT_LABELS if recorded.get(key) != self._hash(current[key]) ]
 
-  def read_diagnosis(self, venv: Path, *, missing_tool: str | None = None,
-                     interpreter_mismatch: bool = False) -> list[str]:
+  def read_diagnosis(self, venv: Path, *, missing_tool: str | None = None, interpreter_mismatch: bool = False,
+                     usability: Usability | None = None) -> list[str]:
     """
     Explain why a venv cannot be used as it stands, and what happens next.
 
@@ -310,40 +388,49 @@ class VenvSpec:
       venv: Root directory of the venv.
       missing_tool: The checker tool the venv lacks, when the caller found one missing.
       interpreter_mismatch: Whether the caller found the venv's interpreter not satisfying the Python requirement.
+      usability: The venv's own report of the requirements it does not meet, when it could check them.
 
     Returns:
-      The lines to show the operator: the one-line cause, the interpreter line when `interpreter_mismatch` is set
-      and the venv has an interpreter, then every `Diagnosis.STOP` line.
+      The lines to show the operator: the one-line cause, then the interpreter line when the interpreter does not
+      fit, then every `Diagnosis.STOP` line. The cause is the missing tool, else the requirements the venv's own
+      report found unmet, else the account of its setup record when the venv could not check itself or its report
+      found nothing wrong. A venv without an interpreter gets only the missing-venv line and the `Diagnosis.STOP`
+      lines.
     """
 
     # Domain(install.reconciliation):
     # # Why an environment cannot be used
     # An unusable environment is explained by one cause only, the most basic one that holds, because each later
     # cause is a consequence of an earlier one: with no interpreter nothing else in it can be judged, and a missing
-    # checker tool or a missing record of what it was set up against says more than a changed requirement does.
-    # The order is: no environment at all, a checker tool absent, no record of its setup, then a record that no
-    # longer matches the project, naming the changed requirements when the record can tell and saying only that
-    # they changed when it cannot. A Python version that does not fit the project's requirement is judged apart
-    # from these and added as a further line. Every explanation ends with the same instruction: the job stops, and
-    # the operator brings the environment up to date and then continues or rebuilds the job.
+    # checker tool says more than an unmet requirement does. The order is: no environment at all, a checker tool
+    # absent, then the declared requirements it does not meet, each named with what is installed in its place.
+    # Only when the environment could not check its own requirements, or its check found nothing wrong, does the
+    # record of its setup explain it instead: no record at all, or a record that no longer matches the project,
+    # naming the changed requirements when the record can tell and saying only that they changed when it cannot.
+    # A Python version that does not fit the project's requirement is judged apart from these and added as a
+    # further line, or stands alone when it is the only fault. Every explanation ends with the same instruction: the job stops, and the operator brings the
+    # environment up to date and then continues or rebuilds the job.
 
     # a venv without an interpreter has nothing else to judge, the interpreter included
     if not any((venv / rel).exists() for rel in _INTERPRETERS):
       return [ Diagnosis.MISSING.format(venv = venv), *Diagnosis.STOP ]
 
-    # the first cause that holds, from a missing tool to a record that no longer matches
+    # the first cause that holds: a missing tool, then the setup record when the venv could not check itself, then
+    # the requirements the venv found unmet
+    causes: list[str] = []
     if missing_tool:
-      cause = Diagnosis.TOOL.format(venv = venv, tool = missing_tool)
-    elif not (venv / self.STAMP_NAME).is_file():
-      cause = Diagnosis.NO_STAMP.format(venv = venv)
-    elif (changed := self.read_changed_inputs(venv)) is None:
-      cause = Diagnosis.STAMP_UNKNOWN.format(venv = venv)
-    else:
-      cause = Diagnosis.STAMP.format(venv = venv, changed = ", ".join(INPUT_LABELS[key] for key in changed))
+      causes.append(Diagnosis.TOOL.format(venv = venv, tool = missing_tool))
+    elif usability is None:
+      causes.append(self._read_stamp_cause(venv))
+    elif usability.unmet:
+      causes.append(Diagnosis.REQUIREMENT.format(venv = venv, unmet = "; ".join(usability.unmet)))
 
-    # the interpreter verdict is the caller's, since only the installer can judge it
-    return [ cause, *( [ Diagnosis.INTERPRETER.format(venv = venv) ] if interpreter_mismatch else [] ),
-             *Diagnosis.STOP ]
+    # the interpreter verdict comes from the installer or from the venv's own report
+    if interpreter_mismatch or ( usability is not None and usability.interpreter_mismatch ):
+      causes.append(Diagnosis.INTERPRETER.format(venv = venv))
+
+    # a report that found nothing wrong leaves the venv's setup record as the only explanation
+    return [ *( causes or [ self._read_stamp_cause(venv) ] ), *Diagnosis.STOP ]
 
   def is_fresh(self, venv: Path) -> bool:
     """
@@ -380,6 +467,26 @@ class VenvSpec:
     inputs = { key: self._hash(value) for key, value in self._read_inputs().items() }
     (venv / self.INPUTS_NAME).write_text(json.dumps(inputs, indent = 2, sort_keys = True) + "\n", encoding = "utf-8")
 
+
+  def _read_stamp_cause(self, venv: Path) -> str:
+    """
+    Explain a venv through the record of the requirements it was set up against.
+
+    Args:
+      venv: Root directory of the venv.
+
+    Returns:
+      The one-line cause: no record, a record that no longer matches with the changed inputs named, or one that
+      cannot tell which inputs changed.
+    """
+    # a venv never set up by cfg-py carries no record
+    if not (venv / self.STAMP_NAME).is_file():
+      return Diagnosis.NO_STAMP.format(venv = venv)
+
+    # a record without per-input fingerprints cannot name what changed; one with them names every changed input
+    if (changed := self.read_changed_inputs(venv)) is None:
+      return Diagnosis.STAMP_UNKNOWN.format(venv = venv)
+    return Diagnosis.STAMP.format(venv = venv, changed = ", ".join(INPUT_LABELS[key] for key in changed))
 
 def _print_worktree_reach(spec: VenvSpec) -> None:
   """
@@ -440,8 +547,10 @@ def main() -> int:
       nothing, `worktree-link` prints one line naming the venv path a job worktree must carry, or why none can
       be, and `diagnose` prints the lines explaining why the venv cannot be used and what happens next.
     - `fresh`, `stamp` and `diagnose` require the venv directory argument; `worktree-link` takes none.
-    - `diagnose` accepts `--missing-tool` naming a checker tool the venv lacks, and `--interpreter-mismatch` flagging
-      an interpreter that does not satisfy the Python requirement.
+    - `diagnose` accepts `--missing-tool` naming a checker tool the venv lacks, `--interpreter-mismatch` flagging
+      an interpreter that does not satisfy the Python requirement, and `--usability` carrying, as the JSON that
+      `Usability.to_json` writes, the venv's own report of what it does not meet; a report that does not read as one
+      is ignored, as if the venv had given none.
     - When `pyproject.toml` does not parse, `worktree-link` prints `worktree-link-failed: ...` on stdout, while the
       other commands print their message on stderr; both exit 1.
 
@@ -467,6 +576,8 @@ def main() -> int:
   parser.add_argument("--missing-tool", default = None, help = "diagnose: the checker tool the venv lacks")
   parser.add_argument("--interpreter-mismatch", action = "store_true",
                       help = "diagnose: the venv's interpreter does not satisfy the Python requirement")
+  parser.add_argument("--usability", default = None,
+                      help = "diagnose: the venv's own report of the requirements it does not meet, as JSON")
   options = parser.parse_args()
 
   # guard: the venv-bound commands cannot run without a venv to read or write
@@ -492,8 +603,9 @@ def main() -> int:
   elif options.command == "worktree-link":
     _print_worktree_reach(spec)
   elif options.command == "diagnose":
+    usability = Usability.from_json(options.usability) if options.usability is not None else None
     lines = spec.read_diagnosis(options.venv, missing_tool = options.missing_tool,
-                                  interpreter_mismatch = options.interpreter_mismatch)
+                                interpreter_mismatch = options.interpreter_mismatch, usability = usability)
     print("\n".join(lines))
   else:
     spec.write_stamp(options.venv)

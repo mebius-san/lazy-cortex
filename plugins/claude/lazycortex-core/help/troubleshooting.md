@@ -1,7 +1,7 @@
 ---
 chapter_type: troubleshooting
 summary: Common failure modes across lazycortex-core skills — symptoms, likely causes, and fixes.
-last_regen: 2026-11-28
+last_regen: 2026-11-29
 diagram_spec:
   anchor: "Diagnostic flowchart"
   request: "Top-level router for the lazycortex-core troubleshooting entries: one root decision node asking which symptom group the reader is in, branching to ten group nodes and stopping there — no per-entry leaves. The groups are: install-or-setup (Python floor, plugin cache, settings writes, daemon supervisor and run_here map, scaffold registry, generic iteration loops, audit and doctor findings), agent-models (tier routing, scope flags, floor env, duplicate keys, seed data gaps), mcp-or-security (allow-mcp server resolution, mark-public gates, pre-commit hook), git-coordination (staging lock, pathspec discipline), expert-runtime (dispatch payloads, collect and cancel status, preflight validation, spawn timeouts, stream-idle watchdog re-spawns, unpinned models, plugin-path resolution, stale source paths at claim time), routines (register and unregister, name format, protocol offers), daemon-or-runtime (stale daemon, halts and recovery, remote-sync backoff, post-push hook), memory (persona marking, note frontmatter, index and reflect sources, worker import errors), log-clean (log dir resolution, commit recording), and migration (moving off the retired lazycortex-log plugin). Each group node names the section of this page the reader should jump to; the individual entry headings on the page are the leaves and are not repeated in the diagram."
@@ -42,8 +42,8 @@ source_skills:
   - lazy-runtime.preflight
   - lazy-runtime.recover
   - lazy-runtime.tick
-source_sha: a1e266e6ebbd25df6dea18b4bf8b1a7ae03ef361
-surface_sha: a6806d21d50bc6606c692c28e31e885563b69f67f78271deb553135870b38e99
+source_sha: 0f7bd5a43f90b801c81b838142cc0b5010f9edba
+surface_sha: b68f2988d8bfa5f28030def1a14d6371e317a820261f9a2c1946bd3f86e3e326
 ---
 # Troubleshooting
 
@@ -447,9 +447,9 @@ Restart Claude Code, then re-run `/lazy-core.install`. For a cache problem, run 
 
 **Symptom**: `/lazy-core.setup`'s discovery step lists one of your enabled plugins with `skipped: plugin not installed for this repo or the user` instead of running its install. The same line appears in the report of a non-interactive rollout (`lazy-core.autosetup`) for a repo.
 
-**Likely cause**: `/lazy-core.setup` derives the enabled-plugin set purely from the `enabledPlugins` maps in `.claude/settings.json` and `.claude/settings.local.json`; the machine-wide `~/.claude/plugins/installed_plugins.json` registry, which spans every project on the host, is never an enablement signal. It only supplies where an install lives. A plugin is skipped when it is enabled in this repo's settings (synced from another machine, or another checkout) but has no sources in the repo and no install recorded for this repo or for the whole user. An install made only for some other project on this host does not count.
+**Likely cause**: `/lazy-core.setup` derives the enabled-plugin set purely from the `enabledPlugins` maps in `.claude/settings.json` and `.claude/settings.local.json`; the machine-wide `~/.claude/plugins/installed_plugins.json` registry, which spans every project on the host, is never an enablement signal. It only supplies where an install lives. A plugin is skipped when it is enabled in this repo's settings (synced from another machine, or another checkout) but no source for it resolves. By default setup runs from the installed plugins, so a skipped plugin has no install recorded for this repo or for the whole user — an install made only for some other project on this host does not count. A repo that carries its own `plugins/claude/<plugin>/` sources does not change that: setup ignores those sources unless a `LAZYCORTEX_PLUGIN_DIRS` export names them or setup itself runs from them, so merely having the folder in the checkout does not prevent the skip.
 
-**Fix**: Run `/plugin install <plugin>@lazycortex` (or `/plugin update`) for this repo or for your user account, then re-run `/lazy-core.setup` — the skipped plugin's install runs on the next pass. This is not a hard failure; every other enabled plugin's install still completes in the same run.
+**Fix**: Run `/plugin install <plugin>@lazycortex` (or `/plugin update`) for this repo or for your user account, then re-run `/lazy-core.setup` — the skipped plugin's install runs on the next pass. If you want setup to use the sources in this checkout instead, name them in a `LAZYCORTEX_PLUGIN_DIRS` export or run setup from those sources. This is not a hard failure; every other enabled plugin's install still completes in the same run.
 
 ---
 

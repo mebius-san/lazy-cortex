@@ -79,7 +79,8 @@ USAGE = ("usage: lazycortex-core <subcommand> [args...]\n"
          "list-jobs, routines-bootstrap, memory-reflect, plugin-dirs, agent-models-seed, agent-discover, "
          "permission-edit, "
          "guard-public-write, guard-public-files, mcp-config-drop, context-scan, gitignore-ensure, runtime-gc, "
-         "migrate-plan, migrate-stamp, migrate-release, settings-rungs, worktree-links-add, worktree-env-check")
+         "migrate-plan, migrate-stamp, migrate-release, settings-rungs, worktree-links-add, worktree-env-check, "
+         "setup")
 
 
 
@@ -824,6 +825,7 @@ _DELEGATED = {
   "gitignore-ensure":      ( "install_cli", "cmd_gitignore_ensure" ),
   "worktree-links-add":    ( "worktree_cli", "cmd_worktree_links_add" ),
   "worktree-env-check":    ( "worktree_cli", "cmd_worktree_env_check" ),
+  "setup":                 ( "lazy_setup", "main" ),
 }
 
 
@@ -1739,7 +1741,7 @@ def _cmd_plugin_root(argv: list[str]) -> int:
     Process exit code: 0 with one path on stdout, 1 with an `error:` line on stderr when nothing resolves.
   """
   # waiver: lazy sibling import -- one broken subcommand module must not take the whole CLI down
-  from lazy_setup import plugin_root
+  from lazy_setup import resolve_plugin_root
   # waiver: lazy sibling import -- one broken subcommand module must not take the whole CLI down
   from plugin_locator import PluginNotFoundError
 
@@ -1754,7 +1756,7 @@ def _cmd_plugin_root(argv: list[str]) -> int:
 
   # guard: no stage resolves this plugin; the error line names every stage searched
   try:
-    report = plugin_root(args.plugin, root)
+    report = resolve_plugin_root(args.plugin, root)
   except PluginNotFoundError as error:
     print(f"error: {error}", file = sys.stderr)
     return 1

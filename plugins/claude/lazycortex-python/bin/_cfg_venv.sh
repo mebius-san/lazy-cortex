@@ -4,7 +4,7 @@
 # Defines the helpers that locate, verify and configure the project venv; sourcing it
 # runs nothing but the project-root resolution below. `bin/cfg` calls `_cfg_venv` to
 # create / update the venv on request; `_ensure_venv.sh` (sourced by chk / tst) checks
-# `_venv_is_fresh` and calls `_cfg_venv` only when it may install.
+# `_venv_is_usable` and calls `_cfg_venv` only when it may install.
 #
 # Target venv: `[tool.lazy-python].venv` from pyproject.toml when set (~ expanded,
 # relative paths resolved against the project root), else `<project>/.venv`.
@@ -19,13 +19,20 @@
 # A successful configure records a digest of exactly those inputs in
 # `<venv>/.lazy-python-cfg` (`venv_spec.py stamp`). The venv is fresh iff it carries the
 # tools AND that stamp matches the current digest — editing an unrelated pyproject
-# section (e.g. `[tool.ruff]`) keeps it fresh; a venv with no stamp is stale.
+# section (e.g. `[tool.ruff]`) keeps it fresh; a venv with no stamp is stale. Freshness is
+# cfg-py's test for whether to reinstall (`cfg --if-stale`).
+#
+# chk / tst ask a different question: is the venv usable? It is iff it carries the tools AND
+# it meets every requirement the project declares — `venv_check.py`, run under the venv's own
+# python, reads its installed distributions (no install, no network). A venv set up for a
+# superset of the project's requirements is usable, and is never restamped. A venv whose python
+# cannot import `packaging` cannot check itself; then freshness decides instead.
 #
 # Protected mode (`LAZYCORTEX_PROTECTED` set to anything but empty or `0`): nothing
 # installs — `_cfg_venv` refuses outright.
 #
-# venv_spec.py reads pyproject with `tomllib`, so it runs under the venv's own python and
-# needs Python >= 3.11 there. A venv keeps its executables in bin/ on macOS / Linux and in
+# venv_spec.py and venv_check.py read pyproject with `tomllib`, so they run under the venv's
+# own python (with `-I`) and need Python >= 3.11 there. A venv keeps its executables in bin/ on macOS / Linux and in
 # Scripts/ (with .exe names) on Windows; every helper resolves whichever layout the venv
 # carries. Sourced by bash (cfg, chk, tst) and by zsh (the checker tests), so the syntax
 # stays common to both.
@@ -144,9 +151,10 @@ _target_venv() {
   esac
 }
 
-# Run venv_spec.py <command> under the venv's own python (needs >= 3.11 for tomllib).
-_venv_spec() {
-  local venv="$1" command="$2" python
+# Print the venv's own python when it can run the plugin's scripts (needs >= 3.11 for tomllib); fail saying why
+# when it cannot.
+_venv_python() {
+  local venv="$1" python
   python="$(_venv_exe "${venv}" python)" || {
     echo "[lazy-python] no python in ${venv}" >&2
     return 1
@@ -156,6 +164,13 @@ _venv_spec() {
     echo "[lazy-python] ${python} is older than Python 3.11 (no tomllib); lazy-python needs a venv on Python >= 3.11" >&2
     return 1
   fi
+  printf '%s' "${python}"
+}
+
+# Run venv_spec.py <command> under the venv's own python.
+_venv_spec() {
+  local venv="$1" command="$2" python
+  python="$(_venv_python "${venv}")" || return 1
   "${python}" -I "${_lazy_py_bin}/venv_spec.py" "${command}" "${_project_dir}" "${venv}"
 }
 
@@ -166,6 +181,35 @@ _venv_is_fresh() {
   _venv_has_tools "${venv}" || return 1
   verdict="$(_venv_spec "${venv}" fresh 2>/dev/null)" || return 1
   [ "${verdict}" = "fresh" ]
+}
+
+# Check the venv's installed distributions against the project's requirements with venv_check.py under the venv's
+# own python, printing its JSON report on stdout. Returns 0 when the venv meets them all, 3 when it does not, 2
+# when it cannot check itself (no usable python, or no `packaging` in it) and prints no report, 1 on any other
+# failure.
+_venv_check() {
+  local venv="$1" python
+  python="$(_venv_python "${venv}")" || return 2
+  # guard: without `packaging` the venv cannot read a requirement, so it cannot check itself
+  if ! "${python}" -I -c 'import packaging.requirements' >/dev/null 2>&1; then
+    return 2
+  fi
+  "${python}" -I "${_lazy_py_bin}/venv_check.py" "${_project_dir}"
+}
+
+# Succeed when the venv can run the checks: it carries the checker tools AND meets every requirement the project
+# declares. A venv that cannot check itself is judged by its stamp instead (`_venv_is_fresh`).
+_venv_is_usable() {
+  local venv="$1" check_status
+  _venv_has_tools "${venv}" || return 1
+  check_status=0
+  _venv_check "${venv}" >/dev/null 2>&1 || check_status=$?
+  # guard: a venv that cannot check its own requirements falls back to the record of its setup
+  if [ "${check_status}" -eq 2 ]; then
+    _venv_is_fresh "${venv}"
+    return
+  fi
+  [ "${check_status}" -eq 0 ]
 }
 
 # Judge the venv's interpreter against the project's Python requirement: with VIRTUAL_ENV

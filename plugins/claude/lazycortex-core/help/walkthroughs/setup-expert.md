@@ -1,7 +1,7 @@
 ---
 chapter_type: walkthrough
 summary: Add a named expert role and dispatch your first async job — keep working while the daemon runs it, then collect the result.
-last_regen: 2026-11-28
+last_regen: 2026-11-29
 diagram_spec:
   anchor: "How the pieces fit"
   request: "Sequence diagram showing a user dispatching a job via /lazy-expert.dispatch-job, the daemon picking it up from the .experts/.jobs/ queue, the expert agent writing response.json + DONE marker, and the user collecting the result via /lazy-expert.collect-job. Nodes: User, Claude session, .experts/.jobs/ queue, daemon (runner), expert agent."
@@ -11,8 +11,8 @@ source_skills:
   - lazy-expert.dispatch-job
   - lazy-expert.list-jobs
   - lazy-expert.collect-job
-source_sha: a1e266e6ebbd25df6dea18b4bf8b1a7ae03ef361
-surface_sha: 1d0a4cace79f6cd12508cd001352914ed2afd195ee1e8e8d1f38f22c82ed0e5a
+source_sha: 8872b7104f4bfc38c0baae92bee26da7f64295dd
+surface_sha: 1b09703904338013ac5f8a10f820d511925c83a21bc6a77ab06935ab9bfa56dc
 ---
 # Add a named expert and dispatch your first async job
 

@@ -4,6 +4,9 @@ paths:
   - .claude/references/*.md
   - ~/.claude/references/*.md
   - plugins/claude/*/references/*.md
+size-waiver:
+  reason: "Loads only when a reference file is read; the authoring contract works better whole than split."
+  max_bytes: 11263
 ---
 # Reference Authoring
 

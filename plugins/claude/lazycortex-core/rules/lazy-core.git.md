@@ -5,7 +5,7 @@ always_loaded: "Constrains every git index verb; keeps an agent commit from swee
 
 # `lazy-core.git` — the shared index
 
-The operator and every Claude session on a checkout share **one git index**; a bare `git commit` snapshots all of it. The `lazy-core.git-guard` hook enforces one of two behaviours per `.claude/lazy.settings.json["git"]`: `pathspec_enabled: true` (the default) applies the pathspec discipline; `pathspec_enabled: false` with `mutex_enabled: true` applies the staging-window mutex; both `false`, or `enabled: false`, silences the hook.
+The operator and every Claude session on a checkout share **one git index**; a bare `git commit` snapshots all of it. The `lazy-core.git-guard` hook enforces one of the two sections below, as `.claude/lazy.settings.json["git"]` selects.
 
 A `permissionDecision: deny` means you broke the discipline: rephrase. Never retry verbatim, never bypass with `--no-verify` or a raw wrapper.
 

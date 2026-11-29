@@ -32,7 +32,9 @@ Every answer this skill collects lands in the tracked `<repo-root>/.claude/lazy.
 - `daemon.run_here` — which machine drives the project and from which checkout on it, as a hostname-to-path map (`{"nexus": "~/lazy-runtime/Money"}`). Never a boolean, never a bare host list: the hostname says which machine, the path says which of that machine's checkouts. A machine or checkout the map does not name gets no supervisor, and the daemon refuses to start there. `{}` names nothing at all.
 - `daemon.metrics.enabled` — whether the daemon serves its `/metrics` endpoint.
 
-Everything derivable is derived, not asked: supervisor kind (from platform), dev-mode (from whether this repo ships plugin sources), the per-checkout unit id, the interpreter the unit runs.
+Everything derivable is derived, not asked: supervisor kind (from platform), the per-checkout unit id, the interpreter the unit runs.
+
+One key is the operator's alone and this skill neither asks nor writes it: `daemon.supervisor.dev_mode`. The operator sets it to `true` to run the daemon from the checkout's plugin sources; absent, or any other value, the daemon runs from the installed plugins.
 
 ## Step 1 — Resolve the repo
 
@@ -134,21 +136,15 @@ Pick the branch from Step 3's outcome:
 - **not-this-host** / **not-this-checkout** → 5c (teardown).
 - **run-here-declined** → state **supervisor-skipped**.
 
-### 5a. Record dev-mode (no questions)
+### 5a. Leave dev-mode to the operator (no questions)
 
-**dev-mode** = True when `Bash(ls <repo-root>/plugins/claude/*/.claude-plugin/plugin.json)` prints at least one path, else False. Read the record first:
+`daemon.supervisor.dev_mode` is the operator's key: `true` runs the daemon from the checkout's plugin sources, absent or any other value runs it from the installed plugins. Never derive it, never ask about it, never write it — whatever the checkout contains. Read it only to report it:
 
 ```bash
 Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-core" settings-get daemon --key supervisor/dev_mode --cwd <repo-root>)
 ```
 
-Only when it prints a value other than the derived one, write it, so a re-run leaves the tracked file untouched:
-
-```bash
-Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-core" settings-set daemon --key supervisor/dev_mode --value <true|false> --cwd <repo-root>)
-```
-
-The record is informational: the unit takes `--dev-mode` from the checkout itself, never from this key.
+Output `true` → state **dev-mode-on**; anything else → state **dev-mode-off**. The unit verb in 5b reads the same key itself.
 
 ### 5b. Sync the supervisor unit (CLI)
 
@@ -158,11 +154,11 @@ The unit is rendered, compared and loaded by the core verb, never by hand:
 Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-core" daemon-unit sync --repo-root <repo-root>)
 ```
 
-The verb derives everything itself, read-only: the supervisor kind from the platform (launchd on macOS, systemd on Linux), the per-checkout `<REPO_ID>`, the interpreter the unit exports as `LAZYCORTEX_PYTHON` (the operator's `LAZYCORTEX_PYTHON` pin from `.claude/settings.local.json` while it resolves, else the version-neutral `python3` when it is the running interpreter outside a virtualenv, else the running interpreter), the `login_shell` / `env_files` options from the `daemon.supervisor` block, and dev-mode from the checkout. It renders the shipped template with the shim flags, removes this checkout's legacy basename-only unit, writes the unit only when its bytes differ, and reloads the supervisor only when it wrote the unit or the unit is not loaded — a running daemon whose unit did not change is never restarted. It never writes a tracked file.
+The verb derives everything itself, read-only: the supervisor kind from the platform (launchd on macOS, systemd on Linux), the per-checkout `<REPO_ID>`, the interpreter the unit exports as `LAZYCORTEX_PYTHON` (the operator's `LAZYCORTEX_PYTHON` pin from `.claude/settings.local.json` while it resolves, else the version-neutral `python3` when it is the running interpreter outside a virtualenv, else the running interpreter), the `login_shell` / `env_files` / `dev_mode` options from the `daemon.supervisor` block, where only the literal `true` turns `login_shell` or `dev_mode` on. It renders the shipped template with the shim flags, removes this checkout's legacy basename-only unit, writes the unit only when its bytes differ, and reloads the supervisor only when it wrote the unit or the unit is not loaded — a running daemon whose unit did not change is never restarted. It never writes a tracked file.
 
 It prints one JSON line — `state`, `unit`, `repo_id`, `login_shell`, `env_files`, `dev_mode`, `legacy_removed`, `reloaded`:
 
-- Exit 0 → `state` is **launchd-installed** / **launchd-refreshed** / **launchd-unchanged** or **systemd-installed** / **systemd-refreshed** / **systemd-unchanged**. State it, appending **-dev-mode** / **-login-shell** / **-env-files** for each option that is on, **-reloaded** when `reloaded` is true, and **legacy-unit-migrated** when `legacy_removed` is true.
+- Exit 0 → `state` is **launchd-installed** / **launchd-refreshed** / **launchd-unchanged** or **systemd-installed** / **systemd-refreshed** / **systemd-unchanged**. State it, appending **-dev-mode** (the operator set `daemon.supervisor.dev_mode` to `true`) / **-login-shell** / **-env-files** for each option that is on, **-reloaded** when `reloaded` is true, and **legacy-unit-migrated** when `legacy_removed` is true.
 - Exit 1 with `state` **refused** → the gates the verb re-checks (`daemon.enabled`, `daemon.run_here` naming this host and this checkout, a supported platform) do not hold; print `reason` and state **supervisor-refused**.
 - Exit 1 with `state` **failed** → a write or a supervisor command failed; print `reason` verbatim and state **supervisor-failed**. The running daemon, if any, was not restarted on a unit that did not land. On launchd a failed load is tried again and then by the legacy load before the verb gives up; a daemon left unloaded is also an open `daemon-unit:<repo_id>` incident in the error ledger, closed by the next sync that loads it.
 

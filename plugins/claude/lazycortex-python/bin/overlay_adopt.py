@@ -117,7 +117,7 @@ def _read_is_stub(path: Path, topic: str) -> bool:
   # Windows lands CRLF on disk, and a checkout with autocrlf converts it the same way
 
   # the file matches the stub in its LF or its CRLF form
-  stub = install_phases.Phase5Overlay.stub_content(topic)
+  stub = install_phases.Phase5Overlay.build_stub_content(topic)
   return path.read_bytes() in ( stub.encode("utf-8"), stub.replace(_LF, _CRLF).encode("utf-8") )
 
 

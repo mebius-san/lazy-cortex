@@ -1,7 +1,7 @@
 ---
 chapter_type: troubleshooting
 summary: Common failure modes across lazycortex-specs skills — symptoms, likely causes, and targeted fixes.
-last_regen: 2026-11-28
+last_regen: 2026-11-29
 no_diagram: true
 source_skills:
   - lazy-spec.add-asset-type
@@ -23,8 +23,8 @@ source_skills:
   - lazy-spec.sync-with-code
   - lazy-spec.upstream-run
   - lazy-spec.audit
-source_sha: 7b892877aebad59f4c795ae70b5036d8b10e31ba
-surface_sha: 5c47c66891c84158daaa01c57509f399fc13674d93136e53dd64696441a31c3e
+source_sha: 0f7bd5a43f90b801c81b838142cc0b5010f9edba
+surface_sha: 4c6974629200daea8b19fbc0c4502163090c0f975e9691782ffd24c5851aee18
 ---
 # Troubleshooting
 
@@ -644,9 +644,9 @@ surface_sha: 5c47c66891c84158daaa01c57509f399fc13674d93136e53dd64696441a31c3e
 
 **Symptom**: The skill aborts immediately, saying the `lazycortex-core` CLI cannot be resolved.
 
-**Likely cause**: `lazycortex-core` — the plugin `/lazy-spec.drive` calls to resolve settings and dispatch jobs — could not be found: the plugin registry yields no match. Either the session's plugin-directory export step did not run, or there are no development sources and `~/.claude/plugins/installed_plugins.json` records no `lazycortex-core@lazycortex` entry.
+**Likely cause**: `lazycortex-core` — the plugin `/lazy-spec.drive` calls to resolve settings and dispatch jobs — could not be found. The skill's first phase exports the session's plugin-directory list, and that list carries the checkout's own plugin sources only when the checkout runs in development mode (`daemon.supervisor.dev_mode` is `true`). Any other checkout gets an empty list, so core is found only through `~/.claude/plugins/installed_plugins.json`. The abort therefore means that file records no `lazycortex-core@lazycortex` entry usable for this project — and, if this is a development checkout, that it is not in development mode — or the first phase's export did not run.
 
-**Fix**: Re-run the skill's first phase so the export happens, or install or update `lazycortex-core` so the registry records it, then re-invoke `/lazy-spec.drive` on the same asset.
+**Fix**: Install or update `lazycortex-core` (`/plugin update lazycortex-core@lazycortex`) so the registry records it. Re-running the skill's first phase alone does not help on a checkout that is not in development mode: it exports nothing for such a checkout, so the install record is the only way core is found. If the checkout is meant to run its own plugin sources, switch it to development mode with `/lazy-core.daemon-setup`, which owns that setting. Then re-invoke `/lazy-spec.drive` on the same asset.
 
 ---
 

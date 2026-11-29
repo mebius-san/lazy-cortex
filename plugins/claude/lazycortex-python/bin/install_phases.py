@@ -70,7 +70,9 @@ class _InstallPhase(Protocol):
   # waiver: Protocol type-stubs (`...` body) need no docstring; adding one re-trips pcf D1.
   # pylint: disable=missing-function-docstring  # Protocol type-stubs carry no docstrings
 
+
   def __init__(self, *, consumer_dir: Path) -> None: ...
+
 
   def run(self) -> int: ...
 
@@ -99,6 +101,7 @@ class Phase1MirrorRules:
     self.consumer_dir: Path = consumer_dir
     self.source_dir: Path = PLUGIN_ROOT / "rules"
     self.target_dir: Path = consumer_dir / ".claude/rules"
+
 
   def run(self) -> int:
     """
@@ -134,6 +137,7 @@ class Phase1MirrorRules:
     if "failed" in states.values():
       return 1
     return 0
+
 
   def _mirror(self, name: str) -> str:
     """
@@ -202,10 +206,12 @@ class Phase2Wrappers:
     ("bin/python_locator.py", "lazy_python_locator.py"),
   )
 
+
   def __init__(self, *, consumer_dir: Path) -> None:
     self.consumer_dir: Path = consumer_dir
     self.target_dir: Path = consumer_dir / "cli"
     self.gitignore: Path = consumer_dir / ".gitignore"
+
 
   def run(self) -> int:
     """
@@ -234,6 +240,7 @@ class Phase2Wrappers:
       target.write_bytes((PLUGIN_ROOT / source_rel).read_bytes())
     self._ensure_venv_gitignored()
     return 0
+
 
   def _ensure_venv_gitignored(self) -> None:
     """
@@ -285,13 +292,16 @@ class HomeWrappersPhase:
     ("tst-home-wrapper.sh", "tst-py"),
   )
 
+
   def __init__(self, *, consumer_dir: Path) -> None:
     # consumer_dir is unused — the home wrappers install to a fixed, repo-independent target
     self.consumer_dir: Path = consumer_dir
     self.plugin_root: Path = PLUGIN_ROOT
 
-    # `HOME` is honoured so tests can redirect the target
+    # `HOME` outranks the platform home directory, so the wrappers land in the `~/.local/bin` the invoking shell
+    # resolves (Git Bash on Windows sets `HOME` apart from the user profile)
     self.target_dir: Path = Path(os.environ.get("HOME") or Path.home()) / ".local" / "bin"
+
 
   def run(self) -> int:
     """
@@ -351,13 +361,14 @@ class Phase3Pyproject:
   Notes:
     - An edit that cannot be made safely — the section has no header line of its own, the
       `plugins` value is not a list, or the edited file would not parse to the intended
-      result — is skipped, and a line starting with `manual-edit:` names the edit to make by
+      result — is skipped, and the receipt's `manual_edits` list names the edit to make by
       hand.
 
   Attributes:
     consumer_dir: Root directory of the consumer repository being installed into.
     target: Path to the consumer's `pyproject.toml` file.
     template: Path to the plugin's template file supplying the checker-stack sections.
+    manual_edits: Notes naming each skipped edit the operator must make by hand.
   """
 
   # Always-deployed checker sections. pch is added only when PyCharm is present —
@@ -374,19 +385,42 @@ class Phase3Pyproject:
   # an indented continuation line (array/table element) is not a new key.
   _KEY_LINE = re.compile(r"^([A-Za-z0-9_-]+)\s*=")
 
+
   def __init__(self, *, consumer_dir: Path) -> None:
     self.consumer_dir: Path = consumer_dir
     self.target: Path = consumer_dir / "pyproject.toml"
     self.template: Path = PLUGIN_ROOT / "templates/pyproject-defaults.toml"
+    self.manual_edits: list[str] = []
+
 
   def run(self) -> int:
     """
     Merge missing checker sections and sub-keys from the template into the consumer's
     `pyproject.toml`.
 
+    Guarantees:
+      - Every run prints exactly one JSON receipt to stdout, whether the file was written or nothing changed.
+      - The receipt carries `phase` set to `phase3`; `sections`, mapping each checker section to `installed`,
+        `extended`, `unchanged` or `manual-edit`; `plugins`, the outcome of extending the `[tool.mypy]`
+        `plugins` list as `extended`, `unchanged` or `manual-edit`; and `manual_edits`, one note per edit left
+        to the operator, empty when none is owed.
+
+    Notes:
+      - An existing file that is not valid TOML, or whose `tool` key is not a table, is never written: every
+        section and the `plugins` list are marked `manual-edit`, with one note naming the cause (the parse
+        error, or the non-table `tool` key).
+
     Returns:
-      0 on success.
+      0 in every case, including when edits are left to the operator.
     """
+
+    # Contract:
+    # Every run ends by printing exactly one JSON receipt to stdout, whether the file was written or
+    # nothing changed. The receipt carries `phase` set to `phase3`; `sections`, mapping each checker
+    # section the phase handles to `installed`, `extended`, `unchanged` or `manual-edit`; `plugins`,
+    # the outcome of extending the `[tool.mypy]` `plugins` list as `extended`, `unchanged` or
+    # `manual-edit`; and `manual_edits`, a list of notes, one per edit left to the operator, empty when
+    # none is owed. The install skill parses it to pick its outcome and relays each note as written.
 
     # Domain(install.reconciliation):
     # # Checker-configuration section completion
@@ -406,27 +440,34 @@ class Phase3Pyproject:
     template_text = self.template.read_text(encoding = "utf-8")
 
     # a repo with no pyproject yet gets a minimal [project] stanza to merge onto
+    existing_text = '[project]\nname = "consumer"\nversion = "0.1.0"\n'
     if self.target.exists():
       existing_text = self.target.read_text(encoding = "utf-8")
-    else:
-      existing_text = '[project]\nname = "consumer"\nversion = "0.1.0"\n'
     original_text = existing_text
 
+    # always-on sections, plus any opt-in section whose env flag is set by the skill
+    wanted = list(self.CHECKER_SECTIONS)
+    wanted += [ section for section, env in self.OPTIONAL_SECTIONS.items() if os.environ.get(env) ]
+
     # the consumer's own [tool] sections decide what still has to be merged in
-    existing_data = tomllib.loads(existing_text)
+    # guard: a file that does not parse leaves nothing to merge into; the operator repairs it by hand
+    try:
+      existing_data = tomllib.loads(existing_text)
+    except tomllib.TOMLDecodeError as error:
+      self.manual_edits.append(
+        f"pyproject.toml is not valid TOML ({error}) — fix it, then merge the checker sections")
+      self._print_receipt(dict.fromkeys(wanted, "manual-edit"), "manual-edit")
+      return 0
     existing_tool = existing_data.get("tool", {})
 
     # guard: a `tool` key that is not a table leaves nowhere to merge checker sections into
     if not isinstance(existing_tool, dict):
-      print("manual-edit: `tool` in pyproject.toml is not a table — merge the checker sections by hand")
+      self.manual_edits.append("`tool` in pyproject.toml is not a table — merge the checker sections by hand")
+      self._print_receipt(dict.fromkeys(wanted, "manual-edit"), "manual-edit")
       return 0
 
-    # Always-on sections, plus any opt-in section whose env flag is set by the skill.
-    wanted = list(self.CHECKER_SECTIONS)
-    wanted += [s for s, env in self.OPTIONAL_SECTIONS.items() if os.environ.get(env)]
-
-    # Determine which wanted sections are MISSING under [tool] in the consumer file.
-    missing = [s for s in wanted if s not in existing_tool]
+    # a missing section is appended whole, while a present one only gets its absent sub-keys completed
+    missing = [ section for section in wanted if section not in existing_tool ]
 
     # Contract:
     # A checker section already present in the consumer's file keeps every sub-key value
@@ -434,7 +475,10 @@ class Phase3Pyproject:
     # The one value extended rather than kept is the `[tool.mypy]` `plugins` list, under the
     # contract that follows.
 
-    # A section already present may still be a partial write from an older install — complete
+    # every wanted section starts unchanged; the merges below record what they did to it
+    states = dict.fromkeys(wanted, "unchanged")
+
+    # a section already present may still be a partial write from an older install — complete
     # its own missing sub-keys (never touching a sub-key the consumer already set), in place.
     for section_name in wanted:
       # guard: a wholly-missing section is handled by the whole-block append below
@@ -446,79 +490,99 @@ class Phase3Pyproject:
       if not isinstance(existing_section, dict):
         continue
       template_keys = self._extract_own_keys(template_text, section_name)
-      missing_keys = [k for k in template_keys if k not in existing_section]
+      missing_keys = [ key for key in template_keys if key not in existing_section ]
 
       # guard: every template sub-key is already present — nothing to inject
       if not missing_keys:
         continue
-      injected = "\n".join(template_keys[k] for k in missing_keys)
-      existing_text = self._try_edit(
+      injected = "\n".join(template_keys[key] for key in missing_keys)
+      edited = self._try_edit(
         existing_text, self._insert_after_header(existing_text, section_name, injected),
         partial(self._verify_section_keys, section_name, missing_keys),
         f"[tool.{section_name}] — add the missing keys {', '.join(missing_keys)} by hand",
       )
+      states[section_name] = "extended" if edited != existing_text else "manual-edit"
+      existing_text = edited
 
     # Contract:
     # A `plugins` list the consumer already set keeps every entry in its order; the template's
     # missing entries are appended after them, never replacing or reordering one.
 
     # a consumer `plugins` list gains the shipped plugin it does not list yet
-    existing_text = self._extend_plugins(existing_text, template_text)
+    existing_text, plugins_state = self._extend_plugins(existing_text, template_text)
 
     # append each missing section's raw template block (comments + formatting preserved), so
     # the consumer's own content stays byte-identical
     for section_name in missing:
       block = self._extract_section_block(template_text, section_name)
-      if block:
-        existing_text = self._try_edit(
-          existing_text, existing_text.rstrip() + "\n\n" + block + "\n",
-          partial(self._verify_section_keys, section_name, []),
-          f"[tool.{section_name}] — copy the section from the plugin's pyproject-defaults.toml by hand",
-        )
+      edited = self._try_edit(
+        existing_text, existing_text.rstrip() + "\n\n" + block + "\n",
+        partial(self._verify_section_keys, section_name, []),
+        f"[tool.{section_name}] — copy the section from the plugin's pyproject-defaults.toml by hand",
+      )
+      states[section_name] = "installed" if edited != existing_text else "manual-edit"
+      existing_text = edited
 
     # Contract:
     # Re-running this phase leaves `pyproject.toml` byte-identical to its prior state once every
     # checker section carries every template sub-key and the `[tool.mypy]` `plugins` value already
-    # lists every template entry, or cannot be edited in place — then the `manual-edit:` line is
-    # printed and nothing is written.
-
-    # guard: nothing changed and the file already exists — leave it byte-identical
-    if existing_text == original_text and self.target.exists():
-      return 0
+    # lists every template entry, or cannot be edited in place — then the hand edit is named in
+    # the receipt and nothing is written.
 
     # Contract:
     # The `pyproject.toml` written here always parses as TOML.
 
-    # write the merged document
-    self.target.write_text(existing_text, encoding = "utf-8")
+    # write the merged document unless nothing changed in a file that already exists
+    if existing_text != original_text or not self.target.exists():
+      self.target.write_text(existing_text, encoding = "utf-8")
+
+    # the receipt names every item's outcome, including the edits left to the operator
+    self._print_receipt(states, plugins_state)
     return 0
 
-  def _extend_plugins(self, toml_text: str, template_text: str) -> str:
+
+  def _print_receipt(self, sections: dict[str, str], plugins: str) -> None:
+    """
+    Print the phase's JSON receipt to stdout.
+
+    Notes:
+      - The receipt also lists the notes recorded for edits left to the operator.
+
+    Args:
+      sections: Outcome per checker section.
+      plugins: Outcome of extending the consumer's `[tool.mypy]` `plugins` list.
+    """
+    receipt = { "phase": "phase3", "sections": sections, "plugins": plugins, "manual_edits": self.manual_edits }
+    print(json.dumps(receipt, indent = 2))
+
+
+  def _extend_plugins(self, toml_text: str, template_text: str) -> tuple[str, str]:
     """
     Append the template's `[tool.mypy]` plugin entries to the consumer's existing `plugins` list.
 
     Notes:
       - A section without a `plugins` key is left to sub-key completion.
       - A `plugins` value that is not a list, or a list that cannot be extended in place, is
-        left as written and a `manual-edit:` line names the entries to add by hand.
+        left as written and a note naming the entries to add by hand joins `manual_edits`.
 
     Args:
       toml_text: Consumer document to extend.
       template_text: Template document supplying the plugin entries.
 
     Returns:
-      `toml_text` with the missing entries appended, or unchanged when none is missing or the
-      list cannot be extended safely.
+      A pair of the document and the outcome of the extension. The document is `toml_text` with the missing
+      entries appended, or unchanged when none is missing or the list cannot be extended safely. The outcome
+      is `extended`, `unchanged` (no list to extend or nothing missing), or `manual-edit`.
     """
     section = tomllib.loads(toml_text).get("tool", {}).get(self.PLUGINS_SECTION)
 
     # guard: without a `plugins` key, sub-key completion adds the whole template value
     if not isinstance(section, dict) or self.PLUGINS_KEY not in section:
-      return toml_text
+      return toml_text, "unchanged"
 
     # the consumer's value as written; mypy also reads it as one comma-separated string whose entries count as listed
     current = section[self.PLUGINS_KEY]
-    listed = [entry.strip() for entry in current.split(",")] if isinstance(current, str) else current
+    listed = [ entry.strip() for entry in current.split(",") ] if isinstance(current, str) else current
 
     # the shipped entries the consumer does not list yet
     absent = [
@@ -528,31 +592,32 @@ class Phase3Pyproject:
 
     # guard: every shipped entry is already listed
     if not absent:
-      return toml_text
+      return toml_text, "unchanged"
 
     # the hand edit to name whenever the list cannot be extended in place
     manual = f"[tool.{self.PLUGINS_SECTION}] {self.PLUGINS_KEY} — add {', '.join(map(json.dumps, absent))} by hand"
 
     # guard: only a list is extended in place; a string or any other value is the operator's to edit
     if not isinstance(current, list):
-      print(f"manual-edit: {manual}")
-      return toml_text
+      self.manual_edits.append(manual)
+      return toml_text, "manual-edit"
 
     # the edit must change nothing but the list, which must read as the old entries plus the new
     expected = tomllib.loads(toml_text)
     expected["tool"][self.PLUGINS_SECTION][self.PLUGINS_KEY] = current + absent
-    return self._try_edit(
+    edited = self._try_edit(
       toml_text, append_to_array(toml_text, self.PLUGINS_SECTION, self.PLUGINS_KEY, values = absent),
       expected.__eq__, manual,
     )
+    return edited, "extended" if edited != toml_text else "manual-edit"
 
-  @staticmethod
-  def _try_edit(before: str, after: str, check: Callable[[dict], bool], manual: str) -> str:
+
+  def _try_edit(self, before: str, after: str, check: Callable[[dict], bool], manual: str) -> str:
     """
     Keep an edit only when it changed the document and the result parses to what was intended.
 
     Notes:
-      - A rejected edit prints `manual-edit: <manual>` to stdout.
+      - A rejected edit adds `manual` to `manual_edits`.
 
     Args:
       before: Document before the edit.
@@ -571,9 +636,10 @@ class Phase3Pyproject:
 
     # a rejected edit is never written; the operator is told what to do instead
     if not accepted:
-      print(f"manual-edit: {manual}")
+      self.manual_edits.append(manual)
       return before
     return after
+
 
   @staticmethod
   def _verify_section_keys(top_name: str, keys: list[str], data: dict) -> bool:
@@ -595,6 +661,7 @@ class Phase3Pyproject:
     section = data["tool"][top_name]
     return isinstance(section, dict) and all(key in section for key in keys)
 
+
   @classmethod
   def _extract_section_block(cls, toml_text: str, top_name: str) -> str:
     """
@@ -609,11 +676,12 @@ class Phase3Pyproject:
     for line in toml_text.splitlines():
       stripped = line.strip()
       if stripped.startswith("["):
-        # New section header — flip in/out based on whether it matches the target prefix.
+        # new section header — flip in/out based on whether it matches the target prefix
         in_section = stripped.startswith(target_prefix)
       if in_section:
         out.append(line)
     return "\n".join(out).rstrip()
+
 
   @classmethod
   def _extract_own_keys(cls, toml_text: str, top_name: str) -> dict[str, str]:
@@ -647,17 +715,17 @@ class Phase3Pyproject:
       # a nested sub-table or the next top-level section ends this section's own keys
       if stripped.startswith("["):
         break
-      match = cls._KEY_LINE.match(line)
-      if match:
+      if match := cls._KEY_LINE.match(line):
         if current_key is not None:
           out[current_key] = "\n".join(current_lines).rstrip()
         current_key = match.group(1)
-        current_lines = [line]
+        current_lines = [ line ]
       elif current_key is not None:
         current_lines.append(line)
     if current_key is not None:
       out[current_key] = "\n".join(current_lines).rstrip()
     return out
+
 
   @classmethod
   def _insert_after_header(cls, toml_text: str, top_name: str, injected: str) -> str:
@@ -675,9 +743,9 @@ class Phase3Pyproject:
     """
     header = f"[tool.{top_name}]"
     lines = toml_text.splitlines(keepends = True)
-    for i, line in enumerate(lines):
+    for idx, line in enumerate(lines):
       if line.strip() == header:
-        insert_at = i + 1
+        insert_at = idx + 1
         return "".join(lines[:insert_at]) + injected + "\n" + "".join(lines[insert_at:])
     return toml_text
 
@@ -690,6 +758,7 @@ class Phase4Pch:
 
   def __init__(self, *, consumer_dir: Path) -> None:
     self.consumer_dir: Path = consumer_dir
+
 
   def run(self) -> int:
     """
@@ -713,22 +782,44 @@ class Phase5Overlay:
 
   Guarantees:
     - Never overwrites an overlay file the consumer has already created for a topic.
+
+  Attributes:
+    consumer_dir: Root directory of the consumer repository being installed into.
+    target_dir: Consumer's overlay directory that receives the stub files.
   """
 
   TOPICS = ("coding", "documenting", "testing", "checking")
+
 
   def __init__(self, *, consumer_dir: Path) -> None:
     self.consumer_dir: Path = consumer_dir
     self.target_dir: Path = consumer_dir / "docs/guidelines/python"
 
+
   def run(self) -> int:
     """
     Write a stub overlay file for each topic that does not already exist.
 
+    Guarantees:
+      - Every run prints exactly one JSON receipt to stdout.
+      - The receipt carries `phase` set to `phase5` and `overlays`, mapping each topic overlay filename to
+        `installed` when this run wrote the stub or `unchanged` when the file already existed.
+
     Returns:
       0 on success.
     """
+
+    # Contract:
+    # Every run ends by printing exactly one JSON receipt to stdout. The receipt carries `phase` set to
+    # `phase5` and `overlays`, mapping the filename of each topic overlay the phase handles to
+    # `installed` when this run wrote the stub or `unchanged` when the file already existed. The
+    # install skill derives its outcome from it.
+
+    # the overlay directory must exist before any stub is written
     self.target_dir.mkdir(parents = True, exist_ok = True)
+
+    # every topic gets a stub unless the consumer already has one, and its state goes into the receipt
+    states: dict[str, str] = {}
     for topic in self.TOPICS:
       target = self.target_dir / f"{topic}_guidelines.md"
 
@@ -738,12 +829,18 @@ class Phase5Overlay:
 
       # guard: never clobber a consumer-authored overlay
       if target.exists():
+        states[target.name] = "unchanged"
         continue
-      target.write_text(self.stub_content(topic), encoding = "utf-8")
+      target.write_text(self.build_stub_content(topic), encoding = "utf-8")
+      states[target.name] = "installed"
+
+    # the receipt names every overlay's outcome
+    print(json.dumps({ "phase": "phase5", "overlays": states }, indent = 2))
     return 0
 
+
   @classmethod
-  def stub_content(cls, topic: str) -> str:
+  def build_stub_content(cls, topic: str) -> str:
     """
     Compose the stub file body for the given topic.
 
@@ -801,9 +898,11 @@ class Phase6EnvSource:
   CANDIDATES = ("cli/env", ".env.sh", "scripts/env.sh")
   OVERRIDE_ENV = "LAZY_PYTHON_ENV_SOURCE"
 
+
   def __init__(self, *, consumer_dir: Path) -> None:
     self.consumer_dir: Path = consumer_dir
     self.settings: Path = consumer_dir / ".claude/lazy.settings.json"
+
 
   def run(self) -> int:
     """
@@ -841,12 +940,14 @@ class Phase6EnvSource:
       return 0
 
     # auto-detection: probe the conventional bootstrap-script locations
-    found = [c for c in self.CANDIDATES if (self.consumer_dir / c).is_file()]
+    found = [ candidate for candidate in self.CANDIDATES if (self.consumer_dir / candidate).is_file() ]
 
     # guard: nothing to offer — leave settings untouched
     if not found:
       print("env-source-no-candidate")
       return 0
+
+    # a single candidate is unambiguous and is recorded as found
     if len(found) == 1:
       self._record(found[0])
       print(f"env-source-recorded: {found[0]}")
@@ -860,6 +961,7 @@ class Phase6EnvSource:
     print("env-source-multiple: " + ",".join(found))
     return 0
 
+
   def _has_env_source(self) -> bool:
     """
     Report whether an `env_source` key is present under the `python` section.
@@ -869,6 +971,7 @@ class Phase6EnvSource:
     """
     section = self._load().get("python")
     return isinstance(section, dict) and "env_source" in section
+
 
   def _load(self) -> dict:
     """
@@ -882,6 +985,7 @@ class Phase6EnvSource:
       return {}
     return json.loads(self.settings.read_text(encoding = "utf-8") or "{}")
 
+
   def _record(self, path: str) -> None:
     """
     Persist `path` as `python.env_source`, preserving every other section verbatim.
@@ -892,7 +996,7 @@ class Phase6EnvSource:
     data = self._load()
     section = data.get("python")
 
-    # a missing or non-mapping python section starts from an empty one
+    # guard: a missing or non-mapping python section starts from an empty one
     if not isinstance(section, dict):
       section = {}
     section["env_source"] = path
@@ -914,13 +1018,6 @@ class Phase7Expert:
     - Registering or refreshing the entry never alters any other expert or top-level
       section of the settings file.
 
-  Notes:
-    - Registers a full entry when none exists on record; when an entry already exists, only
-      its install-managed fields (`agent`, `aspects`) are refreshed on drift, leaving every
-      other field, including operator-owned ones, untouched.
-    - The entry is additive: every other expert and section in the settings file is preserved
-      verbatim.
-
   Attributes:
     consumer_dir: Root directory of the consumer repository being installed into.
     settings: Path to the consumer's `.claude/lazy.settings.json` file.
@@ -931,7 +1028,7 @@ class Phase7Expert:
   # dispatches. An aspect is prompt text prepended to every job, so one here is paid for on every
   # review and repaid on none. `aspects` stays install-managed, so a consumer carrying the memory
   # aspect from an earlier release has it removed on the next install run.
-  EXPERT_ENTRY: dict[str, object] = {
+  EXPERT_ENTRY: dict[str, str | list[str] | dict[str, str]] = {
     "agent": "lazycortex-python:lazy-python.code-reviewer",
     "aspects": [],
     "git_author": {
@@ -953,9 +1050,11 @@ class Phase7Expert:
   # is the operator's to set once registered — it is seeded on first registration only.
   MANAGED_FIELDS = ("agent", "aspects")
 
+
   def __init__(self, *, consumer_dir: Path) -> None:
     self.consumer_dir: Path = consumer_dir
     self.settings: Path = consumer_dir / ".claude/lazy.settings.json"
+
 
   def run(self) -> int:
     """
@@ -973,7 +1072,7 @@ class Phase7Expert:
     data = self._load()
     experts = data.get("experts")
 
-    # a settings file with no experts section yet starts from an empty mapping
+    # guard: a settings file with no experts section yet starts from an empty mapping
     if not isinstance(experts, dict):
       experts = {}
 
@@ -988,7 +1087,7 @@ class Phase7Expert:
     # an entry on record is compared field-by-field against the shipped form, not accepted whole
     entry = experts[self.EXPERT_KEY]
 
-    # a malformed existing entry (not a mapping) is replaced by a fresh one to refresh into
+    # guard: a malformed existing entry (not a mapping) is replaced by a fresh one to refresh into
     if not isinstance(entry, dict):
       entry = {}
 
@@ -1011,6 +1110,7 @@ class Phase7Expert:
     print(f"expert-refreshed: {self.EXPERT_KEY}")
     return 0
 
+
   def _load(self) -> dict:
     """
     Read the consumer's tracked settings file, tolerating an absent or empty file.
@@ -1022,6 +1122,7 @@ class Phase7Expert:
     if not self.settings.exists():
       return {}
     return json.loads(self.settings.read_text(encoding = "utf-8") or "{}")
+
 
   def _write(self, data: dict) -> None:
     """
@@ -1100,6 +1201,7 @@ class Phase8VenvRefresh:
   # The environment names a refresh sets or clears, so cfg resolves the intended project
   ENV_REPO_ROOT, ENV_PROJECT_DIR = "LAZY_REPO_ROOT", "CLAUDE_PROJECT_DIR"
 
+
   def __init__(self, *, consumer_dir: Path) -> None:
     """
     Bind the phase to the consumer repository it refreshes.
@@ -1108,6 +1210,7 @@ class Phase8VenvRefresh:
       consumer_dir: Root directory of the consumer repository being installed into.
     """
     self.consumer_dir: Path = consumer_dir
+
 
   @staticmethod
   def _find_target_venv(checkout: Path) -> Path:
@@ -1126,6 +1229,7 @@ class Phase8VenvRefresh:
       return VenvSpec(project_dir = checkout).target_venv().resolve()
     except (tomllib.TOMLDecodeError, UnicodeDecodeError, OSError):
       return (checkout / ".venv").resolve()
+
 
   def _refresh(self, checkout: Path) -> tuple[str, str]:
     """
@@ -1159,6 +1263,7 @@ class Phase8VenvRefresh:
     if done.returncode != 0 or answer not in ( [ self.STATE_FRESH ], [ self.STATE_CONFIGURED ] ):
       return self.STATE_FAILED, done.stderr.strip()
     return answer[0], ""
+
 
   def _refresh_daemon(self, own_venv: Path) -> dict[str, str | None]:
     """
@@ -1232,6 +1337,7 @@ class Phase8VenvRefresh:
     section[self.K_STATE], section[self.K_DETAIL] = self._refresh(checkout)
     return section
 
+
   def run(self) -> int:
     """
     Bring the project venv and the daemon checkout's venv up to date.
@@ -1292,8 +1398,11 @@ def main() -> int:
   if len(sys.argv) < 3:
     print(f"usage: {sys.argv[0]} phase<N> <consumer_repo_dir>", file = sys.stderr)
     return 2
+
+  # the first argument picks which install phase runs
   phase = sys.argv[1]
-  consumer_dir = Path(sys.argv[2]).resolve()
+
+  # every phase name the install skill may dispatch, mapped to its runner
   phases: dict[str, type[_InstallPhase]] = {
     "phase1": Phase1MirrorRules,
     "phase2": Phase2Wrappers,
@@ -1305,11 +1414,14 @@ def main() -> int:
     "phase7": Phase7Expert,
     "phase8": Phase8VenvRefresh,
   }
-  handler = phases.get(phase)
-  if handler is None:
+
+  # guard: an unknown phase name is a usage error, not a phase to run
+  if (handler := phases.get(phase)) is None:
     print(f"unknown phase: {phase!r}; supported: {sorted(phases)}", file = sys.stderr)
     return 2
-  return handler(consumer_dir = consumer_dir).run()
+
+  # the named phase runs against the consumer repository, and its exit code is the script's
+  return handler(consumer_dir = Path(sys.argv[2]).resolve()).run()
 
 
 if __name__ == "__main__":

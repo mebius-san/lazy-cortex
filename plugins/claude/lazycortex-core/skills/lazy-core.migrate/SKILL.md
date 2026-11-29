@@ -62,7 +62,7 @@ Every migration verb a step runs, and every verb a `verb` predicate names, answe
 
 As a predicate, exit 3 leaves the condition unmet, exactly as exit 1 does.
 
-For one step, `<writes>` below stands for its `writes` globs, each passed as its own quoted pathspec in glob form, `":(glob)<glob>"`.
+For one step, `<writes>` below stands for its `writes` globs, each passed as its own quoted pathspec in glob form, `":(glob)<glob>"`. A step with an empty `writes` list writes nothing: the `writes`-restricted status call is never run for it — a status call with no pathspec reports the whole tree — and stands as empty output wherever items 1 and 6 read it, so the dirty check passes, there are no inside paths, and any changed path is an outside path.
 
 Every status call the skill reads uses `--porcelain=v1 -z`: entries are separated by NUL, and each entry is a two-letter status `XY`, a space, and the repo-relative path exactly as on disk, never quoted or escaped. That path is passed as one quoted argument to `git -C "<repo-root>" restore`, `git -C "<repo-root>" add -N` and `git -C "<repo-root>" commit` unchanged, and to `rm` as `"<repo-root>/<path>"`. In an entry, `??` is a new file, ` D` a deleted file, anything else a modified file.
 

@@ -505,7 +505,7 @@ spec.coordinator:
 
 The coordinator's own writes always carry this identity, and its `@bot.` substring is exactly what its own self-suppression check (`lazy-spec.coordination-playbook.md` § 1) relies on to never re-wake itself on its own commits. The dispatch worker that fires it, `coordinator_dispatch.py`, is wired as the `lazy-spec.coordinator-watch` routine (Step 5b) — that routine's registration is what actually resolves this expert; this step only needs the entry to exist.
 
-`can_commit_in_repo: true` is required, not optional — the same convention the `design` / `test-plan` cascade writers use below. Absent, `expert_pump` extends the coordinator's spawn prompt with a no-commit clause forbidding it from committing its own pen writes (`# Status brief`, `[!question]` callouts, `# Coordinator commands` locking) — but the coordinator has no dispatcher-side apply path the way a reviewed document does, so those writes would either never land (the clause obeyed) or leave the tree dirty forever (the clause ignored), and a dirty tree after `lazy-expert.pump` halts the daemon before its next `_git_post` push, stranding the whole tick.
+`can_commit_in_repo: true` is required, not optional — the same convention the `design` class's writer uses below. Absent, `expert_pump` extends the coordinator's spawn prompt with a no-commit clause forbidding it from committing its own pen writes (`# Status brief`, `[!question]` callouts, `# Coordinator commands` locking) — but the coordinator has no dispatcher-side apply path the way a reviewed document does, so those writes would either never land (the clause obeyed) or leave the tree dirty forever (the clause ignored), and a dirty tree after `lazy-expert.pump` halts the daemon before its next `_git_post` push, stranding the whole tick.
 
 Under `experts` also add the key `spec.catalog-coordinator` if missing — the level coordinator that owns the catalog root's and each product's system documents (`${CLAUDE_PLUGIN_ROOT}/references/lazy-spec.catalog-playbook.md`):
 
@@ -867,7 +867,7 @@ Under `review.classes` append each entry below whose `class:` token no existing 
 
 The `design` and `test-plan` classes' `main` experts carry one dispatch beyond ordinary review-writing: `spec.coordinator`'s change-cascade dispatch (`lazy-spec.coordination-playbook.md` Chapter 4, wire shape in `lazy-spec.change-cascade-protocol.md`) sends them to fold a change's design delta into a *different* asset's own `design.md` / `test-plan.md`. That folded document is a catalog document like every other: the writer returns it through its job's `result/`, and the coordinator — which owns cascade sequencing and therefore knows which asset the delta was folded into — lands it on the job-done wake with the `land-result` verb the specs CLI carries, naming the job dir and the target document, committed under the collector's bot identity with explicit paths. The writer never edits the other asset's document where it sits and never commits it.
 
-`can_commit_in_repo` is therefore not what makes a cascade edit land — a cascade whose document never arrives in `result/` is an undelivered job, which the coordinator flags as such, not a missing flag. The seeding instruction itself is unchanged: set `can_commit_in_repo: true` on whichever expert each product wired into those two classes' `main[0].name`, read by the dispatch primitive from the expert's own registration and never from the wire bundle (a state-mutating op never takes caller-side a field its owner can read itself). Write it with one keyed write per registered expert whose entry does not already carry it: `Bash("${LAZYCORTEX_PYTHON:-python3}" <core-cli> settings-set experts --key '<expert-key>/can_commit_in_repo' --value true --cwd <repo-root>)`. What the flag governs is work that lands OUTSIDE the spec catalog.
+`can_commit_in_repo` is therefore not what makes a cascade edit land — a cascade whose document never arrives in `result/` is an undelivered job, which the coordinator flags as such, not a missing flag. Set `can_commit_in_repo: true` on whichever expert each product wired into the `design` class's `main[0].name`, and never on the `test-plan` class's writer: the tester delivers every document and report through `result/` and commits nothing, so `/lazy-experts.install` leaves it without the flag and this step must not hand it one. The flag is read by the dispatch primitive from the expert's own registration and never from the wire bundle (a state-mutating op never takes caller-side a field its owner can read itself). Write it with one keyed write per registered expert whose entry does not already carry it: `Bash("${LAZYCORTEX_PYTHON:-python3}" <core-cli> settings-set experts --key '<expert-key>/can_commit_in_repo' --value true --cwd <repo-root>)`. What the flag governs is work that lands OUTSIDE the spec catalog.
 
 `context_from_frontmatter` is a generic class-config key (not tied to any one document origin): at main-job dispatch, the dispatcher reads each named frontmatter key off the document under review, resolves wikilink (`[[path]]`) or bare repo-relative values to repo files, and folds every resolved file into the job bundle's `context/`. `spec_source_requests` reaches a doc two ways — `lazy-spec.request-apply`'s `ensure_source_request` writer stamps it onto an attach target's primary doc, and `"${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-specs" seed-doc` copies the status folder-note's union (stamped there at apply) onto every checkbox-seeded doc — so carrying the key here means the design writer's job bundle includes the originating request file(s), the same distribution pattern plan 2 uses for guideline context. An unresolvable value is never silent — it surfaces as a warning on the tick summary, never a dispatch failure.
 
@@ -952,7 +952,7 @@ The project-wide `vision.md` at the spec content-root — the **vault spec** —
 3. `Bash(mkdir -p <content-root>)`, then seed (or repair) the catalog root's **level note** — whether or not the vision exists — the folder-note `spec.catalog-coordinator` owns, at `<content-root>/<basename of content-root>.md`, carrying `spec_role: catalog`, the four level gates, and the coordinator's own body sections:
 
    ```
-   Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-specs" catalog-note backfill --root)
+   Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-specs" catalog-note backfill --root --cwd <repo-root>)
    ```
 
    The verb creates the note from the shipped level-note template when it is absent and, when it is present, adds only what it lacks — no key is rewritten, no section is moved, and the operator's `# Coordinator rules` and rendered `# Summary` survive byte-for-byte. Re-running it on a conforming note writes nothing. Fold its returned `note` path into the install's own commit.
@@ -970,7 +970,7 @@ No question — the seed is fully derivable. No review dispatch either: the shar
 5. Backfill **every registered product's** level note the same way — one call per key in `products`, each landing at `<spec_path>/<leaf of spec_path>.md` (the folder-note convention, never the product's own key), so an existing catalog gains the level role, gates, and sections it predates:
 
    ```
-   Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-specs" catalog-note backfill <product-key>)
+   Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-specs" catalog-note backfill <product-key> --cwd <repo-root>)
    ```
 
    Zero products registered yet (the from-scratch path — `lazy-spec.product-config` Step 11 calls this same verb when it registers the first one) makes this a silent no-op.
@@ -1039,7 +1039,7 @@ Outcome: `skipped-no-wiki`, or `axes-<added: N|unchanged>, preset-<seeded: N-sco
 Every authored catalog document carries a `spec_doc_type` frontmatter key naming its document type (`lazy-spec.file-roles-protocol.md` § Document type). Documents written before typing landed carry none, and a document with no type resolves to no declaration — `lazy-spec.set-stage` refuses it, `lazy-spec.audit` FAILs on it, and the review class it belongs to cannot be found. Run the one-shot backfill:
 
 ```
-Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-specs" doc-type backfill)
+Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-specs" doc-type backfill --cwd <repo-root>)
 ```
 
 It walks the spec content-root, derives each document's type from its `spec_role` (falling back to the filename stem when the document carries no role), and writes the key where it is missing. Report the returned `touched` / `skipped` / `cleaned` counts.
@@ -1057,9 +1057,9 @@ Outcome: `backfilled: <touched>/<skipped>/<cleaned>` (`backfilled: 0/0/0` on a f
 Every asset's status folder-note carries a `spec_asset_type` frontmatter key naming what the asset is (`lazy-spec.coordination-playbook.md`, the input-facts chapter). Assets created before the key existed carry none, and the coordinator cannot load a type playbook without it. Two shipped document types were also renamed — `dev-plan` to `code-plan` and `dev-report` to `code-report` — and a document still carrying an old type name resolves to no declaration. Run all three passes:
 
 ```
-Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-specs" asset-type backfill)
-Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-specs" doc-type rename dev-plan code-plan)
-Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-specs" doc-type rename dev-report code-report)
+Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-specs" asset-type backfill --cwd <repo-root>)
+Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-specs" doc-type rename dev-plan code-plan --cwd <repo-root>)
+Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-specs" doc-type rename dev-report code-report --cwd <repo-root>)
 ```
 
 The backfill walks the spec content-root, derives each status folder-note's type from the name of the folder holding the asset, writes `unknown` where no declaration claims that folder, and reports `touched` / `skipped`. Each rename moves the declaration key, rewrites every document carrying the old type, renames a document whose basename matched the old type, moves the shipped template, and renames every same-named review class — reporting `declaration` / `docs` / `files` / `template` / `classes`.
@@ -1075,7 +1075,7 @@ Outcome: `migrated: <touched> typed, <docs> retyped, <files> renamed`.
 Readiness for a downstream consumer is `spec_released` alone (`lazy-spec.lifecycle-protocol.md`, Linear map). Status notes written before that carry a retired `spec_draft` key, and a release note's old `spec_released` meant "built and tested, not yet published", which is now `spec_built`. `note-check` reports a leftover `spec_draft` as an unknown key. Run the migration:
 
 ```
-Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-specs" migrate-readiness)
+Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-specs" migrate-readiness --cwd <repo-root>)
 ```
 
 It walks the spec content-root and rewrites every status note that still carries `spec_draft`. On an asset note it only drops the key and never changes `spec_released`: an asset out of draft but not released is one re-approved after its release, and it stays not ready. On a release note `spec_built` takes the old `spec_released` (its moment moves to `spec_built_at`), `spec_released` becomes whether the release was published, and `spec_draft` is dropped. It prints `assets` / `releases` / `unchanged` counts and an `unclassified` list.

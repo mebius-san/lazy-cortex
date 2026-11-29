@@ -195,7 +195,7 @@ def _plugin_root(name: str, repo: Path, home: Path) -> Path | None:
   """
   # a plugin no stage resolves has no sources to read agents from
   try:
-    return Path(lazy_setup.plugin_root(name, repo, home)[_ROOT_KEY])
+    return Path(lazy_setup.resolve_plugin_root(name, repo, home)[_ROOT_KEY])
   except plugin_locator.PluginNotFoundError:
     return None
 
@@ -218,10 +218,13 @@ def find_all_agents(repo: Path, home: Path, *, settings_root: Path | None = None
   # # Which agents a repo can assign a model tier
   # Agents come from four sources: the subagents the harness always offers, the user's own agents, the repo's own
   # agents, and the agents shipped by plugins. A plugin's agents are offered only when the plugin both reaches this
-  # repo (installed for the user, installed into this project, or authored in it) and is enabled in this repo. A
-  # plugin installed only into some other project is invisible to this repo, and one installed but switched off here
-  # ships nothing to dispatch here, so no tier is asked for its agents. Where one dispatch name turns up twice, the
-  # first discovery stands.
+  # repo and is enabled in this repo. By default a plugin reaches the repo only through an installation, either for
+  # the user or into this project; a plugin authored in the repo does not reach it merely by sitting in the checkout.
+  # Its sources count only when they are explicitly requested: through the development plugin directories, which the
+  # operator switches on with the daemon's dev-mode setting, or because the caller itself runs from that source
+  # tree. A plugin installed only into some other project is invisible to this repo, and one installed but switched
+  # off here ships nothing to dispatch here, so no tier is asked for its agents. Where one dispatch name turns up
+  # twice, the first discovery stands.
 
   # the harness's own subagents are always offered
   found = [ _build_agent(name, _GROUP_BUILTIN, None, None) for name in BUILTINS ]
@@ -232,7 +235,8 @@ def find_all_agents(repo: Path, home: Path, *, settings_root: Path | None = None
     found.extend(
         _build_agent(stem, group, None, directory / f"{stem}{_AGENT_SUFFIX}") for stem in _find_all_stems(directory))
 
-  # the agents of every plugin installed for this repo or the user, or authored by it, and enabled here
+  # the agents of every enabled plugin installed for this repo or the user; an authored plugin is only a candidate
+  # that the plugin lookup must still resolve
   installed = plugin_locator.installed_plugin_roots(repo, home)
   authored = lazy_setup.find_dev_plugins(repo)
   enabled = lazy_setup.read_enabled_plugins(settings_root or repo)

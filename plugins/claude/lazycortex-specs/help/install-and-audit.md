@@ -1,7 +1,7 @@
 ---
 chapter_type: block
 summary: Bootstrap the plugin, register products, audit a product's spec health, and look up its full skill surface.
-last_regen: 2026-11-28
+last_regen: 2026-11-29
 diagram_spec:
   anchor: "How the pieces fit together"
   request: "Flow diagram showing the install-and-audit lifecycle: lazy-spec.install as the first step (creates consumer template dirs, registers lazy-spec.gate-tick routine, wires the request-handler runtime plus the asset coordinator, the level coordinator and the coherence checker), leading to lazy-spec.product-config (product creation wizard: writes product record to lazy.settings.json[products], scaffolds folder tree with # Summary protected sections and précis+stats markers, leaves the shared behaviour-keyed review classes to cover the product and clones a product-scoped override only where a role expert diverges), lazy-spec.audit as a recurring health-check loop that dispatches four parallel agents (A: link health, B: code-sync, C: role/header/stage, D: status gates/folders/intake) plus inline Check 8 cross-reference, Check 9 upstream-sources, Check 10 wiki-companion and Check 11 vault-spec checks, and lazy-spec.help as an always-available discovery entry point at the side. Show lazy-spec.install feeding into lazy-spec.product-config, lazy-spec.product-config completing to a registered product, and lazy-spec.audit pointing back at the registered product as a recurring validation pass. Keep lazy-spec.help separate."
@@ -10,8 +10,8 @@ source_skills:
   - lazy-spec.product-config
   - lazy-spec.audit
   - lazy-spec.help
-source_sha: 7b892877aebad59f4c795ae70b5036d8b10e31ba
-surface_sha: a392263213455319b6f88e1a485cebc25e22662c888e9e91027cbbc8555562d6
+source_sha: f4feecb8b2f3c150449943a9b75eda428a717997
+surface_sha: fd8fe1a16ab109ce62f1cf2d7e681cd418a73eaba2633f3738c7c115656018b4
 ---
 # Bootstrapping, configuring products, and auditing spec health
 
@@ -45,7 +45,7 @@ What a re-run of `/lazy-spec.install` does to things it already wrote:
 - **The request class gets its writers on a later run.** When the review class for `requests/*.md` was seeded before you had an interpreter expert, it carries no body writer; the moment one is registered, a re-run writes it in. A routing writer slot that still names the old asset coordinator is rewritten silently to `spec.catalog-coordinator` at the top position — the old name is a stale default, not your choice. Install asks only when the slot or the body writer names an expert that is not registered in this repo, because then you wired it yourself.
 - **The editor joins the prose classes on a later run.** Nine classes (`vision`, `system-vision`, `use-cases`, `system-use-cases`, `design`, `system-design`, `content-design`, `research-design`, `research-report`) put the editor second among the writers. A class that has only its author gains the editor entry as soon as an editor of the same domain is registered; a class you narrowed or rewired is left alone. The classes for plans, journals, `bug`, `system-tech`, `system-architecture` and the two UI-design kinds carry no editor.
 - **Some classes carry computed context.** The `code-plan` class hands its writer the product's specialist list, and the `code-report` class hands its writer the build's branch record (creating the build registry of a release that predates registries). If one of those lookups fails, the dispatch is refused and escalated to you rather than started without it.
-- **Experts get the commit flag and a branch suggestion.** Install sets `can_commit_in_repo` on the expert each product wired as main writer of the design and test-plan classes, because work that lands outside the spec catalog needs it. It also proposes a job-scoped branch workspace for the expert wired into the build-report class only — never for the tester — and `/lazy-experts.install` already seeds that for its own developer.
+- **Experts get the commit flag and a branch suggestion.** Install sets `can_commit_in_repo` on the expert each product wired as main writer of the `design` class only, because work that lands outside the spec catalog needs it. It never sets the flag on the `test-plan` class's writer: the tester delivers every document and report through its job's result and commits nothing, so that expert is left without it. It also proposes a job-scoped branch workspace for the expert wired into the build-report class only — never for the tester — and `/lazy-experts.install` already seeds that for its own developer.
 - **The templates you overrode are checked.** After the context-folder move, install lists every consumer template under `.claude/templates/spec.*/` that declares a document type and warns `unknown-type:<n>` naming each file whose type no declaration covers; `nothing-to-check` means no override declares one.
 - **User-scope installs skip the request wiring.** The request inbox lives per vault, so at user scope install skips the request-handler runtime (`skipped-user-scope`) and the vault-spec seed, and wires only what is not tied to one repository.
 - **Install needs a parseable settings file and a current core.** A `.claude/lazy.settings.json` that is not valid JSON stops the request wiring with `settings-unparseable` and nothing is written; an `unknown subcommand: ensure-dirs` or `move-file` message means lazycortex-core is older than this plugin and needs `/plugin update lazycortex-core@lazycortex` before the re-run.

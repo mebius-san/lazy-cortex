@@ -543,7 +543,7 @@ def _resolve_sibling_cli(name: str, repo: Path) -> Path:
 
   Args:
     name: CLI filename (e.g. `lazycortex-specs`, `lazycortex-review`).
-    repo: Repository root whose own plugin tree is one of the searched stages.
+    repo: Repository root whose main checkout selects the install registry records the lookup may use.
 
   Returns:
     Absolute path to the resolved CLI binary.
@@ -562,7 +562,7 @@ def _resolve_core(repo: Path) -> Path:
   Locate the core plugin's CLI binary.
 
   Args:
-    repo: Repository root whose own plugin tree is one of the searched stages.
+    repo: Repository root whose main checkout selects the install registry records the lookup may use.
 
   Returns:
     Absolute path to the resolved `lazycortex-core` binary.

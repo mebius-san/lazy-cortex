@@ -6,6 +6,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 from xml.sax.saxutils import escape
 
@@ -67,17 +68,18 @@ _FLAG_LOGIN_SHELL = "--login-shell"
 _FLAG_ENV_FILE = "--env-file"
 # The shim flag that prefers in-repo plugin sources over the cache.
 _FLAG_DEV_MODE = "--dev-mode"
-# The repo-relative directory whose plugin manifests mark a checkout that authors plugins.
-_PLUGINS_DIR = Path("plugins") / "claude"
 # The error-ledger incident a failed supervisor reload opens, by repo id
 _RELOAD_INCIDENT = "daemon-unit:{}"
 # The stable cause of that incident
 _RELOAD_FAILED_CAUSE = "unit_reload_failed"
 # The resolution recorded when a later reload loads the unit again
 _RELOAD_RESOLUTION = "reloaded"
-# The manifest a plugin directory carries.
-# waiver: external Claude Code plugin manifest location, not a reusable domain key
-_PLUGIN_MANIFEST = Path(".claude-plugin") / "plugin.json"
+# Seconds between two probes while a booted-out launchd label drains; short, since a quick exit is the common case
+_BOOTOUT_POLL_INTERVAL = 0.5
+# Seconds a booted-out launchd label may take to disappear: well above the ~5 s after which a bootout was seen to
+# SIGKILL an instance ignoring SIGTERM (the unit sets no ExitTimeOut, whose default is system-defined), so only a
+# wedged label reaches it
+_BOOTOUT_DRAIN_TIMEOUT = 30.0
 
 
 
@@ -287,31 +289,84 @@ class SupervisorUnit:
 
   def read_options(self) -> tuple[bool, list[str], bool]:
     """
-    Read the unit options: the operator's supervisor block and the derived dev mode.
+    Read the unit options from the operator's supervisor settings.
+
+    Guarantees:
+      - Dev mode is on only when `daemon.supervisor.dev_mode` is the JSON literal `true`; absent or any other
+        value leaves it off and the daemon runs from the installed plugins.
+      - Dev mode is never derived from the checkout's contents.
 
     Notes:
-      - Reads the checkout's settings file and lists its plugin directory; writes nothing.
+      - Reads only the checkout's settings file; writes nothing.
 
     Returns:
-      Whether a login shell is requested, the environment files in order, and whether the checkout authors
-      plugins (dev mode).
+      Whether a login shell is requested, the environment files in order, and whether dev mode is on.
 
     Raises:
-      OSError: If the settings file or the plugin directory cannot be read.
+      OSError: If the settings file cannot be read.
       ValueError: If the settings file is not valid JSON.
     """
-    # the operator's supervisor block; a missing or malformed value is off or empty
-    block = load_section(self.root / SettingsFile.REL, SettingsKey.DAEMON).get(DaemonKey.SUPERVISOR)
-    block = block if isinstance(block, dict) else {}
+    # the operator's supervisor block; a malformed value is off or empty
+    block = self.read_block(self.root)
     env_files = block.get(SupervisorKey.ENV_FILES)
     env_files = [ str(entry) for entry in env_files ] if isinstance(env_files, list) else []
 
-    # dev mode is derived, never read: a checkout that ships plugin manifests authors plugins
-    plugins = self.root / _PLUGINS_DIR
-    dev_mode = plugins.is_dir() and any(
-      (plugins / name / _PLUGIN_MANIFEST).is_file() for name in os.listdir(plugins)
-    )
-    return block.get(SupervisorKey.LOGIN_SHELL) is True, env_files, dev_mode
+    # both switches are the operator's: only the literal true turns either on
+    return block.get(SupervisorKey.LOGIN_SHELL) is True, env_files, self.read_dev_mode(self.root)
+
+  @staticmethod
+  def read_block(root: Path) -> dict:
+    """
+    Read the checkout's `daemon.supervisor` settings block.
+
+    Notes:
+      - Reads only the checkout's settings file; writes nothing.
+
+    Args:
+      root: Checkout root whose settings file is read.
+
+    Returns:
+      The supervisor block; empty when it is absent or is not an object.
+
+    Raises:
+      OSError: If the settings file cannot be read.
+      ValueError: If the settings file is not valid JSON.
+    """
+    # a missing block, or one that is not an object, holds no options
+    block = load_section(root / SettingsFile.REL, SettingsKey.DAEMON).get(DaemonKey.SUPERVISOR)
+    return block if isinstance(block, dict) else {}
+
+  @staticmethod
+  def read_dev_mode(root: Path) -> bool:
+    """
+    Tell whether the operator switched dev mode on for the checkout.
+
+    Guarantees:
+      - Dev mode is on only when `daemon.supervisor.dev_mode` is the JSON literal `true`; absent or any other
+        value leaves it off, so the daemon runs from the installed plugins.
+      - Dev mode is never derived from the checkout's contents.
+
+    Notes:
+      - Reads only the checkout's settings file; writes nothing.
+
+    Args:
+      root: Checkout root whose settings file is read.
+
+    Returns:
+      True when dev mode is on.
+
+    Raises:
+      OSError: If the settings file cannot be read.
+      ValueError: If the settings file is not valid JSON.
+    """
+
+    # Contract:
+    # Dev mode MUST be on only when `daemon.supervisor.dev_mode` is the JSON literal `true`; absent, or any other
+    # value (a string, a number, null, false), keeps it off, so the daemon runs from the installed plugins. It is
+    # NEVER derived from what the checkout contains.
+
+    # only the literal true switches it on
+    return SupervisorUnit.read_block(root).get(SupervisorKey.DEV_MODE) is True
 
   def render(self, *, login_shell: bool, env_files: list[str], dev_mode: bool) -> str:
     """
@@ -323,7 +378,7 @@ class SupervisorUnit:
     Args:
       login_shell: Whether the shim gets a login-equivalent environment.
       env_files: Environment files the shim sources, in order.
-      dev_mode: Whether the shim prefers in-repo plugin sources.
+      dev_mode: Whether the shim runs the daemon from the checkout's plugin sources.
 
     Returns:
       The unit file's text.
@@ -532,11 +587,13 @@ class SupervisorUnit:
 
     Notes:
       - Runs supervisor commands that restart the supervised daemon.
+      - A launchd reload blocks, up to a bounded time, until the old instance has gone.
       - Writes the checkout's error ledger when a reload fails, or when it succeeds after one that failed.
 
     Raises:
-      UnitSyncError: A failure, when launchd reports the unit not loaded after the reload, a systemd command exits
-        non-zero, or the supervisor's tool is not installed.
+      UnitSyncError: A failure, when launchd still reports the old unit loaded when the wait for it to go ends,
+        launchd reports the unit not loaded after the reload, a systemd command exits non-zero, or the supervisor's
+        tool is not installed.
     """
 
     # Contract:
@@ -559,23 +616,41 @@ class SupervisorUnit:
 
     Notes:
       - Runs supervisor commands that restart the supervised daemon.
+      - A launchd reload blocks, up to a bounded time, until the old instance has gone.
 
     Raises:
-      UnitSyncError: A failure, when launchd reports the unit not loaded afterwards, a systemd command exits
-        non-zero, or the supervisor's tool is not installed.
+      UnitSyncError: A failure, when launchd still reports the old unit loaded when the wait for it to go ends,
+        launchd reports the unit not loaded afterwards, a systemd command exits non-zero, or the supervisor's tool
+        is not installed.
     """
 
     # Domain(install.reconciliation):
-    # # A launchd reload falls back before it gives up
-    # launchd can refuse to load a unit right after unloading it, with an input/output error that a second try
-    # clears. A reload that gave up on that first refusal would leave the daemon unloaded and silent, so it tries
-    # the modern load once more, then the legacy load by path, and counts as done only once launchd reports the
-    # label loaded.
+    # # A launchd reload drains the old instance, then falls back before it gives up
+    # Unloading a unit returns while the old daemon is still exiting. During that teardown launchd still reports
+    # the label as present, loading the unit fails with an input/output error, and the legacy load can report
+    # success by exit code although it failed. A reload that loaded and checked right away would see the dying
+    # instance, count as done, and leave nothing running seconds later.
+    # So after unloading, the reload waits until launchd no longer knows the label, checking at a short interval.
+    # The wait is bounded by a ceiling set well above the time launchd takes to force-kill an instance that ignores
+    # the stop signal, so only a wedged label ever reaches it. A label still present at the ceiling fails the reload
+    # rather than loading over it.
+    # Once the label is gone, a refused load can still clear on a second try, so the reload tries the modern
+    # load, then once more, then the legacy load by path. It counts as done only once launchd reports the label
+    # loaded, which by then reflects the new instance.
 
     # launchd keeps an old plist in memory, so the label is booted out first; a non-zero exit means not loaded
     if self.is_launchd:
       domain = f"gui/{os.getuid()}"
       _run([ _Cmd.LAUNCHCTL, _Cmd.BOOTOUT, f"{domain}/{_LAUNCHD_LABEL.format(self.repo_id)}" ])
+
+      # bootout returns while the old instance still exits; nothing is loaded until the label is gone
+      deadline = time.monotonic() + _BOOTOUT_DRAIN_TIMEOUT
+      while self.query_loaded():
+        # guard: a label still present at the ceiling is wedged, and loading over it would fail or lie
+        if time.monotonic() >= deadline:
+          raise UnitSyncError(
+            f"{_LAUNCHD_LABEL.format(self.repo_id)} still loaded {_BOOTOUT_DRAIN_TIMEOUT:g}s after bootout")
+        time.sleep(_BOOTOUT_POLL_INTERVAL)
 
       # bootstrap, once more, then the legacy load by path, stopping at the first that exits cleanly
       failures: list[str] = []
@@ -650,6 +725,7 @@ class SupervisorUnit:
     Notes:
       - Reads settings and the shipped template, writes or removes unit files, and runs supervisor commands.
       - A reload restarts the supervised daemon; one that fails opens an error-ledger incident for the checkout.
+      - A launchd reload blocks, up to a bounded time, until the old instance has gone.
 
     Returns:
       The report mapping: the outcome word prefixed by the supervisor kind, the unit path, the repo id, the
@@ -761,6 +837,7 @@ def cmd_daemon_unit(argv: list[str]) -> int:
   Notes:
     - Prints one JSON line to standard output.
     - Performs the sync's file writes and supervisor commands in the resolved checkout.
+    - A launchd reload blocks, up to a bounded time, until the old instance has gone.
 
   Args:
     argv: Argument vector after the subcommand name (`sync` and `--repo-root`).

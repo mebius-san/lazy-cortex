@@ -404,6 +404,7 @@ class JobKey:
     APPROVED: A dispatcher-context whole-document-approved flag field.
     LAST_COMMIT_IS_HUMAN: A dispatcher-context operator-commit-detect flag field.
     TARGET_FILE: The per-job request target-file marker field.
+    REVIEW_JOB: The per-job request mark that only the review plugin's own dispatch sets.
     WRITER_COMMIT_TIMESTAMP: The per-job dispatch-time writer-commit timestamp field.
     FILE_SNAPSHOT_HASH: The per-job dispatch-time file-content snapshot-hash field.
     DEDUP_TRACKER: The per-job dispatch-dedup tracker key field.
@@ -588,6 +589,8 @@ class JobKey:
   LAST_COMMIT_IS_HUMAN = "last_commit_is_human"
   # The per-job request target-file marker field.
   TARGET_FILE = "_target_file"
+  # The per-job request mark that only the review plugin's own dispatch sets.
+  REVIEW_JOB = "_review_job"
   # The per-job dispatch-time writer-commit timestamp field.
   WRITER_COMMIT_TIMESTAMP = "_writer_commit_timestamp"
   # The per-job dispatch-time file-content snapshot-hash field.
@@ -880,6 +883,7 @@ class Paths:
     BIN_DIR: The plugin `bin` directory name used for CLI binary resolution.
     RUNTIME_DIR: The per-repo gitignored runtime-state directory name.
     JOBS_SIDECAR: The job-marker sidecar filename inside `RUNTIME_DIR`.
+    ORPHANS_SIDECAR: The filename inside `RUNTIME_DIR` of the orphan review jobs already reported.
   """
 
   # The per-repo `.claude` configuration directory name.
@@ -892,6 +896,8 @@ class Paths:
   RUNTIME_DIR = ".runtime"
   # The job-marker sidecar filename inside `RUNTIME_DIR`.
   JOBS_SIDECAR = "lazy-review.jobs.json"
+  # The filename inside `RUNTIME_DIR` of the orphan review jobs already reported.
+  ORPHANS_SIDECAR = "lazy-review.orphans.json"
 
 
 # ----------------------------------------------------------------------------------------

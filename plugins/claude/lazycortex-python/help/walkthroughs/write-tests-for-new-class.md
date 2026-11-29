@@ -1,7 +1,7 @@
 ---
 chapter_type: walkthrough
 summary: Dispatch lazy-python.test-writer against a new class and get a test file that covers all nine Paranoid-Testing categories, verified by tst-py.
-last_regen: 2026-11-28
+last_regen: 2026-11-29
 diagram_spec:
   anchor: "How test-writer walks a class"
   request: "Sequence diagram showing: user invokes lazy-python.test-writer for a target class; agent reads plugin canon (testing-guidelines + checking-guidelines) then project overlay (testing_guidelines.md, checking_guidelines.md, CLAUDE.md ## Testing section); agent identifies test targets (init paths, public methods, properties, documented guarantees, exceptions, operator overloads, Contract: blocks, Domain(...): blocks, opt: clauses); agent writes test file covering all 9 Paranoid-Testing categories; agent runs chk-py per file then chk-py all then tst-py on the module. Show the guideline read order (canon first, overlay second, CLAUDE.md ## Testing third) and the three-step toolchain verification."
@@ -156,6 +156,13 @@ If your project aggregates its suites through re-export shims (a `test_all.py` t
 ```
 
 If your project has no such shims, no key ever repeats and the line never prints — the run behaves exactly as before.
+
+Every `tst-py` run also loads a CPU-yield plugin. It lowers the priority of the whole pytest process tree (niceness on POSIX, the below-normal priority class on Windows) and caps the automatic worker count of `pytest-xdist` at all CPUs but two, so several test runs going at once — yours and the agent's, or a few agents' — leave the machine responsive. It needs no setting and changes no result, only how politely the run shares the machine.
+
+Two environment variables change how `tst-py` runs; with neither set, everything above applies unchanged:
+
+- `LAZYCORTEX_TOOL_PYTEST` — the path to the pytest executable to use. The project-venv check is skipped, because you have chosen the environment, and that executable's directory goes first on `PATH` the way an activated venv would put it. A path that names no file is refused before anything runs.
+- `LAZYCORTEX_TST_PASSTHROUGH_PY` — set to anything but empty or `0`, it makes `tst-py` the thin endpoint of a project's own test runner that calls it. Every argument goes to pytest exactly as given: no module-name check, no added `-q`, no help shortcut, and the re-export dedup plugin is not loaded, so precisely the tests the caller selects run. Only the CPU-yield plugin is added. You will not need this for the walkthrough above; it matters only if your own runner wraps `tst-py`.
 
 The agent's own verification runs `chk-py all` twice (Step 7) but never touches guideline review — `chk-py review` is not a step of `all`; it runs on its own cadence, mandatory at the end of a full unit of planned work and recommended after any subagent cycle that produced substantial Python (a new test file qualifies). Run it yourself once the dispatch is done: `chk-py review --base <ref>` naming the commit your work started from, so a multi-commit unit of work gets reviewed in full instead of only its tail. The command prints a manifest and exits `2` while the review is pending — dispatch `lazy-python.code-reviewer` against that manifest, then render its findings with `chk-py review --render <findings.json>`; a `FAIL` finding blocks the commit exactly like a `pcf` FAIL. Its checks reach categories no automated checker proves on the file the agent just wrote — docstring quality, contract consistency between the new tests and the production signatures they exercise, whether a changed `Contract:`, `Domain(…):`, or `opt:` block got a matching test change, and preservation of any `TODO:` / `TMP:` / `DBG:` / `ref:` markers. Skipping this step leaves the guideline layer — the rules no AST-based checker can prove, like naming semantics and your own overlay clauses — unchecked. `/lazy-python.check-style` (Steps 3–4) covers the same manual-review categories plus the automated `chk-py` gate for a batch of edits, but it does not run `chk-py review` either — that phase is invoked directly, on its own cadence, not through any wrapping skill.
 

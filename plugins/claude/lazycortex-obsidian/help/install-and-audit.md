@@ -1,7 +1,7 @@
 ---
 chapter_type: block
 summary: Install, keep current, and audit the lazycortex-obsidian plugin — vault bootstrap, Obsidian plugin management, and vault-manifest drift checks in one pass.
-last_regen: 2026-11-27
+last_regen: 2026-11-29
 diagram_spec:
   anchor: "How the three skills compose"
   request: "Flow diagram showing how lazy-obsidian.install runs the plugin-install verb directly (for Dataview, and again for Obsidian community plugins via the chained iconize-install; lazy-obsidian.update-plugin is only the standalone skill wrapper of that verb, not a step in the chain), syncs and enables its own CSS snippets (diagram-fit + callouts), and how lazy-obsidian.audit runs independently as a read-only drift report — every finding line already names its own repair route (lazy-obsidian.capture / lazy-obsidian.deploy), the audit itself never asks a question or writes anything but its run log; show the idempotent re-run loop"
@@ -10,8 +10,8 @@ source_skills:
   - lazy-obsidian.install
   - lazy-obsidian.audit
   - lazy-obsidian.update-plugin
-source_sha: ebfb485e33c56f106f3f0952e6753075e46419f6
-surface_sha: 3aac4ced23dddb4c70534a5b30e155b4afe472c82952f073480caac65030b77a
+source_sha: 0f7bd5a43f90b801c81b838142cc0b5010f9edba
+surface_sha: 09d15ce947229d864786939802d915d0937bc5780864a355f9aa3df1e211b4b9
 ---
 # Install and audit
 

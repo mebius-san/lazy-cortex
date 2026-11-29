@@ -71,7 +71,7 @@ fi
 
 venv="$(_target_venv)"
 
-# a fresh venv, by the runners' own rule (tools present, stamp matching), is left as it is
+# a fresh venv (tools present, stamp matching the current requirement inputs) is left as it is
 if [ "$if_stale" = 1 ] && _venv_is_fresh "$venv"; then
   echo "[lazy-python] project venv at ${venv} is up to date" >&2
   echo "fresh"

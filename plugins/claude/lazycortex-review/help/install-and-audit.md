@@ -1,7 +1,7 @@
 ---
 chapter_type: block
 summary: Bootstrap lazycortex-review in a repo, define document review classes, and validate configuration with a read-only audit.
-last_regen: 2026-11-27
+last_regen: 2026-11-29
 diagram_spec:
   anchor: "How install, configure, and audit fit together"
   request: "Show the three-step setup flow: /lazy-review.install seeds settings, dirs, and the routine trio (registered unconditionally, independent of daemon.enabled); /lazy-review.configure adds review classes via wizard; /lazy-review.audit validates the result."
@@ -9,8 +9,8 @@ source_skills:
   - lazy-review.install
   - lazy-review.configure
   - lazy-review.audit
-source_sha: ce4f4eb40b71492e32a7ae93e9e378ba050211be
-surface_sha: a91467258c28674cf331a026adc975e899f2518d5257a5a177de5d3742a35bc4
+source_sha: 0f7bd5a43f90b801c81b838142cc0b5010f9edba
+surface_sha: d455d9007759ef50e964d1262ed81fcaf0fc0cf1f03516141ba6eb727053a58e
 ---
 # Install and configure lazycortex-review
 

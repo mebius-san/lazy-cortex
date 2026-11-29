@@ -1,7 +1,7 @@
 ---
 chapter_type: block
 summary: Canonical Python file skeletons — python-template.py for regular files, init-template.py for __init__.py — installed once via /lazy-python.install Step 6.
-last_regen: 2026-11-28
+last_regen: 2026-11-29
 diagram_spec:
   anchor: "How the templates reach your project"
   request: "Flow showing python-template.py, init-template.py, and scaffold.entries.json shipping from the plugin, scaffold-sync copying both templates into .claude/templates/python/ in the consumer project, and the lazy-core.scaffold rule matching a new *.py file against python-template.py or, when the file is an __init__.py, against init-template.py instead (the more specific glob wins)"
@@ -10,8 +10,8 @@ source_skills:
   - python/init-template.py
   - python/scaffold.entries.json
   - lazy-python.install
-source_sha: 0044ac4308cce96cc832c6dbbbe2042b5ad738d5
-surface_sha: 2cfade6b1359b4ebcb7a28e2f9d4d2dd1dbce9b160117605490db8317b4aabc5
+source_sha: 0f7bd5a43f90b801c81b838142cc0b5010f9edba
+surface_sha: 77c2c6b40e8a69433e4a5f5a2ef6794afe57dbb7754992063553afc46bb40cff
 ---
 # Python file scaffold
 
@@ -31,7 +31,7 @@ The three members are a template-pair-and-manifest set that do nothing in isolat
 
 After the install, the scaffold rule is live and matches on two globs at once. The next time Claude composes any new `.py` file in your project, `lazy-core.scaffold` checks the filename first: an `__init__.py` matches the more specific `**/__init__.py` glob and starts from `init-template.py`, picking up the package-docstring shape; every other new `.py` file matches the broader `**/*.py` glob and starts from `python-template.py`. Either way the import order, the `from __future__ import annotations` line, and the file's canonical shape are in place before a single line of real code is written. Claude's task becomes filling in the blanks rather than reconstructing conventions from memory.
 
-Both templates are install-managed mirrors, not consumer-owned config: the plugin owns their bytes end to end. If the plugin updates a template, re-running `/lazy-python.install` runs Step 6 again, and the sync byte-compares your consumer-local copy against the shipped source — `unchanged` when they match, `refreshed` when it overwrites a stale copy (a first copy reports `installed`). Install prints one line per template with its state, then the registry outcome (`registered`, `unchanged`, `created-and-registered`, `none`, `collision`, or `error`). Besides `installed`, `unchanged` and `refreshed`, a template can report `protected` or `failed`; `failed` means the write did not verify on re-read, and the sync exits non-zero and names the template, so re-run the install after fixing whatever blocked the write. The install report always carries the sync's own reply — a sync line with no registry outcome behind it means the step did not complete. There is no merge step and no preserved local edit; a copy that differs from the shipped source is treated as stale, not as a customisation, and is overwritten silently.
+Both templates are install-managed mirrors, not consumer-owned config: the plugin owns their bytes end to end. If the plugin updates a template, re-running `/lazy-python.install` runs Step 6 again, and the sync byte-compares your consumer-local copy against the shipped source — `unchanged` when they match, `refreshed` when it overwrites a stale copy (a first copy reports `installed`). Install prints one line per template with its state, then the registry outcome (`registered`, `unchanged`, `created-and-registered`, `none`, `collision`, or `error`). Besides `installed`, `unchanged` and `refreshed`, a template can report `protected` or `failed`; `failed` means the write did not verify on re-read, and the sync exits with code 3 and names the template, so re-run the install after fixing whatever blocked the write. The install report always carries the sync's own reply — a sync line with no registry outcome behind it means the step did not complete. There is no merge step and no preserved local edit; a copy that differs from the shipped source is treated as stale, not as a customisation, and is overwritten silently.
 
 ## Common adjustments
 

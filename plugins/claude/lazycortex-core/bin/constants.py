@@ -102,6 +102,7 @@ class JobFile:
     REQUEST: The JSON request payload the expert reads.
     RESPONSE: The JSON outcome the expert writes.
     CONFIG: The per-job config snapshot the pump reads at spawn time.
+    BASE_MERGE: The record, under the job's `context/`, of the base merge an isolated job's claim made.
   """
 
   # The JSON request payload the expert reads.
@@ -110,6 +111,39 @@ class JobFile:
   RESPONSE = "response.json"
   # The per-job config snapshot the pump reads at spawn time.
   CONFIG = "config.json"
+  # The record, under the job's `context/`, of the base merge an isolated job's claim made into its branch.
+  BASE_MERGE = "base-merge.json"
+
+
+# ----------------------------------------------------------------------------------------
+class BaseMergeKey:
+  """
+  Keys of the base-merge record an isolated job reads from its `context/`.
+
+  Attributes:
+    BASE_REF: The merged ref, `origin/<base>` or the local base branch.
+    BASE_COMMIT: The commit the merged ref resolved to.
+    PRE_MERGE_TIP: The job branch's tip before the merge.
+    MERGE_COMMIT: The merge commit, or null when the branch already contained base or was fast-forwarded to it.
+    CONFLICTS: The list of paths where base's side replaced the branch's.
+    PATH: The path of one conflict entry.
+    KIND: The kind of one conflict entry.
+  """
+
+  # The merged ref, `origin/<base>` or the local base branch.
+  BASE_REF = "base_ref"
+  # The commit the merged ref resolved to.
+  BASE_COMMIT = "base_commit"
+  # The job branch's tip before the merge.
+  PRE_MERGE_TIP = "pre_merge_tip"
+  # The merge commit, or null when the branch already contained base or was fast-forwarded to it.
+  MERGE_COMMIT = "merge_commit"
+  # The list of paths where base's side replaced the branch's.
+  CONFLICTS = "conflicts"
+  # The path of one conflict entry.
+  PATH = "path"
+  # The kind of one conflict entry.
+  KIND = "kind"
 
 
 # ----------------------------------------------------------------------------------------
@@ -291,12 +325,15 @@ class SupervisorKey:
   Attributes:
     LOGIN_SHELL: Whether the unit gives the daemon a login-equivalent environment.
     ENV_FILES: The ordered environment files the unit sources before the daemon starts.
+    DEV_MODE: Whether the unit runs the daemon from the checkout's plugin sources instead of the installed plugins.
   """
 
   # Whether the unit gives the daemon a login-equivalent environment.
   LOGIN_SHELL = "login_shell"
   # The ordered environment files the unit sources before the daemon starts.
   ENV_FILES = "env_files"
+  # Whether the unit runs the daemon from the checkout's plugin sources instead of the installed plugins.
+  DEV_MODE = "dev_mode"
 
 
 # ----------------------------------------------------------------------------------------
@@ -565,7 +602,8 @@ class SettingsKey:
   SANDBOX = "sandbox"
   # The staging-guard configuration section name, read by the git guard of the checkout's shared index.
   GIT = "git"
-  # The settings sections the runtime daemon reads: they live in the checkout root's settings file, never a nested one
+  # The settings sections the runtime daemon reads: they live in the checkout root's settings file, never a nested
+  # one
   DAEMON_SECTIONS = frozenset({ DAEMON, ROUTINES, EXPERTS, AGENT_MODELS, PROVIDERS, SANDBOX, EXTERNAL_DIRS, GIT })
 
 
@@ -718,7 +756,8 @@ class EnvVar:
   GIT_HOOKS_PATH = "core.hooksPath"
   # The git config key naming the excludes file read after a repository's own ignore files.
   GIT_EXCLUDES_FILE = "core.excludesFile"
-  # The marker the daemon exports beside a token it sourced itself — a SHA-256 digest of that token, never the token.
+  # The marker the daemon exports beside a token it sourced itself — a SHA-256 digest of that token, never the
+  # token.
   DAEMON_TOKEN_MARK = "LAZYCORTEX_DAEMON_TOKEN_SHA256"
 
 
@@ -1331,9 +1370,9 @@ class JobArtifact:
   TRANSCRIPT = "transcript.jsonl"
   # The per-attempt rejection payload fed back into the next attempt's prompt.
   ERROR_JSON = "error.json"
-  # The commit the work tree stood at when the pump claimed the job — the tree its `source/` / `context/` were copied
-  # from. A consumer deciding whether the job already saw a given commit compares against this, never against the
-  # claim's wall-clock time.
+  # The commit the work tree stood at when the pump claimed the job — the tree its `source/` / `context/` were
+  # copied from. A consumer deciding whether the job already saw a given commit compares against this, never against
+  # the claim's wall-clock time.
   CLAIM_HEAD = "claim_head"
   # The record of what the latest claim copied into the job's `source/` / `context/`.
   CLAIM_COPIES = ".claim_copies.json"
@@ -1504,6 +1543,7 @@ class JobCollectKey:
     DEDUP_KEY: The dedup key carried on a reconcilable finished-job entry.
     CATEGORY: The error category of a failed finished-job entry, absent on a success.
     AGE_SEC: Seconds elapsed since the entry's bundle finished.
+    MESSAGE: The error message of a failed finished-job entry, `None` when the response carries none.
   """
 
   # The job's classified lifecycle status.
@@ -1524,6 +1564,8 @@ class JobCollectKey:
   CATEGORY = "category"
   # Seconds elapsed since the entry's bundle finished.
   AGE_SEC = "age_sec"
+  # The error message of a failed finished-job entry, `None` when the response carries none.
+  MESSAGE = "message"
 
 
 # ----------------------------------------------------------------------------------------

@@ -295,9 +295,11 @@ def resolve_plugin_cli(name: str, *, repo: Path) -> Path:
   Resolve a sibling plugin's CLI file by the plugin's name, or fail.
 
   Guarantees:
-    - Sources at hand win: the exported plugin directories, the sibling plugin tree beside this plugin and the
-      current checkout's own plugin tree are never shadowed by an installed copy, and the install used last is one
-      recorded for this repository or the user. Another project's install is never used.
+    - Sources explicitly requested win: the exported plugin directories and the sibling plugin tree beside this
+      plugin are never shadowed by an installed copy. The current checkout's own plugin tree is never a stage of its
+      own; it is read only as the sibling tree when this plugin itself runs from it, so a checkout runs the installed
+      plugin unless dev sources are requested. The install used last is one recorded for this repository or the
+      user; another project's install is never used.
     - When no stage resolves the CLI, the call raises `RuntimeError` naming every stage and where it looked; it
       never returns a fallback path.
 
@@ -314,8 +316,10 @@ def resolve_plugin_cli(name: str, *, repo: Path) -> Path:
   """
 
   # Contract:
-  # Sources at hand are never shadowed by an installed copy, so a checkout runs the plugin it authors; the install
-  # used last is one recorded for this repository or the user, and another project's install is NEVER used.
+  # Explicitly requested sources (the exported plugin directories, the sibling tree beside this plugin) are never
+  # shadowed by an installed copy; the checkout's own plugin tree is NEVER a stage, so a checkout runs the installed
+  # plugin unless dev sources are requested. The install used last is one recorded for this repository or the user,
+  # and another project's install is NEVER used.
 
   # Contract:
   # When no stage resolves the CLI, the call raises `RuntimeError` naming every stage and where it looked. It NEVER

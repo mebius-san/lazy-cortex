@@ -1441,7 +1441,7 @@ def completed_dedup_jobs(repo: Path, expert: str) -> list[dict]:
     expert: Expert name as registered in `lazy.settings.json[experts]`.
 
   Returns:
-    A list of `{job_id, dedup_key, dedup_fingerprint, status, category, age_sec}` dicts in
+    A list of `{job_id, dedup_key, dedup_fingerprint, status, category, age_sec, message}` dicts in
     directory-iteration order.
   """
   out: list[dict] = []
@@ -1488,6 +1488,7 @@ def completed_dedup_jobs(repo: Path, expert: str) -> list[dict]:
     resp = read_response(jdir)
     error = resp.get(JobResponseKey.ERROR)
     category = error.get(JobResponseKey.CATEGORY) if isinstance(error, dict) else None
+    message = error.get(JobResponseKey.MESSAGE) if isinstance(error, dict) else None
 
     # the DONE marker is stamped when the pump wrote the response — the bundle's finish time
     out.append({
@@ -1498,6 +1499,7 @@ def completed_dedup_jobs(repo: Path, expert: str) -> list[dict]:
       JobCollectKey.STATUS:    classify_response(resp),
       JobCollectKey.CATEGORY:  category,
       JobCollectKey.AGE_SEC:   max(0.0, time.time() - (jdir / JobMarker.DONE).stat().st_mtime),
+      JobCollectKey.MESSAGE:   message if isinstance(message, str) else None,
     })
   return out
 

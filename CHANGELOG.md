@@ -4,6 +4,16 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 
 ## lazycortex-core
 
+### 12.2.0 — 2026-11-29 UTC
+
+- An inbox routine now takes a whole folder as one item once its manifest says it is complete, and moves items that fail for good into a quarantine folder with an incident.
+- A branch job now starts on top of the base branch; conflicts resolve to the base, and the job is told what it must redo.
+- Plugins run from their installed copies unless dev sources are explicitly requested.
+- Daemon-unit sync waits for the old daemon to exit before loading the new unit.
+- The autosetup guard ignores plugin sources, and `setup` is available as a verb on the core CLI.
+- `/lazy-core.migrate` skips the dirty-tree check for a step that writes nothing.
+- Always-loaded rules shipped with the plugin are trimmed under 3 KB, and rule files can carry a per-file size waiver for path-scoped rules.
+
 ### 12.1.1 — 2026-11-28 UTC
 
 - An isolated expert job's own error is no longer lost when its branch did not move, and it now reaches the error ledger.
@@ -883,6 +893,13 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 
 ## lazycortex-specs
 
+### 17.0.1 — 2026-11-29 UTC
+
+- Release builds now start on top of the accepted product: the base branch is merged into the build's branch each time the build's job is claimed, conflicts resolve in favour of base, and the implementer gets a record of every replaced path so it can re-apply the build's intent. Build reports are diffed against the base branch, so they show only what the release adds.
+- The plugin now runs from its installed copy by default; a checkout's own plugin sources are used only when dev mode is explicitly requested.
+- `lazy-spec.install` runs its catalog backfills and migrations against the target repo instead of the agent's working directory.
+- `lazy-spec.install` no longer gives the test-plan writer the right to commit; the tester delivers its documents through the job result.
+
 ### 17.0.0 — 2026-11-28 UTC
 
 - **Breaking:** A product's `releases/releases.md` note gains two sections for operator-written rules, `# Build rules` and `# Test rules`. Notes written before this version have neither. `/lazy-core.setup` runs the `migrate-release-rules` migration, which adds each missing section with its tag right after `# Coordinator rules`. It keeps existing sections and every other byte of the note, and never commits. Headings inside code fences are ignored. A note that is unreadable, not UTF-8, or has an unclosed code fence is refused with exit 2 and an error naming the note. Headings with trailing whitespace are matched correctly.
@@ -1415,6 +1432,10 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 
 ## lazycortex-obsidian
 
+### 7.0.4 — 2026-11-29 UTC
+
+- Install skills now run against the installed copy of `lazycortex-core`, even when the current repository carries plugin sources. The in-repo sources are used only when you export them explicitly or the calling plugin itself runs from them.
+
 ### 7.0.3 — 2026-11-27 UTC
 
 - Icon sync, tag-page generation and vault-manifest commands now find this repo's install from any subdirectory, worktree or branch, and never pick up another project's install.
@@ -1832,6 +1853,11 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 
 ## lazycortex-review
 
+### 6.17.1 — 2026-11-29 UTC
+
+- The review collector no longer fails every pass over a finished job it cannot place: it recognises its own jobs by a mark only review dispatch sets, skips other plugins' jobs quietly, and reports a genuine orphan review job once, then leaves it in place.
+- Looking up another lazycortex plugin no longer picks up plugin sources lying in the current repository: the installed copy is used unless the in-repo sources are exported explicitly or the calling code itself runs from them.
+
 ### 6.17.0 — 2026-11-27 UTC
 
 - Reports under review get a new flow. The writer discusses the report without touching the work. The report shows two decision boxes (accept, or send back), and the writer's verdict appears in the banner. Fix-by-remarks closes the review as sent back or sent to the plan, following that verdict.
@@ -2144,6 +2170,10 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 
 ## lazycortex-observe
 
+### 2.2.9 — 2026-11-29 UTC
+
+- Install now finds `lazycortex-core` in the installed copy by default. It no longer picks up plugin sources lying in the current repository, unless you export them explicitly or the plugin itself runs from them.
+
 ### 2.2.8 — 2026-11-27 UTC
 
 - The installer now finds the core plugin and the repository root the same way from a subdirectory, a daemon job's worktree or any branch. It takes the install made for this repository or for the whole user, never another project's. When it finds nothing, it stops with an error that names every place it searched.
@@ -2315,6 +2345,11 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 - Initial scaffold. Ship lazycortex-core runtime metrics to a Prometheus-compatible observer (Grafana Alloy or OpenTelemetry Collector) — vendor-neutral, observer-server-blind, headless-portable.
 
 ## lazycortex-experts
+
+### 3.0.2 — 2026-11-29 UTC
+
+- The install's system-expert check now expects experts only from plugins the repository enables, so a plugin that merely has an install record for the repo no longer shows up as a missing expert.
+- Plugins now run from their installed copies by default; a checkout's own plugin sources are used only when explicitly requested (dev mode) or when the calling plugin itself runs from that source tree.
 
 ### 3.0.1 — 2026-11-28 UTC
 
@@ -2588,6 +2623,13 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 - `lazy-experts.install` skill and `lazy-experts.help` command are included: `install` registers the plugin's agents and aspects into the active project; `help` surfaces available experts and usage patterns.
 
 ## lazycortex-python
+
+### 7.0.0 — 2026-11-29 UTC
+
+- **Breaking:** the Python overlays now live under `docs/guidelines/python/`, and references in your project that still name the old `docs/guidelines/<topic>_guidelines.md` paths keep pointing at nothing. A new migration step lists every tracked file with such a stale reference, with line numbers and the old and new path. It changes no files, so you update the references by hand. `/lazy-core.setup` applies it.
+- The `chk-py` / `tst-py` / `cfg` wrappers run the installed plugin by default; in-repo plugin sources are used only when you explicitly ask for them.
+- The check and test runners accept an existing virtual environment that satisfies every requirement, not only one stamped for the identical requirement text, so they stop rebuilding environments that are already fine.
+- The install skill's phase 3 and phase 5 print a JSON receipt of what they did.
 
 ### 6.0.0 — 2026-11-28 UTC
 
@@ -2925,6 +2967,12 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 - `chk` and `tst` now work from a bare terminal (no `CLAUDE_PLUGIN_*` environment variables required); the fallback venv is created inside the project's own `.venv/` (augment-not-wipe) and `.venv/` is gitignored automatically on install; the scaffold step now reliably delivers `python-template.py` into the consumer project via `lazy-core.scaffold-sync`.
 
 ## lazycortex-wiki
+
+### 5.0.1 — 2026-11-29 UTC
+
+- Folder renames no longer fail when the project structure map has no entry for a file being removed; the structure curator now removes only entries that exist.
+- `/lazy-wiki.install` now attaches the routine protocols and resolves core against the target repo instead of the agent's working directory.
+- The plugin now runs from its installed copy; development sources are used only when explicitly requested.
 
 ### 5.0.0 — 2026-11-27 UTC
 

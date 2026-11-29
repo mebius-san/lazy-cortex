@@ -1,7 +1,7 @@
 ---
 chapter_type: troubleshooting
 summary: Common failure modes across lazycortex-wiki skills — symptoms, likely causes, and fixes.
-last_regen: 2026-11-27
+last_regen: 2026-11-29
 no_diagram: true
 source_skills:
   - lazy-wiki.install
@@ -13,8 +13,8 @@ source_skills:
   - lazy-wiki.terms
   - lazy-wiki.domains
   - lazy-wiki.domain-sync
-source_sha: ce4f4eb40b71492e32a7ae93e9e378ba050211be
-surface_sha: f202c808aa583631debfb3761480d7779c0b6de88e6fdaf6c3298c742cc04a80
+source_sha: 84a65f6dcd427f7b293f9fcfa09fd8cfb7d4e134
+surface_sha: 457bbb5a5cd0e06defb2def47ee81e829b98a663844c69db4f2e828c31b0f232
 ---
 # Troubleshooting
 
