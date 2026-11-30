@@ -2,23 +2,10 @@
 Candidate recall for lazycortex-wiki link curation.
 
 `find-candidates` is the deterministic, non-LLM recall stage that feeds
-`context/candidates.json` for the curator's link phase.  It produces a short
-shortlist of likely See-also targets so the curator (the rank stage) judges
-against a handful of nodes instead of the whole catalog — retrieve-then-rerank.
-
-`CandidateFinder` composes one or more `CandidateSource` objects.  Each source
-scores other scope nodes for a target node; the finder merges scores per path,
-drops the target itself and the target's `unrelated_links` pins, force-includes
-every `pinned_links` path, sorts by score, and caps to the top-N.
-
-Two source layers exist:
-
-- `ContentCandidateSource` (layer 1) — fully implemented lexical overlap of
-  topic tags, connector phrases, and summary tokens.  Works on the first pass
-  before any See-also graph exists.
-- `GraphCandidateSource` (layer 2) — link prediction over the See-also graph.
-  Suggests scope nodes likely to be linked from the target, predicted from the
-  See-also links that already connect the scope's nodes in both node types.
+`context/candidates.json` for the curator's link phase.  It narrows a scope to a
+short shortlist of likely See-also targets so the curator judges a handful of
+nodes instead of the whole catalog, and it offers the reverse lookup of the nodes
+a given node attracts.
 
 Cross-plugin Python import is forbidden, so this module reads node data through
 the sibling `nodes` / `scope` bin-modules rather than reaching into core.
@@ -44,10 +31,7 @@ import nodes as _nodes  # noqa: E402  # pylint: disable=import-error,wrong-impor
 import scope as _scope  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 
 
-# ────────────────────────────────────────────────────────────────────────────
-# Module-level constants
-# ────────────────────────────────────────────────────────────────────────────
-
+# ----------------------------------------------------------------------------------------
 # Prefix that identifies wiki-owned topic tags on markdown nodes.
 _WIKI_TAG_PREFIX = "wiki/"
 
@@ -77,37 +61,35 @@ _TOKEN_SPLIT_RE = re.compile(r"[\W_]+")
 _MD_LINK_RE = re.compile(r"\[[^\]]*\]\(([^)]+)\)")
 
 
-# ────────────────────────────────────────────────────────────────────────────
-class CandidateSource:
+
+# ----------------------------------------------------------------------------------------
+class BaseCandidateSource:
   """
-  Base contract for a candidate-suggestion source.
+  Abstract base for candidate-suggestion sources.
 
   A source inspects one target node against the rest of the scope and returns
-  scored candidate targets.  The finder merges scores across all sources; a
-  source contributes nothing by returning an empty list.  Subclasses override
-  `suggest`; the base raises to make an un-overridden source a hard error.
+  scored candidate targets.  A source contributes nothing by returning an empty
+  list.
 
   Subclassing:
+    - Override the suggestion method; the base raises `NotImplementedError`, so an
+      un-overridden source is a hard error.
     - Key every returned candidate by its repo-relative POSIX path so the finder
       can merge scores across sources and match the operator pins.
     - Score candidates on a non-negative scale where a higher value means a
       stronger candidate.
   """
 
-  # Contract:
-  # A source MUST key every candidate it returns by that candidate's
-  # repo-relative POSIX path, so the finder can merge scores coming from
-  # several sources and match them against the operator pins.
-
-  # Contract:
-  # A source MUST score candidates on a non-negative scale where a higher
-  # value means a stronger candidate.
-
   def suggest(self,
               target: Path,
               others: list[Path]) -> list[tuple[str, float]]:
     """
     Return scored candidate targets for `target` drawn from `others`.
+
+    Guarantees:
+      - Every candidate is keyed by its repo-relative POSIX path, so the finder can merge scores coming from
+        several sources and match them against the operator pins.
+      - Scores lie on a non-negative scale where a higher value means a stronger candidate.
 
     Args:
       target: Absolute path of the node candidates are being found for.
@@ -123,13 +105,25 @@ class CandidateSource:
     Raises:
       NotImplementedError: Always, unless a subclass overrides this method.
     """
-    raise NotImplementedError("CandidateSource subclasses must implement suggest()")
+
+    # Contract:
+    # A source MUST key every candidate it returns by that candidate's
+    # repo-relative POSIX path, so the finder can merge scores coming from
+    # several sources and match them against the operator pins.
+
+    # Contract:
+    # A source MUST score candidates on a non-negative scale where a higher
+    # value means a stronger candidate.
+
+    # an un-overridden source is a hard error
+    raise NotImplementedError("BaseCandidateSource subclasses must implement suggest()")
 
 
-# ────────────────────────────────────────────────────────────────────────────
+
+# ----------------------------------------------------------------------------------------
 class CandidateFinder:
   """
-  Compose candidate sources into a single ranked shortlist for one node.
+  Finder of a single ranked shortlist of link candidates for one node.
 
   Gives callers a bounded, best-first shortlist of the scope's nodes that a given node is most likely to link to,
   honouring the operator's pinned and unrelated link choices. The shortlist length and the scoring sources are
@@ -141,7 +135,7 @@ class CandidateFinder:
                scope_cfg: dict,
                scope_id: str,
                *,
-               sources: list[CandidateSource],
+               sources: list[BaseCandidateSource],
                top_n: int = 20) -> None:
     """
     Initialise the finder for one scope.
@@ -150,7 +144,7 @@ class CandidateFinder:
       repo: Absolute path to the repository root that owns the scope.
       scope_cfg: Scope-config dict (the value side of a `wiki.scopes` entry).
       scope_id: Scope identifier (carried for callers / diagnostics).
-      sources: Ordered list of `CandidateSource` instances to merge.
+      sources: Ordered list of `BaseCandidateSource` instances to merge.
       top_n: Maximum number of candidate paths to return after ranking.
     """
     self._repo = repo
@@ -160,8 +154,68 @@ class CandidateFinder:
     self._top_n = top_n
     self._resolver = _scope.ScopeResolver(repo = repo)
 
+
+  def _to_rel(self, path: Path) -> str:
+    """
+    Return the repo-relative POSIX string for an absolute node path.
+
+    Args:
+      path: Absolute path under the repository root.
+
+    Returns:
+      Repo-relative POSIX path string; falls back to the resolved POSIX path
+      when `path` is not under the repo root.
+    """
+    try:
+      return path.resolve().relative_to(self._repo.resolve()).as_posix()
+    except ValueError:
+      # a path outside the repo root is emitted in its absolute posix form
+      return path.resolve().as_posix()
+
+
+  def _read_target_pins(self, target: Path) -> tuple[list[str], list[str]]:
+    """
+    Read the target node's `pinned_links` and `unrelated_links` pin paths.
+
+    Pins are operator declarations stored on the node; both node types yield
+    the same two plain string lists.
+
+    Args:
+      target: Absolute path of the node whose pins to read.
+
+    Returns:
+      `(pinned_links, unrelated_links)` — two lists of repo-relative path
+      strings exactly as the operator wrote them.
+    """
+    node = _nodes.node_for(target)
+
+    # guard: unrecognised file type carries no readable pins
+    if node is None:
+      return [], []
+    return self._to_list(node.pinned_links), self._to_list(node.unrelated_links)
+
+
+  def _to_list(self, value: list[str] | str) -> list[str]:
+    """
+    Normalise a pin value to a list of trimmed, non-empty strings.
+
+    Markdown nodes expose pins as a list; code nodes expose them as a single
+    comma-separated string.  Both shapes collapse to a clean string list.
+
+    Args:
+      value: Either a list of pin strings or one comma-separated string.
+
+    Returns:
+      List of trimmed, non-empty pin strings.
+    """
+    # a list keeps its non-blank items; a string is split on its commas first
+    if isinstance(value, list):
+      return [ item.strip() for item in value if item.strip() ]
+    return [ part.strip() for part in value.split(",") if part.strip() ]
+
+
   @classmethod
-  def with_default_sources(cls,
+  def from_default_sources(cls,
                            repo: Path,
                            scope_cfg: dict,
                            scope_id: str,
@@ -170,9 +224,7 @@ class CandidateFinder:
     """
     Construct a finder composing the standard two-layer source stack.
 
-    The default stack is `[ContentCandidateSource, GraphCandidateSource]`:
-    layer 1 contributes lexical content overlap, layer 2 contributes link
-    predictions drawn from the existing See-also graph.
+    The standard stack pairs content-based recall with graph-based recall.
 
     Args:
       repo: Absolute path to the repository root.
@@ -183,15 +235,14 @@ class CandidateFinder:
     Returns:
       A `CandidateFinder` wired with the default source stack.
     """
-    sources: list[CandidateSource] = [
+    sources: list[BaseCandidateSource] = [
       ContentCandidateSource(repo),
       GraphCandidateSource(repo, scope_cfg),
     ]
     return cls(repo, scope_cfg, scope_id, sources = sources, top_n = top_n)
 
-  # ── public ──────────────────────────────────────────────────────────────────
 
-  def find(self, target: Path) -> list[str]:
+  def find_all_candidates(self, target: Path) -> list[str]:
     """
     Return the ranked, capped list of candidate paths for `target`.
 
@@ -231,11 +282,14 @@ class CandidateFinder:
 
     # every scope node except the target itself is weighed as a candidate
     target_resolved = target.resolve()
-    others = [ p for p in self._resolver.find_all_nodes(self._scope_cfg) if p.resolve() != target_resolved ]
+    others = [
+      node_path for node_path in self._resolver.find_all_nodes(self._scope_cfg)
+      if node_path.resolve() != target_resolved
+    ]
 
     # the target's own link and its operator pins constrain what may be suggested
-    target_rel = self._rel(target)
-    pinned, unrelated = self._target_pins(target)
+    target_rel = self._to_rel(target)
+    pinned, unrelated = self._read_target_pins(target)
 
     # merge scored suggestions across every source
     merged: dict[str, float] = {}
@@ -261,8 +315,8 @@ class CandidateFinder:
     # Every path the target lists in `pinned_links` is always present in the
     # result and can never be crowded out by a computed candidate.
 
-    # Force-include every pinned_links target with a sentinel score so it
-    # outranks any computed candidate and always survives the top-N cap.
+    # force-include every pinned_links target with a sentinel score so it
+    # outranks any computed candidate and always survives the top-N cap
     for pin in pinned:
       # guard: a pin that is the target itself is not a valid candidate
       if pin == target_rel:
@@ -274,76 +328,18 @@ class CandidateFinder:
     # rank by descending score, and the candidate path breaks a tie.
 
     # rank by descending score, tie-break by path, cap to top_n
-    ranked = sorted(merged.items(), key = lambda kv: (-kv[1], kv[0]))
+    ranked = sorted(merged.items(), key = lambda entry: (-entry[1], entry[0]))
     return [ path for path, _ in ranked[ : self._top_n] ]
 
-  # ── helpers ─────────────────────────────────────────────────────────────────
-
-  def _rel(self, path: Path) -> str:
-    """
-    Return the repo-relative POSIX string for an absolute node path.
-
-    Args:
-      path: Absolute path under the repository root.
-
-    Returns:
-      Repo-relative POSIX path string; falls back to the resolved POSIX path
-      when `path` is not under the repo root.
-    """
-    try:
-      return path.resolve().relative_to(self._repo.resolve()).as_posix()
-    except ValueError:
-      # a path outside the repo root is emitted in its absolute posix form
-      return path.resolve().as_posix()
-
-  def _target_pins(self, target: Path) -> tuple[list[str], list[str]]:
-    """
-    Read the target node's `pinned_links` and `unrelated_links` pin paths.
-
-    Pins are operator declarations stored on the node; this normalises the
-    two node types' differing storage (markdown frontmatter arrays vs. a
-    comma-separated string in the code `<wiki>` block) into two string lists.
-
-    Args:
-      target: Absolute path of the node whose pins to read.
-
-    Returns:
-      `(pinned_links, unrelated_links)` — two lists of repo-relative path
-      strings exactly as the operator wrote them.
-    """
-    node = _nodes.node_for(target)
-
-    # guard: unrecognised file type carries no readable pins
-    if node is None:
-      return [], []
-    return self._as_list(node.pinned_links), self._as_list(node.unrelated_links)
-
-  def _as_list(self, value: list[str] | str) -> list[str]:
-    """
-    Normalise a pin value to a list of trimmed, non-empty strings.
-
-    Markdown nodes expose pins as a list; code nodes expose them as a single
-    comma-separated string.  Both shapes collapse to a clean string list.
-
-    Args:
-      value: Either a list of pin strings or one comma-separated string.
-
-    Returns:
-      List of trimmed, non-empty pin strings.
-    """
-    if isinstance(value, list):
-      return [ v.strip() for v in value if v.strip() ]
-    return [ part.strip() for part in value.split(",") if part.strip() ]
 
 
-# ────────────────────────────────────────────────────────────────────────────
-class _NodeFacets:
+# ----------------------------------------------------------------------------------------
+class _NodeFacetsRecord:
   """
   Lexical facets of one node used for content overlap scoring.
 
-  Holds the node's repo-relative path, its topic tags (as bare
-  `axis/value...` strings without the `wiki/` prefix), its normalised
-  connector phrases, and the token bag drawn from its summary and connectors.
+  Gives the content source one comparable bundle of a node's lexical signals to
+  score against another node's.
 
   Attributes:
     rel_path: Repo-relative POSIX path of the node.
@@ -372,10 +368,11 @@ class _NodeFacets:
     self.tokens = tokens
 
 
-# ────────────────────────────────────────────────────────────────────────────
-class ContentCandidateSource(CandidateSource):
+
+# ----------------------------------------------------------------------------------------
+class ContentCandidateSource(BaseCandidateSource):
   """
-  Layer-1 candidate source — lexical content overlap, fully implemented.
+  Candidate source based on lexical content overlap.
 
   Suggests the scope nodes whose content overlaps lexically with the target's, scoring a stronger overlap
   higher.  Needs no existing See-also graph, so it works on the first pass right after classify.  A node
@@ -406,45 +403,8 @@ class ContentCandidateSource(CandidateSource):
     self._w_connector = w_connector
     self._w_token = w_token
 
-  def suggest(self,
-              target: Path,
-              others: list[Path]) -> list[tuple[str, float]]:
-    """
-    Score `others` against `target` by topic / connector / token overlap.
 
-    Args:
-      target: Absolute path of the node candidates are being found for.
-      others: Absolute paths of every other node in the scope.
-
-    Returns:
-      List of `(repo-relative-posix-path, score)` tuples for every other node
-      with a strictly positive overlap score; nodes with zero overlap are omitted.
-    """
-    target_facets = self._facets(target)
-
-    # guard: target has no readable facets — no overlap can be computed
-    if target_facets is None:
-      return []
-
-    # keep only the nodes that share at least one signal with the target
-    out: list[tuple[str, float]] = []
-    for other in others:
-      facets = self._facets(other)
-
-      # guard: unreadable node — contributes nothing
-      if facets is None:
-        continue
-      score = self._overlap_score(target_facets, facets)
-
-      # a node with no overlap on any signal is not a candidate
-      if score <= 0.0:
-        continue
-      out.append((facets.rel_path, score))
-    return out
-
-  # ── helpers ─────────────────────────────────────────────────────────────────
-
-  def _overlap_score(self, a: _NodeFacets, b: _NodeFacets) -> float:
+  def _score_overlap(self, a: _NodeFacetsRecord, b: _NodeFacetsRecord) -> float:
     """
     Compute the total overlap score between two nodes' facets.
 
@@ -472,12 +432,13 @@ class ContentCandidateSource(CandidateSource):
     # matches. A node that matched on no signal at all does not become a candidate at all.
 
     return (
-      self._topic_score(a.topics, b.topics)
-      + self._connector_score(a.connectors, b.connectors)
-      + self._token_score(a.tokens, b.tokens)
+      self._score_topics(a.topics, b.topics)
+      + self._score_connectors(a.connectors, b.connectors)
+      + self._score_tokens(a.tokens, b.tokens)
     )
 
-  def _topic_score(self, a: set[str], b: set[str]) -> float:
+
+  def _score_topics(self, a: set[str], b: set[str]) -> float:
     """
     Score shared topics, weighting deeper shared value paths more heavily.
 
@@ -496,12 +457,12 @@ class ContentCandidateSource(CandidateSource):
     total = 0.0
     for topic in a & b:
       # segment count: axis + value-path segments; depth = value segments - 1
-      segs = topic.split("/")
-      depth_extra = max(0, len(segs) - 2)
+      depth_extra = max(0, len(topic.split("/")) - 2)
       total += self._w_topic_base + self._w_topic_depth_bonus * depth_extra
     return total
 
-  def _connector_score(self, a: set[str], b: set[str]) -> float:
+
+  def _score_connectors(self, a: set[str], b: set[str]) -> float:
     """
     Score shared normalised connector phrases at a flat weight each.
 
@@ -514,7 +475,8 @@ class ContentCandidateSource(CandidateSource):
     """
     return self._w_connector * len(a & b)
 
-  def _token_score(self, a: set[str], b: set[str]) -> float:
+
+  def _score_tokens(self, a: set[str], b: set[str]) -> float:
     """
     Score shared summary/connector word tokens at a small flat weight each.
 
@@ -527,21 +489,26 @@ class ContentCandidateSource(CandidateSource):
     """
     return self._w_token * len(a & b)
 
-  def _facets(self, path: Path) -> _NodeFacets | None:
+
+  def _read_facets(self, path: Path) -> _NodeFacetsRecord | None:
     """
     Read one node and extract its topic / connector / token facets.
 
-    Reads the node directly via `node_for` (rather than re-parsing topics.md)
-    so the facets reflect the node's exact current state.  Topics are reduced
-    to bare `axis/value...` strings; connectors are lowercased and trimmed;
-    tokens are drawn from the summary and connector text.
+    The facets reflect the node's exact current state.  Topics are reduced to
+    bare `axis/value...` strings; connectors are lowercased and trimmed; tokens
+    are drawn from the summary and connector text.
 
     Args:
       path: Absolute path of the node to read.
 
     Returns:
-      A `_NodeFacets` bundle, or `None` when the file type is unrecognised.
+      A `_NodeFacetsRecord` bundle, or `None` when the file type is unrecognised.
     """
+
+    # Decision: read the node file itself, not its entry in topics.md — the facets must reflect the node as it
+    # stands now, while the catalog reflects the last index build
+
+    # the node type that owns the file's managed regions
     node = _nodes.node_for(path)
 
     # guard: unrecognised file type — no facets
@@ -550,26 +517,27 @@ class ContentCandidateSource(CandidateSource):
 
     # the two node types expose the same facets under different accessors
     if isinstance(node, _nodes.MarkdownNode):
-      topics = { self._strip_prefix(t) for t in node.wiki_tags }
+      topics = { self._strip_prefix(tag) for tag in node.wiki_tags }
       summary = node.wiki_summary or ""
     else:
-      # CodeNode topics are already bare `axis/value` strings.
+      # code-node topics are already bare `axis/value` strings
       topics = set(node.topics)
       summary = node.summary or ""
 
     # case-fold the connectors and pool their words with the summary's for token overlap
-    connectors = { c.strip().lower() for c in node.connectors if c.strip() }
+    connectors = { phrase.strip().lower() for phrase in node.connectors if phrase.strip() }
     tokens = self._tokenise(summary)
     for conn in node.connectors:
       tokens |= self._tokenise(conn)
 
     # one comparable bundle per node — the scorer works on nothing else
-    return _NodeFacets(
-      rel_path = self._rel(path),
+    return _NodeFacetsRecord(
+      rel_path = self._to_rel(path),
       topics = topics,
       connectors = connectors,
       tokens = tokens,
     )
+
 
   def _strip_prefix(self, tag: str) -> str:
     """
@@ -585,6 +553,7 @@ class ContentCandidateSource(CandidateSource):
     if not tag.startswith(_WIKI_TAG_PREFIX):
       return tag
     return tag[len(_WIKI_TAG_PREFIX):]
+
 
   def _tokenise(self, text: str) -> set[str]:
     """
@@ -602,7 +571,8 @@ class ContentCandidateSource(CandidateSource):
       if len(tok) >= _MIN_TOKEN_LEN
     }
 
-  def _rel(self, path: Path) -> str:
+
+  def _to_rel(self, path: Path) -> str:
     """
     Return the repo-relative POSIX string for an absolute node path.
 
@@ -623,15 +593,59 @@ class ContentCandidateSource(CandidateSource):
       return path.resolve().as_posix()
 
 
-# ────────────────────────────────────────────────────────────────────────────
-class GraphCandidateSource(CandidateSource):
+  # ----- BaseCandidateSource
+
+  def suggest(self,
+              target: Path,
+              others: list[Path]) -> list[tuple[str, float]]:
+    """
+    Score `others` against `target` by topic / connector / token overlap.
+
+    Guarantees:
+      - Honours the `BaseCandidateSource.suggest` contract: candidates are keyed by repo-relative POSIX path and
+        scored on a non-negative scale where a higher value means a stronger candidate.
+
+    Args:
+      target: Absolute path of the node candidates are being found for.
+      others: Absolute paths of every other node in the scope.
+
+    Returns:
+      List of `(repo-relative-posix-path, score)` tuples for every other node
+      with a strictly positive overlap score; nodes with zero overlap are omitted.
+    """
+    target_facets = self._read_facets(target)
+
+    # guard: target has no readable facets — no overlap can be computed
+    if target_facets is None:
+      return []
+
+    # keep only the nodes that share at least one signal with the target
+    out: list[tuple[str, float]] = []
+    for other in others:
+      facets = self._read_facets(other)
+
+      # guard: unreadable node — contributes nothing
+      if facets is None:
+        continue
+
+      # how strongly the node overlaps with the target across every signal
+      score = self._score_overlap(target_facets, facets)
+
+      # a node with no overlap on any signal is not a candidate
+      if score <= 0.0:
+        continue
+      out.append((facets.rel_path, score))
+    return out
+
+
+
+# ----------------------------------------------------------------------------------------
+class GraphCandidateSource(BaseCandidateSource):
   """
-  Layer-2 candidate source — See-also graph link prediction.
+  Candidate source based on link prediction over the See-also graph.
 
   Suggests scope nodes likely to be linked from a target node, predicted from the
-  See-also links that already connect the scope's nodes.  The links are read from
-  both node types — markdown via the `# See also` marker section, code via the
-  `<wiki>` block `see-also` field — and nodes are identified by repo-relative path.
+  See-also links that already connect the scope's nodes.
   """
 
   def __init__(self, repo: Path, scope_cfg: dict) -> None:
@@ -646,66 +660,8 @@ class GraphCandidateSource(CandidateSource):
     self._scope_cfg = scope_cfg
     self._resolver = _scope.ScopeResolver(repo = repo)
 
-  # ── public ──────────────────────────────────────────────────────────────────
 
-  def load_graph(self) -> dict[str, set[str]]:
-    """
-    Build the directed See-also adjacency graph for the whole scope.
-
-    Enumerates every scope node, reads its outgoing See-also links, and maps
-    each node's repo-relative path to the set of repo-relative paths it links
-    to.  Every node appears as a key (even with no outgoing links) so callers
-    can iterate the full vertex set.  Link targets are stored verbatim as the
-    curator wrote them — relative paths pass through unmodified.
-
-    Guarantees:
-      - Every scope node appears as a key, including a node with no outgoing links.
-      - Link targets are kept exactly as written, never normalised or resolved.
-
-    Returns:
-      Dict mapping each node's repo-relative POSIX path to the set of its
-      outgoing See-also link targets.
-    """
-
-    # Contract:
-    # Every node of the scope appears as a key, including a node with no
-    # outgoing links, so callers can iterate the full vertex set.
-
-    # Contract:
-    # A link target is kept exactly as the curator wrote it and is NEVER
-    # normalised or resolved.
-
-    graph: dict[str, set[str]] = {}
-    for node_path in self._resolver.find_all_nodes(self._scope_cfg):
-      node = _nodes.node_for(node_path)
-
-      # guard: unrecognised file type carries no See-also edges
-      if node is None:
-        continue
-      graph[self._rel(node_path)] = self._outgoing_links(node)
-    return graph
-
-  def suggest(self,
-              target: Path,
-              others: list[Path]) -> list[tuple[str, float]]:
-    """
-    Return graph-based candidate suggestions for `target`.
-
-    Args:
-      target: Absolute path of the node candidates are being found for.
-      others: Absolute paths of every other node in the scope.
-
-    Returns:
-      List of `(repo-relative-posix-path, score)` tuples for the nodes predicted
-      to be linked from `target`; a higher score means a stronger candidate.
-    """
-    # TODO: score via Adamic-Adar + Personalized PageRank over load_graph();
-    # Preferential Attachment is excluded as hub-biased. Until then, no-op.
-    return []
-
-  # ── helpers ─────────────────────────────────────────────────────────────────
-
-  def _outgoing_links(self, node: _nodes.MarkdownNode | _nodes.CodeNode) -> set[str]:
+  def _parse_outgoing_links(self, node: _nodes.MarkdownNode | _nodes.CodeNode) -> set[str]:
     """
     Extract the set of outgoing See-also link targets from one node.
 
@@ -720,9 +676,11 @@ class GraphCandidateSource(CandidateSource):
     Returns:
       Set of link-target path strings exactly as written by the curator.
     """
+    # each node type keeps its See-also links in its own shape
     if isinstance(node, _nodes.MarkdownNode):
       return self._parse_md_links(node.see_also_inner)
     return self._parse_code_links(node.see_also)
+
 
   def _parse_md_links(self, inner: str | None) -> set[str]:
     """
@@ -738,7 +696,8 @@ class GraphCandidateSource(CandidateSource):
     # guard: no See-also section — no outgoing edges
     if not inner:
       return set()
-    return { m.group(1).strip() for m in _MD_LINK_RE.finditer(inner) }
+    return { match.group(1).strip() for match in _MD_LINK_RE.finditer(inner) }
+
 
   def _parse_code_links(self, items: list[str]) -> set[str]:
     """
@@ -759,7 +718,7 @@ class GraphCandidateSource(CandidateSource):
       if not stripped:
         continue
 
-      # The bare path runs up to the first em-dash gloss separator (or end).
+      # the bare path runs up to the first em-dash gloss separator (or end)
       path = stripped.split(" — ", 1)[0].strip()
 
       # a plain space-hyphen gloss survives the split above — keep only the first token
@@ -768,7 +727,8 @@ class GraphCandidateSource(CandidateSource):
         out.add(path)
     return out
 
-  def _rel(self, path: Path) -> str:
+
+  def _to_rel(self, path: Path) -> str:
     """
     Return the repo-relative POSIX string for an absolute node path.
 
@@ -786,16 +746,78 @@ class GraphCandidateSource(CandidateSource):
       return path.resolve().as_posix()
 
 
-# ────────────────────────────────────────────────────────────────────────────
+  def load_graph(self) -> dict[str, set[str]]:
+    """
+    Build the directed See-also adjacency graph for the whole scope.
+
+    Gives callers the scope's whole See-also link structure as one mapping from
+    each node to the nodes it links to.
+
+    Guarantees:
+      - Every scope node of a recognised type appears as a key, including a node with no outgoing links; a file
+        of an unrecognised type is not a vertex of the graph.
+      - Link targets are kept exactly as written, never normalised or resolved.
+
+    Returns:
+      Dict mapping each node's repo-relative POSIX path to the set of its
+      outgoing See-also link targets.
+    """
+
+    # Contract:
+    # Every scope node of a recognised type appears as a key, including a
+    # node with no outgoing links, so callers can iterate the full vertex
+    # set. A file of an unrecognised type is not a vertex of the graph.
+
+    # Contract:
+    # A link target is kept exactly as the curator wrote it and is NEVER
+    # normalised or resolved.
+
+    graph: dict[str, set[str]] = {}
+    for node_path in self._resolver.find_all_nodes(self._scope_cfg):
+      node = _nodes.node_for(node_path)
+
+      # guard: unrecognised file type carries no See-also edges
+      if node is None:
+        continue
+      graph[self._to_rel(node_path)] = self._parse_outgoing_links(node)
+    return graph
+
+
+  # ----- BaseCandidateSource
+
+  def suggest(self,
+              target: Path,
+              others: list[Path]) -> list[tuple[str, float]]:
+    """
+    Return graph-based candidate suggestions for `target`.
+
+    Guarantees:
+      - Honours the `BaseCandidateSource.suggest` contract: candidates are keyed by repo-relative POSIX path and
+        scored on a non-negative scale where a higher value means a stronger candidate.
+
+    Args:
+      target: Absolute path of the node candidates are being found for.
+      others: Absolute paths of every other node in the scope.
+
+    Returns:
+      List of `(repo-relative-posix-path, score)` tuples for the nodes predicted
+      to be linked from `target`; a higher score means a stronger candidate.
+    """
+    # TODO: score via Adamic-Adar + Personalized PageRank over load_graph();
+    # Preferential Attachment is excluded as hub-biased. Until then, no-op.
+    return []
+
+
+
+# ----------------------------------------------------------------------------------------
 class BackCandidateFinder:
   """
-  Reverse-direction candidate finder — nodes that attract the target.
+  Reverse-direction candidate finder for the nodes a given node attracts.
 
-  Where `CandidateFinder.find(X)` returns nodes X is most likely to link TO,
-  `BackCandidateFinder.find(X)` returns nodes that would rank X among their
-  own top-N candidates — i.e. nodes that should consider linking TO X. This
-  drives the incremental-add path: when a new node is created, re-link jobs
-  are dispatched for the attracted set rather than re-linking the whole scope.
+  Where `CandidateFinder` answers which nodes a given node is most likely to link to, this finder answers which
+  nodes would rank the given node among their own top-N candidates — the nodes that should consider linking to
+  it. It names the nodes that must revisit their links when a node appears or its appearance in the catalog
+  changes, so that the whole scope need not be re-linked.
 
   Notes:
     - Cost grows with the number of nodes in the scope; no LLM dispatch is involved.
@@ -824,7 +846,26 @@ class BackCandidateFinder:
     self._top_n = top_n
     self._resolver = _scope.ScopeResolver(repo = repo)
 
-  def find(self, target: Path) -> list[str]:
+
+  def _to_rel(self, path: Path) -> str:
+    """
+    Return the repo-relative POSIX string for an absolute node path.
+
+    Args:
+      path: Absolute path under the repository root.
+
+    Returns:
+      Repo-relative POSIX path string; falls back to the resolved POSIX path
+      when `path` is not under the repo root.
+    """
+    try:
+      return path.resolve().relative_to(self._repo.resolve()).as_posix()
+    except ValueError:
+      # a path outside the repo root is emitted in its absolute posix form
+      return path.resolve().as_posix()
+
+
+  def find_all_attractors(self, target: Path) -> list[str]:
     """
     Return the set of scope nodes for which `target` is a top-N candidate.
 
@@ -833,6 +874,8 @@ class BackCandidateFinder:
         pins `target` in `pinned_links`; when `target` is in both lists, the pin wins and the node is included.
       - A node that pins `target` in `pinned_links` is always included in the result.
       - `target` is never reported as attracted to itself.
+      - The result is in ascending order of repo-relative POSIX path, so the same scope and target always yield
+        the same list.
 
     Args:
       target: Absolute path of the newly-added / re-classified node whose
@@ -850,8 +893,8 @@ class BackCandidateFinder:
     # counts among its best candidates may well not return the favour.
     # The reverse set therefore matters too — the scope nodes for which a given node itself ranks among
     # the best candidates. That is the set of nodes which must revisit their links when the node appears
-    # or changes its classification: relinking touches not the whole scope, but only those the new node
-    # has actually attracted.
+    # or its appearance in the catalog changes: relinking touches not the whole scope, but only those the
+    # new node has actually attracted.
     # The reverse set is computed by the same rules as the forward one, so operator pins and exclusions
     # apply in it exactly as they do there, including the case of a link that a node both pins and
     # marks unwanted: the pin wins, and the node is reported as attracted.
@@ -868,38 +911,29 @@ class BackCandidateFinder:
     # attracted to it unless that node also pins the target in `pinned_links`;
     # when the target is in both lists, the pin wins and the node is reported.
 
+    # one forward finder serves every scope node: its inputs are the same for each of them
+    finder = CandidateFinder.from_default_sources(
+      self._repo, self._scope_cfg, self._scope_id, top_n = self._top_n,
+    )
+
     # walk every scope node and collect the ones attracted to the target
     target_resolved = target.resolve()
-    target_rel = self._rel(target)
+    target_rel = self._to_rel(target)
     attracted: list[str] = []
     for other in self._resolver.find_all_nodes(self._scope_cfg):
       # the target itself is never reported as attracted to itself
       if other.resolve() == target_resolved:
         continue
-      finder = CandidateFinder.with_default_sources(
-        self._repo, self._scope_cfg, self._scope_id, top_n = self._top_n,
-      )
 
       # a node whose top-N lacks the target is not attracted
-      if target_rel not in finder.find(other):
+      if target_rel not in finder.find_all_candidates(other):
         continue
-      attracted.append(self._rel(other))
+      attracted.append(self._to_rel(other))
+
+    # Contract:
+    # The attractors are returned in ascending order of their repo-relative POSIX paths,
+    # so the same scope and target always yield the same list.
+
+    # the attractors in path order, so the same scope always yields the same list
     attracted.sort()
     return attracted
-
-  def _rel(self, path: Path) -> str:
-    """
-    Return the repo-relative POSIX string for an absolute node path.
-
-    Args:
-      path: Absolute path under the repository root.
-
-    Returns:
-      Repo-relative POSIX path string; falls back to the resolved POSIX path
-      when `path` is not under the repo root.
-    """
-    try:
-      return path.resolve().relative_to(self._repo.resolve()).as_posix()
-    except ValueError:
-      # a path outside the repo root is emitted in its absolute posix form
-      return path.resolve().as_posix()

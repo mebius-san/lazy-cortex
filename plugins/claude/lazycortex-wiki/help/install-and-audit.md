@@ -14,8 +14,8 @@ source_skills:
   - lazy-wiki.configure
   - lazy-wiki.audit
   - lazy-wiki.help
-source_sha: 84a65f6dcd427f7b293f9fcfa09fd8cfb7d4e134
-surface_sha: db2507936fce84c66318f379b4eb190f152d9ec37bc73f0844c89535f478c1a7
+source_sha: 76a635620b95ab0c740c60043388d3d98bf4b02e
+surface_sha: 21fb80f611c58bc792eecb5e19545a6a3886904d07040b94128882ec3196e5c1
 ---
 # Bootstrap and maintain lazycortex-wiki
 
@@ -50,6 +50,8 @@ In a repository with nested projects, install and the configure wizard edit the 
 `<wiki-cli>` stands for the wiki plugin's `bin/lazycortex-wiki` file — `${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-wiki` inside a skill (Claude Code substitutes the root the skill was loaded from, so no lookup is needed); anywhere else, the plugin root that `"${LAZYCORTEX_PYTHON:-python3}" <core-cli> plugin-root lazycortex-wiki --cwd <repo-root>` prints, which `/lazy-wiki.install` uses itself to find the plugin's rules and templates; `<core-cli>` stands for the core plugin's `bin/lazycortex-core` file. That lookup tries, in order, the `$LAZYCORTEX_PLUGIN_DIRS` entry for the plugin, the dev-vault sibling tree, the repository's own `plugins/claude/lazycortex-wiki/` in a checkout that authors the plugin, and last the `installPath` that `~/.claude/plugins/installed_plugins.json` records. Reading that registry file by hand is not a substitute: in a repository that authors the plugin it returns the previous publish rather than the sources at hand. The plugin cache is never searched for it — it keeps every version ever installed, so a search can land on a stale one. Every verb runs through the interpreter, `"${LAZYCORTEX_PYTHON:-python3}" <wiki-cli> <verb>`: the file carries no exec bit and is not on `PATH`.
 
 `/lazy-wiki.help` prints the plugin's one-screen cheatsheet — every skill and expert it ships, in one block, verbatim — and writes nothing. Reach for it whenever you need a reminder of which verb does what; it is optional orientation, not a step of the setup order.
+
+Every wiki expert queues behind the rest. The runtime serves ready jobs by the expert's `priority`, lower first, and an entry with no `priority` counts as 100. The wiki experts keep generated files in step with documents someone else just changed, so their jobs should wait until no other expert has a job ready. Install therefore seeds `priority: 500` on all five wiki experts — `wiki.curator`, `wiki.terms-curator`, `wiki.structure-curator`, `wiki.tag-curator`, and `wiki.domain-writer` when `wiki.domains` is configured. An expert entry already on record that lacks the key gets it on the next install run, with no question; a `priority` already on record is yours and is never rewritten. The install report carries one `experts.<expert-key>/priority: seeded|kept` line per existing wiki expert entry, so you can see which entries were backfilled and which kept their own value.
 
 On every run, install also brings the three structure-scan routines' `path_filter` current without a question: it is derived from the `structure` section and from the dictionary directories of your terms scopes (which the map never describes), so a routine registered before a terms scope named its directory is healed on the next install.
 

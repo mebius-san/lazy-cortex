@@ -18,6 +18,7 @@ not need to pull in the `prometheus-client` third-party dependency.
 """
 from __future__ import annotations
 
+import calendar
 import hashlib
 import json
 import re
@@ -30,8 +31,8 @@ from wsgiref.simple_server import WSGIRequestHandler, make_server
 import error_ledger  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 from constants import (  # pylint: disable=import-error
-  HaltReason, IncidentKey, IncidentKind, IncidentPhase, JobLogOutcome, JobMarker, JobStatus, MetricLabel,
-  MetricStateKey,
+  HaltReason, IncidentKey, IncidentKind, IncidentPhase, IncidentState, JobLogOutcome, JobMarker, JobStatus,
+  MetricLabel, MetricStateKey,
 )
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 from job_response import classify_response, is_job_bundle, read_response  # pylint: disable=import-error
@@ -44,6 +45,18 @@ if TYPE_CHECKING:
 
 
 _LABEL_VALUE_RE = re.compile(r"^[A-Za-z0-9._-]+\Z")
+# The label of an open-incident group naming the expert or routine the incidents came from
+_SOURCE = "source"
+# The labels of an open-incident group, in render order
+_OPEN_INCIDENT_LABELS = ( "repo", "kind", "cause", _SOURCE, "state" )
+# The label value an open-incident group carries in place of a value outside the label charset
+_UNLABELABLE = "unlabelable"
+# The folded incident states that count as not yet closed
+_UNCLOSED_STATES = frozenset({ IncidentState.OPEN, IncidentState.NEEDS_OPERATOR })
+# The UTC timestamp format of an error-ledger event
+_LEDGER_TS_FMT = "%Y-%m-%dT%H:%M:%SZ"
+# The field of an incident row carrying its newest event's timestamp
+_LEDGER_TS = "ts"
 # Why a label value is refused; the stable tail of every rejection message.
 LABEL_REJECT_REASON = "closed-vocabulary guard rejects values outside [A-Za-z0-9._-]"
 # Rejection message for a label value outside the allowed set, filled with the label name and its value.
@@ -203,11 +216,13 @@ class _Gauge:
     help: Human-readable description rendered as the `# HELP` line.
     labelnames: Tuple of label names accepted by this gauge; an empty tuple
       means the gauge has a single unlabelled series.
+    empty_ok: Label names that may carry an empty value, which the exposition emits as `label=""`.
     values: Mapping from label-value tuples to the current gauge value.
   """
 
 
-  def __init__(self, name: str, help_text: str, labelnames: tuple[str, ...] = ()):
+  def __init__(self, name: str, help_text: str, labelnames: tuple[str, ...] = (), *,
+               empty_ok: tuple[str, ...] = ()):
     """
     Initialize the gauge with a fixed name, help string, and label schema.
 
@@ -215,10 +230,13 @@ class _Gauge:
       name: Metric name as it appears in the exposition output.
       help_text: Human-readable description rendered as the `# HELP` line.
       labelnames: Tuple of label names accepted by this gauge; default is no labels.
+      empty_ok: Label names that may carry an empty value, which the exposition emits as `label=""`;
+        every other label value must still meet the label charset.
     """
     self.name = name
     self.help = help_text
     self.labelnames = labelnames
+    self.empty_ok = empty_ok
     self.values: dict[tuple[str, ...], float] = {}
 
 
@@ -228,15 +246,20 @@ class _Gauge:
 
     Args:
       label_values: Mapping providing a value for every label declared in `labelnames`,
-        or None for an unlabelled gauge.
+        or None for an unlabelled gauge. A label named in `empty_ok` may be the empty string.
       value: New value to record for the series.
 
     Raises:
-      ValueError: If any label value fails the closed-vocabulary check.
+      ValueError: If any label value, other than an empty value on an `empty_ok` label, fails the
+        closed-vocabulary check.
       KeyError: If `label_values` is missing one of the declared label names.
     """
     label_values = label_values or {}
     for label in self.labelnames:
+      # an empty value is allowed only on a label declared for it; it is emitted as `label=""`, which Prometheus
+      # reads as the absent label
+      if label in self.empty_ok and label_values[label] == "":
+        continue
       _validate_label_value(label, label_values[label])
     key = tuple(label_values[name] for name in self.labelnames)
     self.values[key] = float(value)
@@ -521,6 +544,22 @@ def init(repo_label: str, version: str, daemon_name: str) -> None:
     ("repo", "kind", "cause"),
   )
 
+  # the open-incident gauges are republished whole from the ledger fold on every refresh
+  _state[MetricStateKey.OPEN_INCIDENTS] = _Gauge(
+    # waiver: external Prometheus metric name, not a domain constant
+    "lazycortex_runtime_open_incidents",
+    # waiver: external Prometheus HELP text, not a domain constant
+    "Error-ledger incidents not yet closed, per group of repo, kind, cause, source and state.",
+    _OPEN_INCIDENT_LABELS, empty_ok = ( _SOURCE, ),
+  )
+  _state[MetricStateKey.OPEN_INCIDENTS_LAST] = _Gauge(
+    # waiver: external Prometheus metric name, not a domain constant
+    "lazycortex_runtime_open_incidents_last_event_timestamp",
+    # waiver: external Prometheus HELP text, not a domain constant
+    "Unix timestamp of the newest event among the not-yet-closed incidents of each group.",
+    _OPEN_INCIDENT_LABELS, empty_ok = ( _SOURCE, ),
+  )
+
   # the two constant series carry no per-tick data, so they are set once at init
   _state[MetricStateKey.UP].set(None, 1)
   _state[MetricStateKey.BUILD_INFO].set(
@@ -535,6 +574,9 @@ def init(repo_label: str, version: str, daemon_name: str) -> None:
 
   # incidents_offset is populated by aggregate_incidents_from_ledger on each scrape
   _state[MetricStateKey.INCIDENTS_OFFSET] = 0
+
+  # the open-incident gauges have been folded from no ledger yet
+  _state[MetricStateKey.OPEN_INCIDENTS_STAMP] = None
 
 
 def _resolve_status(exit_code: int, error: str | None) -> tuple[str, str | None]:
@@ -768,6 +810,10 @@ def render() -> bytes:
   """
   Render every registered metric as a single Prometheus exposition document.
 
+  Notes:
+    - Reads every metric under the module lock that every writer holds, so a scrape never sees a half-rebuilt
+      gauge; it blocks while a writer holds that lock.
+
   Returns:
     UTF-8 encoded exposition document, or an empty byte string when the module
     has not been initialized.
@@ -775,19 +821,24 @@ def render() -> bytes:
   # guard: metrics are off — render an empty document
   if not is_enabled():
     return b""
-  lines: list[str] = []
-  for key in (
-    "up", "build_info", "ticks", "runs", "errors", "tokens",
-    "duration", "last_tick", "queue_depth",
-    "expert_jobs", "expert_job_duration", "incidents",
-    "daemon_halted", "daemon_paused", "halt_count", "dirty_tree",
-  ):
-    metric = _state.get(key)
 
-    # guard: metric not yet registered — skip silently
-    if metric is None:
-      continue
-    lines.extend(metric.render())
+  # the scrape runs on the server thread, so it reads the metrics under the lock every writer holds
+  lines: list[str] = []
+  with _state[MetricStateKey.LOCK]:
+    for key in (
+      MetricStateKey.UP, MetricStateKey.BUILD_INFO, MetricStateKey.TICKS, MetricStateKey.RUNS,
+      MetricStateKey.ERRORS, MetricStateKey.TOKENS, MetricStateKey.DURATION, MetricStateKey.LAST_TICK,
+      MetricStateKey.QUEUE_DEPTH, MetricStateKey.EXPERT_JOBS, MetricStateKey.EXPERT_JOB_DURATION,
+      MetricStateKey.INCIDENTS, MetricStateKey.OPEN_INCIDENTS, MetricStateKey.OPEN_INCIDENTS_LAST,
+      MetricStateKey.DAEMON_HALTED, MetricStateKey.DAEMON_PAUSED, MetricStateKey.HALT_COUNT,
+      MetricStateKey.DIRTY_TREE,
+    ):
+      metric = _state.get(key)
+
+      # guard: metric not yet registered — skip silently
+      if metric is None:
+        continue
+      lines.extend(metric.render())
   # waiver: stdlib encoding idiom
   return ("\n".join(lines) + "\n").encode("utf-8")
 
@@ -953,7 +1004,8 @@ def set_queue_depth_from_filesystem(repo_root: Path) -> None:
 
   # guard: no jobs directory — clear the gauge and bail
   if not base.exists():
-    _state[MetricStateKey.QUEUE_DEPTH].clear()
+    with _state[MetricStateKey.LOCK]:
+      _state[MetricStateKey.QUEUE_DEPTH].clear()
     return
 
   # the queue depth is recounted from the job dirs rather than tracked incrementally
@@ -1114,13 +1166,15 @@ def aggregate_tokens_from_log(repo_root: Path) -> None:
       ):
         num = rec.get(key) or 0
         if num:
-          _state[MetricStateKey.TOKENS].inc(
-            {
-              MetricLabel.REPO: repo, MetricLabel.ROUTINE: routine, MetricLabel.EXPERT: expert,
-              MetricLabel.MODEL: model, MetricLabel.KIND: kind,
-            },
-            amount = float(num),
-          )
+          # the scrape reads the counter on the server thread, so the write takes the metrics lock
+          with _state[MetricStateKey.LOCK]:
+            _state[MetricStateKey.TOKENS].inc(
+              {
+                MetricLabel.REPO: repo, MetricLabel.ROUTINE: routine, MetricLabel.EXPERT: expert,
+                MetricLabel.MODEL: model, MetricLabel.KIND: kind,
+              },
+              amount = float(num),
+            )
     offset = f.tell()
   _state[MetricStateKey.TOKEN_OFFSET] = offset
 
@@ -1186,15 +1240,18 @@ def aggregate_jobs_from_log(repo_root: Path) -> None:
       # guard: closed-vocabulary checks reject entries with unsafe or unknown label values
       if outcome not in _JOB_LOG_OUTCOMES or not _LABEL_VALUE_RE.match(expert):
         continue
-      _state[MetricStateKey.EXPERT_JOBS].inc(
-        { MetricLabel.REPO: repo, MetricLabel.EXPERT: expert, MetricLabel.OUTCOME: outcome },
-      )
       # waiver: external job-log JSON field name, not an internal key
       duration = rec.get("duration_sec")
-      if isinstance(duration, (int, float)):
-        _state[MetricStateKey.EXPERT_JOB_DURATION].observe(
-          { MetricLabel.REPO: repo, MetricLabel.EXPERT: expert }, float(duration),
+
+      # the scrape reads both metrics on the server thread, so the writes take the metrics lock
+      with _state[MetricStateKey.LOCK]:
+        _state[MetricStateKey.EXPERT_JOBS].inc(
+          { MetricLabel.REPO: repo, MetricLabel.EXPERT: expert, MetricLabel.OUTCOME: outcome },
         )
+        if isinstance(duration, (int, float)):
+          _state[MetricStateKey.EXPERT_JOB_DURATION].observe(
+            { MetricLabel.REPO: repo, MetricLabel.EXPERT: expert }, float(duration),
+          )
     offset = f.tell()
   _state[MetricStateKey.JOBS_OFFSET] = offset
 
@@ -1253,7 +1310,8 @@ def aggregate_incidents_from_ledger(repo_root: Path) -> None:
   # a journal that shrank was rewritten by retention — the stored position points into a
   # file that no longer exists, so rebuild the series from what survived the prune
   if journal.stat().st_size < offset:
-    _state[MetricStateKey.INCIDENTS].clear()
+    with _state[MetricStateKey.LOCK]:
+      _state[MetricStateKey.INCIDENTS].clear()
     offset = 0
 
   # read the journal as bytes so the offset checkpoint survives multi-byte causes
@@ -1288,10 +1346,165 @@ def aggregate_incidents_from_ledger(repo_root: Path) -> None:
       # guard: closed-vocabulary checks reject unknown kinds and unsafe cause values
       if kind not in _INCIDENT_KINDS or not _LABEL_VALUE_RE.match(cause):
         continue
-      _state[MetricStateKey.INCIDENTS].inc(
-        { MetricLabel.REPO: repo, MetricLabel.KIND: kind, MetricLabel.CAUSE: cause },
-      )
+      # the scrape reads the counter on the server thread, so the write takes the metrics lock
+      with _state[MetricStateKey.LOCK]:
+        _state[MetricStateKey.INCIDENTS].inc(
+          { MetricLabel.REPO: repo, MetricLabel.KIND: kind, MetricLabel.CAUSE: cause },
+        )
     offset = f.tell()
 
   # checkpoint the read so the next scrape starts past everything counted here
   _state[MetricStateKey.INCIDENTS_OFFSET] = offset
+
+
+# waiver: an incident row's field is untyped JSON, any value or None; Any is banned, object is the honest type
+def _to_incident_label(value: object) -> str:
+  """
+  Turn one field of an incident into an open-incident group label value.
+
+  Args:
+    value: The field as the ledger fold gives it.
+
+  Returns:
+    The value itself when it meets the label charset, the empty string for a missing field, and
+    `unlabelable` otherwise.
+  """
+  # guard: a missing field is an empty label
+  if not value:
+    return ""
+  text = str(value)
+  return text if _LABEL_VALUE_RE.match(text) else _UNLABELABLE
+
+
+# waiver: an incident row's field is untyped JSON, any value or None; Any is banned, object is the honest type
+def _parse_ledger_ts(stamp: object) -> float:
+  """
+  Read an error-ledger event timestamp as Unix seconds.
+
+  Args:
+    stamp: The event's `ts` field.
+
+  Returns:
+    The Unix seconds, or 0 when the field is missing or malformed.
+  """
+  try:
+    return float(calendar.timegm(time.strptime(str(stamp), _LEDGER_TS_FMT)))
+  except ValueError:
+    return 0.0
+
+
+def _query_ledger_stamp(repo_root: Path) -> tuple[tuple[int, int, int] | None, ...]:
+  """
+  Read the file identity of the error ledger: its journal and its snapshot.
+
+  Args:
+    repo_root: Absolute path to the repository root.
+
+  Returns:
+    For the journal and the snapshot in turn, their size, modification time and status-change time in
+    nanoseconds, or `None` for a file that cannot be read.
+  """
+  # each file's size and times; a missing or unreadable file reads as absent
+  stamps: list[tuple[int, int, int] | None] = []
+  for rel in ( error_ledger.JOURNAL_REL, error_ledger.SNAPSHOT_REL ):
+    try:
+      info = (repo_root / rel).stat()
+    except OSError:
+      stamps.append(None)
+      continue
+    stamps.append(( info.st_size, info.st_mtime_ns, info.st_ctime_ns ))
+  return tuple(stamps)
+
+
+def refresh_open_incidents_from_ledger(repo_root: Path) -> None:
+  """
+  Republish the open-incident gauges from the error ledger as it stands now.
+
+  Publishes one series per group of not-yet-closed incidents that share repo, kind, cause, source and state, so a
+  dashboard can show the open incidents as a table. `lazycortex_runtime_open_incidents` holds the number of
+  incidents in the group; `lazycortex_runtime_open_incidents_last_event_timestamp` holds the Unix time of the
+  group's newest event. Incidents are folded the way `error-list` folds them.
+
+  Guarantees:
+    - Every call replaces the full contents of both gauges with the current ledger's result; a group whose
+      incidents have all closed does not survive into the next scrape and is never left at 0, so the total and
+      the table of open incidents never count closed incidents.
+    - A ledger that cannot be read never raises into the caller; both gauges are left empty.
+
+  Notes:
+    - Only incidents in the `open` and `needs_operator` states count.
+    - The source of an incident is its expert, else its routine, else empty.
+    - A field value outside the label charset is published as `unlabelable`.
+    - Reads the error ledger from disk; does nothing when metrics are off.
+    - Returns at once, leaving the published groups as they were, while the ledger is unchanged since the
+      previous fold.
+
+  Args:
+    repo_root: Absolute path to the repository root.
+  """
+
+  # Domain(runtime.incidents):
+  # # Open incidents are grouped, one row per group
+  # The operator's table of open incidents shows groups, never single incidents. Incidents fall into one group
+  # when they share the repository, the class, the cause, the source and the state. The source is the expert of
+  # a job and the routine of a routine, and it is empty for a daemon halt, which belongs to neither.
+  # Only incidents not yet closed are shown: those still open and those waiting for the operator, and the two
+  # states never share a group. Each group reports how many incidents it holds and when its newest event
+  # happened, so the table can say how long ago that was. The keys and the details of single incidents stay out
+  # of the table; they remain with the terminal listing. An incident whose text falls outside the characters a
+  # label may carry is not dropped, as it is when incidents are counted at opening: it is grouped under a
+  # placeholder value, because an open incident must never vanish from the table for the shape of its text.
+
+  # guard: metrics are off — skip the ledger read entirely
+  if not is_enabled():
+    return
+
+  # Contract:
+  # A ledger that cannot be read never raises into the caller; both open-incident gauges are left empty.
+
+  # opt: assumes the fold changes only when the ledger journal or its snapshot file changes; the identity covers
+  # size, modification and status-change time of both, so any write, rewrite or permission change refolds
+  stamp = _query_ledger_stamp(repo_root)
+
+  # a ledger as it was at the previous fold leaves the published groups as they are
+  if stamp == _state.get(MetricStateKey.OPEN_INCIDENTS_STAMP):
+    return
+
+  # the ledger changed: remember the files this fold reads
+  _state[MetricStateKey.OPEN_INCIDENTS_STAMP] = stamp
+
+  # the same fold `error-list` reads; an unreadable ledger publishes no group at all
+  # limit: a changed ledger is refolded whole, which retention keeps to a few thousand events; keep a running
+  # fold over the appended lines if the journal grows past that
+  try:
+    rows = error_ledger.read_incidents(repo_root)
+  except (OSError, ValueError):
+    rows = []
+
+  # one group per repo, kind, cause, source and state: its incident count and its newest event
+  counts: dict[tuple[str, str, str, str, str], int] = {}
+  newest: dict[tuple[str, str, str, str, str], float] = {}
+  for row in rows:
+    # only incidents not yet closed are on the operator's table
+    if row.get(IncidentKey.STATE) not in _UNCLOSED_STATES:
+      continue
+    key = ( _state[MetricStateKey.REPO], _to_incident_label(row.get(IncidentKey.KIND)),
+            _to_incident_label(row.get(IncidentKey.CAUSE)),
+            _to_incident_label(row.get(IncidentKey.EXPERT) or row.get(IncidentKey.ROUTINE)),
+            str(row.get(IncidentKey.STATE)) )
+    counts[key] = counts.get(key, 0) + 1
+    newest[key] = max(newest.get(key, 0.0), _parse_ledger_ts(row.get(_LEDGER_TS)))
+
+  # Contract:
+  # Every call replaces the full contents of both open-incident gauges with the current ledger's result; a group
+  # whose incidents have all closed does not survive into the next scrape and is never left at 0, so the total
+  # and the table of open incidents never count closed incidents.
+
+  # republish both gauges from scratch so a group whose incidents all closed stops being exported
+  with _state[MetricStateKey.LOCK]:
+    _state[MetricStateKey.OPEN_INCIDENTS].clear()
+    _state[MetricStateKey.OPEN_INCIDENTS_LAST].clear()
+    for group, num in counts.items():
+      labels = dict(zip(_OPEN_INCIDENT_LABELS, group, strict = True))
+      _state[MetricStateKey.OPEN_INCIDENTS].set(labels, num)
+      _state[MetricStateKey.OPEN_INCIDENTS_LAST].set(labels, newest[group])

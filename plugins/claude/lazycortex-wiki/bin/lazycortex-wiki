@@ -166,7 +166,8 @@ _SUBCOMMANDS = {
   "terms-migrate":  "Cut each terms scope's old dictionary file into term files and bring the scope's documents' "
                     "term links and old terms sections in line (--check: exit 0 while work is left).",
   "terms-recase":   "Bring each terms scope's term-file titles and file names to the letter case of the term's "
-                    "language and move the documents' links to the renamed files (--check: exit 0 while work is left).",
+                    "language and move the documents' links to the renamed files "
+                    "(--check: exit 0 while work is left).",
   "terms-sweep":    "List the terms scopes' documents, queue one terms-curator job per directory with --dispatch "
                     "(--mark writes the sweep marker, --include-review opens documents under review; a scope not "
                     "migrated yet is left out), or with --check exit 0 "
@@ -481,6 +482,25 @@ class _PathState(NamedTuple):
 
 
 # ----------------------------------------------------------------------------------------
+class _CatalogEntryRecord(NamedTuple):
+  """
+  How one node appears in its scope's topics catalog: the facets neighbours choose their links by.
+
+  Attributes:
+    summary: The node's gloss shown beside it in the catalog.
+    topics: The node's topics as the node declares them.
+    connectors: The node's connector phrases.
+  """
+
+  # The gloss the catalog shows beside the node; None when the node carries none
+  summary: str | None
+  # The topics the node is listed under, without order
+  topics: frozenset[str]
+  # The connector phrases the catalog lists under the node, without order
+  connectors: frozenset[str]
+
+
+# ----------------------------------------------------------------------------------------
 class _RunLanding:
   """
   The commit door of one guarded run: the single place its writes are recorded in git.
@@ -747,8 +767,8 @@ class Cli:
   _ARG_PATH_HELP      = "File path to resolve (absolute or repo-relative)."
   _ARG_REPO           = "--repo"
   _ARG_REPO_HELP      = ("Directory inside the repository to work in (default: $LAZY_REPO_ROOT, then cwd); the "
-                         "nearest directory above it holding .claude/lazy.settings.json within its checkout is used, "
-                         "else the checkout root.")
+                         "nearest directory above it holding .claude/lazy.settings.json within its checkout is "
+                         "used, else the checkout root.")
   _ARG_NEIGHBOURS_PATH_HELP = "Repo-relative path of the markdown node to list the neighbours of."
   # Error fragment `neighbours` prints in its stdout error object for a path naming no file.
   _MSG_NO_SUCH_FILE    = "no such file"
@@ -986,6 +1006,14 @@ class Cli:
   # argparse help string for dispatch-link path argument.
   _ARG_DISPATCH_LINK_PATH_HELP = "Absolute path to the node file to dispatch a link job for."
 
+  # argparse strings for the dispatch-link flag that queues the node's own link job alone.
+  _ARG_NO_BACK_LINKS      = "--no-back-links"
+  _ARG_NO_BACK_LINKS_DEST = "no_back_links"
+  _ARG_NO_BACK_LINKS_HELP = "Queue only the node's own link job; send no attracted neighbour back to be relinked."
+
+  # What dispatch-link reports in place of the back-link count when the fan-out was not asked for.
+  _MSG_BACK_LINKS_SKIPPED = "back-links=skipped (classification unchanged)"
+
   # argparse strings for the domain subcommands.
   _ARG_DOMAIN_TICK_PATH_HELP = (
     "Git-item JSON string (single `path` or grouped `paths`) or bare file path that triggered the tick "
@@ -1130,6 +1158,9 @@ class Cli:
   # The curator job's result file, as the job dir holds it and as the response lists it.
   _RESULT_CURATION = "result/curation.json"
   _JOB_CURATION    = Path(_RESULT_CURATION)
+
+  # Marker a classify tail leaves in its job dir while the back-link fan-out of a committed entry change is owed.
+  _JOB_FAN_OUT_OWED = "fan-out-owed"
 
   # Outcome values a job-dir verb reports in its response and its outcome line.
   _OUTCOME_CURATED = "curated"
@@ -1489,9 +1520,15 @@ class Cli:
         sub_parser.add_argument(self._ARG_LEDGER, dest = self._ARG_LEDGER_DEST, default = None,
                                 help = self._ARG_LEDGER_HELP)
       elif name == self._CMD_DISPATCH_LINK:
-        # dispatch-link takes the node path and the repo
+        # dispatch-link takes the node path, the repo, and the flag that leaves the neighbours alone
         sub_parser.add_argument(self._ARG_PATH, help = self._ARG_DISPATCH_LINK_PATH_HELP)
         sub_parser.add_argument(self._ARG_REPO, default = None, help = self._ARG_REPO_HELP)
+        sub_parser.add_argument(
+          self._ARG_NO_BACK_LINKS,
+          dest = self._ARG_NO_BACK_LINKS_DEST,
+          action = self._ACTION_STORE_TRUE,
+          help = self._ARG_NO_BACK_LINKS_HELP,
+        )
       elif name == self._CMD_BUILD_INDEX:
         # build-index takes the scope id, the repo, and the ledger the rebuilt index is recorded in
         sub_parser.add_argument(self._ARG_SCOPE_ID, help = self._ARG_SCOPE_ID_HELP)
@@ -1999,6 +2036,16 @@ class Cli:
         although a later git step failed counts as a landed commit: the failed step is named on stderr and the
         verb goes on as after any commit, stopping on a recorded signal as above, otherwise dispatching the
         link of a classify job and answering success.
+      - With `--job-dir` for a classify job, the node's own link job is queued once the commit lands, unless a
+        signal recorded during the commit stops the run as stated above. Its neighbours are sent back for their
+        own linking only when the node's catalog entry (summary, topic set and connector set, compared without
+        regard to order) differs from what it was before the curation was applied, or the node had no
+        classification before. An entry that stays as it was sends no neighbour back, unless an earlier run of
+        the same job still owes the fan-out. A fan-out owed by a landed entry change is recorded in the job
+        directory before the commit and stays owed until the chained link dispatch has succeeded: a retried
+        run of the same job, whose own comparison sees the entry unchanged, still sends the neighbours back
+        while the fan-out is owed, so a failed link dispatch never loses it. Once the dispatch has succeeded
+        the fan-out is paid, and a later run of the same job does not pay it again.
 
     Notes:
       - Without `--job-dir` the caller owns the index rebuild and the commit.
@@ -2047,6 +2094,19 @@ class Cli:
     # on as after any commit, stopping on a recorded signal as above, otherwise dispatching the link of a
     # classify job and answering success.
 
+    # Contract:
+    # With `--job-dir` for a classify job, the node's own link job is queued once the commit lands,
+    # unless a signal recorded during the commit stops the run as stated above. Its neighbours are sent
+    # back for their own linking only when the node's catalog entry (summary, topic set and connector
+    # set, topics and connectors compared without regard to order) differs from what it was before the
+    # curation was applied, or when the node had no classification before; a reclassification that
+    # leaves the entry as it was sends no neighbour back, unless an earlier run of the same job still
+    # owes the fan-out. A fan-out owed by a landed entry change is recorded in the job directory before
+    # the commit and stays owed until the chained link dispatch has succeeded: a retried run of the same
+    # job, whose own comparison sees the entry unchanged, still sends the neighbours back while the
+    # fan-out is owed, so a failed link dispatch never loses it. Once the dispatch has succeeded the
+    # fan-out is paid, and a later run of the same job does not pay it again.
+
     node_path = Path(args.path)
     job_dir = Path(args.job_dir) if args.job_dir else None
     repo = _wiki_locator.query_settings_root(args.repo)
@@ -2069,6 +2129,7 @@ class Cli:
       phase = self._read_job_phase(job_dir) if job_dir is not None else None
       if job_dir is not None:
         _RunLanding.validate_no_links(repo, self._find_all_apply_paths(repo, node_path, phase))
+      entry_before = self._read_catalog_entry(node_path) if phase == self._PHASE_CLASSIFY else None
       applied = self._apply_curation(node_path, curation_path)
     except ( _job_response.JobRefusedError, *self._UNEXPECTED_FAILURES ) as caught:
       refusal = self._as_refusal(caught)
@@ -2087,7 +2148,9 @@ class Cli:
 
     # with a job dir the daemon tail follows and records its paths; a failure of either still answers the job
     try:
-      outcome = self._apply_node_tail(repo, node_path, phase or applied)
+      outcome = self._apply_node_tail(
+        repo, node_path, phase or applied, job_dir = job_dir, entry_before = entry_before,
+      )
       if ledger is not None:
         ledger.record(repo, outcome[self._OUT_TOUCHED])
     except ( _job_response.JobRefusedError, *self._UNEXPECTED_FAILURES ) as caught:
@@ -2266,7 +2329,49 @@ class Cli:
     return kind
 
 
-  def _apply_node_tail(self, repo: Path, node_path: Path, phase: str) -> dict:
+  @staticmethod
+  def _read_catalog_entry(node_path: Path) -> _CatalogEntryRecord | None:
+    """
+    Read how a node appears in its scope's topics catalog.
+
+    Args:
+      node_path: Node file to read.
+
+    Returns:
+      The node's catalog entry, or `None` when the file is missing, of an unrecognised type, or carries neither a
+      summary nor a topic.
+    """
+    # guard: a missing node has no entry to compare
+    if not node_path.is_file():
+      return None
+
+    # guard: a file of an unrecognised type is not listed in the catalog
+    if (node := _nodes.node_for(node_path)) is None:
+      return None
+
+    # the two node types declare the same facets under different accessors
+    if isinstance(node, _nodes.MarkdownNode):
+      summary, topics = node.wiki_summary, node.wiki_tags
+    else:
+      summary, topics = node.summary, node.topics
+
+    # guard: a node that declares neither a summary nor a topic was never classified
+    if not summary and not topics:
+      return None
+
+    # the facets the catalog lists for the node, topics and connectors without their order
+    return _CatalogEntryRecord(
+      summary = summary, topics = frozenset(topics), connectors = frozenset(node.connectors),
+    )
+
+
+  def _apply_node_tail(self,
+                       repo: Path,
+                       node_path: Path,
+                       phase: str,
+                       *,
+                       job_dir: Path,
+                       entry_before: _CatalogEntryRecord | None = None) -> dict:
     """
     Finish an applied node: refresh the scope index, commit the written paths and chain the link phase.
 
@@ -2275,13 +2380,22 @@ class Cli:
       - A refused commit leaves the index as it was.
       - A commit that landed although a later git step failed is treated as a commit: the step is named on stderr
         and the tail goes on.
-      - After a classify phase the link phase of the same node is dispatched.
+      - After a classify phase the link phase of the same node is dispatched; neighbours the node attracts are sent
+        back for their own link phase only while a fan-out is owed.
+      - A fan-out becomes owed when the node's catalog entry changed or it had none before. It is recorded in the job
+        directory before the commit and cleared once the link dispatch has succeeded, so a retried run of the same
+        job still pays a fan-out that a failed earlier dispatch owed, although its own comparison sees the entry
+        unchanged.
       - A termination signal recorded while the commit landed stops the tail before the link dispatch.
 
     Args:
       repo: Repository root.
       node_path: Node file that was just updated.
       phase: Phase that was applied: `classify` or `link`.
+      job_dir: Directory of the running job; holds the record of a neighbour fan-out still owed. Used only for a
+        classify phase.
+      entry_before: The node's catalog entry from before the curation was applied; `None` when it had none. Read
+        only after a classify phase.
 
     Returns:
       The outcome record: status, phase, touched repo-relative paths, commit status and refusal reason.
@@ -2295,6 +2409,16 @@ class Cli:
     """
     node_rel = _touch_ledger.TouchLedger.to_repo_rel(repo, node_path)
     touched = [ node_rel ]
+
+    # a changed entry owes its neighbours a fan-out; the debt is written down before any later step of the run
+    # can fail, so a retry still pays it although its own comparison then sees the entry unchanged
+    owed_path = job_dir / self._JOB_FAN_OUT_OWED
+    if phase == self._PHASE_CLASSIFY:
+      # opt: skipping the fan-out on an unchanged entry stays correct only while the topics catalog and the
+      # candidate recall read no classify-written field beyond summary, topics and connectors
+      entry_unchanged = entry_before is not None and entry_before == self._read_catalog_entry(node_path)
+      if not entry_unchanged:
+        owed_path.write_text("", encoding = self._ENCODING)
 
     # classify rebuilds the node's scope index so the new tags reach the catalog the link phase reads
     if phase == self._PHASE_CLASSIFY:
@@ -2318,11 +2442,15 @@ class Cli:
         category = _job_response.CATEGORY_TRANSIENT, reason = str(error),
       ) from error
 
-    # a classified node chains its own link phase; its report goes to stderr so stdout stays one JSON line
+    # a classified node chains its own link phase; its report goes to stderr so stdout stays one JSON line.
+    # Neighbours are sent back only while a fan-out is owed: the entry changed in this run or in a failed earlier one
     if phase == self._PHASE_CLASSIFY:
+      dispatch_args = argparse.Namespace(
+        path = str(node_path), repo = str(repo), no_back_links = not owed_path.is_file(),
+      )
       try:
         with contextlib.redirect_stdout(sys.stderr):
-          exit_code = self._cmd_dispatch_link(argparse.Namespace(path = str(node_path), repo = str(repo)))
+          exit_code = self._cmd_dispatch_link(dispatch_args)
       except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
         raise _job_response.JobRefusedError(
           category = _job_response.CATEGORY_TRANSIENT, reason = f"dispatch-link failed: {error}",
@@ -2332,6 +2460,9 @@ class Cli:
         raise _job_response.JobRefusedError(
           category = _job_response.CATEGORY_TRANSIENT, reason = f"dispatch-link exited {exit_code}",
         )
+
+      # the fan-out is queued, so nothing is owed any more
+      owed_path.unlink(missing_ok = True)
 
     # the outcome line the agent reads its success from
     return {
@@ -3064,13 +3195,13 @@ class Cli:
     abs_path = node_path if node_path.is_absolute() else repo / node_path
 
     # rank the node's link candidates and print the shortlist
-    finder = _candidates.CandidateFinder.with_default_sources(
+    finder = _candidates.CandidateFinder.from_default_sources(
       repo,
       scopes[args.scope_id],
       args.scope_id,
       top_n = args.top_n,
     )
-    print(json.dumps(finder.find(abs_path)))
+    print(json.dumps(finder.find_all_candidates(abs_path)))
     return 0
 
 
@@ -3113,7 +3244,7 @@ class Cli:
       args.scope_id,
       top_n = args.top_n,
     )
-    print(json.dumps(finder.find(abs_path)))
+    print(json.dumps(finder.find_all_attractors(abs_path)))
     return 0
 
 
@@ -5019,8 +5150,8 @@ class Cli:
     # judging its shortcut, never its result.
 
     try:
-      finder = _candidates.CandidateFinder.with_default_sources(repo, cfg, scope_id)
-      payload[self._PAYLOAD_CANDIDATES] = finder.find(node)
+      finder = _candidates.CandidateFinder.from_default_sources(repo, cfg, scope_id)
+      payload[self._PAYLOAD_CANDIDATES] = finder.find_all_candidates(node)
     except (OSError, ValueError) as error:
       # leave the field unwritten so the curator reads "not computed" rather than "empty",
       # and say so on stderr — the dispatch itself carries on without the shortlist
@@ -5038,13 +5169,15 @@ class Cli:
     The link job names the scope's `topics.md` by absolute path as the candidate catalog and
     carries the node's own ranked link shortlist. Besides the node's own job, one link job is queued
     for every other scope node the node attracts that does not already link to it; each of
-    those jobs carries the shortlist of the node it names. Does not wait for any job to
-    complete.
+    those jobs carries the shortlist of the node it names. With `--no-back-links` only the
+    node's own job is queued. Does not wait for any job to complete.
 
     A node outside every configured scope, a missing file, and an unrecognised file type are
     skipped with a `dispatch-link: skip (...)` line on stdout and exit 0. A missing
     `topics.md` prints a warning on stderr and dispatches with the path all the same. On success it
-    prints `dispatch-link: dispatched (link) <path> + back-links=<n> (skipped-already-linked=<k>)`.
+    prints `dispatch-link: dispatched (link) <path> + back-links=<n> (skipped-already-linked=<k>)`,
+    or, with `--no-back-links`,
+    `dispatch-link: dispatched (link) <path> + back-links=skipped (classification unchanged)`.
 
     Guarantees:
       - A computed shortlist that is empty is queued as an empty list; the field is absent
@@ -5052,9 +5185,12 @@ class Cli:
         "could not compute".
       - A failed shortlist recall never aborts the dispatch: the job is queued without the
         field and the curator judges the whole catalog.
+      - With `--no-back-links` exactly one link job is queued, the node's own, and no other scope node is
+        sent back; without the flag every attracted scope node that does not already link to the node gets a
+        link job of its own.
 
     Args:
-      args: Parsed argument namespace; must carry `.path` and `.repo`.
+      args: Parsed argument namespace; must carry `.path`, `.repo` and `.no_back_links`.
 
     Returns:
       Integer exit code (0 on dispatch or skip).
@@ -5069,6 +5205,11 @@ class Cli:
     # Contract:
     # A failed shortlist recall NEVER aborts the dispatch: the job is queued without the
     # shortlist and the curator falls back to judging the whole catalog.
+
+    # Contract:
+    # With `--no-back-links` exactly one link job is queued, the node's own, and no other scope
+    # node is sent back. The flag removes only that fan-out: without it every scope node the node
+    # attracts that does not already link to it gets a link job of its own.
 
     repo = _wiki_locator.query_settings_root(args.repo)
 
@@ -5142,16 +5283,33 @@ class Cli:
       payload = payload,
     )
 
+    # the caller asked for the node's own link job alone, so no neighbour is sent back
+    if args.no_back_links:
+      print(f"{self._CMD_DISPATCH_LINK}: dispatched (link) {args.path} + {self._MSG_BACK_LINKS_SKIPPED}")
+      return 0
+
     # Domain(wiki.graph):
     # # Order of the two curation phases
     # A node is curated in two phases that cannot be swapped: it is first classified — given its short
     # description and its topics — and only then linked to its neighbours. Neighbours are chosen from the
     # scope's catalog of classified nodes, so linking a node whose own classification has not yet reached
     # that catalog could only draw on stale material.
-    # Reaching the catalog also changes what the surrounding nodes ought to link to, so the linking phase is
-    # where the ripple starts: every node the newcomer attracts is sent back to be linked again against the
-    # same freshly rebuilt catalog. A node that already names the newcomer among its neighbours is left
-    # alone, because the link the ripple would draw is there already.
+    # The node itself is linked every time it is classified, because its text has changed. What the
+    # surrounding nodes ought to link to changes only when the node's appearance in the catalog changes, so
+    # the linking phase is where the ripple may start: every node the newcomer attracts is sent back to be
+    # linked again against the same freshly rebuilt catalog.
+    # The appearance is made of the node's short description, the topics it is listed under and its
+    # connector phrases, topics and phrases compared without regard to their order. A reclassification that
+    # leaves the catalog entry exactly as it was sends no neighbour back, because the neighbours' linking
+    # decision has no new input. A node that had no classification before, and so appears in the catalog for the
+    # first time, always starts the ripple.
+    # A ripple that a changed catalog entry has earned is a debt that outlives a failed attempt to send the
+    # neighbours back. When the change has already been recorded but sending the neighbours back fails, a
+    # repeated attempt of the same curation still sends them back, even though by then the entry looks
+    # unchanged. Once the neighbours have been sent back the debt is settled, and repeating the same
+    # curation again sends no one back.
+    # A node that already names the newcomer among its neighbours is left alone, because the link the
+    # ripple would draw is there already.
     # The ripple reaches exactly one step: linking a node never reclassifies it, and so never starts a ripple
     # of its own, which is what keeps a single appearance from cascading through the whole scope.
 
@@ -5161,7 +5319,7 @@ class Cli:
     # topics.md the jobs point at already lists this node — every attracted
     # node's link curator can pick it from the catalog it reads at run time. Link jobs do not
     # themselves call dispatch-link, so the fan-out cannot recurse.
-    attracted_rel = _candidates.BackCandidateFinder(repo, cfg, scope_id).find(abs_path)
+    attracted_rel = _candidates.BackCandidateFinder(repo, cfg, scope_id).find_all_attractors(abs_path)
 
     # the target's repo-relative POSIX path — matched against each attracted
     # node's existing forward see-also to skip re-link dispatches where the

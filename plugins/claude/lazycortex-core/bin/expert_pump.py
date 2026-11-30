@@ -65,7 +65,7 @@ from constants import (  # pylint: disable=import-error
 
 from typing import TYPE_CHECKING
 if TYPE_CHECKING:
-  from typing import IO
+  from typing import IO, TypeGuard
 
   from collections.abc import Mapping
 
@@ -170,6 +170,11 @@ VALID_SETTING_SOURCES = ( "user", "project", "local" )
 # blocks a headless spawn on every tool call) never load, while keeping the
 # project's own skills / agents / plugins. Mirrors always-on `--strict-mcp-config`.
 _DEFAULT_SETTING_SOURCES = ( "project", "local" )
+# The `experts[<expert-key>]` field that orders the expert's jobs in the queue; lower is served first.
+EXPERT_PRIORITY_KEY = "priority"
+# The queue priority of an expert whose entry sets none, or sets a value that is not an integer;
+# the same default and direction as a routine's `priority`.
+DEFAULT_EXPERT_PRIORITY = 100
 # The envelope requirement every spawn prompt states; a response missing the field is rejected.
 _ENVELOPE_RULE = (
   "response.json MUST carry an `outcome` field: a value from your protocol's outcome enum, "
@@ -870,6 +875,35 @@ def _is_job_halt_exempt(jdir: Path) -> bool:
   except (OSError, json.JSONDecodeError):
     return False
   return bool(cfg.get(JobConfigKey.HALT_EXEMPT, False))
+
+
+def _expert_priority(experts: Mapping[str, object], expert: str) -> int:
+  """
+  Return the queue priority of one expert.
+
+  Args:
+    experts: The effective `experts` settings section.
+    expert: Expert key, the name of the expert's job directory.
+
+  Returns:
+    The entry's priority, or the default when the entry is absent or its value is not an integer.
+  """
+
+  # Domain(runtime.jobs):
+  # # Expert queue priority
+  # Each expert may carry a queue priority, a whole number. A lower number is served earlier. An expert
+  # without one sits at the shared default of one hundred, the same default and direction as the
+  # priority of a routine.
+  # The order is strict. Work of a later-priority expert is never served while work of an earlier
+  # priority is waiting, so a background expert can starve, and that is intended.
+  # Within one priority the job that became ready first is served first, whichever expert it belongs to.
+  # The priority is read from the settings at every pick, so a change reaches jobs that are already
+  # waiting. A value that is not a whole number counts as the default.
+
+  # an unregistered expert, or a malformed entry, carries no priority of its own
+  entry = experts.get(expert)
+  value = entry.get(EXPERT_PRIORITY_KEY) if isinstance(entry, dict) else None
+  return value if is_expert_priority(value) else DEFAULT_EXPERT_PRIORITY
 
 
 def _is_system_stuck(repo: Path) -> bool:
@@ -1596,12 +1630,17 @@ def pump(repo: Path) -> dict:
   Run one pump tick over the expert-job queue.
 
   Each tick marks jobs whose claimant process has died, then handles at most one READY job: it
-  processes the oldest READY job across all expert directories, or defers without spawning anything
+  processes the READY job of the expert with the lowest queue priority number across all expert
+  directories, the oldest one among experts of equal priority, or defers without spawning anything
   when a job is waiting and the host's rate-limit guard has flagged the account. The single-spawn
   ceiling matters because the daemon's per-routine timeout is the only bound on a Claude subprocess.
 
   Guarantees:
-    - Spawns at most one Claude expert process per call, regardless of how many jobs are READY.
+    - Spawns at most one Claude expert process per call, regardless of how many jobs are READY; a job later in
+      the queue order gets the turn only when every earlier one failed before its claim and could not be closed.
+    - Serves the READY job of the expert with the lowest priority number first (`experts[<key>].priority`; absent
+      or non-integer counts as 100), the oldest READY job among experts of equal priority; a job of a
+      higher-number expert is never served while a READY job of a lower-number expert is eligible.
     - No spawned expert process loads a TCC-gated `permissions.additionalDirectories` entry from the checkout's
       `.claude/settings.local.json`.
     - A claimed job that already has `response.json` is treated as finished, never marked dead, regardless of
@@ -1652,6 +1691,9 @@ def pump(repo: Path) -> dict:
       ledger as an opened `job_error` incident with cause `job_unclosable`, keyed on the job.
 
   Notes:
+    - Reads the `experts` settings section, the local overlay included, on every call, so a changed expert
+      `priority` reaches jobs that are already queued; an expert without an integer `priority` ranks at the
+      default.
     - When a tick buries a dead job whose spawn outlived its pump, it signals process groups outside this
       process and blocks for up to two kill grace windows per such process.
     - Rewrites the operator's gitignored `.claude/settings.local.json` in the checkout when that file
@@ -1682,8 +1724,14 @@ def pump(repo: Path) -> dict:
 
   # Contract:
   # A single call MUST spawn at most one Claude expert process, even when several jobs are
-  # READY across the queue; the oldest READY job is picked and processed per call, and a younger
-  # one gets the turn only when every older one failed before its claim and could not be closed.
+  # READY across the queue. A job later in the queue order gets the turn only when every earlier
+  # one failed before its claim and could not be closed.
+
+  # Contract:
+  # The READY job of the expert with the lowest priority number MUST be served first: the priority
+  # is `experts[<key>].priority` in settings, lower first, and an absent or non-integer value counts
+  # as 100. Among experts of equal priority the oldest READY job is served first. A job of a
+  # higher-number expert is NEVER served while a READY job of a lower-number expert is eligible.
 
   # Contract:
   # An expert process that a call spawns MUST NOT load a TCC-gated `permissions.additionalDirectories`
@@ -1790,10 +1838,18 @@ def pump(repo: Path) -> dict:
   # per-tick counters the daemon folds into its metrics
   processed = expert_count = 0
 
-  # Decision: FIFO by READY-marker mtime across all experts, not per-directory order — alphabetical
-  # order let experts that enqueue continuously starve a later-sorted expert's jobs indefinitely
+  # Decision: the queue is ordered by the expert's priority first and by READY-marker mtime second,
+  # across all experts, not by per-directory order — alphabetical order let experts that enqueue
+  # continuously starve a later-sorted expert's jobs indefinitely, so within one priority the oldest
+  # READY marker wins whatever directory holds it. The priority is strict, not weighted: background
+  # experts must always yield, and their starvation while higher-priority work keeps arriving is
+  # intended. It is read from settings at every call, not snapshotted into `config.json` at dispatch,
+  # so a changed priority reaches jobs already queued.
 
-  # collect every READY job across all expert directories, then the oldest is picked
+  # the experts section as it stands now, local overlay included, supplies every queued job's priority
+  experts = load_section(repo / SettingsFile.REL, SettingsKey.EXPERTS)
+
+  # collect every READY job across all expert directories, then the first in queue order is picked
   ready_candidates: list[tuple[float, str, Path]] = []
   for edir in sorted(jobs_root.iterdir()):
     # guard: skip stray files mixed in beside expert directories
@@ -1822,7 +1878,7 @@ def pump(repo: Path) -> dict:
           and not (jdir / JobMarker.CANCELLED).exists()
         )
 
-        # only actually-ready jobs join the FIFO queue
+        # only actually-ready jobs join the queue
         if not ready:
           continue
         ready_candidates.append((ready_marker.stat().st_mtime, edir.name, jdir))
@@ -1834,7 +1890,7 @@ def pump(repo: Path) -> dict:
   if ready_candidates and _is_system_stuck(repo):
     ready_candidates = [ candidate for candidate in ready_candidates if _is_job_halt_exempt(candidate[2]) ]
 
-  # process the oldest ready job, if any surfaced above
+  # process the first ready job in queue order, if any surfaced above
   if ready_candidates:
 
     # Decision: the rate-limit check lives here, in the pump, not inside `_process_one` — down
@@ -1868,8 +1924,8 @@ def pump(repo: Path) -> dict:
         RateLimitRecordKey.RESETS_AT: max(float(record[RateLimitRecordKey.RESETS_AT]) for record in raised),
       }
 
-    # plain FIFO across the whole queue — oldest READY marker wins
-    ready_candidates.sort(key = lambda candidate: candidate[0])
+    # lowest expert priority first, then the oldest READY marker across every expert of that priority
+    ready_candidates.sort(key = lambda candidate: (_expert_priority(experts, candidate[1]), candidate[0]))
 
     # the job that got this call's one turn, once there is one
     served: tuple[str, Path] | None = None
@@ -2514,6 +2570,21 @@ def normalize_mcp_config(mcp_config: str | list[str] | None, repo: Path) -> list
     entry_path = Path(entry)
     out.append(str(entry_path if entry_path.is_absolute() else (Path(repo) / entry_path)))
   return out
+
+
+def is_expert_priority(value: object) -> TypeGuard[int]:
+  """
+  Report whether a settings value is a usable expert queue priority.
+
+  Args:
+    value: The `priority` value of an expert entry.
+
+  Returns:
+    True for an integer other than a boolean; False otherwise.
+  """
+
+  # a boolean is an `int` subclass, so it is refused before the integer test
+  return not isinstance(value, bool) and isinstance(value, int)
 
 
 def normalize_setting_sources(setting_sources: str | list[str] | None) -> list[str]:

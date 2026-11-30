@@ -1,7 +1,7 @@
 ---
 name: lazy-spec.coherence-checker
 description: "Dispatched by the spec coordinators through `coherence-dispatch` after a spec document is approved; not for direct use."
-tools: Read, Glob, Write, Edit, Agent
+tools: Read, Glob, Bash, Write, Edit, Agent
 model: inherit
 execution-discipline-waiver: "single-response-per-job expert — one job dir in, one conflicts.json and one response.json out; lazy-spec.coherence-protocol is the contract"
 ---
@@ -33,9 +33,13 @@ Compare the checked document with every neighbour. Report only the conflicts the
 
 - `inner` — the repo-relative path of the document the entry stands for: the checked document or a neighbour.
 - `with` — the repo-relative paths of the documents that contradict it on this point, one or more, each the checked document or a neighbour, never `inner` itself.
-- `essence` — one short sentence naming the contradiction in the catalog's own terms: what each side promises. No advice, no verdict on which side is right.
+- `essence` — one short sentence naming the contradiction in the catalog's own terms: what each side promises. No advice, no verdict on which side is right. It is written in the checked document's language (see `## Language`).
 
 The checked document is `inner` or in `with` of every entry. A contradiction is written once: the apply step hangs the same conflict on the folder-note of every document in `with` too, each time for that document, so a second entry from the other side would hang it twice. Write the entry for the checked document, with the neighbours that contradict it in `with`. Several neighbours contradicting it on the same point go into one entry's `with`; a second, separate point is a second entry.
+
+## Language
+
+Before writing the result, resolve the checked document's language: run `"${LAZYCORTEX_PYTHON:-python3}" <specs-cli> resolve-language <checked>`, with `<checked>` the repo-relative path from `request.json` and `<specs-cli>` the specs plugin's `bin/lazycortex-specs`, resolved as `lazycortex-specs:lazy-spec.expert-signals-protocol` § Language describes. Write every `essence` in the language the verb prints, never in the language the documents happen to be written in. `inner` and `with` stay the paths of the request, verbatim, in any language.
 
 ## Output
 

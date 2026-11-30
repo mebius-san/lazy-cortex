@@ -1,5 +1,5 @@
 ---
-description: How the runtime CONFIGURES an expert spawn — commit rights, hermetic MCP servers / settings sources / hooks, `workspace: branch` and its linked worktree, the filesystem sandbox, and foreign providers.
+description: How the runtime CONFIGURES an expert spawn — commit rights, queue priority, hermetic MCP servers / settings sources / hooks, `workspace: branch` and its linked worktree, the filesystem sandbox, and foreign providers.
 ---
 # lazy-core.expert-runtime — how the runtime configures an expert spawn
 
@@ -30,6 +30,18 @@ experts:
 Absent or `false`, the pump appends the foreign-execution no-commit clause to the spawn prompt: the expert must not edit the document it was given, anything under `source/`, or any other working-tree file, and must not commit — it returns such changes as data in `response.json` and the dispatcher applies them locally. Its own persona side-channels (persona memory under `.memory/<self>/`, run logs under `.logs/`) are exempt and self-commit under their own bot identity, as `lazy-core.expert-runtime-contract.md` § Working tree also states. `true` drops the clause — but it never means "write wherever you like": which files an expert may land in the tree is decided by the destination rule in that same section, and a file landing in the spec catalog goes back through `result/` whatever this flag says. The flag is what `/lazy-experts.install` seeds for the roles that change code, data or product documentation on their own branch.
 
 A dispatching routine may override the entry's value for its own jobs; today only `md-scan` does — see `lazy-core.routine-types-schema.md`.
+
+### Queue priority — 100 by default
+
+An expert whose jobs should yield to the rest of the queue, or overtake it, carries a priority in its own entry:
+
+```
+experts:
+  <name>:
+    priority: 500
+```
+
+The pump serves one READY job per call, and a lower number is served first. Absent, the expert sits at `100`, the same default and the same direction as a routine's `priority`. The order is strict: while any READY job of a lower-number expert exists, no job of a higher-number expert is served, so a background expert at a high number waits as long as the rest of the queue keeps work coming. Within one priority, the oldest READY marker wins across all experts. The pump reads the value from settings, local overlay included, at every call rather than from the job's `config.json` snapshot, so a changed priority reaches jobs already queued. A value that is not an integer (`true`, `"low"`, `1.5`, `null`) is served at `100`, and `/lazy-runtime.preflight` warns about it.
 
 ### MCP servers — hermetic by default
 

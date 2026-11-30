@@ -237,7 +237,8 @@ Every expert entry below is read and written by its own key, never as the whole 
     "name": "Wiki Curator",
     "email": "wiki.curator@bot.invalid"
   },
-  "can_commit_in_repo": true
+  "can_commit_in_repo": true,
+  "priority": 500
 }
 ```
 
@@ -253,7 +254,8 @@ The `wiki.terms-curator` **expert** is registered on the same terms — dispatch
     "name": "Wiki Terms Curator",
     "email": "wiki.terms-curator@bot.invalid"
   },
-  "can_commit_in_repo": true
+  "can_commit_in_repo": true,
+  "priority": 500
 }
 ```
 
@@ -273,7 +275,8 @@ The `wiki.structure-curator` **expert** is registered on the same terms — disp
     "name": "Wiki Structure Curator",
     "email": "wiki.structure-curator@bot.invalid"
   },
-  "can_commit_in_repo": true
+  "can_commit_in_repo": true,
+  "priority": 500
 }
 ```
 
@@ -291,13 +294,16 @@ The `wiki.tag-curator` **expert** is registered on the same terms — dispatch-r
     "name": "Tag Curator",
     "email": "wiki.tag-curator@bot.invalid"
   },
-  "can_commit_in_repo": true
+  "can_commit_in_repo": true,
+  "priority": 500
 }
 ```
 
 `can_commit_in_repo: true` is load-bearing here for the same reason as above: the curator writes `docs/tags.md` and the retagged files it normalizes into the working tree itself. The tag-normalize **routine** (`lazy-wiki.tag-normalize`) is registered below, in the same unconditional pass as the rest.
 
 State `experts.wiki.tag-curator: <seeded|kept-local>`.
+
+**Every wiki expert queues behind the rest.** The pump serves READY jobs by the expert's `priority`, lower first, an absent key counting as 100. The wiki experts keep generated files in step with documents someone else just changed, so their jobs wait until no other expert has a job ready; `500` is the shipped value on all five (the four curators above and `wiki.domain-writer` below). An entry on record that carries no `priority` key gets it: for each of the five keys whose entry exists, `Bash("${LAZYCORTEX_PYTHON:-python3}" <core-cli> settings-get experts --key '<expert-key>/priority' --cwd <daemon-root>)`, and on `null`, `Bash("${LAZYCORTEX_PYTHON:-python3}" <core-cli> settings-set experts --key '<expert-key>/priority' --value '500' --cwd <daemon-root>)`. A `priority` already on record is the operator's and is never rewritten. State `experts.<expert-key>/priority: <seeded|kept>` per existing entry.
 
 ### Routines
 
@@ -407,9 +413,12 @@ Bash("${LAZYCORTEX_PYTHON:-python3}" <core-cli> reconcile-routine <name> --cfg-j
   "git_author": {
     "name": "Domain Writer",
     "email": "wiki.domain-writer@bot.invalid"
-  }
+  },
+  "priority": 500
 }
 ```
+
+An existing entry without `priority` gets the key as the paragraph on queue order above says.
 
 No `can_commit_in_repo` here, unlike the curators: the writer returns its files through the job's `result/` and never touches the working tree, so the pump's no-commit clause is exactly its contract. The `lazy-wiki.domain-collect` routine below lands the files, refreshes the index, and commits.
 
@@ -534,7 +543,7 @@ No question is asked: a mandatory protocol is not an operator choice, and the st
 
 This sub-step carries no outcome of its own — each seeded routine's line below gains a `+protocol` suffix.
 
-Outcome (one line per seeded entry): `experts.wiki.curator: <seeded|kept-local>` (always), `experts.wiki.domain-writer: <seeded|kept-local|flag-dropped|skipped-no-domains>`, `routines.<key>: <registered|refreshed|unchanged|skipped-no-domains|skipped-no-mirrors>`, `routines.lazy-wiki.structure-scan*: <refreshed|unchanged|skipped-not-registered>` (one line per name), with `+protocol` appended on `lazy-wiki.scan`, `lazy-wiki.relink-weekly`, `lazy-wiki.domain-scan`, and `lazy-wiki.domain-full` whenever the seeding above ran.
+Outcome (one line per seeded entry): `experts.wiki.curator: <seeded|kept-local>` (always), `experts.wiki.domain-writer: <seeded|kept-local|flag-dropped|skipped-no-domains>`, `experts.<expert-key>/priority: <seeded|kept>` (one line per existing wiki expert entry), `routines.<key>: <registered|refreshed|unchanged|skipped-no-domains|skipped-no-mirrors>`, `routines.lazy-wiki.structure-scan*: <refreshed|unchanged|skipped-not-registered>` (one line per name), with `+protocol` appended on `lazy-wiki.scan`, `lazy-wiki.relink-weekly`, `lazy-wiki.domain-scan`, and `lazy-wiki.domain-full` whenever the seeding above ran.
 
 ### First scope pointer
 
@@ -567,8 +576,8 @@ Outcome: **cli-allow-added**.
 
 - Read back the written `lazy.settings.json` and confirm it parses.
 - Confirm `wiki`, `structure`, `terms`, and `agent_models.lazycortex` are present, that `wiki.exclude` carries `docs/structure.md`, and that `wiki.tag_axes` includes `doc-kind` — the last one holds on a fresh install too, since the vocabulary is the repository's and does not wait for a scope. Do NOT expect `doc-kind` in any scope's own `tag_axes`: a scope list is a narrowing, and an absent or empty one means the scope uses the whole vocabulary.
-- Confirm `experts.wiki.curator`, `experts.wiki.terms-curator`, `experts.wiki.structure-curator`, and `experts.wiki.tag-curator` are present (all always registered; the terms, structure, and tag curators carry `can_commit_in_repo: true`). Do NOT expect any `routines.lazy-wiki.terms-scan-*` or `routines.lazy-wiki.structure-scan*` key — those families belong to `/lazy-wiki.configure terms` / `/lazy-wiki.configure structure`; a structure-scan routine that IS present carries the `path_filter` Step 8 derived, and `lazy-wiki.structure-scan` / `lazy-wiki.structure-scan-deletes` carry `pair_renames: true`. Confirm `routines.lazy-wiki.scan`, `routines.lazy-wiki.scan-deletes`, `routines.lazy-wiki.relink-weekly`, `routines.lazy-wiki.doctor-apply`, and `routines.lazy-wiki.tag-normalize` are present, that `lazy-wiki.scan` / `lazy-wiki.relink-weekly` carry `lazycortex-core:lazy-core.markdown-style` in their `protocols`, and that `lazy-wiki.tag-normalize` carries `lazycortex-wiki:lazy-wiki.tag-curator-protocol` in its `protocols`.
-- When `wiki.domains` is configured: confirm `experts.wiki.domain-writer` is present and carries no `can_commit_in_repo: true` (an entry reported `flag-dropped` lost it in this run), along with `routines.lazy-wiki.domain-scan` / `routines.lazy-wiki.domain-full` with the markdown-style protocol and `routines.lazy-wiki.domain-collect`. When `wiki.domains` is absent, do NOT expect any of them.
+- Confirm `experts.wiki.curator`, `experts.wiki.terms-curator`, `experts.wiki.structure-curator`, and `experts.wiki.tag-curator` are present (all always registered; the terms, structure, and tag curators carry `can_commit_in_repo: true`; each carries a `priority`, `500` unless the operator set another value). Do NOT expect any `routines.lazy-wiki.terms-scan-*` or `routines.lazy-wiki.structure-scan*` key — those families belong to `/lazy-wiki.configure terms` / `/lazy-wiki.configure structure`; a structure-scan routine that IS present carries the `path_filter` Step 8 derived, and `lazy-wiki.structure-scan` / `lazy-wiki.structure-scan-deletes` carry `pair_renames: true`. Confirm `routines.lazy-wiki.scan`, `routines.lazy-wiki.scan-deletes`, `routines.lazy-wiki.relink-weekly`, `routines.lazy-wiki.doctor-apply`, and `routines.lazy-wiki.tag-normalize` are present, that `lazy-wiki.scan` / `lazy-wiki.relink-weekly` carry `lazycortex-core:lazy-core.markdown-style` in their `protocols`, and that `lazy-wiki.tag-normalize` carries `lazycortex-wiki:lazy-wiki.tag-curator-protocol` in its `protocols`.
+- When `wiki.domains` is configured: confirm `experts.wiki.domain-writer` is present, carries a `priority`, and carries no `can_commit_in_repo: true` (an entry reported `flag-dropped` lost it in this run), along with `routines.lazy-wiki.domain-scan` / `routines.lazy-wiki.domain-full` with the markdown-style protocol and `routines.lazy-wiki.domain-collect`. When `wiki.domains` is absent, do NOT expect any of them.
 - For every scope with a `mirror` block, confirm `routines.lazy-wiki.mirror-sync.<scope-id>` is present. When no scope carries one, do NOT expect any.
 
 Routine keys carry the plugin namespace and expert keys do not, per `lazy-core.hygiene` § Runtime-registry keys — `routines.lazy-wiki.scan` beside `experts.wiki.curator`. Verifying a routine under the expert form reports every routine missing on a healthy install.

@@ -174,6 +174,10 @@ RESTAMP_ANCHORS = "anchors_repaired"
 # The `## Contracts` heading of a generated doc, and the heading that closes its section.
 _CONTRACTS_HEADING = "## Contracts"
 _HEADING_RE = re.compile(r"^#{1,2} ")
+# A quoted claim inside a discrepancy bullet: a span in guillemets, curly or straight double quotes
+_CLAIM_QUOTE_RE = re.compile(r"«([^»]*)»|“([^”]*)”|\"([^\"]*)\"")
+# The comment marks a line of a knowledge block opens with, and the spaces after them
+_COMMENT_MARKS_RE = re.compile(r"^[#\s]*")
 
 # A contract anchor as the writer prints it at the end of a Contracts bullet: a parenthesised,
 # backticked `path:symbol`, or a bare `path` for a symbol-less contract.
@@ -1627,7 +1631,18 @@ class DomainLanding:
 
   def save_doc(self, doc_rel: str, body: str, *, payload: dict) -> str:
     """
-    Write one returned document at its doc path, stamped with its digest, explainer line and discrepancy tag.
+    Write one returned document at its doc path, without stale discrepancies and with its stamps applied.
+
+    A discrepancy bullet that quotes no claim, or quotes a claim the document's current domain comment
+    does not make, is removed before the `domains/discrepancy` tag is decided. Only a path the payload
+    has a `docs` entry for is judged this way, so a folder note lands with its discrepancies untouched.
+    The digest and the explainer line are stamped over whatever the writer put in their place.
+
+    Guarantees:
+      - A landed doc never carries a discrepancy bullet whose quoted claim its current domain comment does
+        not make.
+      - Only a path the payload has a `docs` entry for is judged; any other path lands with its
+        discrepancies as returned.
 
     Args:
       doc_rel: Repo-relative doc path the dispatch named.
@@ -1642,6 +1657,12 @@ class DomainLanding:
         tree, the payload names no digest for it, or the document is empty, carries no
         `domain_hash` frontmatter key, or has no title heading.
     """
+
+    # Contract:
+    # A landed doc never carries a discrepancy bullet whose quoted claim its current domain comment
+    # does not make, so correcting the comment clears the discrepancy on the next regeneration. Only a
+    # path the payload has a `docs` entry for is judged; any other path lands with its discrepancies as
+    # returned.
 
     # Domain(wiki.domains):
     # # A returned domain document is stamped, not trusted
@@ -1660,6 +1681,11 @@ class DomainLanding:
 
     # refuse a return that cannot land or be stamped before anything is written
     rel = self.validate_doc(doc_rel, body, payload = payload)
+
+    # a discrepancy is landed only while the comment it disputes still says what it quotes; a file the
+    # payload attributes no block to, the folder note, is not judged
+    if (blocks := self._find_doc_blocks(payload, rel)) is not None:
+      body = self.strip_stale_discrepancies(body, blocks)
 
     # the stamps: the payload's digest and the configured explainer line replace the writer's own
     stamped = DomainPlanner.stamp_hash(body, self._read_digest(payload, doc_rel))
@@ -1815,6 +1841,125 @@ class DomainLanding:
     else:
       lines.insert(under, explainer)
     return "".join(lines)
+
+  @staticmethod
+  def _find_doc_blocks(payload: dict, doc_rel: str) -> list[dict] | None:
+    """
+    Find the blocks a writer payload attributes to one doc path.
+
+    Args:
+      payload: The writer payload the dispatch carried.
+      doc_rel: Normalised repo-relative doc path.
+
+    Returns:
+      The block dicts of the payload's doc entry for that path; `None` when the payload has no entry for it.
+    """
+    docs = payload.get(GROUP_DOCS)
+
+    # guard: a payload without a doc list has no entry for any path
+    if not isinstance(docs, list):
+      return None
+
+    # the doc entry whose path is the landed one carries the blocks
+    for doc in docs:
+      if isinstance(doc, dict) and doc.get(GROUP_DOC) == doc_rel:
+        return [ blk for blk in doc.get(GROUP_BLOCKS) or [] if isinstance(blk, dict) ]
+    return None
+
+  @staticmethod
+  def _normalise_claim(text: str) -> str:
+    """
+    Bring comment text or a quoted claim to the form the two are compared in.
+
+    Args:
+      text: Comment lines joined by newlines, or one quoted claim.
+
+    Returns:
+      The text without comment marks and backticks, its lines joined and its whitespace runs collapsed.
+    """
+    # a quote is written as prose, so the comment's markup and line wrapping must not decide whether it matches
+    joined = " ".join(_COMMENT_MARKS_RE.sub("", line) for line in text.splitlines())
+    return " ".join(joined.replace("`", "").split())
+
+  @staticmethod
+  def strip_stale_discrepancies(body: str, blocks: list[dict]) -> str:
+    """
+    Remove the discrepancy bullets that quote no claim or a claim the current comment does not make.
+
+    A quote is a span in `«…»`, `“…”` or `"…"`, and the claim is the first quote of a bullet: only it must
+    occur in the comment text of the document's domain blocks, and later quotes are never checked.
+    Matching ignores comment `#` marks, line breaks, whitespace runs and backticks, and is case-significant.
+
+    Guarantees:
+      - Only the discrepancy bullets that quote no claim, or whose first quote is a claim the attributed
+        comments do not make, are removed, each with its continuation lines; a section left without a
+        bullet loses its heading too, and every other byte of the document is returned unchanged, but for the
+        blank line before an emptied section that ended the document.
+      - Never raises: a document without the section, a bullet that quotes nothing, or attributed blocks
+        that carry no text are handled without an error, and the document still lands.
+
+    Args:
+      body: The document text the writer returned.
+      blocks: The block dicts the dispatch attributed to the document.
+
+    Returns:
+      `body` without those bullets, each taken with its continuation lines, and without the whole
+      discrepancies section when no bullet is left in it. Every other byte is unchanged.
+    """
+
+    # Contract:
+    # Only the bullets of a document's discrepancies section that quote no claim, or whose first quote is a
+    # claim the comment text of the attributed domain blocks does not make, are removed, each together with its
+    # continuation lines; a section left with no bullet is removed whole, heading included, and every
+    # other byte of the document is returned unchanged, but for the blank line before an emptied
+    # section that ended the document.
+
+    # Contract:
+    # Never raises: a document without the section, a bullet that quotes nothing, or attributed blocks
+    # that carry no text are handled without an error, and the document still lands.
+
+    # Domain(wiki.domains):
+    # # A discrepancy lives only as long as the claim it quotes
+    # A discrepancy is a place where the comment in the code says one thing and the code does another.
+    # Each one opens by quoting, word for word, the claim it disputes, as the comment stands now; what
+    # follows it, a translation or a quoted term of the code's behaviour, is not the claim. Correcting
+    # the comment is how a discrepancy is resolved, so a document must not go on listing one whose
+    # quoted claim the comment no longer makes: it would still carry the discrepancy tag and still
+    # stand in the index of discrepancies although comment and code agree. When a document lands, a
+    # discrepancy that quotes nothing, or opens with words the current comment does not contain, is
+    # dropped, and a document left with no discrepancy loses the section and the tag. Whether the
+    # code truly contradicts the claim stays the writer's judgement; only the quote is checked. The
+    # writer never reads the previous version of the document and derives every section anew, so
+    # the check is the safety net for a writer that quotes from memory or from stale material.
+
+    # the document's lines and where its discrepancies section starts
+    lines = body.splitlines()
+    start = next((idx for idx, line in enumerate(lines) if line.rstrip() == DISCREPANCIES_HEADING), None)
+
+    # guard: a document without the section has nothing to judge
+    if start is None:
+      return body
+
+    # the section runs to the next heading; the comments it is judged against are compared normalised
+    end = next((idx for idx in range(start + 1, len(lines)) if _HEADING_RE.match(lines[idx])), len(lines))
+    comment = " \n ".join(DomainLanding._normalise_claim(str(blk.get(BLOCK_TEXT) or "")) for blk in blocks)
+
+    # a bullet is its `- ` line plus the indented lines it wraps onto; any other line ends it, and a blank
+    # line appended after the section flushes the last one. A dead bullet is named by its first line, the
+    # form the section dropper matches on, and it is dead when its first quote is missing or not in the comment
+    dead: set[str] = set()
+    bullet: list[str] = []
+    for line in [ *lines[start + 1:end], "" ]:
+      if line.startswith("- ") or not (line[:1].isspace() and line.strip()):
+        if bullet:
+          claim = _CLAIM_QUOTE_RE.search(" ".join(bullet))
+          quoted = claim.group(claim.lastindex or 0) if claim is not None else None
+          if not quoted or DomainLanding._normalise_claim(quoted) not in comment:
+            dead.add(bullet[0])
+        bullet = [ line ] if line.startswith("- ") else []
+      elif bullet:
+        bullet.append(line)
+    return DomainPlanner.drop_section_lines(body, DISCREPANCIES_HEADING, dead)
 
   @staticmethod
   def strip_contracts(body: str, contracts: list[dict]) -> str:

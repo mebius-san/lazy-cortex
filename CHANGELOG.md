@@ -4,6 +4,11 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 
 ## lazycortex-core
 
+### 12.3.0 — 2026-11-29 UTC
+
+- An expert entry can now carry a `priority`. The expert pump serves ready jobs of the lower-numbered expert first, then the oldest job, so a background expert can wait until nothing else is ready. Experts without the key count as 100, so existing queues behave as before. A changed value reaches jobs already waiting, and the runtime preflight warns about a value that is not a whole number.
+- The runtime dashboard shows a table of open error-ledger incidents grouped by repo, kind, cause, source and state, with the total above it. The daemon exports these incidents, including those waiting for the operator, as metrics, and a closed group drops out of the export. Metrics scrapes no longer race the daemon's own writes.
+
 ### 12.2.0 — 2026-11-29 UTC
 
 - An inbox routine now takes a whole folder as one item once its manifest says it is complete, and moves items that fail for good into a quarantine folder with an incident.
@@ -892,6 +897,10 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 - `lazy-log.audit` verifies the logging rule is installed and coherent.
 
 ## lazycortex-specs
+
+### 17.0.2 — 2026-11-29 UTC
+
+- The coherence checker now writes each conflict's summary in the language of the document it checks, not a fixed one.
 
 ### 17.0.1 — 2026-11-29 UTC
 
@@ -2170,6 +2179,10 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 
 ## lazycortex-observe
 
+### 2.3.0 — 2026-11-29 UTC
+
+- The runtime dashboard has a new table of open error-ledger incidents. It groups them by repo, kind, cause, source and state, and shows the total above the table.
+
 ### 2.2.9 — 2026-11-29 UTC
 
 - Install now finds `lazycortex-core` in the installed copy by default. It no longer picks up plugin sources lying in the current repository, unless you export them explicitly or the plugin itself runs from them.
@@ -2967,6 +2980,12 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 - `chk` and `tst` now work from a bare terminal (no `CLAUDE_PLUGIN_*` environment variables required); the fallback venv is created inside the project's own `.venv/` (augment-not-wipe) and `.venv/` is gitignored automatically on install; the scaffold step now reliably delivers `python-template.py` into the consumer project via `lazy-core.scaffold-sync`.
 
 ## lazycortex-wiki
+
+### 5.1.0 — 2026-11-29 UTC
+
+- Wiki experts now queue at priority 500, and reclassifying a node without changing it no longer sends its neighbours back to relink.
+- Fixed: a back-link update that was owed no longer gets lost when an index rebuild or link dispatch fails. It is paid on the retry.
+- Fixed: a domain document no longer keeps a discrepancy after the code comment stops claiming it. Each discrepancy now quotes the claim, and a discrepancy whose quote is gone is dropped when the document is rewritten.
 
 ### 5.0.1 — 2026-11-29 UTC
 

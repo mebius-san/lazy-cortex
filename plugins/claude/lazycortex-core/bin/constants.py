@@ -1664,6 +1664,9 @@ class MetricStateKey:
     EXPERT_JOBS: The expert-job-attempt counter instrument.
     EXPERT_JOB_DURATION: The expert-job-attempt duration histogram instrument.
     INCIDENTS: The error-ledger incident counter instrument.
+    OPEN_INCIDENTS: The gauge of not-yet-closed error-ledger incidents per group.
+    OPEN_INCIDENTS_LAST: The gauge of the newest event time of each not-yet-closed incident group.
+    OPEN_INCIDENTS_STAMP: The file identity of the error ledger the open-incident gauges were last folded from.
     TOKEN_OFFSET: The byte offset into the token log read so far.
     JOBS_OFFSET: The byte offset into the job log read so far.
     INCIDENTS_OFFSET: The byte offset into the error-ledger journal read so far.
@@ -1713,6 +1716,12 @@ class MetricStateKey:
   EXPERT_JOB_DURATION = "expert_job_duration"
   # The error-ledger incident counter instrument.
   INCIDENTS = "incidents"
+  # The gauge of not-yet-closed error-ledger incidents per group.
+  OPEN_INCIDENTS = "open_incidents"
+  # The gauge of the newest event time of each not-yet-closed incident group.
+  OPEN_INCIDENTS_LAST = "open_incidents_last"
+  # The file identity of the error ledger the open-incident gauges were last folded from.
+  OPEN_INCIDENTS_STAMP = "open_incidents_stamp"
   # The byte offset into the token log read so far.
   TOKEN_OFFSET = "token_offset"
   # The byte offset into the job log read so far.

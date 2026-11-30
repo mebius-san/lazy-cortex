@@ -3943,7 +3943,7 @@ def _emit_tick_metrics_if_enabled(repo_root: Path, result: dict) -> None:
 
 def _refresh_disk_gauges(repo_root: Path) -> None:
   """
-  Republish the gauges derived from disk: queue depth, token, job, and incident aggregates.
+  Republish the gauges derived from disk state, the runtime logs, and the error ledger.
 
   Notes:
     - Read-only over the job queue, the runtime logs, and the error ledger, so a paused daemon
@@ -3960,6 +3960,7 @@ def _refresh_disk_gauges(repo_root: Path) -> None:
   metrics.aggregate_tokens_from_log(repo_root)
   metrics.aggregate_jobs_from_log(repo_root)
   metrics.aggregate_incidents_from_ledger(repo_root)
+  metrics.refresh_open_incidents_from_ledger(repo_root)
 
 
 def main(argv: list[str]) -> None:

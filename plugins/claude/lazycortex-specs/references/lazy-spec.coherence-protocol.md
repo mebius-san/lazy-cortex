@@ -68,7 +68,7 @@ The response envelope — `outcome`, `result`, `error` — belongs to the expert
 
 - `inner` — the document the entry stands for: `checked` or one of `neighbours`, spelled exactly as in the request.
 - `with` — one or more documents of the job that contradict `inner` on this point, each `checked` or one of `neighbours`; never `inner` itself.
-- `essence` — one short sentence naming the contradiction, on one line.
+- `essence` — one short sentence naming the contradiction, on one line, written in the effective language of the `checked` document: the expert resolves it itself with the `resolve-language` verb, as `lazy-spec.expert-signals-protocol.md` § Language describes, and never infers it from the documents' own text. `inner` and `with` stay the paths of the request, verbatim.
 - Only conflicts the checked document is a party to: `checked` is either `inner` or in `with` of every entry. A contradiction between two neighbours that the checked document takes no part in is not reported.
 - One entry per inner document and per essence. `[]` when nothing contradicts.
 

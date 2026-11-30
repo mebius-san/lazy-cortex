@@ -618,6 +618,179 @@
       }
     },
     {
+      "type": "stat",
+      "title": "Open incidents",
+      "description": "Error-ledger incidents not yet closed (open or waiting for the operator) across the selected repos, right now. The table below groups them; `error-list` in the terminal shows each incident with its key and detail.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 24,
+        "x": 0,
+        "y": 9
+      },
+      "targets": [
+        {
+          "expr": "sum(lazycortex_runtime_open_incidents{repo=~\"$repo\"}) or vector(0)",
+          "legendFormat": "",
+          "refId": "A",
+          "instant": true
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value",
+        "justifyMode": "auto"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 0,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 1
+              }
+            ]
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "type": "table",
+      "title": "Open incidents by group",
+      "description": "One row per group of not-yet-closed error-ledger incidents that share repo, kind, cause, source (the expert of a job, the routine of a routine, empty for a daemon halt) and state. Count is the number of incidents in the group; age is the time since the group's newest event. The 100 freshest groups are shown.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 10,
+        "w": 24,
+        "x": 0,
+        "y": 13
+      },
+      "targets": [
+        {
+          "expr": "sum by (repo, kind, cause, source, state) (lazycortex_runtime_open_incidents{repo=~\"$repo\"})",
+          "legendFormat": "",
+          "refId": "A",
+          "instant": true,
+          "format": "table"
+        },
+        {
+          "expr": "time() - max by (repo, kind, cause, source, state) (lazycortex_runtime_open_incidents_last_event_timestamp{repo=~\"$repo\"})",
+          "legendFormat": "",
+          "refId": "B",
+          "instant": true,
+          "format": "table"
+        }
+      ],
+      "transformations": [
+        {
+          "id": "merge",
+          "options": {}
+        },
+        {
+          "id": "sortBy",
+          "options": {
+            "fields": {},
+            "sort": [
+              {
+                "field": "Value #B",
+                "desc": false
+              }
+            ]
+          }
+        },
+        {
+          "id": "limit",
+          "options": {
+            "limitField": 100
+          }
+        },
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true,
+              "__name__": true,
+              "instance": true,
+              "job": true,
+              "exported_repo": true
+            },
+            "indexByName": {
+              "repo": 0,
+              "kind": 1,
+              "cause": 2,
+              "source": 3,
+              "state": 4,
+              "Value #A": 5,
+              "Value #B": 6
+            },
+            "renameByName": {
+              "repo": "Repo",
+              "kind": "Kind",
+              "cause": "Cause",
+              "source": "Source",
+              "state": "State",
+              "Value #A": "Count",
+              "Value #B": "Age"
+            }
+          }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 0,
+          "custom": {
+            "align": "auto",
+            "cellOptions": {
+              "type": "auto"
+            },
+            "filterable": false,
+            "inspect": false
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Age"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "dtdurations"
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm"
+      }
+    },
+    {
       "type": "table",
       "title": "Routines ($period)",
       "description": "One row per routine \u00d7 repo: how long since the last tick, tick and error counts over the selected period. Cost is an estimate: tokens priced at Anthropic list rates per model family (fable/mythos $10, opus $5, sonnet-5 $2, sonnet-4 $3, haiku $1 per 1M input; output 5x, cache read 0.1x, cache write 1.25x). Provider models, matched on the model name after the route prefix, are priced in USD per 1M tokens (input / cached input / output / cache write): gpt-6-astra 10 / 1 / 50 / 10, gpt-6.1-sol 2 / 0.10 / 10 / 2, gpt-6.1-terra 1 / 0.05 / 5 / 1, gpt-6-luna 0.10 / 0.01 / 0.50 / 0.10 (source: https://developers.openai.com/api/docs/pricing; OpenAI has no separate cache-write fee, so written tokens bill as ordinary input), kimi-k3.1-pro 2 / 0.20 / 10 / 2 (source: https://platform.kimi.ai/). A row with tokens from any other model shows unpriced instead of a cost.",
@@ -629,7 +802,7 @@
         "h": 10,
         "w": 24,
         "x": 0,
-        "y": 9
+        "y": 23
       },
       "targets": [
         {
@@ -1091,7 +1264,7 @@
         "h": 10,
         "w": 24,
         "x": 0,
-        "y": 19
+        "y": 33
       },
       "targets": [
         {
@@ -1563,7 +1736,7 @@
         "h": 14,
         "w": 24,
         "x": 0,
-        "y": 29
+        "y": 43
       },
       "timeFrom": "$period",
       "targets": [
@@ -1600,7 +1773,7 @@
         "h": 10,
         "w": 24,
         "x": 0,
-        "y": 43
+        "y": 57
       },
       "targets": [
         {
@@ -1740,7 +1913,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 53
+        "y": 67
       },
       "targets": [
         {
@@ -1787,7 +1960,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 53
+        "y": 67
       },
       "targets": [
         {
@@ -1834,7 +2007,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 61
+        "y": 75
       },
       "targets": [
         {
@@ -1881,7 +2054,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 61
+        "y": 75
       },
       "targets": [
         {

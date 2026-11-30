@@ -70,6 +70,8 @@ lazycortex_runtime_queue_depth{expert,repo,state}
 lazycortex_runtime_daemon_halted{repo,reason,triggered_by}
 lazycortex_runtime_daemon_paused{repo}
 lazycortex_runtime_dirty_tree{repo}
+lazycortex_runtime_open_incidents{repo,kind,cause,source,state}
+lazycortex_runtime_open_incidents_last_event_timestamp{repo,kind,cause,source,state}
 lazycortex_runtime_up
 lazycortex_runtime_build_info{version,daemon_name,repo}
 ```
@@ -81,6 +83,8 @@ lazycortex_runtime_build_info{version,daemon_name,repo}
 `daemon_paused` is 1 while the operator's local pause semaphore (`.runtime/daemon.pause`) is present and the daemon skips whole iterations — no git sync, no routine dispatch — and 0 once it is gone. It is not a halt and records no incident; the queue-depth and other disk-derived gauges keep refreshing during the pause.
 
 `incidents_total` counts error-ledger incidents once each, at the event that opens them — triage and resolution events of the same incident are not counted again. It is aggregated at scrape time from the ledger journal. `kind` is one of the ledger's incident kinds (`{job_dead, job_error, routine_error, daemon_halt, daemon_error, worktree_task_error, unpinned_model, plugin_error}`); `cause` is the incident's stable cause constant, and an entry whose cause falls outside the label charset `[A-Za-z0-9._-]` is skipped rather than counted.
+
+`open_incidents` and `open_incidents_last_event_timestamp` describe the error-ledger incidents that are not closed yet, republished on every daemon iteration from the same fold `error-list` reads. One series is one group of incidents that share `repo`, `kind`, `cause`, `source` and `state`: `open_incidents` is the number of incidents in the group, and the timestamp gauge is the Unix time of the newest event among them. `state` ∈ `{open, needs_operator}`; a group whose incidents have all closed is dropped, never left at 0. `source` is the expert of an incident that names one, else its routine, else empty (a daemon halt). A `kind`, `cause` or `source` value outside the label charset `[A-Za-z0-9._-]` becomes `unlabelable`, so the incident is still counted. Incident keys and `detail` are not exported; `error-list` shows them.
 
 `routine_runs_total` counts only non-idle ticks: a tick whose routine type reports an explicit `dispatched_count` of 0 (an inbox / md-scan / git poll that matched nothing) increments `ticks_total` but not `runs_total`. Ticks from types that report no dispatch count always count as runs. `ticks_total` is the scheduler heartbeat; `runs_total` is the real-work rate.
 

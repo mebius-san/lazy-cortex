@@ -50,8 +50,11 @@ if str(_BIN) not in sys.path:
 # pylint: disable-next=import-error,wrong-import-position
 from expert_pump import (  # noqa: E402
   build_expert_argv,
+  DEFAULT_EXPERT_PRIORITY,
+  EXPERT_PRIORITY_KEY,
   filter_tcc_protected,
   get_additional_dirs,
+  is_expert_priority,
   normalize_mcp_config,
   normalize_setting_sources,
   VALID_SETTING_SOURCES,
@@ -795,7 +798,7 @@ def _static_checks(repo: Path, expert: str, entry: dict | None) -> list[dict]:
   launching nothing. A missing or unresolvable required reference and an unresolved model are
   reported as `fail`. An explicit model outside the four tier aliases is a `fail` for an expert
   bound to a provider, matching the refusal dispatch raises, and a soft `warn` for an expert
-  without one.
+  without one. A declared queue `priority` that is not an integer is reported as a `warn`.
 
   Notes:
     - Reads `lazy.settings.json`, its local overlay, the referenced files and each declared
@@ -859,6 +862,7 @@ def _static_checks(repo: Path, expert: str, entry: dict | None) -> list[dict]:
   # delegate the two structured settings blocks to their own checkers
   findings.extend(_mcp_config_checks(repo, entry.get(JobConfigKey.MCP_CONFIG)))
   findings.extend(_setting_sources_checks(entry.get(JobConfigKey.SETTING_SOURCES)))
+  findings.extend(_priority_checks(entry))
 
   # the operator's own settings file reaches a spawn only when the expert opts into the user scope
   # waiver: external Claude Code setting-source scope name, not an internal key
@@ -991,6 +995,29 @@ def _setting_sources_checks(setting_sources: object) -> list[dict]:
 
   # one warning per unrecognized scope
   return findings
+
+
+def _priority_checks(entry: dict) -> list[dict]:
+  """
+  Flag a declared queue `priority` that is not an integer.
+
+  Args:
+    entry: The `experts[<expert>]` settings block.
+
+  Returns:
+    A one-item list holding a `warn` finding when the declared priority is not an integer; empty otherwise.
+  """
+
+  # guard: no priority declared — the expert sits at the default, nothing to check
+  if EXPERT_PRIORITY_KEY not in entry:
+    return []
+
+  # an integer is served as written; anything else the pump serves at the default, so the operator is told here
+  return [] if is_expert_priority(entry[EXPERT_PRIORITY_KEY]) else [ _build_finding(
+    Level.WARN,
+    f"priority value {entry[EXPERT_PRIORITY_KEY]!r} is not an integer "
+    f"(served at the default {DEFAULT_EXPERT_PRIORITY})",
+  ) ]
 
 
 def _is_known_model(repo: Path, model: str) -> bool:
