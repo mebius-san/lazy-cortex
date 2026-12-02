@@ -195,8 +195,8 @@ def atomic_write_text(path: Path, text: str) -> None:
   # `path` already exists as a file, the content is rewritten in place instead: a failed write
   # restores the file's previous bytes before the exception propagates, so a failed write never
   # corrupts or truncates the previous content. A file that cannot be read back cannot be restored,
-  # so it is refused with a PermissionError and left untouched. This path is NOT atomic — a concurrent reader may observe
-  # a partial write while it is in progress, and a process crash mid-write, as opposed to a
+  # so it is refused with a PermissionError and left untouched. This path is NOT atomic — a concurrent reader may
+  # observe a partial write while it is in progress, and a process crash mid-write, as opposed to a
   # raised exception, can still leave partial content. A missing destination still raises
   # instead of falling back.
 

@@ -323,7 +323,8 @@ class BuildRegistry:
     settings_root = spec_locator.query_settings_root(folder)
     key, _record = resolve_product.resolve_product_by_path(settings_root, note.relative_to(settings_root).as_posix())
 
-    # guard: the branch name needs the product key, so a release no product owns in the note's own settings is refused
+    # guard: the branch name needs the product key, so a release no product owns in the note's own settings is
+    # refused
     if key is None:
       raise BuildRegistryRefusedError(f"no product owns {rel}")
 
@@ -364,7 +365,8 @@ class BuildRegistry:
     if self._base is not None:
       return self._base
 
-    # the daemon's base branch from the merged settings view of the checkout's toplevel, where the daemon section lives
+    # the daemon's base branch from the merged settings view of the checkout's toplevel, where the daemon section
+    # lives
     try:
       daemon = spec_paths.read_merged_sections(self.repo, _DAEMON_SECTION)[_DAEMON_SECTION]
     except ValueError as error:

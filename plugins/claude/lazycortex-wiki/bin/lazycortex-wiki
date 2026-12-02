@@ -116,6 +116,9 @@ import wiki_commit as _wiki_commit  # noqa: E402  # pylint: disable=import-error
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
 import wiki_locator as _wiki_locator  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
+import wiki_knowledge_sweep as _knowledge_sweep  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 
 
 # subcommand name -> one-line help; drives argparse registration and dispatch.
@@ -183,6 +186,8 @@ _SUBCOMMANDS = {
                             "settings into the installed rule (install or in-place refresh).",
   "core-cli":       "Print the absolute path of the resolved lazycortex-core CLI (exit 1 with an error: line "
                     "when core is unreachable).",
+  "knowledge-sweep": "Run one knowledge-sweep verb (scope, inventory, dictionary-apply, refile-headers, commit) "
+                     "over the code the domain tooling reads, in any language; prints one JSON line.",
 }
 # The last-stdout-line key a multi-path worker narrows the daemon's retry unit with
 _FAILED_PATHS_KEY = "failed_paths"
@@ -761,8 +766,11 @@ class Cli:
   _CMD_MIRROR_SYNC    = "mirror-sync"
   _CMD_CORE_CLI       = "core-cli"
   _CMD_RENDER_NAVIGATION_RULE = "render-navigation-rule"
+  _CMD_KNOWLEDGE_SWEEP = "knowledge-sweep"
 
   # argparse dest names and help strings — shared or per-subcommand.
+  _ARG_SWEEP_REST     = "rest"
+  _ARG_SWEEP_REST_HELP = "A sweep verb (scope, inventory, dictionary-apply, refile-headers, commit) with arguments."
   _ARG_PATH           = "path"
   _ARG_PATH_HELP      = "File path to resolve (absolute or repo-relative)."
   _ARG_REPO           = "--repo"
@@ -1339,6 +1347,12 @@ class Cli:
     # predicate's condition does not hold, 2 means the verb broke or was refused, and 3 means the verb's run does
     # not apply to this repository.
 
+    # guard: the knowledge-sweep verbs read their own command line, so a command line they cannot read is
+    # answered on their one JSON line instead of ending here
+    given = sys.argv[1:] if argv is None else argv
+    if given and given[0] == self._CMD_KNOWLEDGE_SWEEP:
+      return _knowledge_sweep.main(given[1:])
+
     # parse the command line and pick out the invoked subcommand
     parser = self._build_parser()
     args = parser.parse_args(argv)
@@ -1409,6 +1423,7 @@ class Cli:
       self._CMD_STRUCTURE_RESOLVE: self._cmd_structure_resolve,
       self._CMD_CORE_CLI: self._cmd_core_cli,
       self._CMD_RENDER_NAVIGATION_RULE: self._cmd_render_navigation_rule,
+      self._CMD_KNOWLEDGE_SWEEP: self._cmd_knowledge_sweep,
     }
 
 
@@ -1791,6 +1806,9 @@ class Cli:
         # mirror plan and sync take the scope id and the repo
         sub_parser.add_argument(self._ARG_SCOPE_ID, help = self._ARG_SCOPE_ID_HELP)
         sub_parser.add_argument(self._ARG_REPO, default = None, help = self._ARG_REPO_HELP)
+      elif name == self._CMD_KNOWLEDGE_SWEEP:
+        # knowledge-sweep hands everything after its name to the sweep's own verbs
+        sub_parser.add_argument(self._ARG_SWEEP_REST, nargs = argparse.REMAINDER, help = self._ARG_SWEEP_REST_HELP)
     return parser
 
 
@@ -2619,6 +2637,24 @@ class Cli:
       return 1
     print(cli)
     return 0
+
+
+  @staticmethod
+  def _cmd_knowledge_sweep(args: argparse.Namespace) -> int:
+    """
+    Run one knowledge-sweep verb and print its outcome as one JSON line.
+
+    The verbs bring the knowledge blocks the language plugins find in the sweep scope under the domain-groups
+    dictionary and commit what the run changed.
+
+    Args:
+      args: Parsed arguments; everything after the subcommand name is the sweep verb and its own arguments.
+
+    Returns:
+      Integer exit code — 0 when the verb ran, 1 when it was refused, 2 when its command line or input document
+      could not be read.
+    """
+    return _knowledge_sweep.main(list(args.rest))
 
 
   def _cmd_render_navigation_rule(self, args: argparse.Namespace) -> int:
@@ -5695,7 +5731,7 @@ class Cli:
         self._sync_incident(
           repo, verb = self._CMD_DOMAIN_TICK, cause = _dispatch.CoreDispatch.CAUSE_DOMAIN_CODE_UNREADABLE,
           incident = _dispatch.CoreDispatch.INCIDENT_DOMAIN_CODE,
-          detail = f"{len(unreadable)} code file(s) could not be read: {', '.join(unreadable)}",
+          detail = self._describe_unreadable(unreadable, result.get(_domains.PLAN_UNREADABLE_REASONS) or {}),
         )
       print(json.dumps({
         "restamped":        len(result[_domains.RESTAMP_DOCS]),
@@ -5750,7 +5786,7 @@ class Cli:
           repo,
           cause = _dispatch.CoreDispatch.CAUSE_DOMAIN_CODE_UNREADABLE,
           incident = _dispatch.CoreDispatch.INCIDENT_DOMAIN_CODE,
-          detail = f"{len(unreadable)} code file(s) could not be read: {', '.join(unreadable)}",
+          detail = self._describe_unreadable(unreadable, plan.get(_domains.PLAN_UNREADABLE_REASONS) or {}),
         )
       else:
         ledger.close_open_incident(repo, _dispatch.CoreDispatch.INCIDENT_DOMAIN_CODE)
@@ -5871,6 +5907,20 @@ class Cli:
     }))
     return 1 if failed_groups else 0
 
+  @staticmethod
+  def _describe_unreadable(unreadable: list[str], reasons: dict) -> str:
+    """
+    Word the code files a domain scan could not read, each with why, for the error ledger.
+
+    Args:
+      unreadable: Repo-relative paths of the code files the scan could not read.
+      reasons: Path mapped to why the file could not be read; a path without one is named alone.
+
+    Returns:
+      One line naming the count and every file, each followed by its reason in parentheses when one is known.
+    """
+    named = [ f"{rel} ({reasons[rel]})" if reasons.get(rel) else rel for rel in unreadable ]
+    return f"{len(unreadable)} code file(s) could not be read: {', '.join(named)}"
 
   def _refuse_domain_run(self,
                          repo: Path,

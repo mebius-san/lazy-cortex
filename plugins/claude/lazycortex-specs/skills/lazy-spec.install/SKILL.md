@@ -981,7 +981,7 @@ Step outcome folds all three: `<vision seeded|already-present>` + `root-note-<cr
 
 Read-only status step. A product is optional: an empty `products` is a valid steady state, and install never asks about it and never registers one. Registration happens only through the explicit `/lazy-spec.product-config` command.
 
-Read `products` from `<settings-dir>/lazy.settings.json`. Any product key besides `_version` on record → outcome `already-registered`. Empty or absent `products` → outcome `no-products` (silent, non-actionable). Continue to Step 7b either way.
+Get `products` with `Bash("${LAZYCORTEX_PYTHON:-python3}" <core-cli> settings-get products <settings-flag>)`. Any product key besides `_version` on record → outcome `already-registered`. Empty or absent `products` → outcome `no-products` (silent, non-actionable). Continue to Step 7b either way.
 
 ## Step 7b: Ensure product/category wiki axes (wiki-conditional)
 

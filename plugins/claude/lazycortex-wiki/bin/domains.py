@@ -15,7 +15,6 @@ plugin's own `bin/`.
 """
 from __future__ import annotations
 
-import ast
 import hashlib
 import json
 import os
@@ -36,15 +35,20 @@ _BIN = Path(__file__).resolve().parent
 if str(_BIN) not in sys.path:
   sys.path.insert(0, str(_BIN))
 
-# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via sys.path
-import block_owner as _owner  # noqa: E402  # pylint: disable=import-error,wrong-import-position
-# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via sys.path
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
 import explainers as _explainers  # noqa: E402  # pylint: disable=import-error,wrong-import-position
-# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via sys.path
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
+import language_blocks as _language  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
 import nodes as _nodes  # noqa: E402  # pylint: disable=import-error,wrong-import-position
-# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via sys.path
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
 import scope as _scope  # noqa: E402  # pylint: disable=import-error,wrong-import-position
-# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via sys.path
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
 from textfile import TextFile  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 
 
@@ -62,7 +66,7 @@ _KEY_CODE           = "code"
 _KEY_DICTIONARY     = "dictionary"
 _KEY_OUTPUT         = "output"
 _KEY_LANGUAGE       = "language"
-_DEFAULT_DICTIONARY = "docs/guidelines/domain-groups.md"
+DEFAULT_DICTIONARY = "docs/guidelines/domain-groups.md"
 _DEFAULT_OUTPUT     = "docs/domains"
 _DEFAULT_LANGUAGE   = _explainers.LangId.EN.value
 
@@ -91,6 +95,9 @@ _DECODE_LOSSY = "replace"
 # Separator of a `git ls-files -z` listing, which prints every path as written, never quoted.
 _NUL = "\0"
 
+# The one character a line of text ends at when a file is searched without knowing its syntax.
+_NEWLINE = "\n"
+
 # Directory entry whose presence marks a git checkout.
 _GIT_DIR = ".git"
 
@@ -116,17 +123,33 @@ DISCREPANCY_TAG       = "domains/discrepancy"
 # Settings key carrying the repository-wide tag-axis vocabulary (`wiki.tag_axes`).
 _KEY_TAG_AXES = "tag_axes"
 
-# Opening line of a `Domain(…)` block: `# Domain(<group>):` with optional tags after the colon.
-_DOMAIN_HEADER_RE = re.compile(r"^\s*#\s*Domain\s*\(\s*([A-Za-z0-9_.-]+)\s*\)\s*:")
+# The marker grammar, stated over the content of a comment line — the text a language plugin hands back once
+# the language's own comment decoration is removed. Opening line of a `Domain(…)` block: `Domain(<group>):`
+# with optional tags after the colon. Opening line of a `Contract:` block: the bare marker, canon requires
+# nothing after the colon.
+DOMAIN_HEADER_PATTERN   = r"\s*Domain\s*\(\s*([A-Za-z0-9_.-]+)\s*\)\s*:"
+CONTRACT_HEADER_PATTERN = r"\s*Contract:\s*$"
+DOMAIN_HEADER_RE = re.compile(DOMAIN_HEADER_PATTERN)
 
-# Opening line of a `Contract:` block: bare marker, canon requires nothing after the colon.
-_CONTRACT_HEADER_RE = re.compile(r"^\s*#\s*Contract:\s*$")
+# The ids the two markers travel under in a request to the language plugins, and the request's marker map.
+MARKER_DOMAIN   = "domain"
+MARKER_CONTRACT = "contract"
+MARKERS = { MARKER_DOMAIN: DOMAIN_HEADER_PATTERN, MARKER_CONTRACT: CONTRACT_HEADER_PATTERN }
 
-# A block-continuation line: any adjacent `#` comment line.
-_COMMENT_LINE_RE = re.compile(r"^\s*#")
+# The title line of a `Domain(…)` block, over a comment line's content: `# <heading>`, the first body line
+# after the header.
+BLOCK_TITLE_RE = re.compile(r"\s*#\s*(.+?)\s*$")
 
-# The title line of a `Domain(…)` block: `# # <heading>`, the first body line after the header.
-_BLOCK_TITLE_RE = re.compile(r"^\s*#\s*#\s*(.+?)\s*$")
+# The wiki's own mark opening every line of a stored block text, whatever language the block was written in.
+_CANON_MARK = "#"
+
+# Why the blocks of a code file could not be learnt, as the operator reads it beside the file's path.
+REASON_ODD_NAME    = "its name is not valid UTF-8, so no language plugin was asked"
+REASON_UNOPENABLE  = "the file could not be opened"
+REASON_NOT_TEXT    = "its content could not be read as text, so it may hold blocks of any group"
+REASON_UNOPENED    = "its language plugin could not open it"
+REASON_UNDECODABLE = "its language plugin could not read it as text"
+REASON_NO_ENTRY    = "no language plugin answered for it"
 
 # Block-dict field names shared by scanner, planner, and CLI consumers.
 BLOCK_GROUP   = "group"
@@ -148,6 +171,7 @@ PLAN_LANGUAGE   = "language"
 PLAN_DICTIONARY = "dictionary"
 PLAN_OUTPUT     = "output"
 PLAN_UNREADABLE = "unreadable"
+PLAN_UNREADABLE_REASONS = "unreadable_reasons"
 PLAN_HELD       = "held_groups"
 PLAN_ANCHOR_FIXES = "anchor_fixes"
 PLAN_LINK_FIXES = "link_fixes"
@@ -176,7 +200,8 @@ _CONTRACTS_HEADING = "## Contracts"
 _HEADING_RE = re.compile(r"^#{1,2} ")
 # A quoted claim inside a discrepancy bullet: a span in guillemets, curly or straight double quotes
 _CLAIM_QUOTE_RE = re.compile(r"«([^»]*)»|“([^”]*)”|\"([^\"]*)\"")
-# The comment marks a line of a knowledge block opens with, and the spaces after them
+# The marks a line of a stored block text opens with — the wiki's canonical mark and a title's own — and the
+# spaces after them
 _COMMENT_MARKS_RE = re.compile(r"^[#\s]*")
 
 # A contract anchor as the writer prints it at the end of a Contracts bullet: a parenthesised,
@@ -231,7 +256,8 @@ PAYLOAD_CATALOG_GROUPS = "catalog_groups"
 _RELATED_HEADING = "## Related"
 _LINK_TARGET_RE = re.compile(r"\]\(([^)\s]+)\)")
 
-# A comment line's leading marker, the first sentence of a prose run, and the gloss length cap.
+# The canonical mark a line of a stored block text opens with, the first sentence of a prose run, and the gloss
+# length cap.
 _COMMENT_PREFIX_RE = re.compile(r"^\s*#\s?")
 _SENTENCE_RE = re.compile(r"(.+?[.!?])(?:\s|$)")
 _GLOSS_LIMIT = 220
@@ -327,7 +353,7 @@ class DomainConfig:
     return cls(
       repo       = Path(repo).resolve(),
       code       = list(domains.get(_KEY_CODE) or []),
-      dictionary = str(domains.get(_KEY_DICTIONARY) or _DEFAULT_DICTIONARY),
+      dictionary = str(domains.get(_KEY_DICTIONARY) or DEFAULT_DICTIONARY),
       output     = str(domains.get(_KEY_OUTPUT) or _DEFAULT_OUTPUT).rstrip("/"),
       language   = str(domains.get(_KEY_LANGUAGE) or _DEFAULT_LANGUAGE),
     )
@@ -341,6 +367,23 @@ class DomainDictionaryError(Exception):
   Raised when the configured dictionary file is absent, cannot be read, or is not valid UTF-8; the message names
   the file and the reason. It is never raised for a dictionary that simply lists no group.
   """
+
+
+# ────────────────────────────────────────────────────────────────────────────
+@dataclass(frozen = True)
+class DictionaryEntry:
+  """
+  One group entry located among a dictionary's lines.
+
+  Attributes:
+    group: Group name taken from the entry's heading.
+    heading: Index of the heading line.
+    gloss: Index of the gloss line, or `None` when the entry carries no prose.
+  """
+
+  group: str
+  heading: int
+  gloss: int | None
 
 
 # ────────────────────────────────────────────────────────────────────────────
@@ -422,6 +465,10 @@ class DomainDictionary:
     Returns:
       Mapping of group key to one-line gloss (empty string when a group has
       no prose line). Empty when the file is absent.
+
+    Raises:
+      OSError: If the file exists and cannot be opened or read.
+      UnicodeDecodeError: If the file is not valid UTF-8.
     """
 
     # Contract:
@@ -446,34 +493,60 @@ class DomainDictionary:
     # guard: dictionary file absent — no groups
     if not self._path.is_file():
       return {}
-    result: dict[str, str] = {}
-    current: str | None = None
-    for raw in self._path.read_text(encoding = _ENCODING).splitlines():
+
+    # every located entry with the text of its gloss line; an entry with no prose carries an empty gloss
+    lines = self._path.read_text(encoding = _ENCODING).splitlines()
+    return {
+      entry.group: lines[entry.gloss].strip() if entry.gloss is not None else ""
+      for entry in self.locate_entries(lines)
+    }
+
+  @classmethod
+  def locate_entries(cls, lines: list[str]) -> list[DictionaryEntry]:
+    """
+    Locate the group entries a dictionary's lines declare.
+
+    Guarantees:
+      - The reserved `unfiled` group is never among the returned entries, even when a heading declares it.
+
+    Args:
+      lines: The dictionary's lines, with or without their line ends.
+
+    Returns:
+      The entries in file order, each with the index of its heading line and of its gloss line; a heading written
+      twice yields two entries.
+    """
+
+    # Contract:
+    # The reserved `unfiled` group is NEVER among the returned entries, even when a heading declares it: a caller
+    # that edits the dictionary by these entries can then never rename, regloss or remove the parking group.
+
+    # sweep the lines: a heading opens an entry, the first prose line under it is its gloss
+    entries: list[DictionaryEntry] = []
+    is_open = False
+    for idx, raw in enumerate(lines):
       line = raw.strip()
 
-      # a `## <group>` heading opens a new group entry
-      if line.startswith(self._HEADING_PREFIX):
-        current = line[len(self._HEADING_PREFIX):].strip()
-
-        # guard: the reserved parking group is never a dictionary entry
-        if current == RESERVED_GROUP:
-          current = None
-          continue
-        result[current] = ""
+      # a `## <group>` heading opens a new group entry; the reserved parking group opens none
+      if line.startswith(cls._HEADING_PREFIX):
+        group = line[len(cls._HEADING_PREFIX):].strip()
+        is_open = group != RESERVED_GROUP
+        if is_open:
+          entries.append(DictionaryEntry(group = group, heading = idx, gloss = None))
         continue
 
       # prose outside any group, blank lines, sub-headings, Tags: lines, comments
       if (
-        current is None
+        not is_open
+        or entries[-1].gloss is not None
         or not line
-        or line.startswith(( "#", self._TAGS_PREFIX, self._COMMENT_PREFIX ))
+        or line.startswith(( "#", cls._TAGS_PREFIX, cls._COMMENT_PREFIX ))
       ):
         continue
 
       # the first prose line under the heading is the gloss
-      if not result[current]:
-        result[current] = line
-    return result
+      entries[-1] = DictionaryEntry(group = entries[-1].group, heading = entries[-1].heading, gloss = idx)
+    return entries
 
 
 # ────────────────────────────────────────────────────────────────────────────
@@ -489,36 +562,80 @@ class DomainScanError(Exception):
 # ────────────────────────────────────────────────────────────────────────────
 class DomainScanner:
   """
-  Extractor of `Domain(…)` blocks from the repo's code files.
+  Collector of `Domain(…)` and `Contract:` blocks from the repo's code files.
 
-  Only files tracked by the repository and matching the configured code globs are
-  considered; the extracted blocks are returned grouped by their declared group key.
+  Only files tracked by the repository and matching the configured code globs are considered. The language plugins
+  enabled in the repository find the comment blocks; the scanner returns them grouped by their declared group key.
 
   Guarantees:
-    - Every code file listed in `unreadable` has an entry in `unreadable_groups`: the groups its block headers
-      still name, or `None` when the file could not be opened at all. `None` is never replaced by an empty list,
-      so a caller can tell a file that names no group from one that may hold blocks of any group.
+    - Every code file listed in `unreadable` has an entry in `unreadable_groups` and in `unreadable_reasons`: the
+      groups its block headers still name, or `None` when nothing can be known (the file cannot be opened at all,
+      or its bytes are not line text), and why its blocks could not be learnt. `None` is never replaced by an
+      empty list, so a caller can tell a file that names no group from one that may hold blocks of any group.
+    - A code file is never read as holding no block because its blocks could not be learnt. Two cases are kept
+      apart. A code file no language plugin answered for (no enabled plugin claims it, the plugin listing or the
+      plugin call failed, there is no usable entry, or the plugin could not open it) has its raw text searched for
+      `Domain(…)` headers anywhere on a line, a line ending only at a newline; it is recorded as unreadable with
+      the groups found only when that search names a group, and with `None` when the file cannot be opened at all
+      or its bytes, read as UTF-8 with undecodable bytes replaced, carry a NUL character and so are not line text,
+      while a file of this case that is line text and names no group is not recorded. A code file its own
+      language plugin reports it cannot read is always recorded, with the groups the plugin's headers name,
+      possibly none (an empty list). Each recorded file, and each failed request, is reported on stderr.
+    - The stored text of a block opens every line with the wiki's own mark followed by one space and the comment
+      line's content, or the mark alone for a line with no content, whatever comment syntax the block was written
+      in, so the same comment content yields the same text on every scan.
     - A sweep (`scan` or `scan_contracts`) raises `DomainScanError` when git cannot list the tracked files of a
       checkout (it exits non-zero or cannot be started), instead of returning an empty result; outside any git
       checkout, or in a checkout with no tracked file matching the code globs, the result is empty.
     - A tracked path name that is not UTF-8 never stops a sweep: a name matching no code glob is ignored, and a
       name matching a code glob that cannot be represented as UTF-8 is reported on stderr and skipped, while
-      every other code file is swept as usual. Such a skipped code file is also recorded as unreadable: listed in
-      `unreadable` under a spelling that is valid UTF-8 text, the odd bytes shown as escapes, with its entry in
-      `unreadable_groups` naming the groups its block headers name when the file can be opened, or `None` when it
-      cannot, so the knowledge it holds is held back and never read as gone.
+      every other code file is swept as usual. Such a skipped code file is searched for `Domain(…)` headers under
+      its real name and, when it names a group or nothing can be known about it, recorded in `unreadable` under a
+      spelling that is valid UTF-8 text, the odd bytes shown as escapes, so the knowledge it holds is never read
+      as gone.
+
+  Notes:
+    - The sweeps of one scanner remember what the language plugins answered for a code file and ask again only
+      after the file's content changes.
+    - A sweep runs `git ls-files` and calls the language plugins; every problem it meets is reported on stderr.
 
   Attributes:
-    unreadable: Repo-relative paths of the code files a sweep could not read, or left out for a name that is not
-      valid UTF-8 (listed under an escaped spelling); their blocks are not taken for gone.
-    unreadable_groups: For each unreadable code file, the groups its block headers still name, or `None` when the
-      file could not be opened at all.
+    unreadable:
+      Repo-relative paths of the code files a sweep could not learn the blocks of, or left out for a name that
+      is not valid UTF-8 (listed under an escaped spelling); their blocks are not taken for gone.
+
+    unreadable_groups:
+      For each unreadable code file, the groups its block headers still name, or `None` when nothing can be known:
+      the file cannot be opened at all, or its bytes are not line text.
+
+    unreadable_reasons:
+      For each unreadable code file, why its blocks could not be learnt, in a few words.
   """
 
   # Contract:
-  # Every code file listed in `unreadable` has an entry in `unreadable_groups`: the groups its block
-  # headers still name, or `None` when the file could not be opened at all. `None` is NEVER replaced by an
+  # Every code file listed in `unreadable` has an entry in `unreadable_groups` and in `unreadable_reasons`: the
+  # groups its block headers still name, or `None` when nothing can be known — the file cannot be opened at all,
+  # or its bytes are not line text — and why its blocks could not be learnt. `None` is NEVER replaced by an
   # empty list, so a caller can tell a file that names no group from one that may hold blocks of any group.
+
+  # Contract:
+  # A code file the globs claim is NEVER read as holding no block because its blocks could not be learnt. Two
+  # cases are kept apart. (a) A file no language plugin answered for — no enabled plugin claims it, the plugin
+  # listing or the plugin call failed, the answer has no usable entry for it, or the plugin could not open it —
+  # has its raw text searched for `Domain(…)` headers anywhere on a line, a line ending only at a newline. It
+  # is recorded in `unreadable` with the groups found ONLY when that search names a group, and with `None`
+  # when the file cannot be opened at all or when its bytes, read as UTF-8 with undecodable bytes replaced,
+  # carry a NUL character: such bytes are not line text (UTF-16 and UTF-32 write a NUL beside every ASCII
+  # letter), a header may stand in them unseen, and no encoding is guessed. A file of this case that is line
+  # text and in which no header is found holds nothing back and is NOT recorded. (b) A file
+  # its own language plugin reports it cannot read, naming the headers it still made out, is ALWAYS recorded,
+  # with the groups those headers name — possibly none, as an empty list. Each recorded file, and each failed
+  # request, is reported on stderr.
+
+  # Contract:
+  # The stored text of a block ALWAYS opens every line with the wiki's own mark followed by one space and the
+  # comment line's content, or the mark alone for a line with no content, whatever comment syntax the block was
+  # written in. Callers digest that text, so the same comment content MUST yield the same text on every scan.
 
   # Contract:
   # When git cannot list the tracked files of a checkout — it exits non-zero or cannot be started — a sweep
@@ -529,14 +646,15 @@ class DomainScanner:
   # Contract:
   # A tracked path name that is not UTF-8 NEVER stops a sweep. A name that matches no code glob is simply not a
   # code file and is ignored. A name that matches a code glob but cannot be represented as UTF-8 is reported on
-  # stderr and skipped, and every other code file is swept as usual. Such a skipped code file is ALSO
-  # recorded as unreadable: listed in `unreadable` under a spelling that is valid UTF-8 text, the odd bytes
-  # shown as escapes, with its entry in `unreadable_groups` naming the groups its block headers name when the
-  # file can be opened, or `None` when it cannot, so the knowledge it holds is held back and NEVER read as gone.
+  # stderr and skipped, and every other code file is swept as usual. No language plugin is asked about such a
+  # name; the file is opened under its real name and searched for `Domain(…)` headers like any other file no
+  # plugin answered for. When it names a group, or nothing can be known about it, it is recorded in `unreadable`
+  # under a spelling that is valid UTF-8 text, the odd bytes shown as escapes, so the knowledge it holds is held back
+  # and NEVER read as gone.
 
   def __init__(self, *, repo: Path, code_globs: list[str]) -> None:
     """
-    Initialise the scanner for one repository.
+    Create a scanner for the code files of one repository.
 
     Args:
       repo: Absolute repository root.
@@ -547,28 +665,42 @@ class DomainScanner:
     self._globs = code_globs
     self._matcher = _scope.GlobMatcher()
 
-    # opt: one owner index per distinct file text, shared by the block and the contract sweep so a file is
-    # parsed once; correct because an index depends only on the text it was built from
-    self._owners: dict[str, _owner.OwnerIndex] = {}
+    # the door to the language plugins, which find the comment blocks of every code file
+    self._language = _language.LanguageBlocks(repo = self._repo)
 
-    # the code files a sweep could not read — a caller must not take their blocks for gone
+    # opt: what the language plugins answered for a file is remembered under a digest of the file's bytes and
+    # shared by the block and the contract sweep, so a file is asked about once; correct because a language
+    # plugin's answer for a file depends only on that file's bytes and on the marker patterns, which never change
+    self._answers: dict[str, tuple[str | None, dict | None, str]] = {}
+
+    # the code files a sweep could not learn the blocks of — a caller must not take their blocks for gone
     self.unreadable: list[str] = []
 
-    # per unreadable file, the groups its block headers still name; None when the file could not be opened at all
+    # per unreadable file, the groups its block headers still name; None when nothing is known about the file
     self.unreadable_groups: dict[str, list[str] | None] = {}
+
+    # per unreadable file, why its blocks could not be learnt
+    self.unreadable_reasons: dict[str, str] = {}
 
   def scan(self) -> dict[str, list[dict]]:
     """
     Return every `Domain(…)` block found in the repo's code files, grouped by group key.
 
     Guarantees:
-      - Blocks of one group are ordered by file path, then by line, on every
-        scan of the same checkout.
+      - Blocks of one group are ordered by file path, then by line, on every scan of the same checkout.
+
+    Notes:
+      - A code file no language plugin answered for is recorded in `unreadable`, `unreadable_groups` and
+        `unreadable_reasons` only when the scanner's own search of its text names a group, or, with `None`, when it
+        cannot be opened at all or its bytes are not line text.
+      - A code file of that case that is line text and names no group is not recorded.
+      - A code file its own language plugin reports it cannot read is always recorded, with the groups the plugin's
+        headers name, possibly none (an empty list).
 
     Returns:
       Mapping of group key to its block dicts (`group`, `path`, `line`, `text`, `heading`,
       `owner_digest`), each list sorted by `(path, line)` for a stable order. `owner_digest` is the
-      digest of the code that owns the block.
+      digest of the code that owns the block, as the file's language plugin reports it.
 
     Raises:
       DomainScanError: When git cannot list the tracked files of the checkout.
@@ -580,8 +712,8 @@ class DomainScanner:
 
     # collect every block, bucketed by its group key
     groups: dict[str, list[dict]] = {}
-    for rel in self._code_files():
-      for block in self._extract_blocks(self._repo / rel, rel):
+    for rel, entry in self._read_entries().items():
+      for block in self._build_blocks(rel, entry):
         groups.setdefault(block[BLOCK_GROUP], []).append(block)
 
     # stable order inside each group: file path, then position in the file
@@ -596,9 +728,9 @@ class DomainScanner:
     Notes:
       - A tracked path name that is not UTF-8 never fails the listing: a name matching no code glob is not a code
         file, and a name matching a code glob is reported on stderr and left out of the result. Such a file is
-        also recorded as unreadable: listed in `unreadable` under a spelling that is valid UTF-8 text, with its
-        groups in `unreadable_groups` (the groups its block headers name when the file can be opened, `None` when
-        it cannot), so its knowledge is held back and never read as gone.
+        searched for group headers under its real name and, when it names a group or nothing can be known about
+        it, recorded in `unreadable` under a spelling that is valid UTF-8 text, so its knowledge is never read as
+        gone.
 
     Returns:
       Sorted list of repo-relative POSIX paths, each valid UTF-8; empty when the repo lies outside any git checkout
@@ -649,63 +781,227 @@ class DomainScanner:
       except UnicodeEncodeError:
         print(f"domain scan: skipped a code file whose name is not UTF-8: {rel!r}", file = sys.stderr)
 
-        # the knowledge the file holds is not gone: it is remembered as unreadable under a spelling that can be
-        # written, with the groups its headers name when it can be opened, so those groups are held back
+        # no language plugin can be asked about a name that cannot be written, so the file is searched for group
+        # headers under its real name and remembered under a spelling that can be written
         # waiver: `backslashreplace` is the stdlib codec error-handler name that spells an unencodable byte out
         spelled = rel.encode(_ENCODING, errors = "backslashreplace").decode(_ENCODING)
-        if spelled not in self.unreadable:
-          self.unreadable.append(spelled)
-          self.unreadable_groups[spelled] = self._probe_groups(self._repo / rel)
+        self._record_unanswered(spelled, self._repo / rel, REASON_ODD_NAME)
         continue
       files.append(rel)
     return files
 
-  @staticmethod
-  def _probe_groups(abs_path: Path) -> list[str] | None:
+  def _read_entries(self) -> dict[str, dict]:
     """
-    Name the groups an unreadable code file still declares blocks for.
+    Return what the language plugins found in every code file whose blocks could be learnt.
 
-    Args:
-      abs_path: Absolute path of a code file whose text could not be read as UTF-8.
+    Notes:
+      - A code file whose blocks could not be learnt is left out of the result.
+      - A code file no language plugin answered for is recorded in `unreadable`, with its groups in
+        `unreadable_groups` and its reason in `unreadable_reasons`, only when the scanner's own search of its text
+        names a group, or, with `None`, it cannot be opened or its bytes are not line text; one that is line text
+        and names no group is left out unrecorded.
+      - A code file its own language plugin reports it cannot read is always recorded, with the groups the plugin's
+        headers name, possibly none (an empty list).
+      - Each recorded file is reported on stderr the first time it is met.
 
     Returns:
-      The sorted group keys of the block headers found by a read that tolerates undecodable bytes; `None` when
-      the file cannot be opened at all, so nothing is known about the groups it holds.
+      Repo-relative path mapped to its language plugin's entry, in path order, for every readable code file.
+
+    Raises:
+      DomainScanError: When git cannot list the tracked files of the checkout.
     """
-    # the bytes as they stand, with every undecodable one replaced: a header line is plain ASCII and survives
+    files = self._code_files()
+
+    # a file is asked about again only when its bytes changed since the answer was remembered; a file that
+    # cannot be opened has no bytes to hand to anyone, so nothing is asked and nothing is known about it
+    prints = { rel: self._read_fingerprint(rel) for rel in files }
+    for rel in files:
+      if prints[rel] is None:
+        if rel not in self.unreadable:
+          print(f"domain scan: a code file could not be opened: {rel}", file = sys.stderr)
+        self._answers[rel] = (None, None, REASON_UNOPENABLE)
+    stale = [
+      rel for rel in files
+      if prints[rel] is not None and (rel not in self._answers or self._answers[rel][0] != prints[rel])
+    ]
+
+    # one request covers every file whose answer is missing or out of date
+    if stale:
+      sweep = self._language.read(stale, MARKERS)
+      for warning in sweep.warnings:
+        print(f"domain scan: {warning}", file = sys.stderr)
+      for rel in stale:
+        self._answers[rel] = (prints[rel], sweep.files.get(rel), sweep.reasons.get(rel) or REASON_NO_ENTRY)
+
+    # Domain(wiki.domains):
+    # # A code file no language plugin answered for
+    # The wiki knows no programming language: the language plugins enabled in the repository find the knowledge
+    # comments of every code file and name the code each comment describes. A code file may therefore go
+    # unanswered for reasons that have nothing to do with its content: no enabled language plugin claims files of
+    # its kind, its language plugin failed or said nothing about it, the plugin could not read it, or its name
+    # cannot be written. What such a file holds is unknown, never empty, so the wiki bounds it without knowing any
+    # syntax: it searches the file's raw text for a knowledge header anywhere on a line. That search may name a
+    # group too many and never one too few. Only the groups it names are held back, and an unanswered file that
+    # names none holds nothing back and is no failure. A file that cannot be opened at all stays wholly unknown,
+    # and every group is held back for it. So does a file whose bytes are not text written one byte per plain
+    # letter: an encoding that pads every letter with an empty byte hides a header from that search, the padding
+    # shows that it may, and the wiki never guesses an encoding to look behind it. A file its own language plugin
+    # reports it cannot read is a different
+    # case: the file is damaged, so it is always shown as a failure, and the groups held back for it are the ones
+    # named by the headers the plugin still made out — none when it made out no header.
+
+    # the readable files' entries; every other file is bounded by the headers it still shows
+    entries: dict[str, dict] = {}
+    for rel in files:
+      _print, entry, reason = self._answers[rel]
+
+      # the language plugin read the file — its entry is the answer
+      if entry is not None and entry[_language.ENTRY_READABLE]:
+        entries[rel] = entry
+        continue
+
+      # the headers the plugin still made out of a file it could not read, when it named any
+      headers = entry.get(_language.ENTRY_HEADERS) if entry is not None else None
+      if headers is not None:
+        if rel not in self.unreadable:
+          print(f"domain scan: the language plugin could not read: {rel}", file = sys.stderr)
+
+        # every `Domain(…)` header names its group; the file is recorded with those, even when there are none
+        named = {
+          match.group(1)
+          for header in headers
+          if header[_language.BLOCK_MARKER] == MARKER_DOMAIN
+          and (match := DOMAIN_HEADER_RE.match(header[_language.HEADER_CONTENT]))
+        }
+        self._record_unreadable(rel, sorted(named), REASON_UNDECODABLE)
+        continue
+
+      # nobody answered for the file: the wiki searches its raw text for the headers itself
+      self._record_unanswered(rel, self._repo / rel, reason if entry is None else REASON_UNOPENED)
+    return entries
+
+  def _read_fingerprint(self, rel: str) -> str | None:
+    """
+    Digest the bytes of one code file.
+
+    Args:
+      rel: Repo-relative POSIX path of the file.
+
+    Returns:
+      Hex sha256 of the file's bytes; `None` when the file cannot be opened.
+    """
     try:
-      # waiver: `replace` is the stdlib codec error-handler name, which keeps the readable lines readable
-      text = abs_path.read_bytes().decode(_ENCODING, errors = "replace")
+      return hashlib.sha256((self._repo / rel).read_bytes()).hexdigest()
     except OSError:
       return None
 
-    # every header names its group, whatever the rest of the file holds
-    return sorted({
-      match.group(1) for match in ( _DOMAIN_HEADER_RE.match(line) for line in text.splitlines() ) if match
-    })
-
-  def _extract_blocks(self, abs_path: Path, rel: str) -> list[dict]:
+  @staticmethod
+  def probe_groups(abs_path: Path) -> tuple[list[str] | None, str | None]:
     """
-    Extract every `Domain(…)` block from one file.
+    Name the groups a code file no language plugin answered for may hold blocks of.
 
     Args:
-      abs_path: Absolute path of the file to sweep.
-      rel: Repo-relative POSIX path recorded on each block.
+      abs_path: Absolute path of the code file.
 
     Returns:
-      List of block dicts in file order; empty when the file is unreadable
-      or carries no block. An unreadable file is also recorded in `unreadable`, with the groups its block headers
-      still name in `unreadable_groups`.
+      A pair of the groups and the reason nothing is known.
+        - Groups: the sorted keys of the `Domain(…)` headers found anywhere on a line, a line ending only at a
+          newline, by a read that tolerates undecodable bytes; `None` when the file cannot be opened at all or its
+          bytes are not line text, so nothing is known about what it holds.
+        - Reason: why nothing is known, in a few words; `None` when the groups are known.
     """
+    # the bytes as they stand, with every undecodable one replaced: a header is plain ASCII and survives
     try:
-      text = abs_path.read_text(encoding = _ENCODING)
-    except (OSError, UnicodeDecodeError):
-      # guard: unreadable or non-text file — nothing to extract, and the file is remembered so
-      # its missing blocks are not read as removed ones
-      if rel not in self.unreadable:
-        self.unreadable.append(rel)
-        self.unreadable_groups[rel] = self._probe_groups(abs_path)
-      return []
+      text = abs_path.read_bytes().decode(_ENCODING, errors = _DECODE_LOSSY)
+    except OSError:
+      return None, REASON_UNOPENABLE
+
+    # guard: a NUL character means the bytes are not line text in a one-byte-per-ASCII-letter encoding (UTF-16
+    # and UTF-32 write one beside every ASCII letter), so a header may stand there unseen — nothing is known
+    if _NUL in text:
+      return None, REASON_NOT_TEXT
+
+    # no comment syntax is assumed: a header counts wherever it stands on a line, and a line ends only at a
+    # newline, so no other control character can cut a header in two
+    return sorted({
+      match.group(1) for match in ( DOMAIN_HEADER_RE.search(line) for line in text.split(_NEWLINE) ) if match
+    }), None
+
+  def _record_unreadable(self, rel: str, groups: list[str] | None, reason: str) -> None:
+    """
+    Remember a code file whose blocks could not be learnt, with the groups it may hold blocks of.
+
+    Notes:
+      - The file is listed once; a later call for the same file replaces its groups and its reason.
+
+    Args:
+      rel: Repo-relative path the file is recorded under, valid UTF-8.
+      groups: The groups the file's headers name; `None` when nothing is known about the file.
+      reason: Why the file's blocks could not be learnt, in a few words.
+    """
+    # the file is listed once, with what is known of it as it stands now
+    if rel not in self.unreadable:
+      self.unreadable.append(rel)
+    self.unreadable_groups[rel] = groups
+    self.unreadable_reasons[rel] = reason
+
+  def _record_unanswered(self, rel: str, abs_path: Path, reason: str) -> None:
+    """
+    Search a code file no language plugin answered for and remember it when it may hold blocks.
+
+    Notes:
+      - A file that is line text and names no group is not recorded.
+      - The recorded reason names why no language plugin answered and, when the search itself could tell nothing
+        about the file, why that is.
+
+    Args:
+      rel: Repo-relative path the file is recorded under, valid UTF-8.
+      abs_path: Absolute path the file is opened by.
+      reason: Why no language plugin answered for the file, in a few words.
+    """
+    groups, unknown = self.probe_groups(abs_path)
+
+    # guard: the file opens and names no group — it holds nothing back and is no failure
+    if groups is not None and not groups:
+      return
+
+    # the file names a group, or nothing can be known about it: it is listed with what the search found, and
+    # the reason says both why nobody answered and, when it differs, why the search could tell nothing either
+    said = reason if unknown is None or unknown == reason else f"{reason}; {unknown}"
+    self._record_unreadable(rel, groups, said)
+
+  @staticmethod
+  def _render_text(lines: list[str]) -> str:
+    """
+    Render the content lines of a block as its stored text.
+
+    Args:
+      lines: The block's comment lines as content, the header first.
+
+    Returns:
+      The lines joined by newlines, each opened by the wiki's own mark.
+    """
+
+    # Decision: the stored text keeps a `#` in front of every line, not the bare content — a group's digest is
+    # taken over this text, and every document generated before the language plugins took over the parsing was
+    # stamped from `#`-comment source lines; dropping the mark would mark every document stale and queue a
+    # rewrite of each. The mark is the wiki's own canonical form now, the same for every language.
+
+    # the mark, one space and the content; the mark alone for a line with no content
+    return "\n".join(f"{_CANON_MARK} {line}" if line else _CANON_MARK for line in lines)
+
+  @classmethod
+  def _build_blocks(cls, rel: str, entry: dict) -> list[dict]:
+    """
+    Build the `Domain(…)` block dicts of one file from its language plugin's entry.
+
+    Args:
+      rel: Repo-relative POSIX path recorded on each block.
+      entry: The language plugin's entry for the file.
+
+    Returns:
+      List of block dicts in file order; empty when the file carries no `Domain(…)` block.
+    """
 
     # Domain(wiki.domains):
     # # What a knowledge block is and where it ends
@@ -716,30 +1012,33 @@ class DomainScanner:
     # recorded with the file and the line it was written at, so the published document can send a
     # reader back to the code the rule governs.
 
-    # the code each block is about, looked up per block below
-    owners = self._ensure_owner_index(text)
-
-    # sweep line by line: a header opens a block, adjacent comment lines extend it
+    # every block of the file by the line its header sits on, to find what a block is followed by
+    found = entry[_language.ENTRY_BLOCKS]
+    by_line = { blk[_language.BLOCK_LINE]: blk for blk in found }
     blocks: list[dict] = []
-    lines = text.splitlines()
-    idx = 0
-    while idx < len(lines):
-      match = _DOMAIN_HEADER_RE.match(lines[idx])
-
-      # not a block header — keep sweeping
-      if not match:
-        idx += 1
+    for blk in found:
+      # not a knowledge block — keep sweeping
+      if blk[_language.BLOCK_MARKER] != MARKER_DOMAIN:
         continue
-      start = idx
-      body = [ lines[idx].strip() ]
-      idx += 1
-      while (
-        idx < len(lines)
-        and _COMMENT_LINE_RE.match(lines[idx])
-        and not _DOMAIN_HEADER_RE.match(lines[idx])
-      ):
-        body.append(lines[idx].strip())
-        idx += 1
+
+      # guard: the header names no group the grammar can read — there is nothing to file the block under
+      match = DOMAIN_HEADER_RE.match(blk[_language.BLOCK_LINES][0])
+      if not match:
+        continue
+
+      # the block's own lines, which the guarantees found below may extend
+      body = list(blk[_language.BLOCK_LINES])
+
+      # Decision: a guarantee written right under a knowledge block, with no line between them, stays part of
+      # that block's text, not cut off where the language plugin ends the block — the run of comment lines up
+      # to the next knowledge header has always been the block, a group's digest is taken over it, and cutting
+      # it would mark such a document stale although no wording moved.
+
+      # the guarantees that follow the block without a gap join its text
+      follower = by_line.get(blk[_language.BLOCK_LINE] + len(body))
+      while follower is not None and follower[_language.BLOCK_MARKER] == MARKER_CONTRACT:
+        body.extend(follower[_language.BLOCK_LINES])
+        follower = by_line.get(blk[_language.BLOCK_LINE] + len(body))
 
       # Domain(wiki.domains):
       # # A block is named by its title line
@@ -749,14 +1048,14 @@ class DomainScanner:
       # the planner reports it instead of inventing a name for it.
 
       # the title line, when the block opens with one
-      title = _BLOCK_TITLE_RE.match(body[1]) if len(body) > 1 else None
+      title = BLOCK_TITLE_RE.match(body[1]) if len(body) > 1 else None
       blocks.append({
         BLOCK_GROUP:   match.group(1),
         BLOCK_PATH:    rel,
-        BLOCK_LINE:    start + 1,
-        BLOCK_TEXT:    "\n".join(body),
+        BLOCK_LINE:    blk[_language.BLOCK_LINE],
+        BLOCK_TEXT:    cls._render_text(body),
         BLOCK_HEADING: title.group(1) if title else None,
-        BLOCK_OWNER:   owners.digest_at(start + 1),
+        BLOCK_OWNER:   blk[_language.BLOCK_OWNER],
       })
     return blocks
 
@@ -766,8 +1065,7 @@ class DomainScanner:
     Attribute every contract to the nearest block of its own file.
 
     Guarantees:
-      - The result is index-aligned with `blocks`; a contract whose file carries
-        no block is dropped.
+      - The result is index-aligned with `blocks`; a contract whose file carries no block is dropped.
 
     Args:
       blocks: One group's `Domain(…)` block dicts.
@@ -799,25 +1097,30 @@ class DomainScanner:
 
   def scan_contracts(self) -> dict[str, list[dict]]:
     """
-    Return every `Contract:` block found in the repo's code files, grouped by
-    the domain group it neighbours.
+    Return every `Contract:` block found in the repo's code files, grouped by the group it neighbours.
 
-    The `Contract:` marker carries no group of its own — a block is attributed
-    to the domain group of the nearest `Domain(…)` header in the same file (by
-    line distance); a file with no `Domain(…)` header carries no attributable
-    contract, so its `Contract:` blocks are dropped.
+    The `Contract:` marker carries no group of its own: a block is attributed to the group of the nearest
+    `Domain(…)` header in the same file, by line distance. A file with no `Domain(…)` header carries no
+    attributable contract, so its `Contract:` blocks are dropped.
 
     Guarantees:
-      - Every returned contract is filed under the group of the nearest
-        `Domain(…)` header in its own file; a file with no such header
-        contributes none.
-      - Contracts of one group are ordered by file path, then by line, on every
-        scan of the same checkout.
+      - Every returned contract is filed under the group of the nearest `Domain(…)` header in its own file; a file
+        with no such header contributes none.
+      - Contracts of one group are ordered by file path, then by line, on every scan of the same checkout.
+
+    Notes:
+      - A code file no language plugin answered for is recorded in `unreadable`, `unreadable_groups` and
+        `unreadable_reasons` only when the scanner's own search of its text names a group, or, with `None`, when it
+        cannot be opened at all or its bytes are not line text.
+      - A code file of that case that is line text and names no group is not recorded.
+      - A code file its own language plugin reports it cannot read is always recorded, with the groups the plugin's
+        headers name, possibly none (an empty list).
 
     Returns:
       Mapping of group key to its contract block dicts (`group`, `path`, `line`, `text`, `symbol`,
-      `owner_digest`), each list sorted by `(path, line)`. `owner_digest` is the digest of the code
-      that owns the block.
+      `owner_digest`), each list sorted by `(path, line)`. `symbol` names the code the contract sits in and
+      `owner_digest` is the digest of the code that owns the block, both as the file's language plugin reports
+      them.
 
     Raises:
       DomainScanError: When git cannot list the tracked files of the checkout.
@@ -834,8 +1137,8 @@ class DomainScanner:
 
     # collect every attributable contract, bucketed by the group it neighbours
     groups: dict[str, list[dict]] = {}
-    for rel in self._code_files():
-      for block in self._extract_contract_blocks(self._repo / rel, rel):
+    for rel, entry in self._read_entries().items():
+      for block in self._build_contracts(rel, entry):
         groups.setdefault(block[BLOCK_GROUP], []).append(block)
 
     # stable order inside each group: file path, then position in the file
@@ -843,27 +1146,20 @@ class DomainScanner:
       blocks.sort(key = lambda blk: (blk[BLOCK_PATH], blk[BLOCK_LINE]))
     return groups
 
-  def _extract_contract_blocks(self, abs_path: Path, rel: str) -> list[dict]:
+  @classmethod
+  def _build_contracts(cls, rel: str, entry: dict) -> list[dict]:
     """
-    Extract every attributable `Contract:` block from one file.
+    Build the attributable `Contract:` block dicts of one file from its language plugin's entry.
 
     Args:
-      abs_path: Absolute path of the file to sweep.
       rel: Repo-relative POSIX path recorded on each block.
+      entry: The language plugin's entry for the file.
 
     Returns:
-      List of block dicts in file order; empty when the file is unreadable,
-      carries no `Contract:` block, or carries no `Domain(…)` header to
-      attribute one to.
+      List of block dicts in file order; empty when the file carries no `Contract:` block, or carries no
+      `Domain(…)` header to attribute one to.
     """
-    try:
-      text = abs_path.read_text(encoding = _ENCODING)
-    except (OSError, UnicodeDecodeError):
-      # guard: unreadable or non-text file — nothing to extract
-      return []
-
-    # the file's own lines are the sweep target for both headers and bodies below
-    lines = text.splitlines()
+    found = entry[_language.ENTRY_BLOCKS]
 
     # Domain(wiki.domains):
     # # How a recorded guarantee inherits a group
@@ -872,126 +1168,44 @@ class DomainScanner:
     # file that documents no concept offers nothing to attribute to, and the guarantees written in it
     # stay out of every published document until a knowledge block joins that file.
 
-    # the neighbourhood a contract inherits its group from: every Domain header's position
+    # the neighbourhood a contract inherits its group from: every Domain header's position, in file order
     domain_lines = [
-      (idx, match.group(1))
-      for idx, line in enumerate(lines)
-      if (match := _DOMAIN_HEADER_RE.match(line))
+      (blk[_language.BLOCK_LINE], match.group(1))
+      for blk in found
+      if blk[_language.BLOCK_MARKER] == MARKER_DOMAIN
+      and (match := DOMAIN_HEADER_RE.match(blk[_language.BLOCK_LINES][0]))
     ]
 
     # guard: no Domain header anywhere in the file — nothing to attribute to
     if not domain_lines:
       return []
 
-    # the AST symbol index this file's contracts anchor their `path:symbol` entry to, and the code each
-    # contract is about
-    symbol_spans = self._collect_symbol_spans(text)
-    owners = self._ensure_owner_index(text)
+    # Decision: nearest-Domain-header attribution, not an `unfiled`-style parking group —
+    # a contract carries no dictionary entry of its own to grow, and `unfiled` already
+    # means "a real group not yet known"; a file with zero Domain headers drops its
+    # contracts above rather than parking them, since nothing would ever refile them.
 
-    # sweep line by line: a header opens a block, adjacent comment lines extend it
-    blocks: list[dict] = []
-    idx = 0
-    while idx < len(lines):
-      # not a contract header — keep sweeping
-      if not _CONTRACT_HEADER_RE.match(lines[idx]):
-        idx += 1
+    # record each contract under its resolved group, with the anchor its Contracts entry needs
+    contracts: list[dict] = []
+    for blk in found:
+      # not a guarantee — keep sweeping
+      if blk[_language.BLOCK_MARKER] != MARKER_CONTRACT:
         continue
-      start = idx
-      body = [ lines[idx].strip() ]
-      idx += 1
-      while (
-        idx < len(lines)
-        and _COMMENT_LINE_RE.match(lines[idx])
-        and not _DOMAIN_HEADER_RE.match(lines[idx])
-        and not _CONTRACT_HEADER_RE.match(lines[idx])
-      ):
-        body.append(lines[idx].strip())
-        idx += 1
 
-      # Decision: nearest-Domain-header attribution, not an `unfiled`-style parking group —
-      # a contract carries no dictionary entry of its own to grow, and `unfiled` already
-      # means "a real group not yet known"; a file with zero Domain headers drops its
-      # contracts above rather than parking them, since nothing would ever refile them.
-
-      # record the block under its resolved group, with the anchor its Contracts entry needs
-      group = min(domain_lines, key = lambda header: abs(header[0] - start))[1]
-      blocks.append({
-        BLOCK_GROUP:  group,
+      # the nearest header is the one fewest lines away from the contract's own header line, above or below;
+      # of two headers equally far the earlier one in the file wins, because the position breaks the tie
+      nearest = min(
+        (abs(line - blk[_language.BLOCK_LINE]), idx) for idx, (line, _group) in enumerate(domain_lines)
+      )[1]
+      contracts.append({
+        BLOCK_GROUP:  domain_lines[nearest][1],
         BLOCK_PATH:   rel,
-        BLOCK_LINE:   start + 1,
-        BLOCK_TEXT:   "\n".join(body),
-        BLOCK_SYMBOL: self._find_symbol_at(symbol_spans, start + 1),
-        BLOCK_OWNER:  owners.digest_at(start + 1),
+        BLOCK_LINE:   blk[_language.BLOCK_LINE],
+        BLOCK_TEXT:   cls._render_text(blk[_language.BLOCK_LINES]),
+        BLOCK_SYMBOL: blk[_language.BLOCK_SYMBOL],
+        BLOCK_OWNER:  blk[_language.BLOCK_OWNER],
       })
-    return blocks
-
-  def _ensure_owner_index(self, text: str) -> _owner.OwnerIndex:
-    """
-    Return the owner index of one file text, building it on first request.
-
-    Args:
-      text: Full text of the file.
-
-    Returns:
-      The owner index of `text`.
-    """
-    return self._owners.setdefault(text, _owner.OwnerIndex(text))
-
-  @staticmethod
-  def _collect_symbol_spans(source: str) -> list[tuple[int, int, str]]:
-    """
-    Map every function/class body in a source file to its line span and qualified name.
-
-    Args:
-      source: Full text of the source file.
-
-    Returns:
-      List of `(start_line, end_line, qualname)` tuples, dotted (`Class.method`)
-      for a nested definition; empty when the source does not parse as Python.
-    """
-    try:
-      tree = ast.parse(source)
-    except (SyntaxError, ValueError):
-      # guard: not Python, or not parseable — no symbols to anchor to
-      return []
-
-    # accumulated as the recursive descent below finds each def/class node
-    spans: list[tuple[int, int, str]] = []
-
-    # descends the tree carrying the dotted qualname prefix of every class/def already entered
-    def walk(node: ast.AST, prefix: str) -> None:
-      for child in ast.iter_child_nodes(node):
-        if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-          qualname = f"{prefix}.{child.name}" if prefix else child.name
-          spans.append((child.lineno, getattr(child, "end_lineno", child.lineno), qualname))
-          walk(child, qualname)
-        else:
-          walk(child, prefix)
-
-    # descend from the module root with an empty qualname prefix
-    walk(tree, "")
-    return spans
-
-  @staticmethod
-  def _find_symbol_at(spans: list[tuple[int, int, str]], line: int) -> str | None:
-    """
-    Resolve the innermost function/class enclosing a source line.
-
-    Args:
-      spans: This file's `(start_line, end_line, qualname)` spans.
-      line: One-based source line to resolve.
-
-    Returns:
-      The innermost enclosing qualname, or `None` when no span covers the line.
-    """
-    covering = [ span for span in spans if span[0] <= line <= span[1] ]
-
-    # guard: no enclosing function/class — module level, or unparsed source
-    if not covering:
-      return None
-
-    # innermost = smallest span
-    return min(covering, key = lambda span: span[1] - span[0])[2]
+    return contracts
 
 
 # ────────────────────────────────────────────────────────────────────────────
@@ -1026,8 +1240,10 @@ class _Survey:
     folded: The documents of every listed group with blocks, in slug order.
     untitled: The `{group, path, line}` of every listed block without a title.
     unreadable: The code files the scan could not read, as repo-relative paths.
-    hidden: Per unreadable code file, the groups its block headers still name, or `None` when the file could not
-      be opened at all and may hold blocks of any group.
+    hidden: Per unreadable code file, the groups its block headers still name, or `None` when nothing can be
+      known about the file (it cannot be opened at all, or its bytes are not line text) and it may hold blocks
+      of any group.
+    reasons: Per unreadable code file, why its blocks could not be learnt.
   """
 
   dictionary: dict[str, str]
@@ -1038,6 +1254,7 @@ class _Survey:
   untitled: list[dict]
   unreadable: list[str]
   hidden: dict[str, list[str] | None]
+  reasons: dict[str, str]
 
 
 # ────────────────────────────────────────────────────────────────────────────
@@ -2159,7 +2376,8 @@ class DomainPlanner:
         missing from what the scan accounts for, and the unreadable file is named on stderr.
       - A group with blocks in a code file the scan could not read is held back: no stale doc, anchor fix,
         contract drop or folder-note rewrite is planned for it, and it is named under `held_groups`, a key
-        present only then; a file that could not be opened at all holds back every group.
+        present only then; a file nothing can be known about (it could not be opened at all, or its bytes are not
+        line text) holds back every group.
       - A group dictionary that is absent or cannot be read raises `DomainDictionaryError`, and a code listing git
         cannot produce raises `DomainScanError`, instead of yielding a plan, so neither is planned as the
         retirement of every doc; a dictionary that lists no group is still a valid plan.
@@ -2183,7 +2401,8 @@ class DomainPlanner:
       `untitled_blocks`, `catalog` (`blocks` and `groups` of the whole tree),
       `index_path`, `index_needs_update`, `language`, `dictionary`, and `output`.
       Also carries `unreadable` (the repo-relative paths of the code files the scan could
-      not read, sorted), present only when there are some, and `held_groups` (the groups held back because part
+      not read, sorted) with `unreadable_reasons` (each such path mapped to why it could not be read), present
+      only when there are some, and `held_groups` (the groups held back because part
       of their blocks sit in an unreadable code file, sorted), present only when there are some.
 
     Raises:
@@ -2232,7 +2451,8 @@ class DomainPlanner:
     # in it is held back whole: none of its documents is rewritten or repaired and its folder note is not
     # regenerated, because regenerating from the readable files alone would silently drop the knowledge in
     # the unreadable one. The groups of such a file are learnt from its block headers while the file can
-    # still be opened. A file that cannot be opened at all may hold blocks of any group, so every group is
+    # still be opened. A file nothing can be known about — one that cannot be opened at all, or one nobody
+    # answered for whose content is not plain text — may hold blocks of any group, so every group is
     # held back until it reads again.
 
     # per group: which docs are stale, which current docs only need an anchor repair, and which bullets
@@ -2311,7 +2531,8 @@ class DomainPlanner:
     # Contract:
     # A group that has blocks in a code file the scan could not read is held back: no stale doc, anchor
     # fix, contract drop or folder-note rewrite is planned for it, and it is named under `held_groups`,
-    # a key present only then. A file that could not be opened at all holds back every group.
+    # a key present only then. A file the scan knows nothing about — it could not be opened at all, or its
+    # bytes are not line text — holds back every group.
 
     # Contract:
     # A group dictionary that is absent or cannot be read raises `DomainDictionaryError`, and a code listing
@@ -2367,6 +2588,7 @@ class DomainPlanner:
       PLAN_OUTPUT:        self.cfg.output,
       # the key is additive: a plan over fully readable code is the plan it always was
       **({ PLAN_UNREADABLE: sorted(survey.unreadable) } if survey.unreadable else {}),
+      **({ PLAN_UNREADABLE_REASONS: dict(sorted(survey.reasons.items())) } if survey.unreadable else {}),
       **({ PLAN_HELD: sorted(held) } if held else {}),
     }
 
@@ -2548,9 +2770,9 @@ class DomainPlanner:
       - Afterwards a restamped doc carries the `domains/discrepancy` tag exactly when its body
         has a `## Discrepancies` section; every other tag is kept.
       - A group with blocks in a code file the scan could not read is held back as `plan` holds it back: it is not
-        stamped or re-anchored at all. A file that could not be opened at all holds back every group. The result
-        names the held groups under `held_groups` and the unreadable files under `unreadable`, each present only
-        when non-empty.
+        stamped or re-anchored at all. A file nothing can be known about (it could not be opened at all, or its
+        bytes are not line text) holds back every group. The result names the held groups under `held_groups` and
+        the unreadable files under `unreadable`, each present only when non-empty.
       - A group dictionary that is absent or cannot be read raises `DomainDictionaryError`, and a code listing git
         cannot produce raises `DomainScanError`, before any doc is touched.
 
@@ -2562,7 +2784,8 @@ class DomainPlanner:
     Returns:
       Dict with `docs` (sorted repo-relative paths of the docs that changed) and
       `anchors_repaired` (count of anchors rewritten); JSON-serialisable as it stands. It also carries
-      `unreadable` (sorted code files the scan could not read) and `held_groups` (sorted groups held back
+      `unreadable` (sorted code files the scan could not read) with `unreadable_reasons` (each such path mapped
+      to why it could not be read) and `held_groups` (sorted groups held back
       because part of their blocks sit in such a file), each present only when non-empty.
 
     Raises:
@@ -2579,7 +2802,8 @@ class DomainPlanner:
     # Contract:
     # A restamp holds back the same groups a plan holds back: a group with blocks in a code file the scan
     # could not read is NEVER stamped or re-anchored, because its digest would rest on the readable files
-    # alone. A file that could not be opened at all holds back every group. The result names such groups
+    # alone. A file the scan knows nothing about — it could not be opened at all, or its bytes are not line
+    # text — holds back every group. The result names such groups
     # under `held_groups` and the unreadable files under `unreadable`, each present only when non-empty.
 
     # Contract:
@@ -2615,6 +2839,7 @@ class DomainPlanner:
       RESTAMP_DOCS:    sorted(touched),
       RESTAMP_ANCHORS: anchors,
       **({ PLAN_UNREADABLE: sorted(survey.unreadable) } if survey.unreadable else {}),
+      **({ PLAN_UNREADABLE_REASONS: dict(sorted(survey.reasons.items())) } if survey.unreadable else {}),
       **({ PLAN_HELD: sorted(held) } if held else {}),
     }
 
@@ -2726,6 +2951,7 @@ class DomainPlanner:
       untitled   = untitled,
       unreadable = list(scanner.unreadable),
       hidden     = dict(scanner.unreadable_groups),
+      reasons    = dict(scanner.unreadable_reasons),
     )
 
   def _fold_docs(self,

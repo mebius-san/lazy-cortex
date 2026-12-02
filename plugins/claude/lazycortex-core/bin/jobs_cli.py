@@ -18,7 +18,9 @@ from pathlib import Path
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 from constants import JobCollectKey, JobMarker  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
-from expert_runtime import bootstrap_default_routines, list_jobs  # pylint: disable=import-error
+from expert_runtime import list_jobs  # pylint: disable=import-error
+# waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
+from routine_types import bootstrap_default_routines  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 from plugin_locator import query_repo_root  # pylint: disable=import-error
 

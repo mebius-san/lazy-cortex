@@ -156,8 +156,8 @@ def is_decision_clean(repo: Path, file_path: Path, *, bot_emails: set[str], boun
   rel = str(file_path.resolve().relative_to(repo.resolve()))
   for record in _doc_history.read_revisions(repo, rel):
     # the review's newest own commit closes the span: everything older the review has already answered
-    # waiver: `plugins/claude/lazycortex-specs/bin/coordinator_dispatch.py` shares this basename; a whole-project mypy
-    # run resolves the bare import to that unrelated module and checks the attribute against the wrong file
+    # waiver: `plugins/claude/lazycortex-specs/bin/coordinator_dispatch.py` shares this basename; a whole-project
+    # mypy run resolves the bare import to that unrelated module and checks the attribute against the wrong file
     if _coordinator_dispatch.is_bot_email(record.author_email, boundary_emails):  # type: ignore[attr-defined]
       return True
 
@@ -216,8 +216,8 @@ def main(argv: list[str]) -> int:
 
   # the system identities and the history are read together; either failing leaves the answer unknown
   try:
-    # waiver: `plugins/claude/lazycortex-specs/bin/coordinator_dispatch.py` shares this basename; a whole-project mypy
-    # run resolves the bare import to that unrelated module and checks the attributes against the wrong file
+    # waiver: `plugins/claude/lazycortex-specs/bin/coordinator_dispatch.py` shares this basename; a whole-project
+    # mypy run resolves the bare import to that unrelated module and checks the attributes against the wrong file
     settings = _coordinator_dispatch.load_settings(  # type: ignore[attr-defined]
         _review_locator.query_settings_root(file_path.parent))
     clean = is_decision_clean(

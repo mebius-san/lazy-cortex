@@ -1,0 +1,65 @@
+{
+  "name": "lazycortex-html",
+  "version": "0.2.0",
+  "description": "HTML, Jinja template and CSS discipline as a plugin: one canon and one chk-html checker for pages, templates and stylesheets, plus the HTML and CSS language provider for other lazycortex plugins. Installs once per repo via /lazy-html.install.",
+  "author": {
+    "name": "Mebius-san"
+  },
+  "dependencies": ["lazycortex-core"],
+  "provides_experts": [
+    "html.code-reviewer"
+  ],
+  "provides_languages": {
+    "html": {
+      "extensions": [".html", ".htm", ".html.j2", ".html.jinja", ".html.jinja2"]
+    },
+    "css": {
+      "extensions": [".css"]
+    }
+  },
+  "provides_guidelines": {
+    "architect": [
+      "lazycortex-html:lazy-html.markup-guidelines",
+      "docs/guidelines/html/markup_guidelines.md",
+      "lazycortex-html:lazy-html.css-guidelines",
+      "docs/guidelines/html/css_guidelines.md"
+    ],
+    "planner": [
+      "lazycortex-html:lazy-html.markup-guidelines",
+      "docs/guidelines/html/markup_guidelines.md",
+      "lazycortex-html:lazy-html.css-guidelines",
+      "docs/guidelines/html/css_guidelines.md"
+    ],
+    "ui-designer": [
+      "lazycortex-html:lazy-html.markup-guidelines",
+      "docs/guidelines/html/markup_guidelines.md",
+      "lazycortex-html:lazy-html.css-guidelines",
+      "docs/guidelines/html/css_guidelines.md",
+      "lazycortex-html:lazy-html.comment-guidelines"
+    ],
+    "developer": [
+      "lazycortex-html:lazy-html.markup-guidelines",
+      "docs/guidelines/html/markup_guidelines.md",
+      "lazycortex-html:lazy-html.css-guidelines",
+      "docs/guidelines/html/css_guidelines.md",
+      "lazycortex-html:lazy-html.comment-guidelines",
+      "lazycortex-html:lazy-html.checking-guidelines"
+    ],
+    "reviewer": [
+      "lazycortex-html:lazy-html.markup-guidelines",
+      "docs/guidelines/html/markup_guidelines.md",
+      "lazycortex-html:lazy-html.css-guidelines",
+      "docs/guidelines/html/css_guidelines.md",
+      "lazycortex-html:lazy-html.comment-guidelines"
+    ],
+    "tester": [
+      "lazycortex-html:lazy-html.checking-guidelines"
+    ],
+    "debugger": [
+      "lazycortex-html:lazy-html.markup-guidelines",
+      "docs/guidelines/html/markup_guidelines.md",
+      "lazycortex-html:lazy-html.css-guidelines",
+      "docs/guidelines/html/css_guidelines.md"
+    ]
+  }
+}

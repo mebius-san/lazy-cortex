@@ -1,12 +1,17 @@
-/* Auto-fit mermaid diagrams to container width.
- * Mermaid emits SVG with explicit pixel width, which overflows the editor
- * column. SVG has a viewBox, so max-width:100% lets the browser rescale it. */
+/*
+  auto-fit mermaid diagrams to container width.
+  Mermaid emits SVG with explicit pixel width, which overflows the editor
+  column. SVG has a viewBox, so max-width:100% lets the browser rescale it.
+*/
 
+/* the diagram shrinks to the column and stays centred */
 .markdown-preview-view .mermaid > svg,
 .markdown-rendered .mermaid > svg,
 .markdown-source-view .mermaid > svg {
-  max-width: 100% !important;
-  height: auto !important;
   display: block;
+  /* waiver: must beat the pixel width mermaid writes on the SVG itself */
+  max-width: 100% !important;
+  /* waiver: must beat the pixel height mermaid writes on the SVG itself */
+  height: auto !important;
   margin: 0 auto;
 }

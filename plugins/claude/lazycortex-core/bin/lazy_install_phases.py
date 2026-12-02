@@ -667,7 +667,8 @@ def record_python_env(repo: Path | str, command: str, executable: str) -> str:
     # waiver: install-phase outcome token, not a reusable domain key
     return "not-needed"
 
-  # call sites expand the variable quoted, as one word — a multi-word command (`py -3`) is replaced by its interpreter's path
+  # call sites expand the variable quoted, as one word — a multi-word command (`py -3`) is replaced by its
+  # interpreter's path
   value = command if len(command.split()) == 1 else Path(executable).as_posix()
 
   # merge into the local settings' env block, creating the file when absent
@@ -1054,8 +1055,8 @@ def bootstrap_daemon_git(repo: Path | str) -> str:
   # one true answer: which branch is checked out, and whether a remote named `origin` exists to
   # publish routine commits to. A checkout with no such remote has nowhere to publish generated
   # commits, so nothing is assumed there — this holds even for a checkout whose only remote goes by
-  # another name, which receives the branch alone. Once an operator has written anything into this block by hand, it is never
-  # touched again by this derivation, on any later run.
+  # another name, which receives the branch alone. Once an operator has written anything into this block by hand,
+  # it is never touched again by this derivation, on any later run.
 
   repo = Path(repo)
   branch = _git_capture(repo, [ "rev-parse", "--abbrev-ref", "HEAD" ])

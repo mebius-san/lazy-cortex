@@ -5,8 +5,8 @@ Defining each literal once here means a mistyped name surfaces as an `AttributeE
 silent state corruption in a running worker.
 
 The containers below hold plain `str` constants, not enums, so `value == Container.X` stays a string comparison and
-parsed strings keep matching. The one exception is `LangId`, a `StrEnum` whose members still compare equal to the
-plain code strings.
+parsed strings keep matching. The exceptions are `LangId`, `MemberBuildState` and `BuildOutcomeKind`, `StrEnum`
+classes whose members still compare equal to the plain strings.
 """
 from __future__ import annotations
 
@@ -91,8 +91,8 @@ class ReviewResultValue:
   APPROVED = "approved"
   # A round that closed accepted, with concerns recorded alongside it.
   APPROVED_WITH_CONCERNS = "approved-with-concerns"
-  # An operator sent a report back to its writer; not an acceptance. Review's own `ResultValue` carries the same token —
-  # duplicated here because specs never imports review's Python.
+  # An operator sent a report back to its writer; not an acceptance. Review's own `ResultValue` carries the same
+  # token — duplicated here because specs never imports review's Python.
   SENT_BACK = "sent-back"
   # An operator sent a report back to the plan; not an acceptance. Duplicated from review's `ResultValue` likewise.
   SENT_TO_PLAN = "sent-to-plan"
@@ -1020,6 +1020,7 @@ class CoherenceJob:
     EXPERT: The expert the check is dispatched to.
     KIND: The request kind the check's payload carries.
     PROTOCOL: The protocol reference the check's expert reads.
+    SIGNALS_PROTOCOL: The expert-signals protocol reference the check's expert reads for its `Language` section.
     DEDUP_SUFFIX: The suffix the job's dedup key puts after the checked document's path.
     RESULT: The result file the expert writes into its job's `result/`.
     NEIGHBOUR_BUDGET: The most neighbour text one check names, in bytes on disk (150 KB).
@@ -1031,6 +1032,8 @@ class CoherenceJob:
   KIND = "check"
   # The protocol reference the check's expert reads.
   PROTOCOL = "lazycortex-specs:lazy-spec.coherence-protocol"
+  # The expert-signals protocol reference the check's expert reads for its `Language` section.
+  SIGNALS_PROTOCOL = "lazycortex-specs:lazy-spec.expert-signals-protocol"
   # The suffix the job's dedup key puts after the checked document's path.
   DEDUP_SUFFIX = ":coherence"
   # The result file the expert writes into its job's `result/`.
@@ -1182,7 +1185,8 @@ class JobMarker:
   # A wake the busy-guard declined while a coordinator job was running; redeemed by re-resolving triggers against the
   # asset's current state once the job frees.
   DECLINED = "declined"
-  # The `PENDING_WAKE` value a retired coordinator job raises when the note it leaves still holds a ticked launch row;
+  # The `PENDING_WAKE` value a retired coordinator job raises when the note it leaves still holds a ticked launch
+  # row;
   # redeemed by re-resolving triggers against the asset's current state, falling back to the `tick-pending` trigger
   # when nothing more specific resolves. The postman sweep delivers it like `JOB_DONE`, and any dispatch of the asset
   # consumes it, like `DECLINED`.

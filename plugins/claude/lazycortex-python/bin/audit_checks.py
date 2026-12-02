@@ -2,7 +2,7 @@
 Audit check implementations for /lazy-python.audit.
 
 CLI: `python3 audit_checks.py check<N> <consumer_repo_dir>` runs the named check;
-emits a JSON `{"severity": "PASS"|"WARN"|"FAIL", "message": "..."}` line to stdout
+emits a JSON `{"severity": "PASS"|"INFO"|"WARN"|"FAIL", "message": "..."}` line to stdout
 and returns 0 (the skill aggregates severities; a non-zero return would mean the
 check itself crashed, not a finding).
 """
@@ -29,11 +29,11 @@ if TYPE_CHECKING:
 _BIN = Path(__file__).resolve().parent
 if str(_BIN) not in sys.path:
   sys.path.insert(0, str(_BIN))
-# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via sys.path
-import pcf  # noqa: E402  # pylint: disable=import-error,wrong-import-position
-# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via sys.path
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
 from venv_spec import VenvSpec  # noqa: E402  # pylint: disable=import-error,wrong-import-position
-# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via sys.path
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
 import overlay_adopt  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 
 # One value of a JSON settings file.
@@ -305,7 +305,8 @@ class Check5Pyproject:
     consumer_dir: Absolute path to the consumer repository root.
   """
 
-  # The `pch` section is added by install only when PyCharm is present on the machine, so it is NOT a required section.
+  # The `pch` section is added by install only when PyCharm is present on the machine, so it is NOT a required
+  # section.
   REQUIRED: tuple = ("tool.pcf", "tool.toi", "tool.pytest", "tool.mypy", "tool.pylint", "tool.ruff")
 
   def __init__(self, *, consumer_dir: Path) -> None:
@@ -731,81 +732,6 @@ class Check11Venv:
 
 
 # ----------------------------------------------------------------------------------------
-class Check12DomainDictionary:
-  """
-  Verify a domain-groups dictionary exists once the sources carry `Domain(...)` blocks.
-
-  Attributes:
-    DOMAIN_RE: Pattern matching a `Domain(...)` marker comment in a source file.
-    PRUNED_DIRS: Directory names never descended into while scanning for markers.
-    consumer_dir: Absolute path to the consumer repository root.
-  """
-
-  DOMAIN_RE = re.compile(r'#\s*Domain\s*\(')
-  PRUNED_DIRS = ("node_modules", "__pycache__")
-
-  def __init__(self, *, consumer_dir: Path) -> None:
-    self.consumer_dir: Path = consumer_dir
-
-  def _marked_sources(self) -> list[str]:
-    """
-    Collect the Python sources carrying at least one `Domain(...)` marker comment.
-
-    Returns:
-      Sorted list of repo-relative paths, empty when no source is marked.
-    """
-    # limit: walks the worktree instead of the tracked set, so an ignored .py counts too;
-    # switch to `git ls-files` if generated Python ever starts carrying markers
-    marked: list[str] = []
-    for root, dirs, files in os.walk(self.consumer_dir):
-      dirs[:] = [name for name in dirs if not name.startswith(".") and name not in self.PRUNED_DIRS]
-      for name in files:
-        # guard: only Python sources carry the marker this check counts
-        if not name.endswith(".py"):
-          continue
-        source = Path(root) / name
-        try:
-          text = source.read_text(errors = "replace", encoding = "utf-8")
-        # a source that cannot be read yields no marker; the audit reports on what it could read
-        except OSError:
-          continue
-        if self.DOMAIN_RE.search(text):
-          marked.append(str(source.relative_to(self.consumer_dir)))
-    return sorted(marked)
-
-  def run(self) -> dict:
-    """
-    Report whether the marked sources have a dictionary to resolve their groups against.
-
-    Returns:
-      Finding dict with `severity` (PASS or WARN) and a `message` string.
-    """
-
-    # Domain(wiki.domains):
-    # # Domain dictionary becomes required only once knowledge is filed
-    # A domain-groups dictionary is optional until at least one source in the project actually
-    # carries a domain knowledge marker; only from that point does the dictionary's absence
-    # become a finding, since before any marker exists there is nothing yet for a dictionary
-    # to resolve groups against.
-
-    dictionary = pcf.resolve_dictionary(self.consumer_dir)
-
-    # a dictionary is present, so every group in code has something to resolve against
-    if dictionary.exists():
-      return {"severity": "PASS", "message": f"domain-groups dictionary present ({dictionary})"}
-
-    # no dictionary — a finding only once the code actually files knowledge under groups
-    marked = self._marked_sources()
-    if not marked:
-      return {"severity": "PASS", "message": "no Domain(...) blocks in the sources — no dictionary needed yet"}
-    return {
-      "severity": "WARN",
-      "message": (f"{len(marked)} source(s) carry Domain(...) blocks but no dictionary at {dictionary} "
-                  "— run /lazy-python.knowledge-sweep to build it"),
-    }
-
-
-# ----------------------------------------------------------------------------------------
 class Check13MypyPlugin:
   """
   Audit check for the consumer's protected-access mypy plugin wiring and the currency of its deployed shim.
@@ -1171,7 +1097,6 @@ def main() -> int:
     "check9": Check9ClaudeMd,
     "check10": Check10Hook,
     "check11": Check11Venv,
-    "check12": Check12DomainDictionary,
     "check13": Check13MypyPlugin,
     "check14": Check14WorktreeVenv,
     "check15": Check15LegacyOverlay,

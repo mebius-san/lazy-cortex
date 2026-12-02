@@ -445,7 +445,8 @@ def doctor_tick(repo: Path) -> dict:
   # has sat unresolved for at least an hour, long enough that nobody is coming to fix it by
   # hand, or a dead job that has never been given a retry-or-give-up judgment. A halt for any
   # other reason is outside the doctor's scope: the remote-outage ones are cleared on their own
-  # once a probe answers, and the rest wait for the operator. Because the doctor never reports back to anything that consumes
+  # once a probe answers, and the rest wait for the operator. Because the doctor never reports back to
+  # anything that consumes
   # its answer, a finished dispatch — successful or not — is recycled before a new one is
   # queued; otherwise the one dedicated doctor slot would stay occupied by old work and no
   # newly triggered condition could ever be looked at.

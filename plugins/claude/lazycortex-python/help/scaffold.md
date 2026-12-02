@@ -1,7 +1,7 @@
 ---
 chapter_type: block
 summary: Canonical Python file skeletons — python-template.py for regular files, init-template.py for __init__.py — installed once via /lazy-python.install Step 6.
-last_regen: 2026-11-29
+last_regen: 2026-12-02
 diagram_spec:
   anchor: "How the templates reach your project"
   request: "Flow showing python-template.py, init-template.py, and scaffold.entries.json shipping from the plugin, scaffold-sync copying both templates into .claude/templates/python/ in the consumer project, and the lazy-core.scaffold rule matching a new *.py file against python-template.py or, when the file is an __init__.py, against init-template.py instead (the more specific glob wins)"
@@ -10,8 +10,8 @@ source_skills:
   - python/init-template.py
   - python/scaffold.entries.json
   - lazy-python.install
-source_sha: 0f7bd5a43f90b801c81b838142cc0b5010f9edba
-surface_sha: 77c2c6b40e8a69433e4a5f5a2ef6794afe57dbb7754992063553afc46bb40cff
+source_sha: 05ae022050741911f39f7fba7875656188d18763
+surface_sha: 2bd8f61113343846457f817954bf2460d4459dff8419a651b740c253dfcdad9b
 ---
 # Python file scaffold
 

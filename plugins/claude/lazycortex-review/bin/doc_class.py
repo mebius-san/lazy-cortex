@@ -28,9 +28,11 @@ _BIN = Path(__file__).resolve().parent
 if str(_BIN) not in sys.path:
   sys.path.insert(0, str(_BIN))
 
-# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via sys.path
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
 import frontmatter as _fm  # noqa: E402  # pylint: disable=import-error,wrong-import-position
-# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via sys.path
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
 from keys import JobKey  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 
 
@@ -214,7 +216,8 @@ def class_for_file(settings: dict, repo: Path, file_path: Path) -> dict | None:
   # product's tree lying inside its parent's — the more specific scope wins, measured as the
   # run of literal path segments a class anchors on before its first wildcard, so a deeper
   # tree is never served by the broader product that merely contains it. Only when two scopes
-  # anchor equally deep does the order they were configured in settle the match. A type with no matching class at all resolves to no review class,
+  # anchor equally deep does the order they were configured in settle the match. A type with no matching class at all
+  # resolves to no review class,
   # by design, even when some class's paths cover the document. Only a document carrying no
   # type value at all is not a typed catalog document, and it instead resolves to the first
   # configured class whose paths cover it.

@@ -22,13 +22,11 @@ import error_ledger  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 import runtime_state  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
-from expert_runtime import JOBS_BASE  # pylint: disable=import-error
-# waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 from job_response import is_job_bundle  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 from constants import (  # pylint: disable=import-error
-  HaltKey, HaltReason, IncidentActor, IncidentKey, IncidentKind, IncidentPhase, IncidentSeverity, JobArtifact,
-  JobConfigKey, JobFile, JobMarker, JobRequestKey, StateKey, WorkspaceMode,
+  JOBS_BASE, HaltKey, HaltReason, IncidentActor, IncidentKey, IncidentKind, IncidentPhase, IncidentSeverity,
+  JobArtifact, JobConfigKey, JobFile, JobMarker, JobRequestKey, StateKey, WorkspaceMode,
 )
 
 from typing import TYPE_CHECKING
@@ -511,7 +509,7 @@ def sweep_orphaned(repo: Path, *, triggered_by: str, on_halt: Callable[..., None
   Notes:
     - A job whose spawn may still be running is named once in the error ledger as holding the daemon's publish.
     - A job with no spawn left running has that proof recorded, which lifts its hold; a job that held the publish
-      and is no longer an orphaned claim has its hold lifted too.
+      and is no longer an orphaned claim has its hold lifted too, but only once no spawn of it is left.
 
   Args:
     repo: Repository root containing the expert job tree.
@@ -519,17 +517,21 @@ def sweep_orphaned(repo: Path, *, triggered_by: str, on_halt: Callable[..., None
     on_halt: The halt-accounting callable, called with the same keywords as the daemon's `record_halt`.
 
   Returns:
-    True when such a job's spawn may still be running — it is alive, or the process table cannot be read — so
-    a commit may still land after the sweep; False otherwise.
+    True when such a job's spawn, or the spawn of a closed job that still holds the publish, may still be running —
+    it is alive, or the process table cannot be read — so a commit may still land after the sweep; False otherwise.
   """
   # every orphaned claim of a barred job is judged
   running = False
   for expert, jdir in _iter_bundles(repo):
     orphaned = _is_orphaned_claim(jdir)
 
-    # a job that held the publish and is no longer an orphaned claim was settled; its hold is lifted
+    # a job that held the publish and is no longer an orphaned claim is settled once no spawn of it is left; a
+    # spawn still running, or a process table that cannot be read, keeps the hold
     if not orphaned and (jdir / JobArtifact.PUBLISH_HELD).exists():
-      _resolve_held_publish(repo, expert, jdir)
+      if find_spawn_pids(jdir) == []:
+        _resolve_held_publish(repo, expert, jdir)
+      else:
+        running = True
 
     # guard: only an orphaned claim of a barred job is judged
     if not orphaned or read_barred_identity(jdir) is None:

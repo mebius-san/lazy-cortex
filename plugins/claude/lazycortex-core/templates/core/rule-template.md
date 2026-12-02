@@ -30,5 +30,6 @@ Authoring notes (delete before saving):
 - No fenced code block > 10 lines (FAIL). Move runnable templates to `<plugin>/templates/`.
 - Filename: `namespace.name.md` (dot-namespace).
 - Cross-references in the body must resolve on disk.
+- Clause style: a case and an action, as bullets, per `lazy-core.rule-writing § 6.1`.
 - Plugin-shipped rules add a final `## Enforcement` section naming the audit/skill that emits findings for the invariants above (see `lazy-core.{rule,skill,agent}-writing.md` for examples). Project-local rules with no audit behind them omit this section.
 -->

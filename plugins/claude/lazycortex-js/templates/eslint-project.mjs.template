@@ -1,0 +1,20 @@
+// ESLint configuration of this project.
+// Created once by /lazy-js.install and never rewritten by it: the file is the project's own.
+//
+// The shipped rule set comes first; whatever follows it wins, so a project addition or override goes below.
+
+// waiver: the shipped rule set is one install-managed file with no directory index, and ESLint dictates its
+// default export
+import lazyJsBase from "./cli/eslint/lazy-js-base.mjs";
+
+
+// waiver: ESLint reads a flat config from the default export, the one place a default export is forced
+export default [
+  ...lazyJsBase,
+
+  // Project additions go here, for example Node globals for a directory of command-line scripts:
+  // {
+  //   files: [ "tools/**/*.js" ],
+  //   languageOptions: { globals: { ...globals.node } },
+  // },
+];

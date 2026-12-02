@@ -20,21 +20,29 @@ _BIN = Path(__file__).resolve().parent
 if str(_BIN) not in sys.path:
   sys.path.insert(0, str(_BIN))
 
-# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via sys.path
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
 import axes as _axes  # noqa: E402  # pylint: disable=import-error,wrong-import-position
-# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via sys.path
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
 import dispatch as _dispatch  # noqa: E402  # pylint: disable=import-error,wrong-import-position
-# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via sys.path
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
 import markers as _markers  # noqa: E402  # pylint: disable=import-error,wrong-import-position
-# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via sys.path
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
 import scope as _scope  # noqa: E402  # pylint: disable=import-error,wrong-import-position
-# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via sys.path
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
 import term_dictionary as _term_dictionary  # noqa: E402  # pylint: disable=import-error,wrong-import-position
-# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via sys.path
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
 import term_links as _term_links  # noqa: E402  # pylint: disable=import-error,wrong-import-position
-# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via sys.path
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
 import terms as _terms  # noqa: E402  # pylint: disable=import-error,wrong-import-position
-# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via sys.path
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
 from textfile import TextFile  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 
 
@@ -523,8 +531,8 @@ class TermsMigration:
     if any(_KEY_LEGACY_FILE in cfg for _, cfg, _ in served):
       return True
 
-    # a document of a scope still carrying an old terms line of a term its dictionary holds, or a link to a heading of
-    # the old file that the pass would move onto a term file, has work left
+    # a document of a scope still carrying an old terms line of a term its dictionary holds, or a link to a heading
+    # of the old file that the pass would move onto a term file, has work left
     for _, cfg, directory in served:
       plan = self._build_plan(cfg, directory)
       known = { stem.casefold() for stem in plan.terms }
@@ -610,13 +618,13 @@ class TermsMigration:
     # documents, folder notes, documents inside dictionary directories or the generated domain tree, and documents
     # the scope excludes from link editing are left as they are, a terms section in them included. A document that is
     # not valid UTF-8 never stops the migration: it is skipped, named, and listed in the report of its scope.
-    # Each document is read once, and its new text is made from exactly what was read. A document that changed on disk
-    # between that reading and the write is someone's edit: it is left as it stands and named in the report, never
-    # overwritten.
-    # A link to a heading of the old file may stand where no link edit reaches: on a heading line, on a checkbox line,
-    # in a comment, in code. It stays as written, as before, but it is no longer silent: the run names each such link,
-    # per document, so the operator can move it by hand. The check of whether the migration still has work never
-    # counts such a link, because the run can never close it.
+    # Each document is read once, and its new text is made from exactly what was read. A document that changed on
+    # disk between that reading and the write is someone's edit: it is left as it stands and named in the report,
+    # never overwritten.
+    # A link to a heading of the old file may stand where no link edit reaches: on a heading line, on a checkbox
+    # line, in a comment, in code. It stays as written, as before, but it is no longer silent: the run names each
+    # such link, per document, so the operator can move it by hand. The check of whether the migration still has
+    # work never counts such a link, because the run can never close it.
 
     # Contract:
     # A scope whose dictionary directory holds a file that the cut of its live old dictionary file would not write
@@ -1864,8 +1872,8 @@ class TermsSweep:
     # A failed queueing never writes it. A marker once present is never rewritten, not even by a sweep that names
     # that scope. A marker is never written for a scope that is not migrated yet: it would stop the real sweep once
     # the operator migrates the scope by hand. The sweep counts as pending while a scope has documents and no marker,
-    # and the pending-check can be asked to leave out the scopes not migrated yet, so the migration step does not stay
-    # pending on them. A sweep over every scope that marks leaves out the scopes whose marker is already there.
+    # and the pending-check can be asked to leave out the scopes not migrated yet, so the migration step does not
+    # stay pending on them. A sweep over every scope that marks leaves out the scopes whose marker is already there.
 
     # only a sweep asked to mark writes the marker
     if not mark:

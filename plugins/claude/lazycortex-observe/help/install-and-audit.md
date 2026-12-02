@@ -1,14 +1,14 @@
 ---
 chapter_type: block
 summary: Install, verify health, and tear down the lazycortex-observe metrics shipper on any host.
-last_regen: 2026-11-12
+last_regen: 2026-12-02
 no_diagram: true
 source_skills:
   - lazy-observe.install
   - lazy-observe.uninstall
   - lazy-observe.audit
-source_sha: 902130049897392c176eceb5a8d7a8348db7a9bf
-surface_sha: 13fde0720bf395293c66601cc1bd4ab377a1bd6c65c2e54b0615a1eb41050714
+source_sha: c9994369a1d6afb873b8a186908350ba251cb97a
+surface_sha: 73616572ed5c14828bb3fa615ed77661f033643d7037ae74c9c2f25668926576
 ---
 # Install and audit
 

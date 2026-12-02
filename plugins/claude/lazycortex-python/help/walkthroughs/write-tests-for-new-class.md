@@ -1,7 +1,7 @@
 ---
 chapter_type: walkthrough
 summary: Dispatch lazy-python.test-writer against a new class and get a test file that covers all nine Paranoid-Testing categories, verified by tst-py.
-last_regen: 2026-11-29
+last_regen: 2026-12-02
 diagram_spec:
   anchor: "How test-writer walks a class"
   request: "Sequence diagram showing: user invokes lazy-python.test-writer for a target class; agent reads plugin canon (testing-guidelines + checking-guidelines) then project overlay (testing_guidelines.md, checking_guidelines.md, CLAUDE.md ## Testing section); agent identifies test targets (init paths, public methods, properties, documented guarantees, exceptions, operator overloads, Contract: blocks, Domain(...): blocks, opt: clauses); agent writes test file covering all 9 Paranoid-Testing categories; agent runs chk-py per file then chk-py all then tst-py on the module. Show the guideline read order (canon first, overlay second, CLAUDE.md ## Testing third) and the three-step toolchain verification."
@@ -9,8 +9,8 @@ source_skills:
   - lazy-python.test-writer
   - lazy-python.testing-guidelines
   - tst
-source_sha: c8d6f50bd6fdebd615fa6f99cab12360a3e238d0
-surface_sha: fce1621bf998895299f538668b19212cd23e26683ef79b4c8718c7a818a9a517
+source_sha: 6871d709c1617799ff8a3c90ac5b95638a6b1ce7
+surface_sha: 9acd12ec1b4bcc5ede9d0325abc0507062dea183329f00097ea7da39b7f67aba
 ---
 # Generate tests that cover all nine Paranoid-Testing categories for a new class
 
@@ -156,6 +156,8 @@ If your project aggregates its suites through re-export shims (a `test_all.py` t
 ```
 
 If your project has no such shims, no key ever repeats and the line never prints — the run behaves exactly as before.
+
+Inside a git checkout, `tst-py` also never collects tests from a path git ignores — installed third-party packages and build output inside the tested tree stay out of the run — while a path you name on the command line is still collected. `chk-py` treats a directory you name the same way: it checks the Python files under it minus whatever git ignores, and a file you name explicitly is always checked. So the new test file must not sit under an ignored path if you want the agent's verification to reach it.
 
 Every `tst-py` run also loads a CPU-yield plugin. It lowers the priority of the whole pytest process tree (niceness on POSIX, the below-normal priority class on Windows) and caps the automatic worker count of `pytest-xdist` at all CPUs but two, so several test runs going at once — yours and the agent's, or a few agents' — leave the machine responsive. It needs no setting and changes no result, only how politely the run shares the machine.
 

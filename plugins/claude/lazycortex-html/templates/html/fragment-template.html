@@ -1,0 +1,23 @@
+{# entry list, replaced as a whole by the page that includes it #}
+<ul class="entry-list" id="entry-list">
+  {% for entry in entries %}
+    <li class="entry-row">{{ entry.title }}</li>
+  {% endfor %}
+</ul>
+
+{#
+  authoring notes (delete before saving):
+
+  - A fragment holds one root construct, one element or one template block,
+    and no doctype, html, head or body. A fragment that needs two roots is
+    two fragments.
+  - Comments are template comments, never HTML comments: a template comment
+    does not reach the browser.
+  - Two spaces per level; elements and template blocks nest in one ladder.
+  - Every chunk after a blank line starts with a lowercase purpose comment.
+  - An id or data attribute a script or another template relies on is
+    recorded in a Contract block above the element.
+  - Class and id names are kebab-case, three characters or more; a loop
+    variable is named after its item.
+  - Run the project's chk-html on the file before finishing.
+#}

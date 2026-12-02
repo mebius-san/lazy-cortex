@@ -1,7 +1,7 @@
 ---
 name: lazy-experts.audit
 description: "Run when the operator asks whether this project's expert composition is still sound, or when an expert dispatch fails in a way that smells like config — an agent ref that does not resolve, a class-map role with no entry. Delegated from `lazy-core.doctor` Phase 3. Read-only; the fix is `/lazy-experts.install`."
-allowed-tools: Read, Glob, Grep, Write, Bash(python3 *), Bash("${LAZYCORTEX_PYTHON:-python3}" *), Bash(mkdir -p *), Bash(date *), Bash(git rev-parse*), Agent
+allowed-tools: Read, Glob, Grep, Bash(python3 *), Bash("${LAZYCORTEX_PYTHON:-python3}" *), Bash(date *), Bash(git rev-parse*), Agent
 ---
 # lazy-experts.audit
 

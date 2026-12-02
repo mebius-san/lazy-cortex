@@ -1,0 +1,349 @@
+#!/usr/bin/env bash
+# chk — JavaScript style/type aggregator for the lazycortex-js plugin (`chk-js`).
+#
+# Dispatches subcommands that run the shipped style/type checkers against project source
+# roots. Exclusions and project-specific rules come from the consumer's package.json
+# (`"lazy-js"`), eslint.config.mjs and tsconfig.json — the script itself is project-neutral.
+# Before a checker runs, the optional project-env bootstrap (js.env_source in
+# .claude/lazy.settings.json) is sourced.
+#
+# Subcommands:
+#   all        run the canonical pipeline: jscf, cmp, tsc, eslint — the first failing phase aborts,
+#              and a closing `chk all:` line on stderr names it and every phase that did not
+#              run after it. tsc and eslint need the project's node_modules: when it cannot be
+#              used, both are named as not run, with the reason above and the command that
+#              repairs the project, and the exit code is 1 — the jscf and cmp output above such
+#              a line is never the whole verdict
+#   jscf        JavaScript code format check (shipped: bin/jscf.cjs), once per path; needs only node.
+#               Inside a git checkout a directory path covers the files git knows below it; a
+#               gitignored file is scanned only when it is named itself
+#   cmp        `node --check` syntax check of the .js / .mjs / .cjs files under the paths: inside
+#              a git checkout the files git knows below a directory (tracked, and untracked but
+#              not ignored), outside one every file of the tree. node_modules, .venv, ~archive,
+#              ~sandbox and .obsidian are skipped either way; a file named itself is checked
+#              as given, and so is a path inside .obsidian or that folder itself; needs only node
+#   tsc        type check of plain JavaScript through JSDoc: `tsc --noEmit -p <project>/tsconfig.json`.
+#              The project's tsconfig.json decides what is checked; path arguments are not
+#              passed on (tsc takes either a project or files, never both)
+#   eslint     `eslint <paths>` with the project's eslint.config.mjs; inside a git checkout a
+#              directory path is replaced by the .js / .mjs / .cjs files git knows below it
+#              (tracked, and untracked but not ignored), so a gitignored file is never linted
+#   review     guideline review phase (shipped: bin/js_review.py) — standalone, NOT in `all`; builds
+#              the manifest for the lazy-js.code-reviewer agent; renders its findings with
+#              --render; --base <ref> widens the scope from the last commit to a work-start ref;
+#              exits 2 while the review is pending
+#   pch        WebStorm / PyCharm offline inspections (shipped: bin/js_pch.py) — standalone, NOT in
+#              `all`; skipped with exit 0 unless package.json has "lazy-js": { "pch": ... }
+#
+# Usage:
+#   chk <subcommand> [path ...] [-q]      (default path: `.`; -q is accepted as a no-op)
+#
+# Environment:
+#   jscf and cmp need node only (Node >= 24, or the executable LAZYCORTEX_TOOL_NODE names);
+#   tsc, eslint and pch need the project's node_modules, which the modules resolver
+#   (_ensure_modules.sh) verifies and — outside protected mode (LAZYCORTEX_PROTECTED) —
+#   configures from package.json the way `cfg` (cfg-js) does; review is pure Python
+#   (LAZYCORTEX_PYTHON, default python3).
+#
+# Exit codes: 0 the phase passed (or pch was skipped); non-zero the checker's own failure code,
+# 1 for a missing subcommand, an unknown one, a missing tsconfig.json / eslint.config.mjs, or
+# any failure of the node / modules resolver (its cause on stderr) — a node the project does
+# not ask for among them, which no mode repairs by installing; 2 from `review` while a review
+# is pending.
+#
+# Runs standalone from a bare terminal — CLAUDE_PLUGIN_ROOT / CLAUDE_PLUGIN_DATA are not read.
+set -e
+set -u
+set -o pipefail
+
+# directory containing the script
+script_dir="$(cd "$(dirname "$0")" && pwd)"
+
+# settle the node executable (no node_modules needed), then source the optional project-env
+# bootstrap (js.env_source)
+ensure_node() {
+  source "$script_dir/_cfg_modules.sh"
+  _require_node || exit 1
+  source "$script_dir/_ensure_env.sh"
+}
+
+# verify (and, when allowed, configure) the project's node_modules; exports PATH with
+# node_modules/.bin first. _ensure_modules.sh early-returns on a probe hit — wrapping it in
+# its own function keeps that `return` scoped to the wrapper so the env-source hook below
+# still runs.
+_activate_modules_env() {
+  source "$script_dir/_ensure_modules.sh"
+}
+
+# resolve the modules, then source the optional project-env bootstrap (js.env_source)
+ensure_modules() {
+  _activate_modules_env
+  source "$script_dir/_ensure_env.sh"
+}
+
+# end `all` at a failed phase: one line on stderr naming the phase and every phase that did not
+# run after it, then the phase's own exit code
+#   $1 exit code of the failed phase   $2 its name   $3 the phases after it, comma-separated
+fail_all() {
+  if [ -n "$3" ]; then
+    echo "chk all: FAILED at $2 — not run: $3" >&2
+  else
+    echo "chk all: FAILED at $2" >&2
+  fi
+  exit "$1"
+}
+
+function print_help()
+{
+  echo "run JavaScript code style and type checks"
+  echo "usage: chk <subcommand> [path ...]"
+  echo
+  echo "subcommands:"
+  echo "  all        run all checks in sequence (jscf, cmp, tsc, eslint)"
+  echo "  jscf        JavaScript code format check"
+  echo "  cmp        run node --check syntax checks"
+  echo "  tsc        run the TypeScript type check of plain JavaScript (project tsconfig.json)"
+  echo "  eslint     run eslint checks"
+  echo "  review     guideline review of the current diff (standalone, not in 'all')"
+  echo "             --base <ref> scopes the diff to a ref instead of the last commit"
+  echo "             --render <findings.json> renders findings the reviewer agent produced"
+  echo "  pch        run WebStorm/PyCharm offline inspections (standalone, not in 'all'; skipped unless \"lazy-js\".\"pch\" is in package.json)"
+  echo
+  echo "options:"
+  echo "  path...    one or more target paths (e.g., src/ lib/foo.js; default: .)"
+  echo "  -q         accepted as no-op"
+  echo
+}
+
+# help shortcut
+if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
+  print_help
+  exit 0
+fi
+
+# parse main arguments
+cmd=""
+mods=()
+
+if [ -n "${1-}" ]; then
+  cmd=$1
+  shift
+fi
+
+while [ -n "${1-}" ]; do
+  # accept -q as a no-op
+  if [ "$1" = "-q" ]; then
+    shift
+    continue
+  fi
+  mods+=("$1")
+  shift
+done
+
+if [ ${#mods[@]} -eq 0 ]; then
+  mods=(".")
+fi
+
+# no subcommand → usage + non-zero exit
+if [ -z "$cmd" ]; then
+  print_help
+  exit 1
+fi
+
+# run all checks in sequence; the pipeline ends at the first failing phase
+if [ "$cmd" = "all" ]; then
+  echo "=== Running all checks on '${mods[*]}' ==="
+  echo
+
+  export CHK_BATCH_MODE=1
+
+  echo ">>> [1/4] jscf - JavaScript code format check"
+  bash "$script_dir/chk" jscf "${mods[@]}" || fail_all $? jscf "cmp, tsc, eslint"
+  echo
+
+  echo ">>> [2/4] cmp - node --check syntax check"
+  bash "$script_dir/chk" cmp "${mods[@]}" || fail_all $? cmp "tsc, eslint"
+  echo
+
+  # the two remaining phases run from the project's node_modules; when it cannot be used (the
+  # resolver has said why on stderr) neither of them runs, and the verdict must say so instead
+  # of leaving the jscf and cmp output above to pass for the whole check
+  if ! ( _activate_modules_env ); then
+    echo "chk all: NOT CHECKED — the tsc and eslint phases did not run: the project's node_modules cannot be used (cause above)" >&2
+    echo "chk all: jscf and cmp alone are not the verdict; repair the project (cfg-js installs node_modules, /lazy-js.install sets a project up), then run chk-js all again" >&2
+    exit 1
+  fi
+
+  echo ">>> [3/4] tsc - TypeScript type check"
+  bash "$script_dir/chk" tsc "${mods[@]}" || fail_all $? tsc "eslint"
+  echo
+
+  echo ">>> [4/4] eslint - eslint check"
+  bash "$script_dir/chk" eslint "${mods[@]}" || fail_all $? eslint ""
+  echo
+
+# JavaScript code format check — needs only node, no node_modules
+elif [ "$cmd" = "jscf" ]; then
+  ensure_node
+  for mod in "${mods[@]}"; do
+    "$_lazy_js_node_bin" "$script_dir/jscf.cjs" "$mod"
+  done
+
+# node --check syntax check — needs only node, no node_modules
+elif [ "$cmd" = "cmp" ]; then
+  ensure_node
+  files=()
+  for mod in "${mods[@]}"; do
+    # .obsidian holds the settings and the third-party plugin builds of an Obsidian vault, never
+    # the project's own code, so the walk does not enter it — unless that folder itself is the
+    # path named on the command line; a path below it is named too and is walked as given
+    obsidian_prune=(-name ".obsidian" -prune -o)
+    if [ "$(basename "$mod")" = ".obsidian" ]; then
+      obsidian_prune=()
+    fi
+
+    # inside a git checkout a directory stands for the files git knows below it — tracked ones
+    # and untracked ones no ignore rule covers — as in the jscf and eslint phases: what the
+    # project ignores is not its own code. The folders this phase never enters are skipped on
+    # top of that. A file named on the command line is checked as given, and so is a directory
+    # outside a checkout or on a machine without git, which is walked.
+    if [ -d "$mod" ] && git -C "$mod" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+      known_prev=""
+      while IFS= read -r -d $'\0' jsf; do
+        # git names a file left unmerged by a conflict once per side, one after the other
+        if [ "$jsf" = "$known_prev" ]; then
+          continue
+        fi
+        known_prev="$jsf"
+
+        # the same folders the walk below prunes, as segments of the path below the target
+        case "/$jsf" in
+          */node_modules/*|*/.venv/*|*/~archive/*|*/~sandbox/*) continue ;;
+          */.obsidian/*)
+            if [ "${#obsidian_prune[@]}" -gt 0 ]; then
+              continue
+            fi
+            ;;
+        esac
+        # git also names a file the working tree no longer holds, and a link
+        if [ -f "$mod/$jsf" ] && [ ! -L "$mod/$jsf" ]; then
+          files+=("${mod%/}/$jsf")
+        fi
+      done < <(git -C "$mod" ls-files -z --cached --others --exclude-standard -- '*.js' '*.mjs' '*.cjs')
+    else
+      while IFS= read -r -d $'\0' jsf; do
+        files+=("$jsf")
+      done < <(find "$mod" \
+        ${obsidian_prune[@]+"${obsidian_prune[@]}"} \
+        -name "node_modules" -prune -o \
+        -name ".venv" -prune -o \
+        -path "*/~archive/*" -prune -o \
+        -path "*/~sandbox/*" -prune -o \
+        -type f \( -name "*.js" -o -name "*.mjs" -o -name "*.cjs" \) -print0)
+    fi
+  done
+
+  if [ "${#files[@]}" -eq 0 ]; then
+    echo "no JavaScript files found in '${mods[*]}'"
+  else
+    err=0
+    for jsf in "${files[@]}"; do
+      "$_lazy_js_node_bin" --check "$jsf" || { echo "syntax check failed: $jsf"; err=1; }
+    done
+
+    if [ $err -ne 0 ]; then
+      echo "node --check errors detected"
+      exit 1
+    fi
+
+    echo "node --check success: ${#files[@]} files"
+  fi
+
+# type check of plain JavaScript through JSDoc; the project's tsconfig.json names the files
+elif [ "$cmd" = "tsc" ]; then
+  ensure_modules
+  if [ ! -f "${_project_dir}/tsconfig.json" ]; then
+    echo "chk tsc: ${_project_dir}/tsconfig.json is missing — run /lazy-js.install to create it" >&2
+    exit 1
+  fi
+  tsc --noEmit -p "${_project_dir}/tsconfig.json"
+
+# eslint checks with the project's flat config
+elif [ "$cmd" = "eslint" ]; then
+  ensure_modules
+  if [ ! -f "${_project_dir}/eslint.config.mjs" ]; then
+    echo "chk eslint: ${_project_dir}/eslint.config.mjs is missing — run /lazy-js.install to create it" >&2
+    exit 1
+  fi
+
+  # inside a git checkout a directory stands for the files git knows below it — tracked ones and
+  # untracked ones no ignore rule covers — exactly what the jscf phase scans there: what the
+  # project ignores is not its own code, and ESLint's flat config does not read .gitignore.
+  # A file named on the command line is passed as given, and so is a directory outside a
+  # checkout or on a machine without git, where ESLint walks it itself.
+  targets=()
+  expanded=0
+  for mod in "${mods[@]}"; do
+    if [ -d "$mod" ] && git -C "$mod" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+      expanded=1
+      known_prev=""
+      while IFS= read -r -d $'\0' jsf; do
+        # git names a file left unmerged by a conflict once per side, one after the other
+        if [ "$jsf" = "$known_prev" ]; then
+          continue
+        fi
+        known_prev="$jsf"
+
+        # git also names a file the working tree no longer holds, and a link
+        if [ -f "$mod/$jsf" ] && [ ! -L "$mod/$jsf" ]; then
+          targets+=("${mod%/}/$jsf")
+        fi
+      done < <(git -C "$mod" ls-files -z --cached --others --exclude-standard -- '*.js' '*.mjs' '*.cjs')
+    else
+      targets+=("$mod")
+    fi
+  done
+
+  if [ "${#targets[@]}" -eq 0 ]; then
+    echo "no JavaScript files found in '${mods[*]}'"
+  elif [ "$expanded" -eq 1 ]; then
+    # a file the project's own config ignores is on the list too; ESLint passes it over in silence
+    eslint --no-warn-ignored "${targets[@]}"
+  else
+    eslint "${targets[@]}"
+  fi
+
+# guideline review — builds the manifest and prints the agent dispatch directive.
+# Pure stdlib Python, so it deliberately skips the node / modules resolver: the phase must
+# also work from CI. It never calls an LLM unless CHK_REVIEW=headless is set. A pending review
+# exits 2 — the phase is decided by dispatching the agent or by an operator waiver,
+# never by ignoring it. Deliberately NOT part of `all`: one dispatch carries the
+# whole guideline canon, so the phase runs once per unit of work, not per edit.
+elif [ "$cmd" = "review" ]; then
+  "${LAZYCORTEX_PYTHON:-python3}" "$script_dir/js_review.py" "${mods[@]}"
+
+# WebStorm / PyCharm offline code inspections — opt-in per repo via a `"pch"` key in
+# package.json's `"lazy-js"` object. pch spins up a headless IDE (minutes) and needs the IDE
+# installed, so it stays off by default. No key → skip cleanly (exit 0) instead of running /
+# erroring; an unreadable package.json is an error, never a skip.
+elif [ "$cmd" = "pch" ]; then
+  source "$script_dir/_cfg_modules.sh"
+  pch_setting="$(_modules_spec setting --key pch)" || exit 1
+  if [ -z "$pch_setting" ]; then
+    echo "pch: skipped — no \"pch\" in package.json's \"lazy-js\" (IDE inspections not enabled for this repo)"
+  else
+    ensure_modules
+    for mod in "${mods[@]}"; do
+      "${LAZYCORTEX_PYTHON:-python3}" "$script_dir/js_pch.py" "$mod"
+    done
+  fi
+
+# unknown subcommand
+else
+  echo "Unknown subcommand: '$cmd'"
+  echo
+  print_help
+  exit 1
+fi
+
+echo

@@ -1,6 +1,6 @@
-/* Shrink ASCII-diagram code blocks so they fit the editor column.
- * Reading Mode only. */
+/* shrink ASCII-diagram code blocks so they fit the editor column; Reading Mode only */
 
+/* a wide diagram scrolls inside its own block instead of widening the column */
 .markdown-preview-view pre:has(> code.language-text),
 .markdown-rendered pre:has(> code.language-text),
 .markdown-preview-view pre:has(> code.language-ascii),
@@ -9,17 +9,23 @@
 .markdown-rendered div.el-pre:has(code.language-text),
 .markdown-preview-view div.el-pre:has(code.language-ascii),
 .markdown-rendered div.el-pre:has(code.language-ascii) {
+  /* waiver: must beat the code-block overflow that Obsidian and themes set */
   overflow-x: auto !important;
+  /* waiver: must beat the code-block width that Obsidian and themes set */
   max-width: 100% !important;
 }
 
+/* the diagram text itself runs small and never wraps, so its columns stay aligned */
 .markdown-preview-view pre > code.language-text,
 .markdown-rendered pre > code.language-text,
 .markdown-preview-view pre > code.language-ascii,
 .markdown-rendered pre > code.language-ascii {
-  font-size: 0.75em !important;
-  line-height: 1.15 !important;
-  white-space: pre !important;
   display: inline-block;
   min-width: 0;
+  /* waiver: must beat the code font size that Obsidian and themes set */
+  font-size: 0.75em !important;
+  /* waiver: must beat the code line height that Obsidian and themes set */
+  line-height: 1.15 !important;
+  /* waiver: must beat the soft wrapping of code that Obsidian and themes switch on */
+  white-space: pre !important;
 }

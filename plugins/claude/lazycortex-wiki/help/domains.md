@@ -1,7 +1,7 @@
 ---
 chapter_type: block
 summary: Query a generated reference tree built from code's Domain(…) comments — one document, one section or one term at a time, never the whole tree.
-last_regen: 2026-11-29
+last_regen: 2026-12-02
 diagram_spec:
   anchor: "How the domain tree stays current"
   request: "Flow diagram: code Domain(…)/Contract: comments feed domain-plan detection, which dispatches the domain-spec writer per changed group to write the group's folder note and the documents of its changed comments under docs/domains/<group folder>/, then orphan removal, anchor and link repair and the domains.md index rebuild; /lazy-wiki.domains reads that generated tree to answer group, document, section and term queries."
@@ -10,8 +10,8 @@ source_skills:
   - lazy-wiki.domains
   - lazy-wiki.domain-sync
   - lazy-wiki.domain-spec-writer
-source_sha: 073bbfe49ab0dee9504e814ae9963d71f5a59c52
-surface_sha: 1ff690141d57fee748a36c1af733332427a1002a8e04aee3edb197388f7386fb
+source_sha: 474afa9fb5740ae4e840643617269d11388fcb5e
+surface_sha: bf5d0a20a484c486dfa8f29ccdf4cf1e88a87ce5d7503735fd9ea94377903a77
 ---
 # Domain knowledge lookup
 
@@ -87,9 +87,9 @@ Source comments stay English regardless of the project's documentation language 
 - **A group reports "not in the domain tree"** — the group key is new, misspelled, or not yet generated; check the group list in the `domains.md` index.
 - **A group reports "not a document of"** — the slug names no file in the group's folder; take it from the folder note's Documents list.
 - **A group reports "not a section of this document"** — only Principles, Mechanics and Related always exist; re-query with a section the answer listed.
-- **New groups show up as "unknown"** during a sync — the dictionary doesn't list them yet. Add the group to the dictionary via `/lazy-wiki.configure domains`, or run a knowledge sweep to have code markers refiled under accepted groups automatically.
+- **New groups show up as "unknown"** during a sync — the dictionary doesn't list them yet. Add the group to the dictionary via `/lazy-wiki.configure domains`, or run `/lazy-wiki.knowledge-sweep`, which grows the dictionary with you and refiles code markers under the accepted groups.
 - **A comment has no document** — a sync reports it as untitled because it doesn't open with a `# # <title>` line; add the title line to the comment in the code and sync again.
-- **Documents vanished after a sync** — the report names them under the unlisted-group deletions: their group left the dictionary. Restore the group key and sync again to bring them back, or accept the removal and refile the code's comments under the new name with a knowledge sweep.
+- **Documents vanished after a sync** — the report names them under the unlisted-group deletions: their group left the dictionary. Restore the group key and sync again to bring them back, or accept the removal and refile the code's comments under the new name with `/lazy-wiki.knowledge-sweep`.
 - **`/lazy-wiki.audit` reports a domain doc using an axis your project never declared** — a generated doc's `tags:` frontmatter carries a `wiki/<axis>/…` tag whose axis isn't in `wiki.tag_axes`. That's not fixed by re-running the sync; extend the axis vocabulary via `/lazy-wiki.configure vault`, or treat it as a typo and let the next regeneration replace the tag once the doc's coverage genuinely changes.
 
 ## How the domain tree stays current

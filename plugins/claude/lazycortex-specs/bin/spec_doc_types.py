@@ -961,7 +961,8 @@ def verify_templates(repo: Path) -> dict:
   # # Where a template's document type must be declared
   # A consumer template names the document type it produces, and that type is legitimate only when some declaration
   # stands behind it. Which declarations count depends on where the template lives. A baseline template sits in the
-  # project-wide template folder and serves every product, so its type is accepted when the shipped declarations or the
+  # project-wide template folder and serves every product, so its type is accepted when the shipped declarations or
+  # the
   # declarations of any registered product cover it. A template in a product's override folder serves that product
   # alone, so its type is accepted only when that product's own scope declares it: the shipped declarations, its own,
   # and those of the products enclosing it. A declaration made by any other product never legitimises an override,

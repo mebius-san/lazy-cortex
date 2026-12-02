@@ -172,12 +172,28 @@ One line per step in the canonical list, with its outcome word. For `add`/`updat
 - **"provider `<name>` is not registered"** — `remove` (or `update` used on a name that doesn't exist) named a provider not in the merged registry → check `/lazy-core.providers list` for the actual names.
 - **"`base_url` is required" / "`token_env` is required"** — the wizard left a mandatory field empty → re-run and answer both.
 - **"models must cover tiers [...]"** — one or more of `fable`/`opus`/`sonnet`/`haiku` is missing or blank → supply all four.
+- **"provider name 'claude' is reserved for the Claude subscription"** — `add` / `update` was given the name `claude` → pick another name; to run an expert on the subscription set its `provider` to `claude` instead.
 - **"claude-\* literal in tiers [...]"** — a tier was given a `claude-*` model name, which cannot pass through a foreign endpoint or the local proxy → use the provider's own model identifier.
 - **"expert ... model ... must be one of the tier aliases"** at dispatch or in preflight — an expert bound to a provider pins `model` to something other than `fable` / `opus` / `sonnet` / `haiku` → set the expert's `model` to a tier alias (or drop it and let its agent's tier apply), and put the provider's own model name into this registry's tier map instead.
 - **"openai tiers [...] must use the rt-openai/ prefix"** — the `openai` provider's tiers must route through the proxy's `rt-openai/` wildcard, never the bare `openai/*` interactive-key route → prefix every tier value with `rt-openai/`.
 - **"token variable `<token_env>` not found in the environment or ~/.claude/.env"** — neither location defines it → export it or add it to `~/.claude/.env`, then retry.
 - **"endpoint ... returned \<code\>, expected 200" / "endpoint ... unreachable"** — the base URL doesn't answer `/v1/models` with a 200 for this token → check the URL and the token, or if the endpoint is a public Anthropic-compatible host that isn't `api.anthropic.com`, point it at a local proxy instead (the `claude` CLI rejects non-`claude-*` model names against public base URLs before making the call; only `localhost`/`127.0.0.1` and `api.anthropic.com` are exempt).
 - **".claude/lazy.settings.local.json is not gitignored"** — the local overlay path was removed from `.gitignore` or never added → restore the `.gitignore` entry before retrying; this skill refuses to write machine-local endpoint facts into a path git would track.
+
+## Switching an expert between the Claude subscription and a provider
+
+- Expert to move to the Claude subscription: set `"provider": "claude"` on its entry in `.claude/lazy.settings.local.json` (a local value replaces a tracked one). Its `model` may then be a full model name.
+- Expert to move back to a provider: set `"provider"` to the provider's registered name; its `model`, when set, must be a tier alias.
+- Provider name `claude` in `add` / `update`: refuse it, `claude` is reserved for the Claude subscription; ask for another name.
+- Expert with no `provider` key: runs on the Claude subscription, same as `"provider": "claude"`.
+
+## When a provider refuses requests
+
+- Provider-bound run exits non-zero after HTTP 429 retries (balance exhausted, quota, suspended key): job stays queued with its attempt unspent; this runtime halts with `rate_limit` for 30 minutes, then one job tries again.
+- Provider accepts requests again: the next try succeeds and the runtime resumes by itself; nothing to lift.
+- Provider still refuses after 30 minutes: halt repeats for another 30 minutes; refill the balance or switch the expert off the provider (section above).
+- Other runtimes on the host: unaffected, the halt is written only into this runtime's state.
+- Run exits zero after retrying through 429 frames: job closes as usual, no halt.
 
 ## Notes
 

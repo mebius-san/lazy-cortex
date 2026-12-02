@@ -21,6 +21,16 @@
       "source": "./plugins/claude/lazycortex-experts"
     },
     {
+      "name": "lazycortex-html",
+      "description": "HTML, Jinja template and CSS discipline as a plugin: one canon and one chk-html checker for pages, templates and stylesheets, plus the HTML and CSS language provider for other lazycortex plugins. Installs once per repo via /lazy-html.install.",
+      "source": "./plugins/claude/lazycortex-html"
+    },
+    {
+      "name": "lazycortex-js",
+      "description": "JavaScript coding discipline as a plugin: rules, reference guidelines, check and test runners, and the JavaScript language provider for other lazycortex plugins.",
+      "source": "./plugins/claude/lazycortex-js"
+    },
+    {
       "name": "lazycortex-observe",
       "description": "Ship lazycortex-core runtime metrics to a Prometheus-compatible observer (Grafana Alloy or OpenTelemetry Collector) — vendor-neutral, observer-server-blind, headless-portable.",
       "source": "./plugins/claude/lazycortex-observe"

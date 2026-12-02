@@ -1,7 +1,7 @@
 ---
 name: lazy-diagram.audit
 description: "Run when the operator asks to audit the lazycortex-diagram plugin itself — after editing a template under `templates/diagram.*/` or a `styles-*.json` scheme, or when drawn diagrams come out with unbound roles or a missing init block. Read-only; it checks the shipped templates and schemes, never a diagram in your docs — a stale fence in a document is `/lazy-diagram.fix`."
-allowed-tools: Read, Glob, Grep, Bash, Agent, Write
+allowed-tools: Read, Glob, Grep, Bash, Agent
 ---
 # lazy-diagram.audit
 

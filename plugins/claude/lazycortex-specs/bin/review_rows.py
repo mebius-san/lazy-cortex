@@ -653,8 +653,9 @@ def layout_section(section_lines: list[str], stages: dict[str, str], lang: str) 
   # the rows write it, whatever language the note is written in. The callout lists one checkbox per
   # row in ladder order, and the callouts themselves follow the ladder position of their first row. The explanation
   # is written once, at the bottom of the callout, never per row: write, review, revise, start, build, test,
-  # rebuild and publish rows carry a fixed explanation of what a tick does, in the note's language, and any other verb keeps
-  # the distinct explanations its rows brought along. A ticked row is the operator's gesture and stays in its verb's callout as a
+  # rebuild and publish rows carry a fixed explanation of what a tick does, in the note's language, and any other
+  # verb keeps the distinct explanations its rows brought along. A ticked row is the operator's gesture and stays in
+  # its verb's callout as a
   # ticked checkbox. An older note that kept every row in a block of its own is read the same way and folded into
   # this shape.
 

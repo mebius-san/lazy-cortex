@@ -1,0 +1,35 @@
+/* named values of the stylesheet */
+:root {
+  --color-surface: #ffffff;
+  --color-text: #1c2024;
+  --space-medium: 16px;
+}
+
+/* base rules */
+body {
+  margin: 0;
+  color: var(--color-text);
+  background: var(--color-surface);
+}
+
+/* page header */
+.page-header {
+  padding: var(--space-medium);
+}
+
+/*
+authoring notes (delete before saving):
+
+- Order: imports and layers, the root rule with the custom properties, base
+  rules, components, utilities. A media rule sits below the group it adjusts.
+- One declaration per line, one selector per line, the closing brace alone on
+  its line, one space after the colon.
+- Declarations go outside in: position and layout, box model, typography,
+  visual, motion.
+- A colour literal appears only in a custom property declaration; every other
+  rule reads it through var().
+- Custom properties start with their category: color, space, font, radius,
+  shadow, layer, duration. Names are kebab-case, three characters or more.
+- Every group of rules after a blank line starts with a purpose comment.
+- Run the project's chk-html on the file before finishing.
+*/

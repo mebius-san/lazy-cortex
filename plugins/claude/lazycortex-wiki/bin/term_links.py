@@ -19,19 +19,26 @@ _BIN = Path(__file__).resolve().parent
 if str(_BIN) not in sys.path:
   sys.path.insert(0, str(_BIN))
 
-# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via sys.path
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
 import axes as _axes  # noqa: E402  # pylint: disable=import-error,wrong-import-position
-# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via sys.path
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
 import markers as _markers  # noqa: E402  # pylint: disable=import-error,wrong-import-position
-# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via sys.path
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
 import scope as _scope  # noqa: E402  # pylint: disable=import-error,wrong-import-position
-# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via sys.path
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
 import term_dictionary as _term_dictionary  # noqa: E402  # pylint: disable=import-error,wrong-import-position
-# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via sys.path
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
 import term_link_syntax as _term_link_syntax  # noqa: E402  # pylint: disable=import-error,wrong-import-position
-# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via sys.path
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
 import terms as _terms  # noqa: E402  # pylint: disable=import-error,wrong-import-position
-# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via sys.path
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
 from textfile import TextFile  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 
 
@@ -1159,7 +1166,8 @@ class _DocumentEditor:
     # When the dictionary moves from one old file to a directory of term files, a link in a document that points at a
     # heading of the old file is moved onto the term file the cut made of that heading. The old file is named by its
     # path, with or without its extension, followed by the heading. The link keeps its text; a link without text gets
-    # the heading as its text, so what the reader sees stays the same. A heading the dictionary does not hold, whether
+    # the heading as its text, so what the reader sees stays the same.
+    # A heading the dictionary does not hold, whether
     # an unknown anchor or a heading that named no file, leaves the link as it is, and so does a link to the old file
     # without a heading. The old file's path is recognised also after the migration, because the dictionary directory
     # carries that path without its extension. This moves a link already standing and places no new one, so it
@@ -1324,7 +1332,8 @@ class _DocumentEditor:
     # it to its definition, with whitespace on both sides when the word is plain. The section holds term lines by
     # definition, so any line of that shape counts, a line of prose with a spaced dash included. A line with a colon
     # before its definition, a table row and a line holding nothing but an HTML comment are not term lines: they
-    # are neither removed nor reported. A term line is removed once the dictionary holds its word, once the word was rejected, once the batch
+    # are neither removed nor reported. A term line is removed once the dictionary holds its word, once the word was
+    # rejected, once the batch
     # renames a term away from that word or joins it into another, or once the curator names that word for a link in
     # the document, whether or not any occurrence got a link: the dictionary now answers for it. A section left
     # empty goes with its heading and its comment, and one blank line stays between its neighbours, also when the
@@ -1446,7 +1455,8 @@ class _DocumentEditor:
     # The words a rejected link leaves behind are ordinary prose: an occurrence of the named word in them is a use
     # like any other, linked when no fragment protects it and kept plain when a fragment's place holds it. So a
     # fragment copied with the rejected link still standing in it finds its place there.
-    # A fragment that ends inside a rejected link keeps plain only the part of the freed text it holds: its place ends
+    # A fragment that ends inside a rejected link keeps plain only the part of the freed text it holds:
+    # its place ends
     # where its last character lands once the link is unwrapped into its words, and the words beyond that point are
     # ordinary prose, linked like any other occurrence. Retargets of the same document are no reason for a rejected
     # name to take their links, so a link a retarget moves is not unwrapped before the fragments are judged.

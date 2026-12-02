@@ -1,0 +1,3 @@
+# Custom djLint rules the `djl` phase of chk-html passes with `--rules`: none.
+# Naming this file keeps a project's own `.djlint_rules.yaml` from adding rules to the canon's set.
+[]

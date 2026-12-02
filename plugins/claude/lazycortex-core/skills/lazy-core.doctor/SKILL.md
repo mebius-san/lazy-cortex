@@ -92,21 +92,22 @@ Checks the agent performs:
   - **Drift**: for each source rule whose filename also exists at `.claude/rules/<filename>` (or `$HOME/.claude/rules/<filename>` for user-scoped installs), compare contents. If bytes differ → `[WARN] rule <filename> drifted from <plugin> source — run /<namespace>.install to reconcile (per-rule overwrite/keep-local/merge prompt)`.
   - **Orphan**: any file in target rules dir whose filename matches one of the plugin's owned namespaces but is NOT in the source-rule set → `[WARN] rule <filename> is an orphan from <plugin> (removed between versions) — run /<namespace>.install to offer deletion`.
   - Missing rules (in source but not in target) are NOT a finding — users deliberately skip rules at install time via the per-rule `AskUserQuestion` prompt.
-- **`lazy.settings.json` validation** — process each scope (project + global) in the following order. The raw Read MUST come before the migrating helper call so that the root-`version` check sees the file before migration removes that key.
+- **`lazy.settings.json` validation** — process each scope (project + global) in the following order. The verbatim read MUST come before the migrating helper call so that the root-`version` check sees the file before migration removes that key.
 
   **For each scope (project path `.claude/lazy.settings.json`, global path `$HOME/.claude/lazy.settings.json`):**
 
-  1. **Raw Read first** — Read the file directly (no helper, no Bash for the global path — the CRITICAL PATH RULE applies). For the global path, resolve `$HOME` via `Bash(echo $HOME)` first, then use `Read` with the absolute path.
-     - If the file is absent: emit `[INFO] lazy.settings.json absent at <path>` and skip all remaining checks for this scope.
-     - If present: parse the raw JSON in memory for the checks below.
+  1. **Verbatim read first** — the project scope reads through the core CLI's verbatim mode, which returns a section exactly as stored (no stub, no overlay, no migration): `Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-core" settings-get <section> --verbatim)` for `agent_models`, `version`, `language`, `spec`, `wiki`, `products`, `review`; a section the file lacks prints `null`. The global scope keeps one raw `Read` of the absolute path (resolve `$HOME` via `Bash(echo $HOME)` first), because the CRITICAL PATH RULE forbids Bash under `$HOME/.claude/`.
+     - If the file is absent (`Glob` for the project path, a missing file on the global read): emit `[INFO] lazy.settings.json absent at <path>` and skip all remaining checks for this scope.
+     - If a project call exits 1 and prints an `error` JSON: the file does not parse — emit `[FAIL] lazy.settings.json is not valid JSON | <path>` and skip the remaining checks for this scope.
+     - If present: the verbatim values (project) or the parsed raw JSON (global) feed the checks below.
 
-  2. **Root `version` check (raw JSON)** — using the raw JSON parsed in step 1, check whether the top-level object contains a `"version"` key. If present, emit: `[WARN] <path> has root 'version' key — auto-migration to per-section _version not yet run. Trigger migration by running any lazy-core skill (e.g., /lazy-core.audit) so that load_section rewrites the file.` Why this must use the raw JSON: `load_section` runs `migrate_root_version_to_section_version` on every call, rewriting the file in place and removing the root `version` key before this check could see it.
+  2. **Root `version` check (raw JSON)** — using step 1 (`settings-get version --verbatim` for the project scope, the parsed raw JSON for the global scope), check whether the top-level object contains a `"version"` key (a non-`null` value). If present, emit: `[WARN] <path> has root 'version' key — auto-migration to per-section _version not yet run. Trigger migration by running any lazy-core skill (e.g., /lazy-core.audit) so that load_section rewrites the file.` Why this must be the verbatim read: `load_section` runs `migrate_root_version_to_section_version` on every call, rewriting the file in place and removing the root `version` key before this check could see it.
 
   3. **Migrating helper read (project scope only)** — for the project file, call the core CLI to obtain the migrated section dict (the verb reads through `load_section`) and trigger on-disk migration if the file is still in the old format: ``` Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-core" settings-get agent_models) ``` Do NOT add a manual file-existence guard — the verb prints a stub with `_version` intact when the file is absent.
 
      For the **global scope**, do NOT call `load_section` via Bash (CRITICAL PATH RULE forbids Bash under `$HOME/.claude/`). Instead, pluck the `agent_models` value directly from the raw JSON parsed in step 1: `raw.get("agent_models", {})`. If `agent_models` is missing from the raw JSON treat it as an empty dict (no gap findings for the global scope).
 
-  4. **Absent-at-both-scopes check** — after processing both scopes, if BOTH files were absent (both step-1 Reads returned no file): emit `[WARN] no lazy.settings.json found at either scope — agent routing disabled. Run /lazy-core.slim-context to create and fill.` and skip the remaining schema checks.
+  4. **Absent-at-both-scopes check** — after processing both scopes, if BOTH files were absent (both step-1 reads found no file): emit `[WARN] no lazy.settings.json found at either scope — agent routing disabled. Run /lazy-core.slim-context to create and fill.` and skip the remaining schema checks.
 
   5. **Schema checks** — for each present file, inspect the `agent_models` section dict obtained in step 3:
      - `[FAIL]` `agent_models` is not a dict (load returned a non-dict value).
@@ -119,7 +120,7 @@ Checks the agent performs:
      - `[INFO]` env-var status — current `LAZY_AGENT_MODEL_FLOOR` value if set, plus tier-order note `haiku < sonnet < opus < fable`.
   All non-blocking.
 
-- **Language-key checks (project scope only)** — read the raw project `lazy.settings.json` from step 1 above and inspect every language key the settings schema lists: root `language`, `spec.language`, `wiki.language`, `wiki.domains.language`, and each `products[<key>].language`. Every one holds an ISO 639-1 code; a free-form name reaches code that compares against codes and silently loses.
+- **Language-key checks (project scope only)** — take the project values from step 1 (`settings-get language --verbatim`, and `--verbatim` on `spec`, `wiki`, `products`, `review`) and inspect every language key the settings schema lists: root `language`, `spec.language`, `wiki.language`, `wiki.domains.language`, and each `products[<key>].language`. Every one holds an ISO 639-1 code; a free-form name reaches code that compares against codes and silently loses.
   - `[WARN]` `settings.language-not-a-code` — a present key whose value is not a two- or three-letter lowercase code. Finding: `<key> holds "<value>", not an ISO 639-1 code | .claude/lazy.settings.json`; `detail:` the ISO 639-1 code of the language the value plainly names (`russian` → `ru`, `english` → `en`), or `no known mapping` when it names no language. `fix: rewrite <key> to "<code>"` — a coordinator-owned fix (see Phase 4), applied only for a value with a known mapping and only after the per-finding ask; a value with no mapping is reported and never guessed at.
   - `[INFO]` `settings.language-review-key` — a `review.language` key still present. It is inert: review no longer reads it. Finding: `review.language is present but no longer read | .claude/lazy.settings.json`; `fix: remove review.language`.
   - An absent key is never a finding — every chain has a fallback and a floor.
@@ -185,7 +186,7 @@ Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-core"
 | `lazy-wiki.relink-weekly` | `lazycortex-core:lazy-core.markdown-style` |
 | `lazy-review.scan` | `lazycortex-core:lazy-core.markdown-style` |
 
-  - Check only the routines the merged registry actually contains — an absent routine means the plugin is not installed here and is never a finding. Read each one's `protocols` list (or the singular `protocol`); a missing entry is `[WARN] routine <name> is missing its mandatory protocol <id> — its jobs write markdown with no style contract | .claude/lazy.settings.json`.
+  - Check only the routines the merged registry actually contains (`Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-core" settings-get routines --scope merged)`) — an absent routine means the plugin is not installed here and is never a finding. Take each one's `protocols` list (or the singular `protocol`); a missing entry is `[WARN] routine <name> is missing its mandatory protocol <id> — its jobs write markdown with no style contract | .claude/lazy.settings.json`.
   - **Coordinator-owned fix**, mechanically derivable: `Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-core" add-protocols --routine <name> --ids <id>)`. The union only appends, so an operator's own additions survive.
   - Optional protocols are never checked here and never offered — attaching them is the operator's call through `/lazy-routine.offer-protocols`.
   - The table is the mandatory set the shipped installs seed; a plugin that adds a markdown-writing routine adds its row in the same change.
@@ -496,7 +497,7 @@ Any one signal is sufficient — doctor should not skip a delegated audit just b
 
 **11f. Expert runtime** — inline, via `lazy-core.audit` Agent D findings
 - *Availability*: always (expert-runtime checks are part of `lazycortex-core` itself — no separate plugin probe needed).
-- *Run condition*: `.claude/lazy.settings.json` contains a non-empty `experts` section **or a non-empty `external_dirs.paths` list**. Skip if neither is present (no expert runtime configured — silent skip, no report entry). Test the `paths` list, never the section: a settings migration stamps a `{"_version": 1}` stub for every known section into every repo, so "non-empty section" would match everywhere and defeat the skip.
+- *Run condition*: `Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-core" settings-get experts --verbatim)` prints a non-empty section (more than `_version`) **or** `Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-core" settings-get external_dirs --key paths)` prints a non-empty list. Skip if neither is present (no expert runtime configured — silent skip, no report entry). Test the `external_dirs.paths` list, never the `external_dirs` section: a settings migration stamps a `{"_version": 1}` stub for every known section into every repo, so "non-empty section" would match everywhere and defeat the skip.
 - *On invoke*: run the Agent D sub-checks from `lazy-core.audit` inline (do NOT dispatch a separate skill — just execute the same D1–D18 logic described in `lazy-core.audit`'s Agent D section). Fold findings into a **Loop runtime** subsection. Retain all D-findings for Phase 4 fix-offer matching (see "Loop runtime fix offers" in Phase 4).
 
 **11g. Obsidian coverage** → `lazy-obsidian.audit`
@@ -526,7 +527,7 @@ Any one signal is sufficient — doctor should not skip a delegated audit just b
 
 **11l. Spec catalog** → specs `doctor --apply`, then `lazy-spec.audit`
 - *Availability*: `lazycortex-specs` meets the canonical signal set above.
-- *Run condition*: `.claude/lazy.settings.json[products]` holds at least one key besides `_version`. No registered product → silent skip.
+- *Run condition*: `Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-core" settings-get products --verbatim)` prints at least one key besides `_version`. No registered product → silent skip.
 - *On invoke*, in this order:
   1. **Mechanical repairs (auto).** Resolve `<specs-cli>` (below), then run `Bash("${LAZYCORTEX_PYTHON:-python3}" <specs-cli> doctor --apply)` — no question to the operator: every class it repairs has exactly one correct result, and the verb commits its own writes. It prints one JSON object, `{findings, applied, pending}`, each finding `{check, path, message, applied}`; exit 2 means a repair or the run failed, and a run failure prints `{error}` instead. Each finding with `applied: true` is one line under `### Applied` (`<check> | <path> — <message>`). Each finding with `applied: false` is a FAIL in the **Spec** subsection quoting its `message`, which carries the reason the repair did not land; its route is a re-run of the same verb once that reason is cleared. An `error` object is one FAIL naming it.
   2. **The audit.** Run `lazy-spec.audit` in all-products mode over the registered keys — doctor never raises the audit's own product question. Fold its findings into the same **Spec** subsection. The audit is read-only and has no fix mode: carry each finding's repair route from the audit's own `## Repair routes` table, which the operator runs.
@@ -538,8 +539,18 @@ Any one signal is sufficient — doctor should not skip a delegated audit just b
 
 **11m. Wiki coverage** → `lazy-wiki.audit`
 - *Availability*: `lazycortex-wiki` meets the canonical signal set above.
-- *Run condition*: `.claude/lazy.settings.json[wiki.scopes]` holds at least one scope. No configured scope → silent skip.
+- *Run condition*: `Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-core" settings-get wiki --key scopes)` prints at least one scope. No configured scope → silent skip.
 - *On invoke*: run it over every configured scope (no `<scope-id>` argument). Fold findings into a **Wiki** subsection. The audit is read-only and has no fix mode: findings it tags `(fixable)` — the index and See-also ones (`orphan-topic`, `index-desync`, `see-also-path-base`, `broken-see-also`, `stale-gloss`) — are repaired by `Bash("${LAZYCORTEX_PYTHON:-python3}" <wiki-cli> doctor <scope-id> --apply)`; every other finding carries the hand-repair route the audit names with it.
+
+**11n. JavaScript coverage** → `lazy-js.audit`
+- *Availability*: `lazycortex-js` meets the canonical signal set above.
+- *Run condition*: same as availability — plugin installation / enablement is the opt-in.
+- *On invoke*: fold audit findings into a **JavaScript** subsection.
+
+**11o. HTML coverage** → `lazy-html.audit`
+- *Availability*: `lazycortex-html` meets the canonical signal set above.
+- *Run condition*: same as availability — plugin installation / enablement is the opt-in.
+- *On invoke*: fold audit findings into an **HTML** subsection.
 
 ## Phase 4 — Present + fix + waive
 

@@ -1,0 +1,57 @@
+{
+  "name": "lazycortex-js",
+  "version": "0.2.0",
+  "description": "JavaScript coding discipline as a plugin: rules, reference guidelines, check and test runners, and the JavaScript language provider for other lazycortex plugins.",
+  "author": {
+    "name": "Mebius-san"
+  },
+  "dependencies": ["lazycortex-core"],
+  "provides_experts": ["js.code-reviewer"],
+  "provides_languages": {
+    "javascript": {
+      "extensions": [ ".js", ".mjs", ".cjs" ]
+    }
+  },
+  "provides_guidelines": {
+    "architect": [
+      "lazycortex-js:lazy-js.coding-guidelines",
+      "docs/guidelines/js/coding_guidelines.md"
+    ],
+    "planner": [
+      "lazycortex-js:lazy-js.coding-guidelines",
+      "docs/guidelines/js/coding_guidelines.md",
+      "lazycortex-js:lazy-js.testing-guidelines",
+      "docs/guidelines/js/testing_guidelines.md"
+    ],
+    "developer": [
+      "lazycortex-js:lazy-js.coding-guidelines",
+      "docs/guidelines/js/coding_guidelines.md",
+      "lazycortex-js:lazy-js.documenting-guidelines",
+      "docs/guidelines/js/documenting_guidelines.md",
+      "lazycortex-js:lazy-js.comment-guidelines",
+      "lazycortex-js:lazy-js.testing-guidelines",
+      "docs/guidelines/js/testing_guidelines.md",
+      "lazycortex-js:lazy-js.checking-guidelines",
+      "docs/guidelines/js/checking_guidelines.md"
+    ],
+    "reviewer": [
+      "lazycortex-js:lazy-js.coding-guidelines",
+      "docs/guidelines/js/coding_guidelines.md",
+      "lazycortex-js:lazy-js.documenting-guidelines",
+      "docs/guidelines/js/documenting_guidelines.md",
+      "lazycortex-js:lazy-js.comment-guidelines"
+    ],
+    "tester": [
+      "lazycortex-js:lazy-js.testing-guidelines",
+      "docs/guidelines/js/testing_guidelines.md",
+      "lazycortex-js:lazy-js.checking-guidelines",
+      "docs/guidelines/js/checking_guidelines.md"
+    ],
+    "debugger": [
+      "lazycortex-js:lazy-js.coding-guidelines",
+      "docs/guidelines/js/coding_guidelines.md",
+      "lazycortex-js:lazy-js.testing-guidelines",
+      "docs/guidelines/js/testing_guidelines.md"
+    ]
+  }
+}

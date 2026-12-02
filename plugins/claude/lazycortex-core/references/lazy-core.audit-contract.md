@@ -83,7 +83,7 @@ Adding a check, or a new output within the four severity words, is backward-comp
 `lazy-core.audit` enforces, over every `plugins/claude/*/skills/*.audit/SKILL.md` in scope:
 
 - **Severity vocabulary** — a severity word outside the four is `FAIL`.
-- **Read-only execution** — a body that writes any file other than its own run log, declares an apply-style flag, or contains an `AskUserQuestion` is `FAIL`.
+- **Read-only execution** — a body that writes any file, declares an apply-style flag, or contains an `AskUserQuestion` is `FAIL`.
 - **No separate recommendations section** — a heading naming recommendations, saving opportunities, or repair routes as its own report section is `WARN`. A section the skill declares an internal lookup, never rendered to the operator, is exempt.
 - **Contract declared** — an audit skill that does not name this contract is `WARN`.
 

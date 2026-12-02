@@ -27,7 +27,8 @@ _BIN = Path(__file__).resolve().parent
 if str(_BIN) not in sys.path:
   sys.path.insert(0, str(_BIN))
 
-# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via sys.path
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
 from icon_keys import MapKey  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 
 
@@ -227,17 +228,18 @@ def merge_objects(authored: dict, shipped: dict, path: str, report: MergeRecord)
 
   # Domain(obsidian.icon-map-merge):
   # # Merging a shipped icon map into an authored one
-  # The shipped template evolves while the operator's own icon map holds personal choices that must survive an update,
-  # so the merge never overwrites authored content. A key only the template carries is added; a key only the authored
-  # map carries is kept. Objects found on both sides merge key by key at every depth. Matchers are identified by their
-  # id, never by position: an authored matcher keeps its place and merges with the shipped matcher of the same id, and
-  # shipped matchers the authored map lacks are appended after it. Where both sides carry the same key with different
-  # values, that is a conflict, and any other list counts as one value, conflicting whole. Equal values never
-  # conflict. The one exception is the top-level list naming which areas of the vault are open to painting: it belongs
-  # to the operator, so when the authored map carries it, it stays exactly as authored, never counts as a conflict and
-  # takes no keep-or-take answer; when the authored map lacks it, the template's list is added like any other missing
-  # key. The operator answers each conflict per key path, keeping the authored value or taking the shipped one.
-  # An unanswered conflict leaves the authored value in place, and nothing is written until every conflict is answered.
+  # The shipped template evolves while the operator's own icon map holds personal choices that must survive an
+  # update, so the merge never overwrites authored content. A key only the template carries is added; a key only the
+  # authored map carries is kept. Objects found on both sides merge key by key at every depth. Matchers are
+  # identified by their id, never by position: an authored matcher keeps its place and merges with the shipped
+  # matcher of the same id, and shipped matchers the authored map lacks are appended after it. Where both sides carry
+  # the same key with different values, that is a conflict, and any other list counts as one value, conflicting
+  # whole. Equal values never conflict. The one exception is the top-level list naming which areas of the vault are
+  # open to painting: it belongs to the operator, so when the authored map carries it, it stays exactly as authored,
+  # never counts as a conflict and takes no keep-or-take answer; when the authored map lacks it, the template's list
+  # is added like any other missing key. The operator answers each conflict per key path, keeping the authored value
+  # or taking the shipped one. An unanswered conflict leaves the authored value in place, and nothing is written
+  # until every conflict is answered.
 
   # every authored key keeps its place; a key both sides carry merges
   merged = {

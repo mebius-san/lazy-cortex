@@ -389,7 +389,8 @@ class _Histogram:
 
 
 # Module-level state — populated by init().
-# waiver: module-level mutable state, one per process by design — the daemon's recorders and its exporter thread share one registry
+# waiver: module-level mutable state, one per process by design — the daemon's recorders and its exporter thread
+# share one registry
 _state: dict = {}
 
 
@@ -998,7 +999,7 @@ def set_queue_depth_from_filesystem(repo_root: Path) -> None:
   if not is_enabled():
     return
 
-  # `expert_pump.JOBS_BASE` is the source of truth: `.experts/.jobs`
+  # `constants.JOBS_BASE` is the source of truth: `.experts/.jobs`
   # waiver: filesystem path idiom, not domain constants
   base = repo_root / ".experts" / ".jobs"
 

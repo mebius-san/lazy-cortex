@@ -1,11 +1,20 @@
 ---
 chapter_type: troubleshooting
 summary: Symptoms, causes, and fixes for lazycortex-python install, audit, style checks, the guideline-review gate, and writer agents.
-last_regen: 2026-11-29
+last_regen: 2026-12-02
 diagram_spec:
-  anchor: "Diagnostic flowchart"
-  request: "Decision-tree routing install/audit/check-style/review/writer failures: top-level branch on skill invoked (install vs audit vs check-style vs review vs docstring-writer vs test-writer); install branch splits on phase (source-not-found, rule-read-only, wrapper-template-missing, pyproject-absent, pch-no-inspect-sh, scaffold-sync-fails, env-source-multiple-candidates, wrapper-cannot-resolve-active-install); audit branch splits on check number (check-crash, check1 drift, check2 broken-pointer, check3 artifact-missing, check4 placeholder, check10 invalid-json, check11 venv-degraded, check12 domain-groups-dictionary-missing); check-style branch splits on step (step3-manual-vs-chk, step5-test-gate, step6-violations-persist); pcf branch splits on new-violations-after-upgrade: (a) D2/D5/D7/D9 firing on previously-passing docstrings because project-neutral defaults dropped a project's implicit Generation Rules / Value Ranges / _field_filters conventions, needing [tool.pcf] extra_docstring_sections / d2_exempt_marker_attrs / private_name_allowlist declared; (b) check_language flagging comments/docstrings written outside [tool.pcf] allowed_languages (default english-only), needing translation, allowed_languages, or a # waiver:; (c) project_package autodetection resolving to nothing on an ambiguous src/ + root layout, misclassifying first-party imports, needing [tool.pcf] project_package declared explicitly; review branch splits on: chk-py-all-no-longer-runs-review (review left chk-py all as of 4.0.0 and needs its own chk-py review dispatch, mandatory at the end of a planned-work cycle) vs chk-py-review-base-ref-unresolvable (typo'd or unfetched --base ref, fetch or use git merge-base) vs chk-py-review-render-still-fails-with-FAIL-finding (fix the code, re-run — new scope key re-manifests); docstring-writer branch (step6-chk-violations); test-writer branch (step6-fails-flag, step7-tst-py-fails); each leaf names the fix action"
-  kind_hint: decision-tree
+  - anchor: "Audit check failures"
+    request: "Decision-tree routing /lazy-python.audit failures: branch splits on check number (check-crash, check1 drift, check2 broken-pointer, check3 artifact-missing, check4 placeholder, check10 invalid-json, check11 venv-degraded, domain-groups-dictionary-missing routed to lazy-wiki.audit and lazy-wiki.knowledge-sweep); each leaf names the fix action"
+    kind_hint: decision-tree
+  - anchor: "Check-style and pcf failures"
+    request: "Decision-tree routing check-style and pcf failures: check-style branch splits on step (step3-manual-vs-chk, step5-test-gate, step6-violations-persist); pcf branch splits on new-violations-after-upgrade: (a) D2/D5/D7/D9 firing on previously-passing docstrings because project-neutral defaults dropped a project's implicit Generation Rules / Value Ranges / _field_filters conventions, needing [tool.pcf] extra_docstring_sections / d2_exempt_marker_attrs / private_name_allowlist declared; (b) check_language flagging comments/docstrings written outside [tool.pcf] allowed_languages (default english-only), needing translation, allowed_languages, or a # waiver:; (c) project_package autodetection resolving to nothing on an ambiguous src/ + root layout, misclassifying first-party imports, needing [tool.pcf] project_package declared explicitly; each leaf names the fix action"
+    kind_hint: decision-tree
+  - anchor: "Review failures"
+    request: "Decision-tree routing chk-py review failures: review branch splits on: chk-py-all-no-longer-runs-review (review left chk-py all as of 4.0.0 and needs its own chk-py review dispatch, mandatory at the end of a planned-work cycle) vs chk-py-review-base-ref-unresolvable (typo'd or unfetched --base ref, fetch or use git merge-base) vs chk-py-review-render-still-fails-with-FAIL-finding (fix the code, re-run — new scope key re-manifests); each leaf names the fix action"
+    kind_hint: decision-tree
+  - anchor: "Writer failures"
+    request: "Decision-tree routing writer failures: top-level branch on writer (docstring-writer vs test-writer); docstring-writer branch (step6-chk-violations); test-writer branch (step6-fails-flag, step7-tst-py-fails); each leaf names the fix action"
+    kind_hint: decision-tree
 source_skills:
   - lazy-python.install
   - lazy-python.audit
@@ -16,11 +25,10 @@ source_skills:
   - lazy-python.docstring-writer
   - lazy-python.test-writer
   - lazy-python.code-reviewer
-  - lazy-python.knowledge-sweep
   - lazy-python.domain-writer
   - lazy-python.contract-writer
-source_sha: 0f7bd5a43f90b801c81b838142cc0b5010f9edba
-surface_sha: 8ed2195e43a897712b41cecf670352ffd6e6a44e7e3519eb56bd517782a58b70
+source_sha: fa621e7f582bcd9f28e0d750dcd52a92df159c53
+surface_sha: b07ad2704b9b6609c56cbc37ba3fb8f784debb06cb10093a4afaeb63a72e4a28
 ---
 # Troubleshooting
 
@@ -177,6 +185,16 @@ Re-run `chk-py all -q` after saving; the newly-declared config keys restore the 
 **Likely cause**: Both checkers now treat a path named explicitly on the command line as something you asked to check, not something to filter. `chk-py mypy <dir>` expands the directory to its individual `*.py` files before invoking `mypy`, so mypy's own `exclude` config — which only applies while mypy is discovering files under a directory, never to a file passed on the command line — no longer swallows it; `chk-py mypy .` still honors the exclude list, because a bare `.` is the recursive, discovery-driven run the exclude list is for. `pcf.py` follows the same rule for a single file: a `[tool.pcf] exclude` entry matching the named path is dropped when that path is named explicitly. Only the PostToolUse check-style hook still respects excludes on the file it's reacting to — it invokes `pcf.py --honor-excludes` specifically so an edit under `.venv`, an archive directory, or a project-declared exclude path stays a no-op there.
 
 **Fix**: This is intentional, not a regression — naming a path on the command line means you want it checked. If a path genuinely should never be checked (a vendored copy, generated code), keep or add it under `[tool.pcf] exclude`; that entry still governs the recursive `chk-py all` / `chk-py mypy .` run and the edit-loop hook. It just no longer silently swallows a target you named directly.
+
+---
+
+## `chk-py` skips files in a directory that git ignores
+
+**Symptom**: Running `chk-py all`, `chk-py mypy <dir>` or `chk-py pcf <dir>` over a directory reports nothing for a Python file you expected to be checked — a generated module, a vendored copy, build output — while the same file named on its own is checked.
+
+**Likely cause**: A directory scan inside a git checkout sees what the repository sees: tracked files and new files git does not ignore. A file that `.gitignore` excludes is somebody else's code, such as installed packages or build output, and is passed over. A single file named on the command line is always checked, and so is a directory that git ignores as a whole when you name it yourself. Outside a git checkout nothing is ignored; the whole directory is scanned except the venv and bytecode caches.
+
+**Fix**: This is intentional. To have such a file checked, name it on the command line, or stop ignoring it in `.gitignore`. If git cannot list the directory, the checker walks the tree instead and says so on stderr.
 
 ---
 
@@ -410,13 +428,13 @@ Re-run `chk-py all -q` after saving; the newly-declared config keys restore the 
 
 ---
 
-## `/lazy-python.audit` `check12` reports `WARN` — Domain-groups dictionary missing
+## `/lazy-python.audit` has no `check12`, but the domain-groups dictionary is missing
 
-**Symptom**: Check 12 shows `WARN` with a message that the sources carry `Domain(…)` blocks but no domain-groups dictionary was found.
+**Symptom**: `/lazy-python.audit` reports checks 1 to 14 with number 12 absent, yet your sources carry `Domain(…)` blocks and no domain-groups dictionary exists.
 
-**Likely cause**: The style checker deliberately never validates a `Domain(<group>):` marker's group against anything — it only ever matches the reserved `unfiled` literal — so a project whose knowledge markers all cite real-looking group names passes every checker even if the dictionary meant to define those groups was never created. Check 12 closes that blind spot: once any source carries a `Domain(…)` block, it looks for the dictionary at `.claude/lazy.settings.json[wiki.domains.dictionary]` when configured, else the conventional `docs/guidelines/domain-groups.md`.
+**Likely cause**: The style checker deliberately never validates a `Domain(<group>):` marker's group against anything — it only ever matches the reserved `unfiled` literal — so a project whose markers all cite real-looking group names passes every checker even if the dictionary that defines those groups was never created. That dictionary check no longer belongs to this plugin: the audit skips number 12, and `/lazy-wiki.audit` checks the dictionary now.
 
-**Fix**: Run `/lazy-python.knowledge-sweep` — it builds the dictionary from the project's parked and in-use `Domain(…)` groups (it settles the cut itself and reports every added group, so you can overrule a name or boundary afterwards) and refiles blocks that don't yet cite a real one. Re-run `/lazy-python.audit`; check 12 passes once the dictionary exists (or immediately, if the codebase carries no `Domain(…)` blocks at all).
+**Fix**: Run `/lazy-wiki.audit` to see the finding, then run `/lazy-wiki.knowledge-sweep`, which builds the dictionary from the project's parked and in-use `Domain(…)` groups and refiles blocks that do not yet cite a real one. It needs the wiki plugin installed and a `domains` section configured by `/lazy-wiki.configure domains`.
 
 ---
 
@@ -530,73 +548,23 @@ Re-run `chk-py all -q` after saving; the newly-declared config keys restore the 
 
 ---
 
-## `lazy-python.knowledge-sweep` Step 2 finds nothing to add to the dictionary
+## `/lazy-python.knowledge-sweep` is gone
 
-**Symptom**: `/lazy-python.knowledge-sweep` completes Step 2 with outcome `nothing-parked`, proposing no candidate groups, and the dictionary is left untouched.
+**Symptom**: `/lazy-python.knowledge-sweep` is not found, or an older note or habit still points at it for filing `Domain(unfiled):` blocks or building the domain-groups dictionary.
 
-**Likely cause**: No source file carries a `Domain(unfiled):` block yet, and the sources don't yet carry enough recognizable subject-area vocabulary (module/package names, recurring domain nouns in docstrings) for the step to propose a candidate cluster on its own.
+**Likely cause**: The knowledge sweep and the dictionary check moved to the wiki plugin. This plugin no longer ships a sweep skill; it now serves as the Python language provider, and the sweep asks it for the knowledge blocks in your Python sources through its `knowledge-blocks` verb.
 
-**Fix**: This is expected on a codebase that hasn't adopted domain markers yet, or one that's already fully filed. Add groups by hand to the dictionary if you already know the subject areas you want to document, or just let the sweep continue against the dictionary as it stands — Step 4 still dispatches the writer agents, and any new `Domain(…)` blocks they write can seed the next sweep's candidates. A cluster the sweep judged too thin or too ambiguous to name honestly also stays parked; its report says which and why.
-
----
-
-## `lazy-python.knowledge-sweep` reports a verb as `refused`
-
-**Symptom**: A sweep step stops with a `refused` result carrying a `reason`, and nothing was written for that step. The reasons seen are `reserved_group`, `single_segment`, `invalid_name`, `duplicate_group`, `unknown_group`, `invalid_gloss` (when writing the dictionary), and `unlisted_group`, `reserved_group`, `no_domain_header`, `conflicting_assign`, `file_changed` (when refiling block headers).
-
-**Likely cause**: The sweep writes the dictionary and rewrites block group names through deterministic verbs that validate the request before touching a file. A group name that is `unfiled` (parking is a state, never a group), has a single segment instead of the two-segment form, is already listed, or is not in the dictionary is refused outright. `file_changed` means a block header moved while the verb ran.
-
-**Fix**: Correct the name or the plan the `reason` points at and re-run the step; the refusal wrote nothing, so there is nothing to undo. For `file_changed`, re-run the step once the file is stable.
-
----
-
-## `lazy-python.knowledge-sweep` Step 8 does not commit
-
-**Symptom**: The sweep finishes, but Step 8 reports `commit-skipped`, `noop`, or `refused` instead of `committed`, or its report lists files under `held`.
-
-**Likely cause**: Step 1 takes a snapshot of which scope files and the dictionary were already dirty before the run, and Step 8 commits only what the run itself changed against that snapshot. `commit-skipped` means git is mid-merge, rebase, cherry-pick, or revert. `noop` means nothing the run changed is left to commit. `refused` with `staged_content` means the index holds content you staged, which the sweep never commits over. `refused` with `no_snapshot` means Step 1 did not run in this checkout, or Step 8 already consumed the snapshot. A `held` file was already dirty before the run and the run changed it too, so it stays out of the commit.
-
-**Fix**: For `commit-skipped`, finish or abort the git operation and commit the listed paths yourself. For `staged_content`, commit or unstage your own changes, then let Step 8 re-run. For `no_snapshot`, re-run the sweep from Step 1. Commit any `held` files by hand once you have looked at them.
-
----
-
-## `lazy-python.knowledge-sweep` renamed or added a group I never approved
-
-**Symptom**: After a sweep, the dictionary has groups you did not name, or some `Domain(<group>):` blocks carry a different group than before. The sweep did not stop to ask about any of it.
-
-**Likely cause**: The sweep does not ask. Step 2 clusters the parked blocks and takes the finest cut the clusters justify. It also reconciles every block whose group is neither `unfiled` nor listed in the dictionary (a typo, or a name invented at the keyboard) by adding the name or renaming it into the listed group it duplicates. Step 5 then consolidates the whole corpus: it collapses synonyms, splits overloaded groups, folds single-block groups into a neighbour, enforces the two-segment naming law, and rewrites glosses. Each of these is reported in full, so the result is something you overrule after the fact.
-
-**Fix**: Read the sweep's report, which lists every group with its gloss and the blocks under it. Rename a group or move a block by editing the dictionary entry and re-running `/lazy-python.knowledge-sweep`, or dispatch `lazy-python.domain-writer` with `refile=true` over the affected file so it re-picks the header line against the corrected dictionary.
-
----
-
-## `lazy-python.knowledge-sweep` removed or reworded `Contract:` blocks
-
-**Symptom**: A sweep that was meant to add markers also deleted some `Contract:` blocks, together with their `Guarantees` bullets, or reworded a few.
-
-**Likely cause**: Step 6 consolidates the contracts at corpus scale. It removes blocks the canon excludes (presentation details, signature-obvious facts, implementation details), converges one guarantee stated across sibling classes to one phrasing, and folds two blocks carrying one guarantee only when they address the same audience. A block on a hook that any subclass overrides, or on a surface with its own readers, is kept even when its text matches another block word for word. The removals and rewordings are applied through `lazy-python.contract-writer` and reported by file and symbol.
-
-**Fix**: Check the report entry for the block. If the removal was right, nothing remains to do. If the block served a distinct audience, restore it from the sweep's commit and re-dispatch `lazy-python.contract-writer` naming that exact block.
-
----
-
-## `lazy-python.knowledge-sweep` Step 7 reports `gate-absent`
-
-**Symptom**: The sweep runs to completion, but Step 7 (Verify) reports outcome `gate-absent` instead of `verified-clean`, and the run leaves you with no confirmation the swept files are still clean.
-
-**Likely cause**: The repo has no `cli/chk-py` wrapper for the sweep to run — `/lazy-python.install` was never run, or was run in a different repo than the one being swept.
-
-**Fix**: Run `/lazy-python.install` to deploy the wrapper, then re-run `chk-py all -q` by hand to verify the sweep's edits. The sweep's changes are already committed (Step 8 runs regardless of Step 7's outcome), so this only closes the verification gap, not a lost edit.
+**Fix**: Run `/lazy-wiki.knowledge-sweep` instead. For any sweep failure — a `refused` verb, a step that does not commit, a missing dictionary — read the failure modes in that skill. If the refusal is `provider_failed` and names this plugin, run `/lazy-python.audit` and fix what it reports, then re-run the sweep; nothing was written.
 
 ---
 
 ## `Domain(unfiled):` blocks keep appearing after a sweep or a direct `lazy-python.domain-writer` dispatch
 
-**Symptom**: After running `/lazy-python.knowledge-sweep` or dispatching `lazy-python.domain-writer` directly, one or more blocks land under (or stay under) the reserved `Domain(unfiled):` group instead of a real one.
+**Symptom**: After running `/lazy-wiki.knowledge-sweep` or dispatching `lazy-python.domain-writer` directly, one or more blocks land under (or stay under) the reserved `Domain(unfiled):` group instead of a real one.
 
 **Likely cause**: `Domain(unfiled):` is the parking group the agent uses whenever no listed group in the domain-groups dictionary fits the concept it just documented — it never invents a permanent group on its own. This is the expected outcome when the dictionary doesn't yet cover that subject area, not a defect in the write itself.
 
-**Fix**: The agent's report names the candidate group and a one-line gloss for each parked block. Add the candidate to the dictionary, renaming it if you prefer — by hand, or by re-running `/lazy-python.knowledge-sweep`, whose Step 2 walks parked blocks, clusters them, and writes the groups it settles on for exactly this case — then re-dispatch `lazy-python.domain-writer` with `refile=true` against the affected file so it re-picks the group for the now-fileable blocks. A block that still matches nothing after the dictionary grows stays parked; `check12` (see above) keeps flagging it until it's filed.
+**Fix**: The agent's report names the candidate group and a one-line gloss for each parked block. Add the candidate to the dictionary, renaming it if you prefer — by hand, or by re-running `/lazy-wiki.knowledge-sweep`, whose Step 2 walks parked blocks, clusters them, and writes the groups it settles on for exactly this case — then re-dispatch `lazy-python.domain-writer` with `refile=true` against the affected file so it re-picks the group for the now-fileable blocks. A block that still matches nothing after the dictionary grows stays parked; `/lazy-wiki.audit` (see above) keeps flagging it until it's filed.
 
 ---
 
@@ -682,33 +650,135 @@ Re-run `chk-py all -q` after saving; the newly-declared config keys restore the 
 
 ## Diagnostic flowchart
 
+### Audit check failures
+
 ```mermaid
 %%{init: {'themeVariables':{'lineColor':'#000','textColor':'#000','edgeLabelBackground':'#fff'},'themeCSS':'.edgeLabel{background-color:transparent!important}.edgeLabel p{background-color:transparent!important}','flowchart':{'diagramPadding':5,'useMaxWidth':true}}}%%
 flowchart TD
-  whichSkillFailed{Which skill failed?}
+  whichFailure{"Which /lazy-python.audit failure?"}
 
-  installLeaf[Phase failures: source-not-found, read-only rules, wrapper template, pyproject absent, pch inspect.sh, scaffold-sync, env-source candidates - see install entries]
-  auditLeaf[Check findings: drift, broken pointers, missing artifacts, placeholders, invalid JSON, degraded venv - see audit entries]
-  checkStyleLeaf[Step failures: manual-vs-chk mismatch, test gate, persisting violations - see check-style entries]
-  pcfUpgradeLeaf[New D2/D5/D7/D9 violations on previously-passing docstrings - declare tool.pcf extra_docstring_sections, d2_exempt_marker_attrs, private_name_allowlist - see upgrade entry]
-  docstringWriterLeaf[chk violations at step 6 - see writer entries]
-  testWriterLeaf[FAILS-flag or tst-py failures - see test-writer entries]
+  checkCrash["Fix: read the crash error, then rerun /lazy-python.audit"]
+  check1Drift["Fix: rerun /lazy-python.install to resync the drifted file"]
+  check2BrokenPointer["Fix: repoint the broken pointer to an existing target"]
+  check3ArtifactMissing["Fix: rerun /lazy-python.install to create the missing artifact"]
+  check4Placeholder["Fix: replace the placeholder with real content"]
+  check10InvalidJson["Fix: correct the invalid JSON syntax"]
+  check11VenvDegraded["Fix: rebuild the degraded venv"]
+  domainGroupsMissing["Fix: run /lazy-wiki.audit, then /lazy-wiki.knowledge-sweep to restore the domain-groups dictionary"]
 
-  whichSkillFailed -->|install| installLeaf
-  whichSkillFailed -->|audit| auditLeaf
-  whichSkillFailed -->|check-style| checkStyleLeaf
-  whichSkillFailed -->|pcf after 2.x upgrade| pcfUpgradeLeaf
-  whichSkillFailed -->|docstring-writer| docstringWriterLeaf
-  whichSkillFailed -->|test-writer| testWriterLeaf
+  whichFailure -->|check-crash| checkCrash
+  whichFailure -->|check1 drift| check1Drift
+  whichFailure -->|check2 broken-pointer| check2BrokenPointer
+  whichFailure -->|check3 artifact-missing| check3ArtifactMissing
+  whichFailure -->|check4 placeholder| check4Placeholder
+  whichFailure -->|check10 invalid-json| check10InvalidJson
+  whichFailure -->|check11 venv-degraded| check11VenvDegraded
+  whichFailure -->|domain-groups-dictionary-missing| domainGroupsMissing
+
+  classDef guard fill:#5f4a1e,stroke:#e2a14a,color:#fff
+  classDef error fill:#5f1e1e,stroke:#e24a4a,color:#fff,stroke-width:2px
+
+  class whichFailure guard
+  class checkCrash error
+  class check1Drift error
+  class check2BrokenPointer error
+  class check3ArtifactMissing error
+  class check4Placeholder error
+  class check10InvalidJson error
+  class check11VenvDegraded error
+  class domainGroupsMissing error
+```
+
+### Check-style and pcf failures
+
+```mermaid
+%%{init: {'themeVariables':{'lineColor':'#000','textColor':'#000','edgeLabelBackground':'#fff'},'themeCSS':'.edgeLabel{background-color:transparent!important}.edgeLabel p{background-color:transparent!important}','flowchart':{'diagramPadding':5,'useMaxWidth':true}}}%%
+flowchart TD
+  whichFailure{"Which failure?"}
+  checkStyleStep{"Which check-style step failed?"}
+  pcfNewViolations{"What new violation after upgrade?"}
+
+  fixStep3["Fix: resolve the step 3 manual-vs-chk mismatch"]
+  fixStep5["Fix: repair the step 5 test gate"]
+  fixStep6["Fix: clear the step 6 violations that persist"]
+  fixDocstrings["Fix: declare extra_docstring_sections, d2_exempt_marker_attrs, private_name_allowlist in [tool.pcf]"]
+  fixLanguage["Fix: translate, set allowed_languages in [tool.pcf], or add a # waiver:"]
+  fixPackage["Fix: declare project_package explicitly in [tool.pcf]"]
+
+  whichFailure -->|check-style| checkStyleStep
+  whichFailure -->|pcf| pcfNewViolations
+
+  checkStyleStep -->|step3-manual-vs-chk| fixStep3
+  checkStyleStep -->|step5-test-gate| fixStep5
+  checkStyleStep -->|step6-violations-persist| fixStep6
+
+  pcfNewViolations -->|D2/D5/D7/D9 fire on passing docstrings| fixDocstrings
+  pcfNewViolations -->|check_language flags comments or docstrings| fixLanguage
+  pcfNewViolations -->|project_package resolves to nothing| fixPackage
 
   classDef guard fill:#5f4a1e,stroke:#e2a14a,color:#fff
   classDef success fill:#0d4d2a,stroke:#4ae290,color:#fff,stroke-width:2px
 
-  class whichSkillFailed guard
-  class installLeaf success
-  class auditLeaf success
-  class checkStyleLeaf success
-  class pcfUpgradeLeaf success
-  class docstringWriterLeaf success
-  class testWriterLeaf success
+  class whichFailure guard
+  class checkStyleStep guard
+  class pcfNewViolations guard
+  class fixStep3 success
+  class fixStep5 success
+  class fixStep6 success
+  class fixDocstrings success
+  class fixLanguage success
+  class fixPackage success
+```
+
+### Review failures
+
+```mermaid
+%%{init: {'themeVariables':{'lineColor':'#000','textColor':'#000','edgeLabelBackground':'#fff'},'themeCSS':'.edgeLabel{background-color:transparent!important}.edgeLabel p{background-color:transparent!important}','flowchart':{'diagramPadding':5,'useMaxWidth':true}}}%%
+flowchart TD
+  reviewFailureCause{"Which chk-py review failure?"}
+
+  runReviewDispatch["Fix: dispatch chk-py review on its own, mandatory at the end of a planned-work cycle"]
+  fixBaseRef["Fix: fetch the ref or use git merge-base for --base"]
+  fixCodeRerun["Fix: fix the code and re-run, the new scope key re-manifests"]
+
+  reviewFailureCause -->|chk-py all no longer runs review, left chk-py all as of 4.0.0| runReviewDispatch
+  reviewFailureCause -->|base ref unresolvable, typo'd or unfetched --base ref| fixBaseRef
+  reviewFailureCause -->|render still fails with FAIL finding| fixCodeRerun
+
+  classDef guard fill:#5f4a1e,stroke:#e2a14a,color:#fff
+  classDef success fill:#0d4d2a,stroke:#4ae290,color:#fff,stroke-width:2px
+
+  class reviewFailureCause guard
+  class runReviewDispatch success
+  class fixBaseRef success
+  class fixCodeRerun success
+```
+
+### Writer failures
+
+```mermaid
+%%{init: {'themeVariables':{'lineColor':'#000','textColor':'#000','edgeLabelBackground':'#fff'},'themeCSS':'.edgeLabel{background-color:transparent!important}.edgeLabel p{background-color:transparent!important}','flowchart':{'diagramPadding':5,'useMaxWidth':true}}}%%
+flowchart TD
+  whichWriter{"Which writer failed?"}
+  docstringFailure{"Which docstring-writer failure?"}
+  testWriterFailure{"Which test-writer failure?"}
+
+  fixChkViolations["Fix: rerun docstring-writer on the chk violations until chk-py is clean"]
+  fixStep6Flag["Fix: correct the flag in step 6 and rerun test-writer"]
+  fixTstPyFails["Fix: repair the failing tests and rerun tst-py"]
+
+  whichWriter -->|"lazy-python.docstring-writer"| docstringFailure
+  whichWriter -->|"lazy-python.test-writer"| testWriterFailure
+  docstringFailure -->|"step6-chk-violations"| fixChkViolations
+  testWriterFailure -->|"step6-fails-flag"| fixStep6Flag
+  testWriterFailure -->|"step7-tst-py-fails"| fixTstPyFails
+
+  classDef guard fill:#5f4a1e,stroke:#e2a14a,color:#fff
+  classDef action fill:#1e5f3a,stroke:#4ae290,color:#fff
+  class whichWriter guard
+  class docstringFailure guard
+  class testWriterFailure guard
+  class fixChkViolations action
+  class fixStep6Flag action
+  class fixTstPyFails action
 ```

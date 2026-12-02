@@ -1,7 +1,7 @@
 ---
 chapter_type: block
 summary: Project-specific guideline files in docs/guidelines/python/ plus [tool.pcf] declarations in pyproject.toml let you extend the project-neutral canon per repo.
-last_regen: 2026-11-29
+last_regen: 2026-12-02
 no_diagram: true
 source_skills:
   - lazy-python.install
@@ -10,8 +10,8 @@ source_skills:
   - lazy-python.comment-guidelines
   - lazy-python.testing-guidelines
   - lazy-python.guidelines-index
-source_sha: 0f7bd5a43f90b801c81b838142cc0b5010f9edba
-surface_sha: 45bef0dc64f6de54428e67314ccf642fc047ff8a6b37cfa394aa3c850de0a7fe
+source_sha: f1ea4dd6efef5a4c9cc350df545cf9fa4dac3784
+surface_sha: 579376853738e6fd6769750be6c458dc9417dd4971dba24569e50618135dea06
 ---
 # Per-repo overlay guidelines
 
@@ -44,7 +44,7 @@ The overlay lives in four files, one per stub topic:
 
 `lazy-python.comment-guidelines` is not in this list — its marker-comment and `Contract:`/`Domain(…):` conventions are plugin-owned canon with no per-project stub of their own, aside from the domain-groups pointer below.
 
-`docs/guidelines/` also holds, one level above the overlay folder, a fifth file that is not one of the four stubs: `docs/guidelines/domain-groups.md`, the language-neutral domain-groups dictionary that `Domain(<group>):` knowledge markers draw their group names from (per `lazy-python.comment-guidelines.md`'s Domain Comments section and the `docs/guidelines/domain-groups.md` path it names). `/lazy-python.install` Step 5 does not scaffold it — the dictionary is owned by the wiki plugin's domain tooling and built by `/lazy-python.knowledge-sweep` when a repo adopts markers without that tooling. Don't mistake it for a fifth overlay stub; it shares the directory, not the mechanism.
+`docs/guidelines/` also holds, one level above the overlay folder, a fifth file that is not one of the four stubs: `docs/guidelines/domain-groups.md`, the language-neutral domain-groups dictionary that `Domain(<group>):` knowledge markers draw their group names from (per `lazy-python.comment-guidelines.md`'s Domain Comments section and the `docs/guidelines/domain-groups.md` path it names). `/lazy-python.install` Step 5 does not scaffold it — the dictionary is owned by the wiki plugin's domain tooling and built by `/lazy-wiki.knowledge-sweep` (a skill of the wiki plugin, not of this one) when a repo adopts markers without that tooling. Don't mistake it for a fifth overlay stub; it shares the directory, not the mechanism.
 
 The practical workflow: fill in the overlay stub for the topic you care about, add any matching `[tool.pcf]` declaration to `pyproject.toml` if the rule is mechanical, then dispatch the relevant writer or reviewer agent (see the agents block article for their full dispatch discipline). The agent picks up your additions immediately — no flag, no re-install, no changes to the prompt. If you later tighten or extend a rule, re-run the agent against the affected files; it re-reads the overlay on every dispatch and its output will reflect the updated spec.
 
@@ -76,7 +76,7 @@ This follows the same File-sync policy `/lazy-python.install` applies to every a
 
 **How the writer and reviewer agents use it.** Each reads the plugin canon first, then the matching overlay file(s) — docstring-writer reads `documenting_guidelines.md`, test-writer reads `testing_guidelines.md` and `checking_guidelines.md`, the code-reviewer reads every file under `docs/guidelines/python/` plus any Python-scoped `.claude/rules/*.md` and project notes. Overlay rules win on conflict, and a missing overlay file just means the agent falls back to canon alone. The agents block article covers the per-agent dispatch steps, self-checks, and precedence order in full; this block is about what the overlay files themselves declare.
 
-**How the checker uses it.** `chk-py` applies the mechanical rules from `pyproject.toml` plus the configured checker stack, including whatever `[tool.pcf] extra_docstring_sections`, `d2_exempt_marker_attrs`, and `private_name_allowlist` you've declared. The overlay guideline files are prose conventions for writer and reviewer agents, not checker config. If you introduce a project-specific rule that needs mechanical enforcement beyond the docstring-section machinery, add the corresponding setting to `pyproject.toml` directly (the `[tool.ruff]`, `[tool.mypy]`, or `[tool.pylint]` sections that `/lazy-python.install` bootstrapped).
+**How the checker uses it.** `chk-py` applies the mechanical rules from `pyproject.toml` plus the configured checker stack, including whatever `[tool.pcf] extra_docstring_sections`, `d2_exempt_marker_attrs`, and `private_name_allowlist` you've declared. The checkers skip files git ignores, so generated or vendored paths in your `.gitignore` are not checked. The overlay guideline files are prose conventions for writer and reviewer agents, not checker config. If you introduce a project-specific rule that needs mechanical enforcement beyond the docstring-section machinery, add the corresponding setting to `pyproject.toml` directly (the `[tool.ruff]`, `[tool.mypy]`, or `[tool.pylint]` sections that `/lazy-python.install` bootstrapped).
 
 **Other dispatchers can load canon and overlay too.** The plugin declares the canon references and the overlay paths per job role in its manifest, and a settings guideline list in a consuming plugin may name the canon by plugin key (for example `lazycortex-python:lazy-python.coding-guidelines`) next to a path such as `docs/guidelines/python/coding_guidelines.md`. A key and a path both resolve, so an expert job can read the same canon-then-overlay pair the writer agents read.
 

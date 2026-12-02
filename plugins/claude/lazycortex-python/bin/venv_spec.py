@@ -408,8 +408,8 @@ class VenvSpec:
     # record of its setup explain it instead: no record at all, or a record that no longer matches the project,
     # naming the changed requirements when the record can tell and saying only that they changed when it cannot.
     # A Python version that does not fit the project's requirement is judged apart from these and added as a
-    # further line, or stands alone when it is the only fault. Every explanation ends with the same instruction: the job stops, and the operator brings the
-    # environment up to date and then continues or rebuilds the job.
+    # further line, or stands alone when it is the only fault. Every explanation ends with the same instruction: the
+    # job stops, and the operator brings the environment up to date and then continues or rebuilds the job.
 
     # a venv without an interpreter has nothing else to judge, the interpreter included
     if not any((venv / rel).exists() for rel in _INTERPRETERS):

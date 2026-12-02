@@ -1,14 +1,14 @@
 ---
 chapter_type: block
 summary: Assign model tiers to every agent, prune dead entries, and register non-Anthropic provider endpoints for expert jobs to spawn against.
-last_regen: 2026-11-27
+last_regen: 2026-12-02
 no_diagram: true
 source_skills:
   - lazy-core.agent-models
   - lazy-core.agent-models-seed
   - lazy-core.providers
-source_sha: ce4f4eb40b71492e32a7ae93e9e378ba050211be
-surface_sha: 4d95cab8e053c1a851899d00783061da3e3e229dd582579e682c6ea1bb66086a
+source_sha: 0c7216861187fb2b5e6ee5e26c4ac3278dee9c7e
+surface_sha: f632d13015cafc223ae5434e3c61c35d9ec390dc695ae4ec8a26e943647554e6
 ---
 # Per-agent model routing
 
@@ -29,6 +29,7 @@ A related registry sits next to the wizard. `/lazy-core.providers` manages named
 - After an automated rollout leaves some agents unrouted — a run driven by `lazy-core.autosetup` only fills in curated defaults and reports the rest as needing your attention; run this wizard yourself to finish them.
 - After removing a plugin or an agent it shipped — the next run cleans up that agent's now-dead tier for you.
 - When an expert job needs to spawn against a different LLM endpoint than Anthropic — register it with `/lazy-core.providers add <name>` and point the expert's own `provider` field at it.
+- When an expert should go back to the Claude subscription — set its `provider` to `claude` (the reserved name; it cannot be registered as a provider).
 
 ## How it fits together
 
@@ -61,6 +62,21 @@ If the mode and the registry disagree — `add` with a name that is already regi
 Before writing anything, the skill validates the candidate entry against the same checks the runtime's own dispatch-time resolver enforces, so a broken entry can never slip through: the four tiers must all be present and none may hold a bare `claude-*` model name (which cannot pass through a foreign endpoint or the local proxy), the `openai` provider's tiers must carry the `rt-openai/` prefix, the token variable must actually resolve from your environment or `~/.claude/.env`, and the endpoint itself is probed live — a `curl` against `<base_url>/v1/models` with the resolved token must return `200` before the entry is written. The token value itself never appears in a tool-call transcript; only a presence verdict does.
 
 Assigning a provider to a specific expert is a separate, content-level decision made on that expert's own `provider` field in `lazy.settings.json` — out of scope for this skill, which owns only the registry of available endpoints.
+
+The name `claude` is reserved. It stands for the Claude subscription itself, so `add` and `update` refuse it and ask for another name. An expert whose `provider` is `claude` — or one with no `provider` at all — runs on the Claude subscription.
+
+### Moving an expert between the subscription and a provider
+
+- **To the Claude subscription:** set the expert's `provider` field to `claude`. A value set in the local overlay replaces a tracked one. The expert's own `model` may then be a full model name.
+- **Back to a provider:** set `provider` to the provider's registered name. Its `model`, when set, must again be a tier alias (`fable`, `opus`, `sonnet` or `haiku`).
+
+### When a provider refuses requests
+
+- If a provider-bound run exits non-zero after HTTP 429 retries (balance exhausted, quota reached, key suspended), the job stays queued and its attempt is not spent. This runtime halts with `rate_limit` for 30 minutes, then lets one job try again.
+- Once the provider accepts requests again, the next try succeeds and the runtime resumes by itself. There is nothing to lift.
+- If the provider still refuses after 30 minutes, the halt repeats for another 30 minutes. Refill the balance, or move the expert off the provider as described above.
+- Other runtimes on the same host are unaffected; the halt is recorded only in this runtime's state.
+- A run that exits zero after retrying through 429 responses closes the job as usual, with no halt.
 
 Two constraints are worth knowing before you register an endpoint:
 
@@ -112,6 +128,10 @@ A bare string is treated as your pin with one exception: a seed written before s
 **A plugin install reports `settings-unparseable`.** The target `lazy.settings.json` is not valid JSON, and the seeding step leaves it untouched. Repair the file's JSON syntax, then re-run the install.
 
 **Seeding reports `no-entries` for a plugin that ships agents.** The plugin's `<prefix>:<agent>` dispatch strings are missing from the core plugin's curated tier table, so there was nothing to seed. Until the table gains those entries, run `/lazy-core.agent-models` to assign the tiers yourself.
+
+**`/lazy-core.providers` fails: "provider name 'claude' is reserved for the Claude subscription".** `add` or `update` was given the name `claude`. Choose another name. To run an expert on the subscription, set that expert's `provider` to `claude` instead of registering anything.
+
+**Provider-bound jobs stop running and the runtime shows a `rate_limit` halt.** The provider kept answering 429 (balance exhausted, quota, suspended key), so the runtime paused for 30 minutes with the job's attempt unspent. It retries one job when the halt ends and resumes by itself once the provider answers. If the provider keeps refusing, refill the balance or point the expert at the Claude subscription by setting its `provider` to `claude`.
 
 **An expert bound to a provider fails at dispatch or in preflight with "model must be one of the tier aliases".** The expert's own `model` field holds something other than `fable`, `opus`, `sonnet` or `haiku`. Change it to a tier alias (or drop it), and keep the provider's own model names in the registry's tier map.
 

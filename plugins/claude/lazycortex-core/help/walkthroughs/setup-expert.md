@@ -1,7 +1,7 @@
 ---
 chapter_type: walkthrough
 summary: Add a named expert role and dispatch your first async job — keep working while the daemon runs it, then collect the result.
-last_regen: 2026-11-29
+last_regen: 2026-12-02
 diagram_spec:
   anchor: "How the pieces fit"
   request: "Sequence diagram showing a user dispatching a job via /lazy-expert.dispatch-job, the daemon picking it up from the .experts/.jobs/ queue, the expert agent writing response.json + DONE marker, and the user collecting the result via /lazy-expert.collect-job. Nodes: User, Claude session, .experts/.jobs/ queue, daemon (runner), expert agent."
@@ -11,8 +11,8 @@ source_skills:
   - lazy-expert.dispatch-job
   - lazy-expert.list-jobs
   - lazy-expert.collect-job
-source_sha: 8872b7104f4bfc38c0baae92bee26da7f64295dd
-surface_sha: 1b09703904338013ac5f8a10f820d511925c83a21bc6a77ab06935ab9bfa56dc
+source_sha: 091dfc8d092f1ccd84cd1fc0a9bf6f1e7ad1c364
+surface_sha: 3c46aa840299aa78b019b3b3404fa4943031e3881108969f7d069ae3b1d1b39a
 ---
 # Add a named expert and dispatch your first async job
 
@@ -48,6 +48,7 @@ Run `/lazy-core.install` in the repo you want the async team to work in. Alongsi
 - Pins LF line endings for the whole checkout, unconditionally: writes `* text=auto eol=lf` as the first rule in `<repo>/.gitattributes`, so git checks out text files with LF on every machine regardless of OS or `core.autocrlf`. This matters most for the daemon checkout below — a checkout synced between machines by something other than git (Dropbox, for example) is exactly how CRLF or half-written files creep in.
 - Configures the expert-spawn sandbox in `.runtime/sandbox.settings.json`, so every expert job — whether a daemon or a manual `/lazy-runtime.tick` spawns it — runs confined to the repo. The sandbox applies only to expert spawns, never to your interactive session. If an existing sandbox file records `enabled: false`, install asks once whether to merge the shipped value or keep yours.
 - Seeds the `git` section of the project's `lazy.settings.json` with the git-guard's `enabled`, `pathspec_enabled`, and `mutex_enabled` flags — defaults that match the guard's current behavior, written down so you (or the expert's dispatched work) can tune them later without reading the hook source.
+- Seeds the base session spend limit, `models.max_budget_usd`, at 27, and prints one `models: <state>` line in its report. `added` means the key was absent and is now seeded; `unchanged` means it already carried the shipped default; `refreshed` means an untouched seed followed a moved shipped default; `kept-local` means your own number or an edited seed was left alone. `models: error <message>` means the `models` section of the project's `lazy.settings.json` is not an object, so nothing was written to it — repair that section and re-run `/lazy-core.install`.
 
 Confirm two things are in place before dispatching:
 
@@ -88,6 +89,8 @@ Run `/lazy-expert.dispatch-job` and supply the required inputs:
 Optional inputs:
 
 - `protocols` — a JSON array of protocol reference strings (e.g. `["lazycortex-core:lazy-core.expert-protocols-contract"]`). Defaults to `[]` when omitted. Pass this when the expert's agent requires an explicit protocol reference written into `config.json` alongside the request.
+
+- `inherit_protocols` — `true` or `false`. When the job is dispatched from a routine or another job, `true` (also the behavior when you omit it) gives it that dispatcher's protocols first, then the ones in `protocols`; `false` gives it only the `protocols` you pass. A non-boolean value, `null` included, is refused and no job is queued.
 
 - `source` and `context` — lists of `{"path": "<repo-relative path>"}` objects naming repository files the expert should read. These are manifests, not content: nothing is copied when you dispatch. The pump copies each file into the job's `source/` or `context/` folder when it claims the job, so the expert sees the file as it stands at claim time. A path that has been deleted by then fails the job; re-dispatch with the current path.
 - `source_inline` and `context_inline` — filename-to-text maps, for content that exists in no file.

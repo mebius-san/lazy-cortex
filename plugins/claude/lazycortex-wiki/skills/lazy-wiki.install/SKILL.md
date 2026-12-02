@@ -396,7 +396,7 @@ The curator dispatch carries the plugin's own `lazy-wiki.tag-curator-protocol` s
 
 ### Domain-spec expert + routines (only when `wiki.domains` is configured)
 
-Read `wiki.domains` from the target `lazy.settings.json`. Absent → skip this whole sub-step silently with outcome `skipped-no-domains` (the section is created by `/lazy-wiki.configure domains`; re-running this install afterwards registers everything below). Present → seed the expert with absent-only semantics, through the same keyed `settings-get` / `settings-set experts --key wiki.domain-writer` pair as the curators above, and register the three routines through the core `reconcile-routine` verb exactly as the five above:
+Get `wiki.domains` with `Bash("${LAZYCORTEX_PYTHON:-python3}" <core-cli> settings-get wiki --key domains --cwd <target-root>)`. Absent (`null`) → skip this whole sub-step silently with outcome `skipped-no-domains` (the section is created by `/lazy-wiki.configure domains`; re-running this install afterwards registers everything below). Present → seed the expert with absent-only semantics, through the same keyed `settings-get` / `settings-set experts --key wiki.domain-writer` pair as the curators above, and register the three routines through the core `reconcile-routine` verb exactly as the five above:
 
 ```
 Bash("${LAZYCORTEX_PYTHON:-python3}" <core-cli> reconcile-routine <name> --cfg-json '<cfg-json>' --managed type,watch,command,cron,git_author --cwd <daemon-root>)
@@ -470,7 +470,7 @@ Bash("${LAZYCORTEX_PYTHON:-python3}" <core-cli> add-protocols --routine lazy-wik
 
 ### Mirror-sync routines (only for scopes with a `mirror` block)
 
-Read `wiki.scopes` from the target `lazy.settings.json`. For every scope whose entry carries a `mirror` block, register one schedule routine named `lazy-wiki.mirror-sync.<scope-id>` through the core `reconcile-routine` verb:
+Get `wiki.scopes` with `Bash("${LAZYCORTEX_PYTHON:-python3}" <core-cli> settings-get wiki --key scopes --cwd <target-root>)`. For every scope whose entry carries a `mirror` block, register one schedule routine named `lazy-wiki.mirror-sync.<scope-id>` through the core `reconcile-routine` verb:
 
 ```
 Bash("${LAZYCORTEX_PYTHON:-python3}" <core-cli> reconcile-routine lazy-wiki.mirror-sync.<scope-id> --cfg-json '<cfg-json>' --managed type,command,git_author --cwd <daemon-root>)
@@ -574,7 +574,7 @@ Outcome: **cli-allow-added**.
 
 ## Step 10: Verify / Report
 
-- Read back the written `lazy.settings.json` and confirm it parses.
+- Confirm the written `lazy.settings.json` parses: `Bash("${LAZYCORTEX_PYTHON:-python3}" <core-cli> settings-get wiki --cwd <target-root>)` exits 0.
 - Confirm `wiki`, `structure`, `terms`, and `agent_models.lazycortex` are present, that `wiki.exclude` carries `docs/structure.md`, and that `wiki.tag_axes` includes `doc-kind` — the last one holds on a fresh install too, since the vocabulary is the repository's and does not wait for a scope. Do NOT expect `doc-kind` in any scope's own `tag_axes`: a scope list is a narrowing, and an absent or empty one means the scope uses the whole vocabulary.
 - Confirm `experts.wiki.curator`, `experts.wiki.terms-curator`, `experts.wiki.structure-curator`, and `experts.wiki.tag-curator` are present (all always registered; the terms, structure, and tag curators carry `can_commit_in_repo: true`; each carries a `priority`, `500` unless the operator set another value). Do NOT expect any `routines.lazy-wiki.terms-scan-*` or `routines.lazy-wiki.structure-scan*` key — those families belong to `/lazy-wiki.configure terms` / `/lazy-wiki.configure structure`; a structure-scan routine that IS present carries the `path_filter` Step 8 derived, and `lazy-wiki.structure-scan` / `lazy-wiki.structure-scan-deletes` carry `pair_renames: true`. Confirm `routines.lazy-wiki.scan`, `routines.lazy-wiki.scan-deletes`, `routines.lazy-wiki.relink-weekly`, `routines.lazy-wiki.doctor-apply`, and `routines.lazy-wiki.tag-normalize` are present, that `lazy-wiki.scan` / `lazy-wiki.relink-weekly` carry `lazycortex-core:lazy-core.markdown-style` in their `protocols`, and that `lazy-wiki.tag-normalize` carries `lazycortex-wiki:lazy-wiki.tag-curator-protocol` in its `protocols`.
 - When `wiki.domains` is configured: confirm `experts.wiki.domain-writer` is present, carries a `priority`, and carries no `can_commit_in_repo: true` (an entry reported `flag-dropped` lost it in this run), along with `routines.lazy-wiki.domain-scan` / `routines.lazy-wiki.domain-full` with the markdown-style protocol and `routines.lazy-wiki.domain-collect`. When `wiki.domains` is absent, do NOT expect any of them.

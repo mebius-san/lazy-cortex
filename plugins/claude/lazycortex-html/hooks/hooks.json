@@ -1,0 +1,17 @@
+{
+  "description": "LazyCortex HTML hooks — PostToolUse check-style pass that runs hcf.py on edited HTML pages, Jinja templates and CSS files",
+  "hooks": {
+    "PostToolUse": [
+      {
+        "matcher": "Edit|Write",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/lazy-html.check-style.sh\"",
+            "timeout": 15
+          }
+        ]
+      }
+    ]
+  }
+}

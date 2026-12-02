@@ -117,7 +117,8 @@ def reapply(
     op_meta, _ = _fm.parse(operator_text)
     missing = set(require_fm) - (set(agent_frontmatter_overlay) | set(op_meta))
 
-    # guard: a required key absent from both overlay and operator frontmatter means classification failed — fail rather than commit silently
+    # guard: a required key absent from both overlay and operator frontmatter means classification failed — fail
+    # rather than commit silently
     if missing:
       raise ValueError(f"missing required frontmatter keys: {sorted(missing)}")
 
@@ -129,7 +130,8 @@ def reapply(
   # section-writer body-drift check — diagnostic only, never blocks.
   ownership_violation: _payload.OwnershipViolationInfo | None = None
   if phase == Phase.SECTION:
-    # guard: section phase needs the owner pair to run the body-drift check; bail loudly rather than NoneType-crash downstream
+    # guard: section phase needs the owner pair to run the body-drift check; bail loudly rather than NoneType-crash
+    # downstream
     if owned_owner is None:
       raise ValueError("reapply(phase='section') requires owned_owner")
     _, op_body = _fm.parse(operator_text)

@@ -6,26 +6,35 @@
 
 /* [!question] #review/question — muted amber, operator must answer */
 .callout[data-callout="question"] {
+  /* waiver: the name is set by Obsidian */
   --callout-color: 185, 145, 55;
+  /* waiver: the name is set by Obsidian */
   --callout-icon: lucide-help-circle;
-  background-color: rgba(185, 145, 55, 0.08);
+  --color-callout-wash: rgba(185, 145, 55, 0.08);
+  /* waiver: the name is set by Obsidian, and its R, G, B triple becomes a colour only through rgb() */
   border-left: 3px solid rgb(var(--callout-color));
+  background-color: var(--color-callout-wash);
 }
 
 /* [!todo] #review/command — muted violet, operator command channel */
 .callout[data-callout="todo"] {
+  /* waiver: the name is set by Obsidian */
   --callout-color: 140, 95, 180;
+  /* waiver: the name is set by Obsidian */
   --callout-icon: lucide-terminal;
-  background-color: rgba(140, 95, 180, 0.08);
+  --color-callout-wash: rgba(140, 95, 180, 0.08);
+  /* waiver: the name is set by Obsidian, and its R, G, B triple becomes a colour only through rgb() */
   border-left: 3px solid rgb(var(--callout-color));
+  background-color: var(--color-callout-wash);
 }
 
-/* Title + icon follow the type color (SVG icons take currentColor) */
+/* title + icon follow the type color (SVG icons take currentColor) */
 .callout[data-callout="question"] > .callout-title,
 .callout[data-callout="todo"] > .callout-title {
+  /* waiver: the name is set by Obsidian, and its R, G, B triple becomes a colour only through rgb() */
   color: rgb(var(--callout-color));
   font-weight: 600;
 }
 
-/* Banner callouts ([!hint] Waiting / [!caution] Action needed /
+/* banner callouts ([!hint] Waiting / [!caution] Action needed /
    [!success] Ready) keep their built-in colors — already distinct. */

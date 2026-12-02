@@ -18,14 +18,13 @@ import json
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 from constants import SettingsFile, SettingsKey  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
-from expert_runtime import register_routine, unregister_routine  # pylint: disable=import-error
-# waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 from lazy_settings import load_section, load_tracked_section  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 from plugin_locator import query_repo_root  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 from routine_types import (  # pylint: disable=import-error
-  GROUP_DIR, GROUP_FILE, GROUP_KEY, LEGACY_GROUP_GLOBS_KEY, RoutineConfigError, validate_routine_entry,
+  GROUP_DIR, GROUP_FILE, GROUP_KEY, LEGACY_GROUP_GLOBS_KEY, RoutineConfigError, register_routine, unregister_routine,
+  validate_routine_entry,
 )
 
 from typing import TYPE_CHECKING

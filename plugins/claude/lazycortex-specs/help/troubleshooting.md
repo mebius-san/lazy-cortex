@@ -1,7 +1,7 @@
 ---
 chapter_type: troubleshooting
 summary: Common failure modes across lazycortex-specs skills — symptoms, likely causes, and targeted fixes.
-last_regen: 2026-11-29
+last_regen: 2026-12-02
 no_diagram: true
 source_skills:
   - lazy-spec.add-asset-type
@@ -23,8 +23,8 @@ source_skills:
   - lazy-spec.sync-with-code
   - lazy-spec.upstream-run
   - lazy-spec.audit
-source_sha: 0f7bd5a43f90b801c81b838142cc0b5010f9edba
-surface_sha: 4c6974629200daea8b19fbc0c4502163090c0f975e9691782ffd24c5851aee18
+source_sha: 63a57e631bfd46103a86184a6d0c0699469218d5
+surface_sha: d72e0033d1a951ae20968c72a5f4d63a12633e7be3509a929920f9c50e17cbf1
 ---
 # Troubleshooting
 

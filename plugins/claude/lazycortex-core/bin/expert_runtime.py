@@ -27,19 +27,21 @@ import error_ledger  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 from job_response import classify_response, is_job_bundle, read_response  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
-from lazy_settings import (  # pylint: disable=import-error
-  load_section, load_tracked_section, resolve_agent_model_tier, save_section,
-)
+from lazy_settings import load_section, resolve_agent_model_tier  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 from lazy_install_phases import ensure_self_ignoring_dir  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
-from provider_env import resolve_provider, validate_expert_model  # pylint: disable=import-error
+from provider_env import resolve_expert_provider  # pylint: disable=import-error
+# waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
+from model_limits import validate as validate_model_limits  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 import runtime_state  # pylint: disable=import-error
+# waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
+from seeded_value import check_seeded  # pylint: disable=import-error
 
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 from constants import (  # pylint: disable=import-error
-  BOT_EMAIL_DOMAIN,
+  BOT_EMAIL_DOMAIN, DEFAULT_TIMEOUT_SEC, JOBS_BASE, PUMP_ROUTINE, ROUTINE_PROTOCOLS_ENV, ROUTINE_PROTOCOLS_SEP,
   HookName, IncidentActor, IncidentKey, IncidentKind, IncidentPhase, JobCollectKey, JobConfigKey,
   JobFile,
   JobIODir, JobMarker, JobRequestKey, JobResponseKey, JobStatus,
@@ -50,10 +52,9 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
   from typing import NotRequired
 
-  from collections.abc import Iterator, Sequence
+  from collections.abc import Iterator
 
 
-JOBS_BASE = ".experts/.jobs"
 # Grace between SIGTERM and SIGKILL when cancel_job tears down a claimed job's processes.
 _CANCEL_KILL_GRACE_SEC = 5.0
 # Wall-clock cap for the pgrep child-enumeration subprocess in _stop_claimant.
@@ -91,18 +92,17 @@ class _RoutineDefaults(TypedDict):
 _MODEL_TIERS = frozenset({ "haiku", "sonnet", "opus", "fable" })
 
 # Built-in routines the runtime cannot work without; only uninstalling the plugin removes them.
-PROTECTED_ROUTINES = { "lazy-expert.pump", "lazy-runtime.doctor" }
+PROTECTED_ROUTINES = { PUMP_ROUTINE, "lazy-runtime.doctor" }
 
 # Default config of the expert pump, the routine that spawns one queued expert job per tick.
 DEFAULT_EXPERT_PUMP: _RoutineDefaults = {
-  "name":         "lazy-expert.pump",
+  "name":         PUMP_ROUTINE,
   "command":      [ "lazycortex-core", "expert-pump-once" ],
   "interval_sec": 5,
-  # pump processes at most one Claude spawn per invocation; the daemon kills
-  # the pump (and the Claude child) after this many seconds. Subsequent jobs
-  # land on subsequent pump ticks. The 30-min ceiling accommodates long-running
-  # specialists (historian / interpreter on rich documents); raise further
-  # only when consistently hitting timeout in normal operation.
+  # pump processes at most one Claude spawn per invocation; this is the default
+  # session limit of every expert without a `timeout_sec` of its own, enforced by
+  # the pump on the session. The daemon waits for the pump by the longest session
+  # limit plus 60 s. Subsequent jobs land on subsequent pump ticks.
   "timeout_sec":  1800,
   # slow Claude spawns — runs last in each tick
   "priority":     100,
@@ -175,18 +175,14 @@ DEFAULT_AUTOCHECKUP_CFG: dict = {
 }
 
 
-# Which keys of a built-in routine this plugin corrects on every bootstrap, and which it only
-# ever fills in when absent (`reconcile_routine`'s ownership split).
-#
-# The interval routines declared above declare nothing owned. Every key their defaults carry —
-# `interval_sec`, `timeout_sec`, `priority`, `hooks_enabled`, `ignore_halt` — is a cadence or a
-# posture the operator is expected to retune, and `command` is one the operator may repoint at a
-# wrapper of their own; correcting any of them would overwrite an answer rather than a stale
-# shape. The autocheckup owns only `type`: the typed dispatch shape is what the daemon reads to
-# decide how to run the entry at all, and an entry that predates the typed shape is unrunnable
-# without it. Its `cron` is the operator's cadence, and its `expert` / `request` stay theirs too.
-_BUILTIN_MANAGED: tuple[str, ...] = ()
-_AUTOCHECKUP_MANAGED = ( "type", )
+class SessionTimeoutConfigError(ValueError):
+  """
+  Configuration error for an expert session time limit that is not a positive whole number of seconds.
+
+  Reports a malformed per-expert `timeout_sec` to the caller that resolves or dispatches against it, so a bad value
+  is refused rather than replaced by the routine or default limit.
+  """
+  pass
 
 
 def job_dir(repo: Path, expert: str, job_id: str) -> Path:
@@ -202,6 +198,23 @@ def job_dir(repo: Path, expert: str, job_id: str) -> Path:
     Path to `<repo>/.experts/.jobs/<expert>/<job_id>/`.
   """
   return Path(repo) / JOBS_BASE / expert / job_id
+
+
+def parse_routine_protocols_env(env_value: str | None) -> list[str]:
+  """
+  Parse the env-var value that `routine_types.build_protocols_env` produces back into a list.
+
+  Args:
+    env_value: Raw value of the `ROUTINE_PROTOCOLS_ENV` env var, or None.
+
+  Returns:
+    The list of protocol IDs encoded in the env var, or an empty list when the
+    value is empty or unset.
+  """
+  # guard: env var is empty or unset — nothing to parse
+  if not env_value:
+    return []
+  return [ entry for entry in env_value.split(ROUTINE_PROTOCOLS_SEP) if entry ]
 
 
 def _with_routine_protocols(protocols: list[str] | None) -> list[str]:
@@ -220,11 +233,6 @@ def _with_routine_protocols(protocols: list[str] | None) -> list[str]:
   Returns:
     Routine-declared references first, then caller-supplied ones, deduplicated with order preserved.
   """
-  # waiver: routine_types imports expert_runtime at module level; importing it here at call time breaks the
-  # load cycle a module-level import would close
-  # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
-  from routine_types import ROUTINE_PROTOCOLS_ENV, parse_routine_protocols_env  # pylint: disable=import-error
-
   # env first so the routine's own protocols lead the list a plugin dispatcher extends
   merged: list[str] = []
   for ref in [ *parse_routine_protocols_env(os.environ.get(ROUTINE_PROTOCOLS_ENV)), *(protocols or []) ]:
@@ -387,7 +395,8 @@ def dispatch_job(repo: Path,
                  dedup_fingerprint: str | None = None,
                  can_commit_in_repo: bool | None = None,
                  halt_exempt: bool = False,
-                 allow_no_commit: bool = False) -> dict:
+                 allow_no_commit: bool = False,
+                 inherit_protocols: bool = True) -> dict:
   """
   Create one job bundle atomically and queue it for the pump.
 
@@ -416,6 +425,13 @@ def dispatch_job(repo: Path,
       expert, are resolved and validated before any job bundle is written, so a misconfigured
       provider or a non-tier `model` fails the dispatch loudly rather than surfacing later
       inside the pump.
+    - The `models` settings block and the expert's own `max_budget_usd` are validated before any job bundle is
+      written, so a malformed spend limit fails the dispatch with `ModelLimitsConfigError`.
+    - The expert's own `timeout_sec` is validated before any job bundle is written, so a value that is not a
+      positive integer fails the dispatch with `SessionTimeoutConfigError`, with no bundle directory created
+      and no `READY` marker touched.
+    - A malformed `timeout_sec` of the pump routine never refuses the dispatch: the routine's limit then reads as
+      `DEFAULT_TIMEOUT_SEC`, so only the expert's own `timeout_sec` can fail it with `SessionTimeoutConfigError`.
     - The job queue's root, `<repo>/.experts/`, gains its own self-ignoring `.gitignore` on
       first use, independent of any install phase having run.
     - With a `dedup_key` set, an expert queue folder that exists but cannot be listed, or a candidate job in it
@@ -423,20 +439,24 @@ def dispatch_job(repo: Path,
       with `OSError` and writes nothing, since an active job may already hold the key. Only a candidate that is
       not an active job, has no request, or has a readable request that is not a JSON object is skipped and
       never matches. A dispatch without a `dedup_key` is not affected.
+    - With `inherit_protocols` true, the `protocols` the job carries are the dispatching routine's own followed by
+      the caller's; with it false, they are exactly the caller's list and the routine's own are left out.
 
   Notes:
     - Records a best-effort `unpinned_model` incident on the error ledger when the model
       resolution chain yields no pin, without blocking or altering the rest of the dispatch.
     - The protocols written to `config.json` are the dispatching routine's own, read from
       the `LAZYCORTEX_ROUTINE_PROTOCOLS` environment variable, followed by whatever the
-      caller passed; a caller adds to the routine's list and cannot replace it.
+      caller passed; a caller adds to the routine's list and cannot replace it, unless it passes
+      `inherit_protocols=False`, in which case the routine's protocols are never read.
 
   Args:
     repo: Absolute path to the repository that hosts the job queue.
     expert: Expert name as registered in `lazy.settings.json[experts]`.
     payload: JSON-serializable request body written as `request.json`.
     protocols: References the agent reads at spawn time on top of the dispatching
-      routine's own; empty for a caller that adds nothing of its own.
+      routine's own; empty for a caller that adds nothing of its own. With `inherit_protocols` false
+      they are the job's complete list.
     source: List of `{"path": "<repo-relative path>"}` objects (an optional `description` is ignored); the paths
       are recorded into `config.json` as plain strings under `source_paths`, and the pump
       copies them under `<job_dir>/source/` when it claims the job, a directory entry
@@ -470,6 +490,9 @@ def dispatch_job(repo: Path,
       leaves its branch unmoved only when the branch existed before the job's first attempt (a continuation) and
       the run reports success; a first run on a fresh branch keeps its commit obligation. Only a dispatcher whose
       continuation may legitimately have nothing to commit passes it; the key is absent otherwise.
+    inherit_protocols: When false, `config.json` carries exactly the `protocols` the caller passed and the
+      dispatching routine's own protocols are left out; only a dispatcher whose job names its complete protocol
+      list passes it. When true, the routine's own protocols come first, as described in the Notes.
 
   Returns:
     `{job_id, queue_path}` on a fresh dispatch, or
@@ -479,6 +502,8 @@ def dispatch_job(repo: Path,
     ProviderConfigError: If the expert's configured `provider` entry is missing, incomplete,
       or violates a naming constraint, or if a provider-bound expert pins an explicit `model`
       that is not a tier alias.
+    ModelLimitsConfigError: If the `models` settings block or the expert's `max_budget_usd` is malformed.
+    SessionTimeoutConfigError: If the expert's `timeout_sec` is not a positive integer.
     ValueError: If the expert's configured git author email lies outside the bot email domain, or if `source`,
       `context` or `result` is not a list of `{"path": "<string>"}` objects, or a `result` path is not
       `result/<filename>`, or an inline file name collides with the copy name of a manifest entry of the same bucket.
@@ -503,6 +528,12 @@ def dispatch_job(repo: Path,
   # An inline file name in `source_inline` or `context_inline` that equals the copy name of a declared entry of
   # the same bucket — the entry's basename, or its `<parent>-<name>` directory form — MUST be refused with
   # `ValueError` before any job bundle is written, so a claim can never overwrite or drop a file written at dispatch.
+
+  # Contract:
+  # With `inherit_protocols` true, the `protocols` the job carries MUST be the dispatching routine's own protocols
+  # followed by the caller's. With it false, they MUST be exactly the caller's list, and the routine's own protocols
+  # are left out, so a dispatcher that names its job's complete protocol list never hands the job the playbooks of
+  # the routine that dispatched it.
 
   # the manifests are checked first — nothing is on disk yet, so a refusal leaves no bundle behind
   source_paths = _parse_manifest_paths(JobIODir.SOURCE, source)
@@ -598,16 +629,26 @@ def dispatch_job(repo: Path,
   # The expert's configured `provider` entry, and the explicit `model` of an expert bound to a
   # provider, MUST be resolved and validated before any job bundle filesystem mutation — a
   # misconfigured provider, or a provider-bound expert whose explicit `model` is not a tier alias,
-  # raises `ProviderConfigError` here, with no bundle directory created and no `READY` marker touched.
+  # raises `ProviderConfigError` here, and a malformed `models` settings block or a malformed expert
+  # `max_budget_usd` raises `ModelLimitsConfigError` here, and an expert `timeout_sec` that is not a
+  # positive integer raises `SessionTimeoutConfigError` here, each with no bundle directory created and
+  # no `READY` marker touched.
+
+  # Contract:
+  # A malformed `timeout_sec` of the pump routine MUST NEVER refuse the dispatch: the routine's limit then
+  # reads as `DEFAULT_TIMEOUT_SEC`, so only the expert's own `timeout_sec` can fail the dispatch with
+  # `SessionTimeoutConfigError`.
 
   # provider: resolved and validated NOW so a misconfigured endpoint fails the dispatch
   # loudly, before READY — never at spawn time inside the pump
-  provider_name = expert_entry.get(JobConfigKey.PROVIDER)
-  provider = resolve_provider(repo, provider_name) if provider_name else None
+  # (a provider-bound expert's own model is validated as a tier alias inside the same call)
+  provider = resolve_expert_provider(repo, expert_entry)
 
-  # a provider-bound expert's own model must be a tier alias, so the spawn's model passes the tier map
-  if provider_name:
-    validate_expert_model(provider_name, expert_entry.get(JobConfigKey.MODEL))
+  # the `models` block and the expert's own spend limit are validated NOW, before any bundle exists
+  validate_model_limits(repo, expert = expert)
+
+  # the expert's own session time limit is validated NOW, before any bundle exists
+  resolve_session_timeout_sec(repo, expert)
 
   # the bundle slot: a caller-supplied id keeps dispatches addressable, otherwise mint one
   job_id = job_id or uuid.uuid4().hex[:12]
@@ -656,7 +697,10 @@ def dispatch_job(repo: Path,
   # this at spawn time
   cfg_blob = {
     JobConfigKey.AGENT:             agent_ref,
-    JobConfigKey.PROTOCOLS:         _with_routine_protocols(protocols),
+    # a dispatcher that names the job's complete protocol list switches the routine's union off
+    JobConfigKey.PROTOCOLS:         (
+      _with_routine_protocols(protocols) if inherit_protocols else list(protocols or [])
+    ),
     # the pump copies these when it claims the job — recorded here rather than acted on now
     JobConfigKey.SOURCE_PATHS:      source_paths,
     JobConfigKey.CONTEXT_PATHS:     context_paths,
@@ -744,6 +788,182 @@ def resolve_expert_entry(repo: Path, expert_name: str) -> dict:
   experts = load_section(Path(repo) / SettingsFile.REL, SettingsKey.EXPERTS)
   entry = experts.get(expert_name)
   return entry if isinstance(entry, dict) else {}
+
+
+def _pump_timeout_sec(repo: Path) -> int:
+  """
+  Return the pump routine's own timeout, or the routine default when the routine sets none or a malformed one.
+
+  Notes:
+    - Writes one line on stderr naming the routine when its `timeout_sec` is malformed.
+
+  Args:
+    repo: Absolute path to the repository whose settings file is consulted.
+
+  Returns:
+    The pump routine's `timeout_sec`, or `DEFAULT_TIMEOUT_SEC`.
+  """
+  routine = load_section(Path(repo) / SettingsFile.REL, SettingsKey.ROUTINES).get(PUMP_ROUTINE)
+
+  # guard: no pump entry, or one without a timeout — the routine default applies
+  if not isinstance(routine, dict) or RoutineKey.TIMEOUT_SEC not in routine:
+    return DEFAULT_TIMEOUT_SEC
+
+  # a malformed routine timeout is named and replaced by the default, so no reader of the limit crashes on it
+  try:
+    return _check_seconds(f"{SettingsKey.ROUTINES}.{PUMP_ROUTINE}.{RoutineKey.TIMEOUT_SEC}",
+                          routine[RoutineKey.TIMEOUT_SEC])
+  except SessionTimeoutConfigError as error:
+    sys.stderr.write(
+      f"[runtime] timeout of routine '{PUMP_ROUTINE}' ignored, {DEFAULT_TIMEOUT_SEC}s used: {error}\n")
+    return DEFAULT_TIMEOUT_SEC
+
+
+def _check_seconds(path: str, value: object) -> int:
+  """
+  Return a session time limit read from settings, checked.
+
+  Args:
+    path: Dotted key path of the value, named in the error.
+    value: The value read from settings.
+
+  Returns:
+    The limit in seconds.
+
+  Raises:
+    SessionTimeoutConfigError: If `value` is not a positive integer.
+  """
+  # guard: a bool is an int in Python but never a number of seconds
+  if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+    raise SessionTimeoutConfigError(f"{path}: expected a positive whole number of seconds, got {value!r}")
+
+  # the checked limit
+  return value
+
+
+def _check_session_timeout(expert: str, entry: dict) -> int | None:
+  """
+  Return the expert entry's own session time limit, bare or seeded, checked.
+
+  Args:
+    expert: Expert name, named in the error.
+    entry: The expert's settings block.
+
+  Returns:
+    The limit in seconds, or None when the entry carries no `timeout_sec`.
+
+  Raises:
+    SessionTimeoutConfigError: If the entry's `timeout_sec` is not a positive integer.
+  """
+  # guard: no key of its own — the expert takes the routine's limit
+  if RoutineKey.TIMEOUT_SEC not in entry:
+    return None
+
+  # the expert's own limit, bare or seeded, checked like every other by the number in effect
+  return check_seeded(f"{SettingsKey.EXPERTS}.{expert}.{RoutineKey.TIMEOUT_SEC}", entry[RoutineKey.TIMEOUT_SEC],
+                      _check_seconds)
+
+
+def resolve_session_timeout_sec(repo: Path, expert: str) -> int:
+  """
+  Return the time limit of one session of an expert, in seconds.
+
+  Guarantees:
+    - The limit is the expert entry's own `timeout_sec` when the entry has one, otherwise the pump routine's
+      `timeout_sec`, otherwise `DEFAULT_TIMEOUT_SEC`.
+    - A `timeout_sec` present in the expert entry that is not a positive integer is never turned into a number: it
+      raises `SessionTimeoutConfigError` naming the expert.
+    - A pump routine `timeout_sec` that is not a positive integer reads as `DEFAULT_TIMEOUT_SEC` and is named in one
+      stderr line; it never raises.
+    - An expert `timeout_sec` written as an install seed counts as the value the seed carries and is checked like a
+      bare one; a seed whose `value` or `seeded_from` is not a positive integer raises `SessionTimeoutConfigError`
+      naming the expert and the key.
+
+  Args:
+    repo: Absolute path to the repository whose settings file is consulted.
+    expert: Expert name as registered in `lazy.settings.json[experts]`.
+
+  Returns:
+    The expert's own `timeout_sec`, else the pump routine's `timeout_sec`, else `DEFAULT_TIMEOUT_SEC`.
+
+  Raises:
+    SessionTimeoutConfigError: If the expert's `timeout_sec` is not a positive integer.
+  """
+
+  # Contract:
+  # The limit MUST be the expert entry's own `timeout_sec` when the entry has that key; otherwise the pump
+  # routine's `timeout_sec`; otherwise `DEFAULT_TIMEOUT_SEC` (300).
+  # A `timeout_sec` key present in the expert entry that is not a positive integer — a string, zero, a negative
+  # number, a bool, a float or null — MUST raise `SessionTimeoutConfigError` naming the expert, and NEVER yield
+  # a number, so a malformed limit is never silently replaced by a fallback.
+
+  # Contract:
+  # A pump routine `timeout_sec` that is not a positive integer MUST read as `DEFAULT_TIMEOUT_SEC` and be named
+  # in one stderr line; it NEVER raises, so the routine's limit is the only one a malformed value falls back on.
+
+  # Contract:
+  # An expert `timeout_sec` that is an install seed, an object with exactly the keys `value` and `seeded_from`,
+  # MUST count as its `value`, checked like a bare one; a seed whose `value` or `seeded_from` is not a positive
+  # integer raises `SessionTimeoutConfigError` naming the expert and the key.
+
+  # the expert's own limit, checked, or None when the entry sets none
+  own = _check_session_timeout(expert, resolve_expert_entry(repo, expert))
+
+  # an expert without a limit of its own runs under the pump routine's
+  return own if own is not None else _pump_timeout_sec(repo)
+
+
+def longest_session_timeout_sec(repo: Path) -> int:
+  """
+  Return the longest session time limit any expert of the repository runs under, in seconds.
+
+  Guarantees:
+    - The result is the largest of the pump routine's limit and every well-formed registered expert limit, so it is
+      never below the pump routine's own limit and never below what `resolve_session_timeout_sec` returns for any
+      expert whose `timeout_sec` is well-formed.
+    - A registered expert whose `timeout_sec` is malformed is left out of the maximum and named in one stderr line;
+      the call never raises `SessionTimeoutConfigError` for it.
+    - A pump routine `timeout_sec` that is not a positive integer counts as `DEFAULT_TIMEOUT_SEC` in the maximum and
+      is named in one stderr line; the call never raises `SessionTimeoutConfigError` for it.
+
+  Args:
+    repo: Absolute path to the repository whose settings file is consulted.
+
+  Returns:
+    The largest of every well-formed expert limit and the pump routine's own timeout.
+  """
+
+  # Contract:
+  # The result MUST be the largest of the pump routine's limit and every well-formed registered expert limit, so it
+  # is NEVER below the pump routine's own limit and NEVER below what `resolve_session_timeout_sec` returns for any
+  # expert whose `timeout_sec` is well-formed.
+
+  # Contract:
+  # A registered expert whose `timeout_sec` is malformed, that is not a positive integer, MUST be left out of the
+  # maximum and named in one stderr line; the call NEVER raises `SessionTimeoutConfigError` for it.
+
+  # Contract:
+  # A pump routine `timeout_sec` that is not a positive integer MUST count as `DEFAULT_TIMEOUT_SEC` in the maximum
+  # and be named in one stderr line; the call NEVER raises `SessionTimeoutConfigError` for it.
+
+  # every registered expert's settings block
+  experts = load_section(Path(repo) / SettingsFile.REL, SettingsKey.EXPERTS)
+
+  # every registered expert's own limit, beside the limit an expert without one takes; a malformed one is left
+  # out and named on stderr, so one bad entry never stops the whole queue
+  limits = [ _pump_timeout_sec(repo) ]
+  for name, entry in experts.items():
+    # guard: a non-dict entry is no expert
+    if not isinstance(entry, dict):
+      continue
+    try:
+      own = _check_session_timeout(name, entry)
+    except SessionTimeoutConfigError as error:
+      sys.stderr.write(f"[runtime] session limit of expert '{name}' ignored: {error}\n")
+      continue
+    if own is not None:
+      limits.append(own)
+  return max(limits)
 
 
 def resolve_agent_model(repo: Path, agent_ref: str | None) -> str | None:
@@ -1502,255 +1722,3 @@ def completed_dedup_jobs(repo: Path, expert: str) -> list[dict]:
       JobCollectKey.MESSAGE:   message if isinstance(message, str) else None,
     })
   return out
-
-
-def register_routine(repo: Path, name: str, cfg: dict | None = None, *,
-                     command: list[str] | None = None,
-                     interval_sec: int | None = None,
-                     timeout_sec: int | None = None,
-                     priority: int | None = None,
-                     ignore_halt: bool | None = None,
-                     hooks_enabled: list[str] | None = None) -> None:
-  """
-  Persist a routine entry under the `routines` section.
-
-  Two call shapes are supported. The typed shape passes a fully-formed
-  `cfg` dict (with `type`, type-specific keys, and an optional shared
-  block) and is the form used by every modern caller. The legacy shape
-  passes `command` + `interval_sec` keyword arguments and is treated as
-  equivalent to `type = "subprocess"`.
-
-  An entry that fails schema validation is rejected and nothing is written. The entry lands in the tracked
-  `lazy.settings.json`, and local-overlay routine entries are never leaked into the shared file.
-
-  Args:
-    repo: Absolute path to the repository whose settings file is updated.
-    name: Routine name to register.
-    cfg: Fully-formed routine config dict for the typed call shape.
-    command: Subprocess command argv for the legacy call shape.
-    interval_sec: Tick interval in seconds for the legacy call shape.
-    timeout_sec: Optional per-tick timeout passed through to the cfg.
-    priority: Ascending per-tick execution order; lower runs earlier;
-      defaults to 100 when unset.
-    ignore_halt: When true the routine runs even when the daemon is
-      halted or the working tree is dirty — intended for recovery
-      routines such as `lazy-runtime.doctor`.
-    hooks_enabled: Short names of the lazycortex hooks allowed to run inside
-      anything this routine spawns; absent leaves every hook silent.
-
-  Raises:
-    TypeError: When neither a typed `cfg` nor the legacy
-      `command` + `interval_sec` pair is supplied.
-    RoutineConfigError: When the resulting entry fails schema validation.
-  """
-  # waiver: routine_types imports expert_runtime at module level; importing it here at call time breaks the
-  # load cycle a module-level import would close
-  # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
-  from routine_types import validate_routine_entry  # pylint: disable=import-error
-  if cfg is None:
-    # guard: legacy shape requires both command and interval_sec
-    if command is None or interval_sec is None:
-      raise TypeError(
-        "register_routine: pass `cfg` (typed shape), "
-        "or pass `command` + `interval_sec` (legacy subprocess shape)"
-      )
-    cfg = { RoutineKey.COMMAND: list(command), RoutineKey.INTERVAL_SEC: interval_sec }
-    if timeout_sec is not None:
-      cfg[RoutineKey.TIMEOUT_SEC] = timeout_sec
-  if priority is not None:
-    cfg[RoutineKey.PRIORITY] = priority
-  if ignore_halt is not None:
-    cfg[RoutineKey.IGNORE_HALT] = ignore_halt
-  if hooks_enabled is not None:
-    cfg[RoutineKey.HOOKS_ENABLED] = list(hooks_enabled)
-  validate_routine_entry(name, cfg)
-
-  # load_tracked_section keeps local-overlay routine entries out of the
-  # tracked file on save_section
-  settings = Path(repo) / SettingsFile.REL
-  routines = load_tracked_section(settings, SettingsKey.ROUTINES)
-  routines[name] = cfg
-  save_section(settings, SettingsKey.ROUTINES, routines)
-
-
-def reconcile_routine(repo: Path,
-                      name: str,
-                      cfg: dict,
-                      managed_fields: Sequence[str],
-                      *,
-                      dry_run: bool = False) -> str:
-  """
-  Register a routine, or bring an already registered one back to the shipped shape.
-
-  Args:
-    repo: Absolute path to the repository whose settings file is updated.
-    name: Routine name, as it appears in the `routines` section.
-    cfg: The shipped reference config the plugin would register today.
-    managed_fields: The config keys this plugin owns, corrected on every call.
-    dry_run: When True, report the status the call would return and write nothing.
-
-  Returns:
-    `registered` when the entry was absent, `refreshed` when an owned key or a missing key
-    was written, or `unchanged` when the entry already matched.
-
-  Raises:
-    RoutineConfigError: When the resulting entry fails schema validation.
-  """
-
-  # Contract:
-  # A key outside `managed_fields` that the registered entry already carries is NEVER
-  # rewritten, whatever its value. A key inside `managed_fields` is ALWAYS set to the
-  # shipped value, whatever the registered entry says.
-
-  # Domain(runtime.routines):
-  # # Who owns which value inside a registered routine
-  # A routine's registration lives in the consumer's own configuration file, but not every value
-  # in it is the consumer's. Some describe a choice only the operator can make — how often the
-  # routine runs, which hooks it may wake. Others are the plugin's own knowledge, written there
-  # because that is where the runtime reads them: the shape of the request it sends its expert,
-  # the mask of paths it watches, the predicates it filters by. When a plugin changes its own
-  # knowledge, a registration made before that change keeps describing the old shape forever,
-  # because registration only ever skipped an entry that already existed. Declaring which keys
-  # are the plugin's is what lets an update correct exactly those and leave the operator's
-  # answers alone; anything the operator could reasonably have decided stays outside the list.
-
-  # the tracked registration is the only safe basis for a write-back
-  existing = load_tracked_section(Path(repo) / SettingsFile.REL, SettingsKey.ROUTINES).get(name)
-
-  # nothing on record — the shipped entry is written whole
-  if not isinstance(existing, dict):
-    if not dry_run:
-      register_routine(repo, name, dict(cfg))
-    # waiver: this function's own documented return vocabulary, not a reusable cross-module key
-    return "registered"
-
-  # an owned key is corrected to the shipped value; every other shipped key is only filled in
-  # when the entry never carried it, so an operator's own answer survives the update
-  merged = dict(existing)
-  for key, value in cfg.items():
-    if key in managed_fields or key not in merged:
-      merged[key] = value
-
-  # a registration that already matches needs no write, so the settings file never churns
-  if merged == existing:
-    # waiver: this function's own documented return vocabulary, not a reusable cross-module key
-    return "unchanged"
-  if not dry_run:
-    register_routine(repo, name, merged)
-  # waiver: this function's own documented return vocabulary, not a reusable cross-module key
-  return "refreshed"
-
-
-def unregister_routine(repo: Path, name: str) -> None:
-  """
-  Remove a routine entry from the `routines` section.
-
-  Built-in routines required by the expert runtime cannot be removed
-  through this entry point — uninstall the plugin instead.
-
-  Args:
-    repo: Absolute path to the repository whose settings file is updated.
-    name: Routine name to remove.
-
-  Raises:
-    ValueError: When `name` matches a protected built-in routine.
-  """
-
-  # Domain(runtime.daemon-loop):
-  # # Built-in routines outlive per-repository configuration
-  # A small set of routines are load-bearing for the runtime itself — without them nothing ever
-  # dispatches work or recovers from a stuck state — so removing one through ordinary
-  # configuration editing is not offered. Retiring a built-in routine is only possible by
-  # retiring the plugin that ships it, never by editing one repository's settings.
-
-  # guard: protected routines may only be removed by uninstalling the plugin
-  if name in PROTECTED_ROUTINES:
-    raise ValueError(
-      f"cannot unregister built-in routine: {name}. "
-      f"It is required by the expert runtime; uninstall the plugin instead."
-    )
-
-  # load_tracked_section: same reasoning as register_routine — only the
-  # tracked layer participates in the load → modify → save round-trip
-  settings = Path(repo) / SettingsFile.REL
-  routines = load_tracked_section(settings, SettingsKey.ROUTINES)
-  routines.pop(name, None)
-  save_section(settings, SettingsKey.ROUTINES, routines)
-
-
-def bootstrap_default_routines(repo: Path) -> str:
-  """
-  Register the built-in routines when absent.
-
-  A key the defaults gained after the routine was first registered is filled in, since a
-  repository installed before that key existed would otherwise never receive it. Intended to
-  be called from the plugin install skill so the built-in routines exist and stay current
-  after every fresh install or update.
-
-  Guarantees:
-    - Idempotent: never overwrites a value an existing routine already carries, including a
-      value the operator explicitly set to empty or falsy, unless the key is one the built-in
-      declares as its own (`_BUILTIN_MANAGED` / `_AUTOCHECKUP_MANAGED`).
-
-  Args:
-    repo: Absolute path to the repository whose settings file is updated.
-
-  Returns:
-    The strongest per-routine outcome: `registered` when any built-in was absent, else
-    `refreshed` when any gained a key or had an owned key corrected, else `unchanged`.
-  """
-
-  # Contract:
-  # A key already present on a registered built-in routine and NOT named in that routine's
-  # managed-field list MUST NEVER be overwritten by this call, whatever its value — an explicit
-  # empty or falsy value is the operator's decision, not a gap to backfill.
-
-  # Domain(runtime.daemon-loop):
-  # # Built-in routine default backfill guarantee
-  # A built-in routine's own default configuration is allowed to grow new fields over time as
-  # the runtime evolves, and every repository that registered the routine before a field existed
-  # must still receive it — otherwise that repository is stuck on the shape it had at first
-  # install forever. The backfill only ever adds a field the registered routine does not carry
-  # at all; a field the operator already set, even to an empty or falsy value, is never touched,
-  # because an explicit empty answer is a decision, not a gap. The one exception is a field the
-  # built-in declares as its own knowledge rather than the operator's, which is corrected to the
-  # shipped value on every call.
-
-  # the repository's settings file both views below are read from
-  settings = Path(repo) / SettingsFile.REL
-
-  # two views, two questions: the merged one answers "is this routine configured at all",
-  # the tracked one is the only safe basis for a write-back — reconciling an overlay-only
-  # entry would copy the operator's private values into the shared file
-  merged = load_section(settings, SettingsKey.ROUTINES)
-  tracked = load_tracked_section(settings, SettingsKey.ROUTINES)
-  outcomes: list[str] = []
-  for entry in (DEFAULT_EXPERT_PUMP, DEFAULT_DOCTOR_TICK, DEFAULT_INDEX_GUARD, DEFAULT_RUNTIME_GC):
-    # waiver: TypedDict access requires string-literal keys; constants break mypy literal-required
-    name = str(entry["name"])
-
-    # guard: configured only in the local overlay — writing the tracked layer would leave the
-    # repository carrying the routine twice, so the operator's own copy is left to them
-    if name in merged and name not in tracked:
-      continue
-
-    # the registry key lives outside the config body it keys, so it never reaches the entry
-    # waiver: TypedDict iteration yields its own string-literal keys
-    cfg = { key: value for key, value in entry.items() if key != "name" }
-    outcomes.append(reconcile_routine(repo, name, cfg, _BUILTIN_MANAGED))
-
-  # the weekly autocheckup rides the same reconcile discipline as the loop above, in the typed
-  # (`schedule` + `expert`) shape the legacy `_RoutineDefaults` block cannot carry
-  # unless configured only in the local overlay — writing the tracked layer would then leave the
-  # repository carrying the routine twice, so the operator's own copy is left to them
-  if not (DEFAULT_AUTOCHECKUP_NAME in merged and DEFAULT_AUTOCHECKUP_NAME not in tracked):
-    outcomes.append(reconcile_routine(
-      repo, DEFAULT_AUTOCHECKUP_NAME, dict(DEFAULT_AUTOCHECKUP_CFG), _AUTOCHECKUP_MANAGED))
-
-  # the install skill reads one word for the whole set, so the strongest per-routine outcome wins
-  # waiver: reconcile_routine's own documented return vocabulary, not a reusable cross-module key
-  for word in ("registered", "refreshed"):
-    if word in outcomes:
-      return word
-  # waiver: reconcile_routine's own documented return vocabulary, not a reusable cross-module key
-  return "unchanged"

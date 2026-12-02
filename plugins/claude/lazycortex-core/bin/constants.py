@@ -19,6 +19,21 @@ if TYPE_CHECKING:
 # consumers that classify commits by the `@bot.` substring recognise it as-is.
 BOT_EMAIL_DOMAIN = "@bot.invalid"
 
+# The repository-relative root of the expert job queue: one folder per expert, one bundle per job.
+JOBS_BASE = ".experts/.jobs"
+
+# The registry name of the routine that spawns one queued expert job per tick.
+PUMP_ROUTINE = "lazy-expert.pump"
+
+# Default per-routine subprocess timeout; overridable per-routine via routines[<name>].timeout_sec
+DEFAULT_TIMEOUT_SEC = 300
+
+# The environment variable a routine's subprocess receives its declared protocols in.
+ROUTINE_PROTOCOLS_ENV = "LAZYCORTEX_ROUTINE_PROTOCOLS"
+# Separator inside `ROUTINE_PROTOCOLS_ENV`. Cannot be `:` because protocol IDs are
+# `<plugin-name>:<artifact-name>` and already contain colons; no protocol ID carries a semicolon.
+ROUTINE_PROTOCOLS_SEP = ";"
+
 
 # ----------------------------------------------------------------------------------------
 class StateKey:
@@ -265,6 +280,8 @@ class DaemonKey:
     STREAM_IDLE_TIMEOUT_SEC: Seconds of expert-spawn stdout silence before the watchdog re-spawns it.
     STREAM_MAX_RETRIES: Stall re-spawns the watchdog allows per job run before it fails the job.
     TRANSIENT_MAX_RETRIES: Transient-error budget per job bundle before the pump closes it.
+    BUDGET_MAX_RETRIES: Retries per job bundle after its session stopped at its spend limit; absent means none.
+    TIME_LIMIT_MAX_RETRIES: Retries per job bundle after its session was stopped at its time limit; absent means one.
     RUN_HERE: The hostname-to-checkout-path mapping deciding whether the daemon starts in this working copy.
     RATE_LIMIT_GUARD: The subscription-rate-limit guard sub-configuration block.
     SUPERVISOR: The supervisor-unit options block the operator records for the daemon's unit.
@@ -310,6 +327,10 @@ class DaemonKey:
   STREAM_MAX_RETRIES = "stream_max_retries"
   # Transient-error budget per job bundle before the pump closes it.
   TRANSIENT_MAX_RETRIES = "transient_max_retries"
+  # Retries per job bundle after its session stopped at its spend limit.
+  BUDGET_MAX_RETRIES = "budget_max_retries"
+  # Retries per job bundle after its session was stopped at its time limit.
+  TIME_LIMIT_MAX_RETRIES = "time_limit_max_retries"
   # The name of the environment variable holding this daemon's OAuth token.
   TOKEN_ENV = "token_env"
   # The supervisor-unit options block the operator records for the daemon's unit.
@@ -577,6 +598,7 @@ class SettingsKey:
     EXTERNAL_DIRS: The externally-sourced working-directory declaration section name.
     SANDBOX: The expert-spawn sandbox declaration section name, in Claude Code's own `sandbox` shape.
     GIT: The staging-guard configuration section name.
+    MODELS: The per-session spend-limit section name.
     DAEMON_SECTIONS: The settings sections the daemon reads, always resolved in the checkout toplevel's settings.
   """
 
@@ -602,9 +624,48 @@ class SettingsKey:
   SANDBOX = "sandbox"
   # The staging-guard configuration section name, read by the git guard of the checkout's shared index.
   GIT = "git"
+  # The per-session spend-limit section name, read when a job is dispatched.
+  MODELS = "models"
   # The settings sections the runtime daemon reads: they live in the checkout root's settings file, never a nested
   # one
-  DAEMON_SECTIONS = frozenset({ DAEMON, ROUTINES, EXPERTS, AGENT_MODELS, PROVIDERS, SANDBOX, EXTERNAL_DIRS, GIT })
+  DAEMON_SECTIONS = frozenset({
+    DAEMON, ROUTINES, EXPERTS, AGENT_MODELS, PROVIDERS, SANDBOX, EXTERNAL_DIRS, GIT, MODELS,
+  })
+
+
+# ----------------------------------------------------------------------------------------
+class ModelLimitKey:
+  """
+  Field keys of the `models` settings section and of an expert's own spend limit.
+
+  Attributes:
+    MAX_BUDGET_USD: The key naming a per-session spend limit, in dollars.
+    PROVIDERS: The key naming the per-provider limits inside the `models` section.
+    TIERS: The key naming the per-tier limits inside one provider's block.
+  """
+
+  # The key naming a per-session spend limit, in dollars.
+  MAX_BUDGET_USD = "max_budget_usd"
+  # The key naming the per-provider limits inside the `models` section.
+  PROVIDERS = "providers"
+  # The key naming the per-tier limits inside one provider's block.
+  TIERS = "tiers"
+
+
+# ----------------------------------------------------------------------------------------
+class SeedKey:
+  """
+  Field keys of an install seed: a settings value recorded together with the shipped default it came from.
+
+  Attributes:
+    VALUE: The key holding the value in effect.
+    SEEDED_FROM: The key holding the shipped default the value was seeded from.
+  """
+
+  # The key holding the value in effect.
+  VALUE = "value"
+  # The key holding the shipped default the value was seeded from.
+  SEEDED_FROM = "seeded_from"
 
 
 # ----------------------------------------------------------------------------------------
@@ -1076,6 +1137,26 @@ class HaltReason:
 
 
 # ----------------------------------------------------------------------------------------
+class SessionResultFrame:
+  """
+  Keys and tokens of the stream-json result frame a session ends on.
+
+  Attributes:
+    TYPE: Key naming the frame kind.
+    SUBTYPE: Key naming the result kind.
+    TOTAL_COST_USD: Key holding the session's total spend in dollars.
+    RESULT: The `type` value of a result frame.
+    ERROR_MAX_BUDGET_USD: The `subtype` value of a session stopped at its spend limit.
+  """
+
+  TYPE = "type"
+  SUBTYPE = "subtype"
+  TOTAL_COST_USD = "total_cost_usd"
+  RESULT = "result"
+  ERROR_MAX_BUDGET_USD = "error_max_budget_usd"
+
+
+# ----------------------------------------------------------------------------------------
 class SettingsFile:
   """
   Repository-relative path of the tracked runtime settings file.
@@ -1343,6 +1424,8 @@ class JobArtifact:
     DIAGNOSIS_JSON: The doctor's diagnosis written when a job is permanently failed.
     ATTEMPTS: The cumulative attempt-counter file.
     TRANSIENT_ERRORS: The transient-error counter file the retry budget is judged against.
+    SPEND_LIMIT_STOPS: The counter file of the job's sessions stopped at their spend limit.
+    TIME_LIMIT_STOPS: The counter file of the job's sessions stopped at their time limit.
     TRANSCRIPT: The captured stream-json transcript of the expert spawn.
     ERROR_JSON: The per-attempt rejection payload fed back into the next attempt's prompt.
     CLAIM_HEAD:
@@ -1352,10 +1435,16 @@ class JobArtifact:
     CLAIM_COPIES: The record of what the latest claim copied into the job's `source/` / `context/`.
     CLAIM_BRANCH_ORIGIN: The record, written at an isolated job's first attempt, of whether its branch existed before
       that attempt; every later attempt reads it instead of judging the branch afresh.
+    CLAIM_BRANCH_TIP: The record, written at an isolated job's first attempt, of the commit its branch stood at once
+      base was merged in; every later attempt judges the job's own commits against it.
     REPORTED_COMMITS: The hashes of the forbidden commits already reported for the job, one per line.
     PUBLISH_HELD: The marker that the job's still-running spawn was named in the ledger as holding the publish.
     SPAWNS_GONE: The marker whose time records when no spawn of the orphaned job was proven left running.
     CLAIM_OVERLAPS: The barred orphans of the job's identity whose spawn still ran when the job was claimed.
+    WORKTREE_LEFTOVER: The name template of the patch that keeps the uncommitted work an isolated job's earlier
+      session left in its worktree; `attempt` is the number of the job's earlier claims.
+    TRANSIENT_RESPONSE: The name template under which a claim keeps the transient-error response an earlier attempt
+      left; `attempt` is the number of the job's earlier claims.
   """
 
   # The forensic payload describing a job marked dead.
@@ -1366,6 +1455,10 @@ class JobArtifact:
   ATTEMPTS = "attempts"
   # The transient-error counter file the retry budget is judged against.
   TRANSIENT_ERRORS = "transient_errors"
+  # The counter file of the job's sessions stopped at their spend limit.
+  SPEND_LIMIT_STOPS = "spend_limit_stops"
+  # The counter file of the job's sessions stopped at their time limit.
+  TIME_LIMIT_STOPS = "time_limit_stops"
   # The captured stream-json transcript of the expert spawn.
   TRANSCRIPT = "transcript.jsonl"
   # The per-attempt rejection payload fed back into the next attempt's prompt.
@@ -1379,6 +1472,9 @@ class JobArtifact:
   # The record, written at an isolated job's first attempt, of whether its branch existed before that attempt; every
   # later attempt reads it instead of judging the branch afresh.
   CLAIM_BRANCH_ORIGIN = "claim_branch_origin"
+  # The record, written at an isolated job's first attempt, of the commit its branch stood at once base was merged
+  # in; every later attempt judges the job's own commits against it.
+  CLAIM_BRANCH_TIP = "claim_branch_tip"
   # The hashes of the forbidden commits already reported for the job, one per line.
   REPORTED_COMMITS = "reported_commits"
   # The marker that the job's still-running spawn was named in the ledger as holding the publish.
@@ -1387,6 +1483,12 @@ class JobArtifact:
   SPAWNS_GONE = "spawns_gone"
   # The barred orphans of the job's identity whose spawn still ran when the job was claimed.
   CLAIM_OVERLAPS = "claim_overlaps"
+  # The name template of the patch that keeps the uncommitted work an isolated job's earlier session left in its
+  # worktree; `attempt` is the number of the job's earlier claims.
+  WORKTREE_LEFTOVER = "worktree-leftover-{attempt}.patch"
+  # The name template under which a claim keeps the transient-error response an earlier attempt left; `attempt` is
+  # the number of the job's earlier claims.
+  TRANSIENT_RESPONSE = "response.transient-{attempt}.json"
 
 
 # ----------------------------------------------------------------------------------------

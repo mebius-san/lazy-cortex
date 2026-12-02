@@ -216,7 +216,7 @@ Cases 1–5 below operate on `<repo-root>/.claude/iconize/obsidian-icon-map.json
 
 Run this after the case above has landed its write, and only when the key is being **introduced** — case 1 (fresh install) or case 3a `merge-shipped` (the template replaced the file; seeded exactly as case 1), or case 2 / case 3 where the merge added `paint_roots` because the authored file did not carry it. An authored `paint_roots` already on disk is the operator's; never rewrite it here, and never widen or narrow it to match the template.
 
-1. Read `spec.vault_root` from `<repo-root>/.claude/lazy.settings.json`. Absent key, absent `spec` section, or absent settings file → `specs`.
+1. Get `spec.vault_root` with `Bash("${LAZYCORTEX_PYTHON:-python3}" <core-cli> settings-get spec --key vault_root --cwd <repo-root>)` (`null` when absent). Absent key, absent `spec` section, or absent settings file → `specs`.
 2. Write `paint_roots` as that single value: `[ "<vault_root>" ]`. In case 2 / case 3 the value goes into the merged content before it is staged, so it lands in the same `file-sync` write. In case 1, when the installed template's `paint_roots` is not already `[ "<vault_root>" ]`, remove a leftover stage file first (`Bash(rm <repo-root>/.runtime/install-stage/obsidian-icon-map.json)` when one is there), `Write` the template content with that value to `<repo-root>/.runtime/install-stage/obsidian-icon-map.json`, land it with `Bash("${LAZYCORTEX_PYTHON:-python3}" <core-cli> file-sync --src <repo-root>/.runtime/install-stage/obsidian-icon-map.json --dst <repo-root>/.claude/iconize/obsidian-icon-map.json --copy-diverged)`, then remove the stage file with `Bash(rm <repo-root>/.runtime/install-stage/obsidian-icon-map.json)`, whether the copy landed or failed.
 
 No prompt: this seeds a key the consumer did not have, which is a non-contradicting addition exactly like every other shipped-key addition in case 2. Outcome contributes `paint-roots-seeded=<vault_root>` to the Step 2.7 report line; omit the annotation when the key was already authored.
@@ -285,7 +285,7 @@ same `git_author` block into `experts["lazy-obsidian.repaint"]` in `lazy.setting
 sibling coordinators read the experts table alone; they read the routine registry too now, so the
 duplicate is dead config — and an experts entry carrying no `agent` is a FAIL in core's expert
 preflight (`missing 'agent' reference`), which the entry can never satisfy: no agent serves it,
-it names an identity rather than a role. When `Read` of `<repo-root>/.claude/lazy.settings.json` shows
+it names an identity rather than a role. When `Bash("${LAZYCORTEX_PYTHON:-python3}" <core-cli> settings-get experts --key lazy-obsidian.repaint --cwd <repo-root>)` shows
 the key, delete it through the core verb (so a background install is not denied the write), leaving
 the routine's own `git_author` as the single record:
 `Bash("${LAZYCORTEX_PYTHON:-python3}" <core-cli> settings-set experts --key 'lazy-obsidian.repaint' --delete --cwd <repo-root>)`. Outcome:

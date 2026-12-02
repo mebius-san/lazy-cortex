@@ -117,7 +117,9 @@ def sync_one(
   # Contract:
   # A state of `installed` or `refreshed` MUST mean the target's bytes are verified to
   # match the source by a second, independent byte comparison performed after the write;
-  # a mismatch MUST downgrade the outcome to `failed`, regardless of which branch wrote it.
+  # a mismatch MUST downgrade the outcome to `failed`, regardless of which branch wrote it. A write
+  # the file system refuses is `failed` too: it NEVER raises, so one unwritable target never stops
+  # the sync of the others.
 
   # Contract:
   # `chmod_x` MUST NEVER be applied to a target left in the `diverged` state — permission
@@ -140,18 +142,22 @@ def sync_one(
   if protected and norm_path(dst) in protected:
     return STATE_PROTECTED
 
-  # an absent, an identical, and a drifted target each get their own verdict before any write
-  os.makedirs(os.path.dirname(dst) or ".", exist_ok = True)
-  if not os.path.exists(dst):
-    shutil.copyfile(src, dst)
-    state = STATE_INSTALLED
-  elif _equal(src, dst):
-    state = STATE_UNCHANGED
-  elif copy_diverged:
-    shutil.copyfile(src, dst)
-    state = STATE_REFRESHED
-  else:
-    state = STATE_DIVERGED
+  # an absent, an identical, and a drifted target each get their own verdict before any write; a write the
+  # file system refuses is a failed sync of this one target, never an error of the whole run
+  try:
+    os.makedirs(os.path.dirname(dst) or ".", exist_ok = True)
+    if not os.path.exists(dst):
+      shutil.copyfile(src, dst)
+      state = STATE_INSTALLED
+    elif _equal(src, dst):
+      state = STATE_UNCHANGED
+    elif copy_diverged:
+      shutil.copyfile(src, dst)
+      state = STATE_REFRESHED
+    else:
+      state = STATE_DIVERGED
+  except OSError:
+    return STATE_FAILED
 
   # Domain(install.reconciliation):
   # # A write only counts once it is verified

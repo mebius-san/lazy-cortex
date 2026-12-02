@@ -153,7 +153,9 @@ def pytest_xdist_auto_num_workers() -> int | None:
 
   # the CPUs this process may actually run on are only reported from Python 3.13
   if sys.version_info >= (3, 13):
-    return max(1, (os.process_cpu_count() or 1) - RESERVED_CPUS)
+    # waiver: pylint resolves `os` against the running interpreter and does not follow the version test above,
+    # so on Python 3.12 it reports the 3.13 function as missing; the call is only reached where it exists
+    return max(1, (os.process_cpu_count() or 1) - RESERVED_CPUS)  # pylint: disable=no-member
 
   # an older interpreter falls back to the CPUs of the whole machine
   return max(1, (os.cpu_count() or 1) - RESERVED_CPUS)

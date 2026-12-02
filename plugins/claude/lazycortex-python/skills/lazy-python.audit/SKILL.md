@@ -1,12 +1,12 @@
 ---
 name: lazy-python.audit
 description: "Run when the operator asks whether the Python tooling is wired up correctly, or when it silently isn't working — `chk-py` / `tst-py` missing or failing to launch, the check-style hook never firing, the python rules absent from `.claude/rules/`, a checker not in the venv. Read-only; every finding names its own repair route on its own line — most of them a re-run of `/lazy-python.install`."
-allowed-tools: Bash, Read, Write, Glob, Grep, Agent
+allowed-tools: Bash, Read, Glob, Grep, Agent
 user-invocable: true
 ---
 # Audit lazycortex-python
 
-Read-only health check that walks the 15 invariants the Python surface promises to hold. Each check is a separate sub-process call against `bin/audit_checks.py`; the skill aggregates `{severity, message}` payloads into a single report. Findings are surfaced; nothing is mutated, and every finding carries its own repair route.
+Read-only health check that walks the 14 invariants the Python surface promises to hold. The check numbers skip 12: the domain-groups dictionary that check once covered is checked by `/lazy-wiki.audit`. Each check is a separate sub-process call against `bin/audit_checks.py`; the skill aggregates `{severity, message}` payloads into a single report. Findings are surfaced; nothing is mutated, and every finding carries its own repair route.
 
 The run follows the shared audit shape in `plugins/claude/lazycortex-core/references/lazy-core.audit-contract.md` — severity vocabulary, finding shape, and the read-only boundary come from there.
 
@@ -14,7 +14,7 @@ A check that reports `FAIL` is a finding, and its exit code stays 0. A non-zero 
 
 ## Execution discipline (MANDATORY — read before any action)
 
-This skill has 15 ordered steps, one per check. The executing agent MUST NOT skip, merge, reorder, or silently omit any step. To make dropped steps structurally impossible:
+This skill has 14 ordered steps, one per check. The executing agent MUST NOT skip, merge, reorder, or silently omit any step. To make dropped steps structurally impossible:
 
 1. **Before calling any other tool**, write out the step ledger — one line per step below, each marked `pending` — no merging, no abbreviation, no renaming. The canonical list (use these titles verbatim):
    - `Check 1 — Rules mirror integrity`
@@ -28,7 +28,6 @@ This skill has 15 ordered steps, one per check. The executing agent MUST NOT ski
    - `Check 9 — CLAUDE.md pointer (informational)`
    - `Check 10 — PostToolUse hook registration`
    - `Check 11 — Venv bootstrap state`
-   - `Check 12 — Domain-groups dictionary`
    - `Check 13 — Protected-access mypy plugin wired`
    - `Check 14 — Job worktrees reach the project venv`
    - `Check 15 — Legacy overlay path`
@@ -168,18 +167,6 @@ Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/audit_checks.py"
 
 Outcome: `PASS` (venv complete and fresh, or creatable on first run) / `WARN` (recoverable degradation — a found venv missing tools or pytest plugins, a stale venv, no venv plus `bootstrap-fallback = false`, or no `uv` on `$PATH` → run `cfg-py` from an interactive session or console (it refuses in protected mode, `LAZYCORTEX_PROTECTED`), after installing `uv` when it is missing).
 
-## Check 12: Domain-groups dictionary
-
-Verify a domain-groups dictionary exists once the sources carry `Domain(…)` blocks. The path is `.claude/lazy.settings.json[wiki.domains.dictionary]` when configured, else the conventional `docs/guidelines/domain-groups.md`. The style checker deliberately never reads the dictionary — it matches the reserved `unfiled` literal and nothing else — so a repo whose markers all cite groups from a dictionary that was never created passes every checker while validating against nothing. Marked sources plus no dictionary is that condition; the fix is `/lazy-python.knowledge-sweep`, which builds the dictionary from the parked knowledge and refiles the blocks.
-
-Run:
-
-```
-Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/audit_checks.py" check12 ${CLAUDE_PROJECT_DIR})
-```
-
-Outcome: `PASS` (dictionary present, or no `Domain(…)` blocks in the sources yet) / `WARN` (the sources file knowledge under `Domain(…)` groups but the configured or conventional dictionary does not exist, so no group is validated against anything → run `/lazy-python.knowledge-sweep`, which builds it and refiles what is parked).
-
 ## Check 13: protected-access mypy plugin wired
 
 Verify `<consumer>/pyproject.toml` lists `cli/mypy/protected_access.py` under `[tool.mypy]` `plugins`, that the shim file exists at that path, and that its text equals the shipped `${CLAUDE_PLUGIN_ROOT}/templates/mypy-protected-access-shim.py` byte for byte. Install merges the `plugins` entry from `pyproject-defaults.toml` and deploys the shim verbatim; a missing entry or file means the install never ran or predates the plugin, and a differing shim means the plugin updated since the last install or the shim was hand-edited. `plugins` written as one comma-separated string counts as listing each of its entries, as mypy reads it; install extends only a list, so a string without the entry, or a `tool` / `tool.mypy` that is not a table, is a `WARN` whose route is the manual edit it names. A `pyproject.toml` that is absent or not valid TOML is `FAIL`, as in Check 5.
@@ -218,7 +205,7 @@ Outcome: `PASS` (no overlay at the legacy path) / `WARN` (a legacy overlay the m
 
 ## Report
 
-One line per check in the canonical list, with its severity and the repair route that check's own outcome names — the contract's `[<SEVERITY>] <path-or-artifact> — <what is wrong>; <repair route>` shape, laid out as the fixed-width table below so fifteen checks read as one block. A missing line is a bug, and a route repeated across several lines stays repeated — there is no trailing recommendations section. The closing line is the contract's summary, its verdict the highest severity present with `INFO` counting as `PASS`.
+One line per check in the canonical list, with its severity and the repair route that check's own outcome names — the contract's `[<SEVERITY>] <path-or-artifact> — <what is wrong>; <repair route>` shape, laid out as the fixed-width table below so fourteen checks read as one block. A missing line is a bug, and a route repeated across several lines stays repeated — there is no trailing recommendations section. The closing line is the contract's summary, its verdict the highest severity present with `INFO` counting as `PASS`.
 
 ```
 Check  1 — Rules mirror integrity         [<sev>] <message> | <route>
@@ -232,7 +219,6 @@ Check  8 — Scaffold registry entry        [<sev>] <message> | <route>
 Check  9 — CLAUDE.md pointer (info)       [<sev>] <message> | <route>
 Check 10 — PostToolUse hook registration  [<sev>] <message> | <route>
 Check 11 — Venv bootstrap state           [<sev>] <message> | <route>
-Check 12 — Domain-groups dictionary       [<sev>] <message> | <route>
 Check 13 — Protected-access mypy plugin   [<sev>] <message> | <route>
 Check 14 — Worktrees reach the venv       [<sev>] <message> | <route>
 Check 15 — Legacy overlay path            [<sev>] <message> | <route>

@@ -1,7 +1,7 @@
 ---
 chapter_type: troubleshooting
 summary: Common failure modes across lazycortex-wiki skills — symptoms, likely causes, and fixes.
-last_regen: 2026-11-29
+last_regen: 2026-12-02
 no_diagram: true
 source_skills:
   - lazy-wiki.install
@@ -13,8 +13,9 @@ source_skills:
   - lazy-wiki.terms
   - lazy-wiki.domains
   - lazy-wiki.domain-sync
-source_sha: 76a635620b95ab0c740c60043388d3d98bf4b02e
-surface_sha: 41bbb4d7468e543fa7ee8150dcd9798d62e55f1a0dccb13481a6c87de9919eba
+  - lazy-wiki.knowledge-sweep
+source_sha: ef3206a2be47d775e553737c9ff74eacd5d007a4
+surface_sha: 733726e4ddb6f3e4e71322b07e19eb37e2f7f4d0acf6be265e4dfba7aa0a27ac
 ---
 # Troubleshooting
 
@@ -486,7 +487,7 @@ surface_sha: 41bbb4d7468e543fa7ee8150dcd9798d62e55f1a0dccb13481a6c87de9919eba
 
 **Likely cause**: Code carries `Domain(<group>)` markers whose group name isn't in the dictionary yet — a genuinely new group, a block still filed under `Domain(unfiled):`, or a dictionary rename that left the old group name behind in code.
 
-**Fix**: For one or two groups, add the group to the dictionary by hand and re-run `/lazy-wiki.domain-sync`. When several groups are reported at once, or the blocks sit under `unfiled`, run `/lazy-python.knowledge-sweep` instead — it grows the dictionary with you and refiles the code's blocks under the accepted group names before the next sync. `/lazy-wiki.audit` also flags this condition.
+**Fix**: For one or two groups, add the group to the dictionary by hand and re-run `/lazy-wiki.domain-sync`. When several groups are reported at once, or the blocks sit under `unfiled`, run `/lazy-wiki.knowledge-sweep` instead — it grows the dictionary with you and refiles the code's blocks under the accepted group names before the next sync. `/lazy-wiki.audit` also flags this condition.
 
 ---
 
@@ -506,7 +507,7 @@ surface_sha: 41bbb4d7468e543fa7ee8150dcd9798d62e55f1a0dccb13481a6c87de9919eba
 
 **Likely cause**: The group was renamed or removed from the dictionary since the doc was last generated, so the doc is no longer regenerable and the sync run removed it as orphaned.
 
-**Fix**: If the removal was unintentional, restore the group key in the dictionary and re-run `/lazy-wiki.domain-sync` to bring the doc back. If the rename was intentional, let `/lazy-python.knowledge-sweep` refile the code's `Domain(…)` blocks under the new group name so the doc regenerates under its new identity.
+**Fix**: If the removal was unintentional, restore the group key in the dictionary and re-run `/lazy-wiki.domain-sync` to bring the doc back. If the rename was intentional, let `/lazy-wiki.knowledge-sweep` refile the code's `Domain(…)` blocks under the new group name so the doc regenerates under its new identity.
 
 ---
 
@@ -537,3 +538,93 @@ surface_sha: 41bbb4d7468e543fa7ee8150dcd9798d62e55f1a0dccb13481a6c87de9919eba
 **Likely cause**: An idempotent re-run produced no byte changes to any group doc or `domains.md`. This happens when the tree is already fully in sync with the code's `Domain(…)` blocks and the dictionary.
 
 **Fix**: No action needed. If you expected changes, confirm the code actually carries the `Domain(…)` blocks you expect, and that `/lazy-wiki.configure domains`'s code globs still reach the files you edited.
+
+---
+
+## `/lazy-wiki.knowledge-sweep` refuses with `domains_unconfigured`
+
+**Symptom**: The first step of `/lazy-wiki.knowledge-sweep` answers `refused` with `domains_unconfigured` and nothing is swept.
+
+**Likely cause**: `lazy.settings.json` has no `wiki.domains` section, or the section lists no code glob, so there is no scope to sweep.
+
+**Fix**: Run `/lazy-wiki.configure domains` to set the code globs, dictionary path, output tree and language, then start `/lazy-wiki.knowledge-sweep` again.
+
+---
+
+## `/lazy-wiki.knowledge-sweep` refuses with `provider_failed`, or reports files as `unanswered` or `not_refilable`
+
+**Symptom**: A step answers `refused` with `provider_failed` and names a language plugin and its error. Or the inventory lists files under `unanswered` (with a reason) or `not_refilable`.
+
+**Likely cause**: The sweep reads each file through the language plugin that owns it. A `provider_failed` means that plugin's call failed as a whole, or the enabled language plugins could not be listed. `unanswered` means no enabled language plugin claims the file (or its plugin gave no answer); `not_refilable` means the plugin read the file but could not parse it. A file in either list is never treated as holding no blocks.
+
+**Fix**: For `provider_failed`, fix the named plugin (its own audit skill says what is wrong) and re-run; nothing was written. For an `unanswered` file whose reason is that no plugin claims it, enable a language plugin for that kind of file — the sweep neither marks nor refiles such a file. For `not_refilable`, make the file parse again; it is refiled only after that.
+
+---
+
+## `/lazy-wiki.knowledge-sweep` refuses with a reason of its own
+
+**Symptom**: A step answers `refused` with a `reason` such as `reserved_group`, `single_segment`, `invalid_name`, `duplicate_group`, `unknown_group`, `invalid_gloss`, `unlisted_group`, `no_domain_header`, `conflicting_assign`, `file_changed` or `unaddressable_header`. A refused `refile-headers` run lists each refused header.
+
+**Likely cause**: A proposed group name or gloss breaks the dictionary's naming rules, or a header's line no longer holds the header the sweep read (`file_changed`), or a line holds several `Domain(…):` forms or a stray carriage return so it cannot be told by its line (`unaddressable_header`). Nothing was written.
+
+**Fix**: Correct the group names, the plan, or the file as the reason says, and re-run the step.
+
+---
+
+## `/lazy-wiki.knowledge-sweep` refuses with `no_snapshot`
+
+**Symptom**: A step answers `refused` with `no_snapshot`.
+
+**Likely cause**: The scope call at the start did not run in this checkout, or the commit step already consumed the snapshot.
+
+**Fix**: Re-run the sweep from its first step.
+
+---
+
+## `/lazy-wiki.knowledge-sweep` refuses with `file_unwritable`, or leaves files under `missing` or `left_rewritten`
+
+**Symptom**: Refiling headers answers `refused` with `file_unwritable`, naming a file in `detail`. When the failure came part-way through, the answer lists `restored`, `left_rewritten` and `missing` files.
+
+**Likely cause**: The file system refused a write. New contents are staged before any file changes, so a full disk changes nothing. When it failed later, files already rewritten were put back where possible; those that could not be put back are listed.
+
+**Fix**: With `missing` and `left_rewritten` both empty nothing changed — fix the cause and re-run. For a `missing` entry, the file at `path` is gone and its content is kept in the file `original` names: move `original` back to `path` yourself before anything else. For a `left_rewritten` entry, `path` holds the new header and `original` holds its prior content: move `original` over `path`, or delete `original` to keep the rewrite, before re-running. The sweep never does this for you and never goes on to commit while an entry is unresolved.
+
+---
+
+## `/lazy-wiki.knowledge-sweep` refuses with `dictionary_unreadable`, `dictionary_unwritable`, `snapshot_unwritable`, `git_unavailable` or `os_error`
+
+**Symptom**: A step answers `refused` with one of these reasons and a `detail` text.
+
+**Likely cause**: The file system or git refused the operation `detail` names. Nothing was written.
+
+**Fix**: Fix the cause `detail` names and re-run the step.
+
+---
+
+## `/lazy-wiki.knowledge-sweep` commit refuses with `staged_content`
+
+**Symptom**: The final commit step answers `refused` with `staged_content`.
+
+**Likely cause**: The git index holds staged content that is yours, and the sweep never commits it along with its own changes.
+
+**Fix**: Commit or unstage what you have staged, then let the commit step run again.
+
+---
+
+## `/lazy-wiki.knowledge-sweep` proposes no candidate groups
+
+**Symptom**: The step that grows the dictionary reports no candidate groups.
+
+**Likely cause**: Nothing is parked under `Domain(unfiled):` and the sources carry no recognisable subject-area vocabulary yet.
+
+**Fix**: Name the groups you want added, or run the sweep against the dictionary as it stands.
+
+---
+
+## Blocks stay under `Domain(unfiled):` after a sweep
+
+**Symptom**: Some knowledge blocks are still marked `Domain(unfiled):`, and the checker keeps reporting them.
+
+**Likely cause**: This is expected, not an error. When no listed group fits a block, the writer parks it under `unfiled`. It surfaces on every check until it is filed.
+
+**Fix**: Nothing to repair. The next `/lazy-wiki.knowledge-sweep` offers the parked blocks' cluster again; a cluster too thin or ambiguous to name honestly is reported with the reason it stayed parked.

@@ -94,6 +94,8 @@ A skill/command MUST NOT contain passages whose removal leaves the agent's execu
 
 `lazy-core.audit` Agent B greps a denylist (`\bv\d+\.\d+\.\d+`, `user had to`, `we got burned`, `in a past session`, `in a previous run`) and emits `WARN` on match. Heuristic — author owns the final call.
 
+A rule a skill or command states follows `lazy-core.rule-writing § 6.1`: a case and an action, as bullets.
+
 ## 5. Parallel-Scan coordinator pattern
 
 Skills that do ≥ 3 independent scan blocks before the first user interaction MUST be thin coordinators that dispatch parallel **Explore** subagents.

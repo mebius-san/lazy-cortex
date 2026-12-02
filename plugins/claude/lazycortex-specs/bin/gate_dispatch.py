@@ -51,6 +51,7 @@ class WireKey:
     CONTEXT: The list of `{"path": ...}` entries naming the repo-relative context files the pump copies at claim
       time.
     PROTOCOLS: The protocol references the expert reads on top of the dispatching routine's own.
+    INHERIT_PROTOCOLS: The switch that leaves the dispatching routine's protocols out of the job when false.
     RESULT: The list of `{"path": "result/<name>"}` entries naming the expected result files.
     PATH: The key of one `source` / `context` / `result` entry that names its path.
     DEDUP_KEY: The dedup key guarding against a repeat dispatch.
@@ -70,6 +71,8 @@ class WireKey:
   CONTEXT = "context"
   # The protocol references the expert reads on top of the dispatching routine's own.
   PROTOCOLS = "protocols"
+  # The switch that leaves the dispatching routine's protocols out of the job when false.
+  INHERIT_PROTOCOLS = "inherit_protocols"
   # The list of `{"path": "result/<name>"}` entries naming the expected result files.
   RESULT = "result"
   # The key of one `source` / `context` / `result` entry that names its path.

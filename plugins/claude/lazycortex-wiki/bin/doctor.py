@@ -28,17 +28,26 @@ _BIN = Path(__file__).resolve().parent
 if str(_BIN) not in sys.path:
   sys.path.insert(0, str(_BIN))
 
-# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via sys.path
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
 import domains as _domains  # noqa: E402  # pylint: disable=import-error,wrong-import-position
-# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via sys.path
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
 import index as _index  # noqa: E402  # pylint: disable=import-error,wrong-import-position
-# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via sys.path
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
 import mirror as _mirror  # noqa: E402  # pylint: disable=import-error,wrong-import-position
-# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via sys.path
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
 import nodes as _nodes  # noqa: E402  # pylint: disable=import-error,wrong-import-position
-# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via sys.path
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
 import scope as _scope  # noqa: E402  # pylint: disable=import-error,wrong-import-position
-# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via sys.path
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
+import wiki_knowledge_sweep as _sweep  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
 import wiki_locator as _wiki_locator  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 
 
@@ -1626,6 +1635,8 @@ class DomainDoctor:
   the install) are operator moves.
 
   Attributes:
+    CHECK_BLOCKS_UNVALIDATED: Check identifier for code that carries `Domain(…)` blocks while no dictionary
+      exists to validate their groups.
     CHECK_DICTIONARY_MISSING: Check identifier for a configured dictionary file that is absent.
     CHECK_DOC_UNKNOWN: Check identifier for an output file matching no dictionary group.
     CHECK_GLOSS_MISSING: Check identifier for a dictionary group carrying no gloss line.
@@ -1638,6 +1649,7 @@ class DomainDoctor:
   """
 
   # Check identifiers (canonical names).
+  CHECK_BLOCKS_UNVALIDATED = "domain-blocks-unvalidated"
   CHECK_DICTIONARY_MISSING = "domain-dictionary-missing"
   CHECK_DOC_UNKNOWN        = "domain-doc-unknown"
   CHECK_GLOSS_MISSING      = "domain-gloss-missing"
@@ -1669,8 +1681,8 @@ class DomainDoctor:
 
     Returns:
       List of finding dicts (`check`, `severity`, `node`, `message`,
-      `fixable`, `applied`); empty when domains are unconfigured and no
-      domain routine is registered.
+      `fixable`, `applied`); empty when domains are unconfigured, no
+      domain routine is registered, and no `Domain(…)` block lacks a dictionary to validate it.
     """
 
     # Contract:
@@ -1680,9 +1692,9 @@ class DomainDoctor:
     # which domain routines are registered decides what an unconfigured repo can still report
     routines = self._registered_domain_routines()
 
-    # guard: domains not configured — the only defect possible is a leftover routine
+    # guard: domains not configured — a leftover routine, and code that files knowledge with nothing to validate it
     if self._cfg is None:
-      return [
+      leftovers = [
         _build_finding(
           check    = self.CHECK_ROUTINE_MISMATCH,
           severity = SEV_WARN,
@@ -1690,6 +1702,7 @@ class DomainDoctor:
         )
         for name in routines
       ]
+      return leftovers + self._check_blocks_unvalidated(None)
 
     # dictionary presence gates every content check
     findings: list[dict] = []
@@ -1702,6 +1715,7 @@ class DomainDoctor:
         severity = SEV_FAIL,
         message  = f"wiki.domains configured but dictionary '{self._cfg.dictionary}' does not exist",
       ))
+      findings += self._check_blocks_unvalidated(self._cfg)
       findings += self._check_routines(routines)
       return findings
 
@@ -1737,6 +1751,64 @@ class DomainDoctor:
     findings += self._check_output_in_scope()
     findings += self._check_routines(routines)
     return findings
+
+  # ── check: domain-blocks-unvalidated ──────────────────────────────────────
+
+  def _check_blocks_unvalidated(self, cfg: _domains.DomainConfig | None) -> list[dict]:
+    """
+    Report code that carries `Domain(…)` blocks while no dictionary exists to validate their groups.
+
+    Notes:
+      - Asks the enabled language plugins for the blocks; a failure to learn them is reported on stderr and
+        yields no finding.
+
+    Args:
+      cfg: The domain configuration whose dictionary is known to be absent, or `None` when `wiki.domains` is not
+        configured.
+
+    Returns:
+      One `WARN` finding counting the blocks and the files that carry them; empty when no block is found, or
+      when domains are not configured and the conventional dictionary exists.
+    """
+
+    # Domain(wiki.domains):
+    # # A dictionary becomes required once knowledge is filed
+    # A domain-groups dictionary is the only thing a group named in code can be checked against. Code that files
+    # no knowledge yet needs none. From the first knowledge block on, the dictionary's absence means every group
+    # in the code goes unchecked: a misspelt group and an invented one pass for real ones. That holds whether the
+    # domain tooling is configured and its dictionary file is gone, or the tooling was never configured and the
+    # conventional dictionary does not exist either. The blocks are counted across every language an enabled
+    # language plugin reads, so one finding speaks for the whole repository.
+
+    # guard: unconfigured, but the conventional dictionary is there for the language checkers to validate against
+    if cfg is None and (self._repo / _domains.DEFAULT_DICTIONARY).is_file():
+      return []
+
+    # the blocks of the configured scope, or of everything a language plugin reads when nothing is configured
+    try:
+      files = _sweep.resolve_scope(self._repo, []).files if cfg is not None else None
+      blocks = _sweep.find_all_domain_blocks(self._repo, files)
+    except _sweep.SweepRefusedError as error:
+      print(f"domain audit: the knowledge blocks could not be counted: {error}", file = sys.stderr)
+      return []
+
+    # guard: no knowledge filed yet — nothing needs a dictionary
+    if not blocks:
+      return []
+
+    # one finding for the repository, naming what to run for the situation at hand
+    carriers = len({ block.path for block in blocks })
+    where = (
+      f"the dictionary '{cfg.dictionary}' does not exist — run /lazy-wiki.knowledge-sweep to build it"
+      if cfg is not None else
+      "wiki.domains is not configured and no dictionary exists — run /lazy-wiki.configure domains, "
+      "then /lazy-wiki.knowledge-sweep"
+    )
+    return [ _build_finding(
+      check    = self.CHECK_BLOCKS_UNVALIDATED,
+      severity = SEV_WARN,
+      message  = f"{len(blocks)} Domain(…) block(s) in {carriers} file(s) have no group validated: {where}",
+    ) ]
 
   # ── check: domain-group-unknown ───────────────────────────────────────────
 

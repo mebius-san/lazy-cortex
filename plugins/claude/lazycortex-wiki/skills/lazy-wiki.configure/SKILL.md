@@ -33,7 +33,7 @@ This skill has six mutually exclusive branches; exactly one runs per invocation.
 
 ## Phase 1 — Verify install + load settings
 
-Resolve `<settings-root>`, the directory whose settings the wizard edits, via `Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/wiki_locator.py" settings-root)` — the nearest directory holding `.claude/lazy.settings.json` from the working directory upward within its checkout, the checkout's root when none is nearer. `Read` `<settings-root>/.claude/lazy.settings.json`. If the file is absent, abort: *"Run `/lazy-wiki.install` first."* If the file exists but has no `wiki` key, abort: *"Run `/lazy-wiki.install` first — the `wiki` section is missing."* Hold the parsed object in memory.
+Resolve `<settings-root>`, the directory whose settings the wizard edits, via `Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/wiki_locator.py" settings-root)` — the nearest directory holding `.claude/lazy.settings.json` from the working directory upward within its checkout, the checkout's root when none is nearer. Resolve `<core-cli>` (next paragraph), then run `Bash("${LAZYCORTEX_PYTHON:-python3}" <core-cli> settings-get wiki --cwd <settings-root>)`. A file that is absent, or a section that carries only `_version`, means the wiki is not installed — abort: *"Run `/lazy-wiki.install` first."* Hold the printed `wiki` section in memory; any other section the branch needs is read the same way with `settings-get <section> --cwd <settings-root>`.
 
 **Resolve `<core-cli>` once, here.** It is the core plugin's `bin/lazycortex-core` file; `Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-wiki" core-cli)` prints its absolute path, and an exit 1 with an `error:` line means core is not installed — abort and say so. Every settings write in every branch below goes through it as `Bash("${LAZYCORTEX_PYTHON:-python3}" <core-cli> settings-set <section> --key '<a/b>' --value '<json>' --cwd <settings-root>)` (`--delete` in place of `--value` removes the key): the verb rewrites one key and leaves every other key of the file as it was, and refuses an unreadable file instead of overwriting it.
 
@@ -175,7 +175,7 @@ Configures `lazy.settings.json[wiki.domains]` — the section that drives domain
 
 ### Domains 1 — Verify install + load settings
 
-Same as Phase 1: resolve `<settings-root>`, read `<settings-root>/.claude/lazy.settings.json`, abort with *"Run `/lazy-wiki.install` first."* when the file or its `wiki` key is missing. If `wiki.domains` already exists, announce edit mode (persisted values shown, Enter keeps them).
+Same as Phase 1: resolve `<settings-root>`, read the settings through `settings-get`, as Phase 1 does, abort with *"Run `/lazy-wiki.install` first."* when the file or its `wiki` key is missing. If `wiki.domains` already exists, announce edit mode (persisted values shown, Enter keeps them).
 
 Outcome: `verified`.
 
@@ -186,9 +186,14 @@ Context (print before asking):
 - Found: new mode — no `wiki.domains` on record; edit mode — current `code`: `<current code joined>`
 - Why asking: which source files carry `Domain(…)` blocks is project layout
 - Answers: comma-separated globs — written to `wiki.domains.code` in Domains 5, scanned by every domain tick; Enter (edit mode) — kept; re-asked only on the next edit run
-AskUserQuestion: header "Domain code globs", question — new mode: "Code glob(s) to scan for `Domain(…)` blocks in this repo — comma-separated (e.g. `src/**/*.py`)?"; edit mode: "Code glob(s) for `wiki.domains` (current: `<current code joined>`; comma-separated, Enter to keep)?"; free text.
+AskUserQuestion: header "Domain code globs", question — new mode: "Code glob(s) to scan for `Domain(…)` blocks in this repo — comma-separated (e.g. `src/**/*.py, web/**/*.js`)?"; edit mode: "Code glob(s) for `wiki.domains` (current: `<current code joined>`; comma-separated, Enter to keep)?"; free text.
 
 Split on commas, trim, discard empty entries. Must have at least one entry; re-ask if empty. Hold as an array.
+
+The wiki parses no programming language itself: every file the globs match is read by the enabled language plugin that claims its extension. Run `Bash("${LAZYCORTEX_PYTHON:-python3}" <core-cli> language-providers --cwd <settings-root>)`, where `<core-cli>` is the core plugin's `bin/lazycortex-core` file resolved as Phase 1 resolves it, and compare the `extensions` of its `providers` with the extensions the globs name:
+
+- every extension is claimed → continue;
+- an extension no provider claims → tell the operator which one, that the blocks in files of that kind are not read until a language plugin for them is enabled (for example `lazycortex-python` claims `.py`, `lazycortex-js` claims `.js`, `.mjs` and `.cjs`), that the documents of every group such a file names in a `Domain(…)` header are held back meanwhile while a file naming no group holds nothing back, and continue.
 
 Outcome: `collected`.
 
@@ -203,7 +208,7 @@ Context (print before asking):
 - Answers: a repo-relative path — written to `wiki.domains.dictionary`; when the file is absent it is created there now holding only its heading, an existing file is never touched; Enter — the current value kept; re-asked only on the next edit run
 AskUserQuestion (edit mode only): header "Domain dictionary", question "Dictionary path for `wiki.domains` (current: `<current dictionary>`; Enter to keep)?"; free text.
 
-Then **ensure the dictionary exists** — the configurator owns this guarantee: `Bash(ls -d <settings-root>/<dictionary>)` — present when the command lists it, absent when it fails with "No such file or directory"; when absent, create it holding exactly one line — `Bash(mkdir -p <dictionary-parent-dir>)`, then `Write` `<settings-root>/<dictionary>` with the content `# Domain groups` followed by a newline — and tell the operator the dictionary was created empty. The rules for its groups live in the python plugin's comment canon and its domain writer, not in this file. An existing file is never touched (idempotent; `/lazy-python.knowledge-sweep` is the other creator and builds a populated one).
+Then **ensure the dictionary exists** — the configurator owns this guarantee: `Bash(ls -d <settings-root>/<dictionary>)` — present when the command lists it, absent when it fails with "No such file or directory"; when absent, create it holding exactly one line — `Bash(mkdir -p <dictionary-parent-dir>)`, then `Write` `<settings-root>/<dictionary>` with the content `# Domain groups` followed by a newline — and tell the operator the dictionary was created empty. The rules for its groups live in the comment canon and the domain writer of the language plugin that owns the code, not in this file. An existing file is never touched (idempotent; the other creator is `/lazy-wiki.knowledge-sweep`, which builds a populated one).
 
 Outcome: `derived` (new mode) / `collected` (edit mode) + `dictionary-<seeded|already-present>`.
 
@@ -252,7 +257,7 @@ Then refresh the `## Domain coverage` section of the installed `lazy-wiki.naviga
 
 Print two pointers (no questions):
 - *"Run `/lazy-wiki.install` to register the `wiki.domain-writer` expert and the domain routines (daemon repos); `/lazy-wiki.domain-sync` is the manual run."*
-- *"To backfill `Domain(…)` markers across existing code — or re-file them after a dictionary change — run `/lazy-python.knowledge-sweep`."*
+- *"To backfill `Domain(…)` markers across existing code — or re-file them after a dictionary change — run `/lazy-wiki.knowledge-sweep`; it covers the code of every language an enabled language plugin reads."*
 
 Outcome: `written`.
 
@@ -269,7 +274,7 @@ Configures the nested `mirror` block of an **existing** scope in `lazy.settings.
 
 ### Mirror 1 — Verify install + pick scope
 
-Same as Phase 1: resolve `<settings-root>`, read `<settings-root>/.claude/lazy.settings.json`, abort with *"Run `/lazy-wiki.install` first."* when the file or its `wiki` key is missing. The scope MUST already exist; when `wiki.scopes` is empty, abort: *"No scopes configured — create one with `/lazy-wiki.configure` first."* Otherwise pick it.
+Same as Phase 1: resolve `<settings-root>`, read the settings through `settings-get`, as Phase 1 does, abort with *"Run `/lazy-wiki.install` first."* when the file or its `wiki` key is missing. The scope MUST already exist; when `wiki.scopes` is empty, abort: *"No scopes configured — create one with `/lazy-wiki.configure` first."* Otherwise pick it.
 
 Context (print before asking):
 - Where: /lazy-wiki.configure mirror · Mirror 1 — Verify install + pick scope; target `lazy.settings.json[wiki.scopes]`
@@ -367,7 +372,7 @@ Configures one scope of `lazy.settings.json[terms.scopes]` — the terms diction
 
 ### Terms 1 — Verify install + pick scope + mode
 
-Same as Phase 1: resolve `<settings-root>`, read `<settings-root>/.claude/lazy.settings.json`, abort with *"Run `/lazy-wiki.install` first."* when the file is absent. When it has no `terms` key, abort: *"Run `/lazy-wiki.install` first — the `terms` section is missing."*
+Same as Phase 1: resolve `<settings-root>`, read the settings through `settings-get`, as Phase 1 does, with the section `terms`: fetch it with `Bash("${LAZYCORTEX_PYTHON:-python3}" <core-cli> settings-get terms --cwd <settings-root>)` and treat a `_version`-only stub as missing — abort with *"Run `/lazy-wiki.install` first — the `terms` section is missing."* (an absent file reads as the same stub).
 
 Context (print before asking):
 - Where: /lazy-wiki.configure terms · Terms 1 — Verify install + pick scope + mode; target `lazy.settings.json[terms.scopes]`
@@ -537,7 +542,7 @@ Configures `lazy.settings.json[structure]` — the section that drives the proje
 
 ### Structure 1 — Verify install + load section
 
-Resolve `<settings-root>`, read `<settings-root>/.claude/lazy.settings.json`; abort with *"Run `/lazy-wiki.install` first."* when the file is absent, or with *"Run `/lazy-wiki.install` first — the `structure` section is missing."* when it has no `structure` key. A non-empty `depth_profiles` means edit mode: persisted values shown, Enter keeps them.
+Resolve `<settings-root>`, read the settings through `settings-get`, as Phase 1 does, with the section `structure`: fetch it with `Bash("${LAZYCORTEX_PYTHON:-python3}" <core-cli> settings-get structure --cwd <settings-root>)` and treat a `_version`-only stub as missing — abort with *"Run `/lazy-wiki.install` first — the `structure` section is missing."* (an absent file reads as the same stub). A non-empty `depth_profiles` means edit mode: persisted values shown, Enter keeps them.
 
 Outcome: `verified`.
 
@@ -643,7 +648,7 @@ Configures the three repository-wide keys of `lazy.settings.json[wiki]` — `tag
 
 ### Vault 1 — Verify install + load section
 
-Same as Phase 1: resolve `<settings-root>`, read `<settings-root>/.claude/lazy.settings.json`, abort with *"Run `/lazy-wiki.install` first."* when the file or its `wiki` key is missing. Both keys are seeded by the install, so a section carrying them is the normal case — show each persisted value and let Enter keep it.
+Same as Phase 1: resolve `<settings-root>`, read the settings through `settings-get`, as Phase 1 does, abort with *"Run `/lazy-wiki.install` first."* when the file or its `wiki` key is missing. Both keys are seeded by the install, so a section carrying them is the normal case — show each persisted value and let Enter keep it.
 
 Outcome: `verified`.
 

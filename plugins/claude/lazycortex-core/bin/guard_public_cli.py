@@ -76,7 +76,8 @@ def _merge_waivers(current: list, new: list[dict]) -> list:
   # so a waiver that omits its check and one that names every check are the same waiver.
   # Recording a waiver that covers the same ground as a recorded one replaces the recorded waiver in place, keeping
   # its position and taking the new reason and expiry; waivers covering different ground sit side by side. The
-  # reason and the expiry are not part of the identity, so renewing a waiver never leaves two entries for one exemption.
+  # reason and the expiry are not part of the identity, so renewing a waiver never leaves two entries
+  # for one exemption.
 
   # a new waiver covering what a recorded one covers takes its place; any other one is appended
   merged = list(current)

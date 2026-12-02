@@ -117,7 +117,8 @@ def migrate(repo: Path, *, dry_run: bool = False) -> dict:
   # Contract:
   # Old lines MUST land under one `#### <date>` heading per day, oldest day first and oldest line first within a day,
   # without their date, and a day group already present MUST be merged in after the same day's old lines. The
-  # explainer under the heading MUST stay, and an empty section or a note already grouped MUST be left byte-identical.
+  # explainer under the heading MUST stay, and an empty section or a note already grouped MUST be left
+  # byte-identical.
 
   # Contract:
   # Only the `# History` section of an upstream unit note changes; every other byte MUST keep its place. A line of

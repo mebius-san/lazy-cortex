@@ -243,12 +243,12 @@ class ProtectedAccessPlugin(Plugin):
     # # Protected member access
     # A member whose name starts with an underscore, one or more of them, is protected: it belongs to the class that
     # declares it and to that class's descendants. Reading, writing or calling it is allowed only from code inside a
-    # class whose hierarchy contains the declaring class. Code outside any class, module-level code included, has no
-    # such right and is checked the same way as code in an unrelated class.
+    # class whose hierarchy contains the declaring class. Code outside any class, module-level code included, has
+    # no such right and is checked the same way as code in an unrelated class.
     # Names that only look protected are public: special names with two underscores on each side, names with one
     # underscore on each side (as the enum hooks use), and, on a namedtuple only, its five documented API names
-    # (as-dict, fields, field defaults, make, replace), which carry the underscore only so that they cannot clash with
-    # field names. The same names on any other class stay protected.
+    # (as-dict, fields, field defaults, make, replace), which carry the underscore only so that they cannot clash
+    # with field names. The same names on any other class stay protected.
 
     # guard: the enclosing class is only recorded in the type checker's scope; never skip the check silently
     if not isinstance(api, TypeChecker):
@@ -423,7 +423,8 @@ def _find_receiver_info(receiver: ProperType) -> TypeInfo | None:
   if isinstance(receiver, TypeType):
     return _find_receiver_info(get_proper_type(receiver.item))
 
-  # a class object is typed as a callable returning the instance; unwrap it to that instance class for the same reason
+  # a class object is typed as a callable returning the instance; unwrap it to that instance class for the same
+  # reason
   if isinstance(receiver, CallableType) and receiver.is_type_obj():
     return _find_receiver_info(get_proper_type(receiver.ret_type))
 

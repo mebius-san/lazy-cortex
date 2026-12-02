@@ -17,7 +17,7 @@ import sys
 from pathlib import Path
 
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
-from constants import DaemonKey, SettingsFile, SettingsKey  # pylint: disable=import-error
+from constants import DaemonKey, ModelLimitKey, SettingsFile, SettingsKey  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 from plugin_locator import query_repo_root, query_settings_root  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
@@ -40,6 +40,8 @@ from lazy_install_phases import (  # pylint: disable=import-error
 )
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 from lazy_settings import load_section, load_tracked_section, save_section  # pylint: disable=import-error
+# waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
+from seed_value_cli import SeedValueError, seed as seed_value  # pylint: disable=import-error
 
 from typing import TYPE_CHECKING
 if TYPE_CHECKING:
@@ -60,6 +62,9 @@ _DAEMON_DEFAULTS: dict[str, object] = {
   DaemonKey.STREAM_IDLE_TIMEOUT_SEC: 900,
   DaemonKey.STREAM_MAX_RETRIES: 3,
 }
+
+# The shipped base spend limit of one expert session, in dollars, seeded into `models.max_budget_usd`.
+_BASE_MAX_BUDGET_USD = 27
 
 # The Claude Code settings files the retired log-hook commands are stripped from.
 # waiver: external Claude Code settings locations, not reusable domain keys
@@ -124,16 +129,23 @@ def _run_phase_log_hooks(root: Path) -> None:
       print(f"{path}: {migrate_log_hooks(path)}")
 
 
-def _run_phase_daemon_defaults(root: Path) -> None:
+def _run_phase_daemon_defaults(root: Path) -> int:
   """
-  Run the daemon-defaults phase: seed absent daemon keys, the git block, and the routines section.
+  Run the daemon-defaults phase that seeds the daemon's settings and the base session spend limit.
 
   Notes:
     - The daemon section is written back only when seeding actually added a key; a run that finds
       every key already present leaves the settings file untouched.
+    - The base spend limit is written as an install seed: it follows the shipped default while the operator has not
+      changed it and is never overwritten once changed.
+    - Prints one outcome line per seeded part.
 
   Args:
     root: Repository root whose tracked settings receive the seeds.
+
+  Returns:
+    Process exit code: 0 when every part was seeded or already present, 1 when the `models` section is not an
+    object, reported as `models: error <message>`.
 
   Raises:
     json.JSONDecodeError: If the tracked settings file is not valid JSON.
@@ -175,6 +187,20 @@ def _run_phase_daemon_defaults(root: Path) -> None:
     # waiver: outcome-line label and token read by the install skill, not reusable domain keys
     print("routines: already-present")
 
+  # the base session spend limit is an install seed: refreshed while untouched, never over the operator's value
+  try:
+    state = seed_value(settings, SettingsKey.MODELS, [ ModelLimitKey.MAX_BUDGET_USD ], _BASE_MAX_BUDGET_USD)
+  except SeedValueError as error:
+    # a `models` section the seed cannot read is reported as the phase's outcome, never as a traceback
+    # waiver: outcome-line label and token read by the install skill, not reusable domain keys
+    print(f"models: error {error}")
+    return 1
+
+  # the seed's verdict is the section's outcome
+  # waiver: outcome-line label read by the install skill, not a reusable domain key
+  print(f"models: {state}")
+  return 0
+
 
 def compute_repo_id(root: Path) -> str:
   """
@@ -208,20 +234,22 @@ _PHASES: dict[str, Callable[[Path, Path], None]] = {
   "gitattributes": lambda root, _template: _run_phase_gitattributes(root),
   "log-hooks": lambda root, _template: _run_phase_log_hooks(root),
   "memory-dir": lambda root, _template: print(bootstrap_memory_dir(root)),
-  "daemon-defaults": lambda root, _template: _run_phase_daemon_defaults(root),
   "daemon-git": lambda root, _template: print(bootstrap_daemon_git(root)),
   "repo-id": lambda root, _template: print(compute_repo_id(root)),
   "interpreter": lambda root, _template: print(resolve_unit_interpreter(root)),
 }
 # waiver: phase names are the install-phase verb's own vocabulary
 # The phases whose root is the nearest directory holding the settings files they read or write, not the checkout's
-# root; the daemon's own settings, permissions and interpreter stay at the checkout's root, where the daemon reads them
+# root; the daemon's own settings, permissions and interpreter stay at the checkout's root, where the daemon
+# reads them
 _SETTINGS_PHASES = frozenset({ "log-hooks" })
 
 # waiver: phase name is the install-phase verb's own vocabulary; kept out of `_PHASES` because it takes `--command`
 _PYTHON_ENV_PHASE = "python-env"
 # waiver: phase name is the install-phase verb's own vocabulary; kept out of `_PHASES` because it sets the exit code
 _PERMISSIONS_PHASE = "permissions"
+# waiver: phase name is the install-phase verb's own vocabulary; kept out of `_PHASES` because it sets the exit code
+_DAEMON_DEFAULTS_PHASE = "daemon-defaults"
 
 
 def _run_phase_permissions(root: Path) -> int:
@@ -284,7 +312,7 @@ def cmd_install_phase(argv: list[str]) -> int:
   # waiver: argparse CLI signature and help strings, not domain keys
   parser = argparse.ArgumentParser(prog = "lazycortex-core install-phase")
   # waiver: argparse CLI signature — phase names are this verb's own vocabulary
-  parser.add_argument("phase", choices = [ *_PHASES, _PYTHON_ENV_PHASE, _PERMISSIONS_PHASE ])
+  parser.add_argument("phase", choices = [ *_PHASES, _PYTHON_ENV_PHASE, _PERMISSIONS_PHASE, _DAEMON_DEFAULTS_PHASE ])
   # waiver: argparse CLI signature, not a domain key
   parser.add_argument("--template", default = None, help = "Path to the .lazyignore template (logs phase)")
   # waiver: argparse CLI signature, not a domain key
@@ -307,6 +335,11 @@ def cmd_install_phase(argv: list[str]) -> int:
   # daemon's, so they live at the checkout's root
   if args.phase == _PERMISSIONS_PHASE:
     return _run_phase_permissions(query_repo_root(args.cwd))
+
+  # the daemon-defaults phase fails the verb when the base spend limit cannot be seeded; the daemon's sections live
+  # at the checkout's root
+  if args.phase == _DAEMON_DEFAULTS_PHASE:
+    return _run_phase_daemon_defaults(query_repo_root(args.cwd))
 
   # the named phase runs against the nearest settings root when it rewrites the session's settings files, else the
   # repository root, and prints its outcome word for the skill to read

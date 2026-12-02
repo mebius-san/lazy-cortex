@@ -93,7 +93,8 @@ def _link_targets(base: str) -> list[str]:
   except OSError:
     return []
 
-  # limit: immediate children only, a symlink deeper in the tree stays unresolved; walk the tree when a slot nests one
+  # limit: immediate children only, a symlink deeper in the tree stays unresolved; walk the tree when a slot
+  # nests one
   return [ os.path.realpath(os.path.join(base, name)) for name in names
            if os.path.islink(os.path.join(base, name)) ]
 

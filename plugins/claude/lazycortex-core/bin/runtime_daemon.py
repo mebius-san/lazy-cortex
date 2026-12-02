@@ -59,9 +59,9 @@ from code_fingerprint import CodeFingerprint  # pylint: disable=import-error
 from rate_limit_flag import is_date  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 from constants import (  # pylint: disable=import-error
-  DaemonKey, EnvVar, GitConfigKey, HaltKey, HaltReason, IncidentActor, IncidentKey, IncidentKind, IncidentPhase,
-  IncidentState, InboxGuardKey, JobConfigKey, PluginFile, RoutineKey, RoutineType, RuntimeFile, SettingsFile,
-  SettingsKey, StateKey, TickResultKey,
+  PUMP_ROUTINE, DaemonKey, EnvVar, GitConfigKey, HaltKey, HaltReason, IncidentActor, IncidentKey, IncidentKind,
+  IncidentPhase, IncidentState, InboxGuardKey, JobConfigKey, PluginFile, RoutineKey, RoutineType,
+  RuntimeFile, SettingsFile, SettingsKey, StateKey, TickResultKey,
 )
 
 from typing import TYPE_CHECKING
@@ -144,7 +144,8 @@ UNREADABLE_TREE_LINE = "... (the working tree could not be read: git status fail
 # Home-relative root of the Claude Code plugin cache; layout is <registry>/<plugin>/<version>/bin/<plugin>.
 PLUGIN_CACHE_REL = ".claude/plugins/cache"
 # The main loop's termination event — module-level because the signal handlers set it and the main loop waits on it.
-# waiver: module-level mutable state, one per process by design — the signal handlers set it and the main loop waits on it
+# waiver: module-level mutable state, one per process by design — the signal handlers set it and the main loop
+# waits on it
 _STOP_EVENT = threading.Event()
 
 # The variable every spawn reads its OAuth token from, and the marker recording which value the daemon
@@ -152,11 +153,6 @@ _STOP_EVENT = threading.Event()
 # waiver: Claude Code's own environment-variable name, not a domain key
 _OAUTH_TOKEN_ENV = "CLAUDE_CODE_OAUTH_TOKEN"
 _TOKEN_MARK_ENV = EnvVar.DAEMON_TOKEN_MARK
-
-# The built-in pump routine's name. It ticks through a halt like an `ignore_halt` routine
-# because the queue it drives is where the halt-exempt jobs are waiting; the pump narrows
-# that queue itself (`expert_pump._is_job_halt_exempt`).
-_PUMP_ROUTINE = "lazy-expert.pump"
 
 # The stderr line for a schedule routine whose cron expression could not be evaluated in a scheduling
 # pass; the routine is skipped for that pass and the others still run.
@@ -555,7 +551,7 @@ def due_routines(now: float,
   for name, cfg in registry.items():
     # filter out normal routines while system is stuck; recovery routines stay, and so does
     # the pump — the halt-exempt jobs reach their spawn through it and nowhere else
-    halt_exempt = cfg.get(RoutineKey.IGNORE_HALT, False) or name == _PUMP_ROUTINE
+    halt_exempt = cfg.get(RoutineKey.IGNORE_HALT, False) or name == PUMP_ROUTINE
 
     # a stuck system (halted or dirty tree) runs only its halt-exempt routines
     if system_stuck and not halt_exempt:
@@ -2705,7 +2701,8 @@ def _record_daemon_error(repo_root: Path, cause: str, e: Exception) -> None:
     IncidentKey.INCIDENT: f"daemon:{repo_root.name}", IncidentKey.PHASE: IncidentPhase.OPENED,
     IncidentKey.KIND: IncidentKind.DAEMON_ERROR,
     IncidentKey.CAUSE: cause, IncidentKey.ACTOR: IncidentActor.DAEMON,
-    # waiver: reporting the type name of an arbitrary value; type(x).__name__ is the right idiom here — no class-system object
+    # waiver: reporting the type name of an arbitrary value; type(x).__name__ is the right idiom here —
+    # no class-system object
     IncidentKey.DETAIL: f"{type(e).__name__}: {e}",
     # waiver: refs sub-key name of the error-ledger contract, not an internal key
     IncidentKey.REFS: { "traceback": traceback.format_exc()[-500:] },
@@ -3846,7 +3843,7 @@ def _is_no_op_log(result: dict) -> bool:
   # eliding it would leave a checkout waiting out a seven-day window with an empty journal.
   # waiver: external stdout-scan token, not an internal key
   if (
-    result.get(TickResultKey.NAME) == _PUMP_ROUTINE and "processed=0" in stdout
+    result.get(TickResultKey.NAME) == PUMP_ROUTINE and "processed=0" in stdout
     # waiver: external stdout-scan token, not an internal key
     and "deferred=" not in stdout
   ):

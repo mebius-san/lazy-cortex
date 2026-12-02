@@ -24,7 +24,8 @@ if TYPE_CHECKING:
   pass
 
 
-# waiver: domain exception name imported across modules; shadowing builtin ReferenceError is intentional, not restructured for a checker
+# waiver: domain exception name imported across modules; shadowing builtin ReferenceError is intentional,
+# not restructured for a checker
 class ReferenceError(Exception):  # pylint: disable=redefined-builtin
   """
   Raised when a reference cannot be resolved to an existing file on disk.

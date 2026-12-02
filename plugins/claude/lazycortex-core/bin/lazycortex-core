@@ -71,13 +71,13 @@ USAGE = ("usage: lazycortex-core <subcommand> [args...]\n"
          "routine-ensure-filter, permission-allow, add-protocols, detect-scope, daemon-pause, daemon-resume, "
          "daemon-list, metrics-alloc-port, metrics-scrape-file, sandbox-sync, sandbox-audit, index-guard, "
          "history-append, reconcile-routine, plugin-root, resolve-ref, guidelines-resolve, external-dirs, "
-         "inbox-check, "
+         "language-providers, inbox-check, "
          "protocol-audit, error-ledger-audit, provider-validate, provider-token, routine-validate, "
          "routine-register, "
          "routine-unregister, routine-show, routine-migrate, install-phase, daemon-run-here, daemon-unit, "
          "git-lock, recover, "
          "list-jobs, routines-bootstrap, memory-reflect, plugin-dirs, agent-models-seed, agent-discover, "
-         "permission-edit, "
+         "seed-value, permission-edit, "
          "guard-public-write, guard-public-files, mcp-config-drop, context-scan, gitignore-ensure, runtime-gc, "
          "migrate-plan, migrate-stamp, migrate-release, settings-rungs, worktree-links-add, worktree-env-check, "
          "setup")
@@ -386,6 +386,7 @@ class _Field:
     RESULT: Result file names of a dispatch bundle.
     DEDUP_KEY: Dedup key of a dispatch bundle.
     CAN_COMMIT_IN_REPO: Per-job commit right of a dispatch bundle.
+    INHERIT_PROTOCOLS: Whether a dispatch bundle's job inherits the dispatching routine's protocols.
     NAME: Expert name of a lookup-expert request.
     FOUND: Whether lookup-expert found the expert.
     ENTRY: Settings entry lookup-expert found.
@@ -457,6 +458,8 @@ class _Field:
   DEDUP_KEY = "dedup_key"
   # Per-job commit right of a dispatch bundle.
   CAN_COMMIT_IN_REPO = "can_commit_in_repo"
+  # Whether a dispatch bundle's job inherits the dispatching routine's protocols.
+  INHERIT_PROTOCOLS = "inherit_protocols"
   # Expert name of a lookup-expert request.
   NAME = "name"
   # Whether lookup-expert found the expert.
@@ -699,6 +702,7 @@ class _Msg:
     BUNDLE_PARSE: A dispatch bundle that is not JSON.
     BUNDLE_MISSING: A dispatch bundle without a field the runtime requires.
     BUNDLE_COMMIT_NOT_BOOL: A dispatch bundle whose commit right is not a boolean.
+    BUNDLE_INHERIT_NOT_BOOL: A dispatch bundle whose protocol inheritance switch is not a boolean.
     DISPATCH_FAILED: dispatch-job's call into the runtime raised.
     REPO_ROOT_UNSET: lookup-expert run without the repository root in the environment.
     STDIN_NOT_JSON: lookup-expert's stdin is not JSON.
@@ -737,6 +741,8 @@ class _Msg:
   BUNDLE_MISSING = "missing required bundle field: {}"
   # A dispatch bundle whose commit right is not a boolean.
   BUNDLE_COMMIT_NOT_BOOL = "bundle field 'can_commit_in_repo' must be a boolean, got {!r}"
+  # A dispatch bundle whose protocol inheritance switch is not a boolean.
+  BUNDLE_INHERIT_NOT_BOOL = "bundle field 'inherit_protocols' must be a boolean, got {!r}"
   # dispatch-job's call into the runtime raised.
   DISPATCH_FAILED = "dispatch failed: {}"
   # lookup-expert run without the repository root in the environment.
@@ -795,6 +801,7 @@ _DELEGATED = {
   "index-guard":           ( "index_guard", "main" ),
   "resolve-ref":           ( "reference_cli", "cmd_resolve_ref" ),
   "guidelines-resolve":    ( "guideline_resolver", "cmd_guidelines_resolve" ),
+  "language-providers":    ( "language_providers", "cmd_language_providers" ),
   "external-dirs":         ( "external_dirs_cli", "cmd_external_dirs" ),
   "inbox-check":           ( "inbox_cli", "cmd_inbox_check" ),
   "protocol-audit":        ( "protocol_cli", "cmd_protocol_audit" ),
@@ -816,6 +823,7 @@ _DELEGATED = {
   "memory-reflect":        ( "memory_cli", "cmd_memory_reflect" ),
   "plugin-dirs":           ( "plugin_dirs_cli", "cmd_plugin_dirs" ),
   "agent-models-seed":     ( "agent_models_seed", "cmd_agent_models_seed" ),
+  "seed-value":            ( "seed_value_cli", "cmd_seed_value" ),
   "agent-discover":        ( "agent_discover", "cmd_agent_discover" ),
   "permission-edit":       ( "permission_cli", "cmd_permission_edit" ),
   "guard-public-write":    ( "guard_public_cli", "cmd_guard_public_write" ),
@@ -1101,6 +1109,9 @@ def _cmd_dispatch_job(argv: list[str]) -> int:
   `source_inline` and `context_inline` carry text that no file holds and are written at dispatch.
   `can_commit_in_repo` is optional and sets the commit right of this one job, overriding the expert's
   `can_commit_in_repo` default from `lazy.settings.json`; when absent, the expert's default applies.
+  `inherit_protocols` is optional and, when `false`, queues the job with exactly the bundle's `protocols`, leaving
+  out the dispatching routine's own; when absent or `true`, the job inherits them. Any other value, `null`
+  included, is refused.
 
   Prints `{"job_id": "...", "queue_path": "..."}` on a fresh dispatch and
   `{"job_id": "...", "status": "already-queued"}` on a dedup hit. This is the contract sibling plugins MUST use to
@@ -1111,8 +1122,9 @@ def _cmd_dispatch_job(argv: list[str]) -> int:
       may finish with a clean tree and no new commit.
 
   Returns:
-    Process exit code: 0 on success, 1 with an error JSON on stdout on a bundle parse or dispatch error, or when a
-    present `can_commit_in_repo` is not a boolean; no job is queued in that case.
+    Process exit code: 0 on success, 1 with an error JSON on stdout on a bundle parse or dispatch error, or when
+    `can_commit_in_repo` is present but neither a boolean nor `null`, or `inherit_protocols` is present but not a
+    boolean (`null` included); no job is queued in that case.
   """
   # waiver: lazy sibling import -- one broken subcommand module must not take the whole CLI down
   from expert_runtime import dispatch_job
@@ -1133,6 +1145,11 @@ def _cmd_dispatch_job(argv: list[str]) -> int:
   if can_commit_in_repo is not None and not isinstance(can_commit_in_repo, bool):
     return _print_error(_Msg.BUNDLE_COMMIT_NOT_BOOL.format(can_commit_in_repo))
 
+  # guard: a present switch must be a boolean; null and absent are told apart, since null names no choice
+  inherit_protocols = bundle.get(_Field.INHERIT_PROTOCOLS, True)
+  if not isinstance(inherit_protocols, bool):
+    return _print_error(_Msg.BUNDLE_INHERIT_NOT_BOOL.format(inherit_protocols))
+
   # queue the job; a missing field or any runtime failure is reported, never raised at the caller
   # noinspection PyBroadException
   try:
@@ -1150,6 +1167,7 @@ def _cmd_dispatch_job(argv: list[str]) -> int:
       dedup_key = bundle.get(_Field.DEDUP_KEY),
       can_commit_in_repo = can_commit_in_repo,
       allow_no_commit = args.allow_no_commit,
+      inherit_protocols = inherit_protocols,
     )
   except KeyError as error:
     return _print_error(_Msg.BUNDLE_MISSING.format(error))
@@ -1414,9 +1432,7 @@ def _cmd_reconcile_routine(argv: list[str]) -> int:
 
   # reconcile the registration; a config the routine schema rejects is reported, never raised
   # waiver: lazy sibling import -- one broken subcommand module must not take the whole CLI down
-  from expert_runtime import reconcile_routine
-  # waiver: lazy sibling import -- one broken subcommand module must not take the whole CLI down
-  from routine_types import RoutineConfigError
+  from routine_types import RoutineConfigError, reconcile_routine
   managed = [ key for key in args.managed.split(_Arg.MANAGED_SEP) if key ]
   try:
     status = reconcile_routine(repo, args.name, cfg, managed, dry_run = args.dry_run)

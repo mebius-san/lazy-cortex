@@ -1,7 +1,7 @@
 ---
 chapter_type: walkthrough
 summary: Go from a bare repo to a fully-wired Obsidian vault — tag pages, Iconize sync, diagram glue, click-to-zoom — one chained install.
-last_regen: 2026-11-29
+last_regen: 2026-12-02
 diagram_spec:
   anchor: "Journey at a glance"
   request: "Sequence diagram showing the vault bootstrap journey: user runs /lazy-obsidian.install, which installs Dataview, chains into /lazy-obsidian.iconize-install (installs folder-notes, obsidian-icon-folder, iconize-reloader, scaffolds icon-map and repaint routine), then itself syncs and enables its CSS snippets (mermaid-fit.css, ascii-fit.css, callouts.css) in appearance.json, and finally chains into /lazy-obsidian.diagram-install (installs mermaid-popup for click-to-zoom), ending with the user reloading Obsidian and verifying."
@@ -10,8 +10,8 @@ source_skills:
   - lazy-obsidian.iconize-install
   - lazy-obsidian.diagram-install
   - lazy-obsidian.gen-tag-pages
-source_sha: 0f7bd5a43f90b801c81b838142cc0b5010f9edba
-surface_sha: 3841d4d10e96a5908c901bf2f6e5b45af103c7acc4dd66508cdb33eff86ca6bd
+source_sha: af5a0dfe3df9f5559a0f66dca0f5aee6f22e5cf0
+surface_sha: 7dac06d351ad4d89bfdd9e963d57b48254c0c242ddc6838d392c4f3134dca4e5
 ---
 # How do I wire up a fresh vault from scratch?
 

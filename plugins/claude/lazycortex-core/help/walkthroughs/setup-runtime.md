@@ -1,7 +1,7 @@
 ---
 chapter_type: walkthrough
 summary: Bootstrap the per-repo runtime daemon, then recover it with /lazy-runtime.recover from any of its halt reasons.
-last_regen: 2026-11-29
+last_regen: 2026-12-02
 diagram_spec:
   - anchor: "Install and daemon setup"
     request: "Sequence diagram: User runs /lazy-core.install, which writes .claude/bin/lazy.runtime.sh + lazy.settings.json[experts] + flat daemon and routines sections with daemon.enabled false and never touches the daemon; then runs /lazy-core.daemon-setup, answers yes to enabling the daemon and to driving it from this checkout, and the skill installs the supervisor unit."
@@ -16,12 +16,12 @@ source_skills:
   - lazy-core.install
   - lazy-core.daemon-setup
   - lazy-runtime.recover
-source_sha: 0f7bd5a43f90b801c81b838142cc0b5010f9edba
-surface_sha: 524634e5723c42fb3e47f796ab6cf67d3815360e699a0233efc207007ce20016
+source_sha: 091dfc8d092f1ccd84cd1fc0a9bf6f1e7ad1c364
+surface_sha: b23fcc58a177d0076be263892ae2e164b5a19cb7943aea510a07a6ff4d3d04d6
 ---
 # How do I bootstrap the runtime daemon and recover it if it halts?
 
-The expert runtime gives you a serial, per-repo daemon that drains a job queue and runs registered plugin routines. Getting from zero to a daemon that runs in the background is a short journey: install the runtime layer, enable the daemon and its supervisor, confirm every registered expert is actually launchable, confirm the daemon is polling, then know how to unblock it if it halts — from a dirty working tree, a failed remote sync, a local git failure, a rebase git refuses to start, a repeating bot commit, two checkouts sharing one inbox, a routine config gone invalid, a settings value a routine's own CLI rejects, a closed subscription rate-limit window, or a job barred from committing that committed on your checkout anyway.
+The expert runtime gives you a serial, per-repo daemon that drains a job queue and runs registered plugin routines. Getting from zero to a daemon that runs in the background is a short journey: install the runtime layer, enable the daemon and its supervisor, confirm every registered expert is actually launchable, confirm the daemon is polling, then know how to unblock it if it halts — from a dirty working tree, a failed remote sync, a local git failure, a rebase git refuses to start, a repeating bot commit, two checkouts sharing one inbox, a routine config gone invalid, a settings value a routine's own CLI rejects, a closed subscription rate-limit window or a provider refusing requests, or a job barred from committing that committed on your checkout anyway.
 
 ## Outcome
 
@@ -125,7 +125,10 @@ If the daemon is not halted, the skill says so and changes nothing. Otherwise it
 
 **Config-violation halt (`config_violation`)** — a routine's tick exited with output the daemon read as a rejected settings invariant, typically raised by the same plugin's own CLI the routine drives. The daemon escalates this to a halt because a setting a CLI rejects once will keep being rejected on every future tick. The skill shows you the rejection text from the routine's own incident; fix whatever it names — since the rejection comes from the owning plugin, the setting at fault often lives wherever that plugin reads its own config, not necessarily in the routine entry itself. Re-run the routine's command by hand to confirm the fix, then confirm **resume**.
 
-**Rate-limit halt (`rate_limit`)** — the host-local subscription rate-limit window closed, and the daemon paused rather than burn a spawn against it. Nothing is broken here and no git repair is needed — the daemon lifts this halt itself the moment the window reopens (the skill shows you `resets_at`, the epoch second that happens). Confirm **resume** only if you want the queue moving again before then; the pump's pre-spawn check still refuses to spawn while the shared rate-limit flag holds a live record, so resuming early burns no tokens.
+**Rate-limit halt (`rate_limit`)** — the daemon paused because requests are being throttled, and it came in one of two variants. Nothing is broken in either and no git repair is needed; the daemon lifts the halt itself at `resets_at` (the epoch second the skill shows you). What differs is what an early **resume** does:
+
+- **Subscription window closed** — the host-local subscription rate-limit window closed, and the daemon paused rather than burn a spawn against it. Confirm **resume** only if you want the queue moving again before the window reopens; the pump's pre-spawn check still refuses to spawn while the shared rate-limit flag holds a live record, so resuming early burns no tokens.
+- **Provider refusal** — the halt detail reads `provider <name> refused requests (429)`. The host-local flag holds no record for this one, so the pre-spawn check does not protect you: the provider of the expert named in the halt refused the requests of the job named in it, the job is back in the queue with its attempt unspent, and the daemon lifts the halt itself half an hour after the refusal. Resuming early re-spawns that job against the same provider at once, and a provider that still refuses halts the daemon again. Prefer to wait unless you know the provider has recovered.
 
 **Forbidden-commit halt (`forbidden_commit`)** — a job dispatched with committing barred nevertheless committed on this checkout under its expert's own identity. The job was closed as failed and its transcript kept in `.experts/.jobs/<expert>/<job_id>/transcript.jsonl`. The skill lists the commits (each with its full hash), the commit the checkout stood at when the first job was claimed, and every job involved. Nothing was reverted, and the daemon publishes nothing until you resume — the commits are local only. Inspect each with `git show --stat <hash>`, then keep the commits or undo them yourself (`git revert <hash>`, or `git reset` while they are unpublished). Before resuming, find out why the expert committed (its protocol, or a sub-skill it ran), or the next such job halts the same way. Resuming releases the publish hold for exactly the jobs the halt listed; a job found later raises the halt again. This halt never clears itself, and it returns after any other halt is lifted until it is resumed.
 

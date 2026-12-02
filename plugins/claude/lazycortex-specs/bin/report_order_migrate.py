@@ -113,7 +113,8 @@ def migrate(repo: Path, *, dry_run: bool = False) -> dict:
   # whose first entry names a higher build than every other entry while the entries after it run oldest first, with
   # that first entry kept in place. Either way every byte before the first entry and after the last one MUST be kept,
   # the blank lines between entries kept in their places and the line endings and a missing final newline kept. A
-  # report already newest first, with one entry, with no entry, with every entry naming the same build, with any other
+  # report already newest first, with one entry, with no entry, with every entry naming the same build, with any
+  # other
   # mix of orders or with another heading between two entries MUST be left byte-identical and reported skipped with a
   # reason. A dry run MUST write no file, and running the verb again over its own output MUST change nothing.
 

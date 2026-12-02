@@ -540,10 +540,10 @@ class SpecDoctor:
     # Domain(spec.repair):
     # # A drifted stage tag is restamped at the stage the document already has
     # A document's stage tag mirrors its stage, and when the two disagree the stage is the truth: the document is
-    # stamped again at the stage it already carries, so the tag follows and the stage never changes. An attachment has
-    # no stage of its own, it mirrors its owner document, so it is restamped through the owner. A cancelled document is
-    # restamped as cancelled together with its asset, never alone, because a document type whose category is mandatory
-    # refuses a lone cancellation; the document is already cancelled, so its recorded mark is kept.
+    # stamped again at the stage it already carries, so the tag follows and the stage never changes. An attachment
+    # has no stage of its own, it mirrors its owner document, so it is restamped through the owner. A cancelled
+    # document is restamped as cancelled together with its asset, never alone, because a document type whose category
+    # is mandatory refuses a lone cancellation; the document is already cancelled, so its recorded mark is kept.
 
     # an attachment's stage mirrors its owner's, so the owner is the one restamped
     owner = spec_frontmatter.parse(spec_paths.read_text(doc))[0].get(AttachmentKey.OWNER_DOC, "")

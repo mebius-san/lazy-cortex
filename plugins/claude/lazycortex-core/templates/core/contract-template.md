@@ -65,6 +65,7 @@ Authoring notes (delete before saving):
 - Placement: `<plugin>/references/<name>-contract.md` for new files (suffix triggers this template via lazy-core.scaffold). Pre-existing contracts without the suffix would be grandfathered (per `lazy-core.reference-writing § 1`); the in-tree set was migrated and none currently remain.
 - A contract describes the META-spec for an artifact KIND — what every instance must contain. It is not itself an instance; instances live in their own files (`<plugin>/references/<name>-protocol.md`, `<plugin>/references/<name>-schema.md`, `<consumer>/.claude/lazy.settings.json`, etc.).
 - Cross-reference the auditor or runtime code that enforces the contract (file paths + line numbers).
+- Clause style: a case and an action, as bullets, per `lazy-core.rule-writing § 6.1`.
 - If this contract is the seed for a scaffold template, link to the template path under `<plugin>/templates/<group>/`.
 - Versioning of the contract doc itself: edit in place for clarifications. For incompatible meta-spec changes, ship a new contract file (e.g. `<name>-v2-contract.md`) and migrate consumers.
 -->

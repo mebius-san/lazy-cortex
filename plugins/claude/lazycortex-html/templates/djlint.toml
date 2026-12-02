@@ -1,0 +1,17 @@
+# djLint configuration the `djl` phase of chk-html passes with `--configuration … --prefer-configuration`.
+# It is read from the plugin in place and is never copied into a project.
+#
+# Every key here is one a project-level djLint config could use to take files or rules out of a run. Set
+# here, with this file preferred, the project's own value never applies. The rule set itself (profile,
+# rules switched on and off) is passed on the command line by `bin/djl.py`, which is its one source.
+
+# no path is skipped: the runner names every file itself
+exclude = "^$"
+extend_exclude = "^$"
+use_gitignore = false
+
+# every named file is linted, with or without a pragma comment
+require_pragma = false
+
+# no file is exempt from any rule
+[per-file-ignores]

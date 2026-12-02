@@ -175,7 +175,8 @@ def _encodable(line: str) -> str:
   return line.encode(_UTF8, errors = _UTF8_ERRORS_REPLACE).decode(_UTF8)
 
 
-# waiver: dict[str, object] annotation is caller-hostile — event dicts carry mixed-type values; Any is the correct type but banned; bare dict is the lesser evil
+# waiver: dict[str, object] annotation is caller-hostile — event dicts carry mixed-type values;
+# Any is the correct type but banned; bare dict is the lesser evil
 def record(repo: Path, event: dict) -> None:  # type: ignore[type-arg]
   """
   Append one event to the journal. Best-effort — never raises into the caller.
@@ -280,7 +281,8 @@ def resolve(repo: Path, incident: str, *, resolution: str, **extra: object) -> N
   record(repo, event)
 
 
-# waiver: dict[str, object] annotation is caller-hostile — event dicts carry mixed-type values; Any is the correct type but banned; bare dict is the lesser evil
+# waiver: dict[str, object] annotation is caller-hostile — event dicts carry mixed-type values;
+# Any is the correct type but banned; bare dict is the lesser evil
 def _last_event(path: Path) -> dict | None:  # type: ignore[type-arg]
   """
   Return the journal's last parseable event, or `None` if there is none.
@@ -321,7 +323,8 @@ def _last_event(path: Path) -> dict | None:  # type: ignore[type-arg]
   return None
 
 
-# waiver: Iterator[dict] — event dicts carry mixed-type values; Any is the correct type but banned; bare dict is the lesser evil
+# waiver: Iterator[dict] — event dicts carry mixed-type values;
+# Any is the correct type but banned; bare dict is the lesser evil
 def _iter_journal(repo: Path) -> Iterator[dict]:  # type: ignore[type-arg]
   """
   Yield parsed journal events, skipping torn or corrupt lines.
@@ -363,7 +366,8 @@ def _iter_journal(repo: Path) -> Iterator[dict]:  # type: ignore[type-arg]
       yield event
 
 
-# waiver: dict[str, object] annotation is caller-hostile — event dicts carry mixed-type values; Any is the correct type but banned; bare dict is the lesser evil
+# waiver: dict[str, object] annotation is caller-hostile — event dicts carry mixed-type values;
+# Any is the correct type but banned; bare dict is the lesser evil
 def _read_snapshot(repo: Path) -> dict:  # type: ignore[type-arg]
   """
   Return the retention snapshot, or an empty one when absent/unreadable.
@@ -381,7 +385,8 @@ def _read_snapshot(repo: Path) -> dict:  # type: ignore[type-arg]
     return {"counters": {}, _SNAP_OPEN: []}
 
 
-# waiver: dict[str, object] annotation is caller-hostile — event dicts carry mixed-type values; Any is the correct type but banned; bare dict is the lesser evil
+# waiver: dict[str, object] annotation is caller-hostile — event dicts carry mixed-type values;
+# Any is the correct type but banned; bare dict is the lesser evil
 def _fold_state(events: list[dict]) -> str:  # type: ignore[type-arg]
   """
   Fold one incident's events to a state: closed / needs_operator / open.
@@ -422,7 +427,8 @@ def _fold_state(events: list[dict]) -> str:  # type: ignore[type-arg]
   return _ST_OPEN
 
 
-# waiver: dict[str, object] annotation is caller-hostile — event dicts carry mixed-type values; Any is the correct type but banned; bare dict is the lesser evil
+# waiver: dict[str, object] annotation is caller-hostile — event dicts carry mixed-type values;
+# Any is the correct type but banned; bare dict is the lesser evil
 def read_incidents(repo: Path, *,
                    state: str = _ST_ALL,
                    since: str | None = None) -> list[dict]:  # type: ignore[type-arg]
@@ -485,7 +491,8 @@ def read_incidents(repo: Path, *,
   return out
 
 
-# waiver: dict[str, object] annotation is caller-hostile — event dicts carry mixed-type values; Any is the correct type but banned; bare dict is the lesser evil
+# waiver: dict[str, object] annotation is caller-hostile — event dicts carry mixed-type values;
+# Any is the correct type but banned; bare dict is the lesser evil
 def build_summary(repo: Path) -> dict:  # type: ignore[type-arg]
   """
   Return aggregate counts: `{by_state: {...}, total_incidents: N}`.
@@ -520,7 +527,8 @@ def _event_unix(event: dict) -> float:  # type: ignore[type-arg]
     return 0.0
 
 
-# waiver: dict[str, object] annotation is caller-hostile — snapshot carries mixed-type values; Any is banned; bare dict is the lesser evil
+# waiver: dict[str, object] annotation is caller-hostile — snapshot carries mixed-type values;
+# Any is banned; bare dict is the lesser evil
 def _write_snapshot(repo: Path, snap: dict) -> None:  # type: ignore[type-arg]
   """
   Atomically write the retention snapshot via a temp file and rename.
@@ -576,7 +584,8 @@ def _gc_gone_job_incidents(repo: Path) -> int:
   return closed
 
 
-# waiver: dict[str, object] annotation is caller-hostile — result carries mixed-type values; Any is banned; bare dict is the lesser evil
+# waiver: dict[str, object] annotation is caller-hostile — result carries mixed-type values;
+# Any is banned; bare dict is the lesser evil
 def prune(repo: Path, retention_days: int) -> dict:  # type: ignore[type-arg]
   """
   Drop expired closed incidents and over-cap events, counting dropped openings in the snapshot.

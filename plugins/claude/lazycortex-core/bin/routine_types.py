@@ -45,20 +45,22 @@ import runtime_state  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 import settings_cli  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
+import spawn_teardown  # pylint: disable=import-error
+# waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
+from lazy_settings import load_section, load_tracked_section, save_section  # pylint: disable=import-error
+# waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 from constants import (  # pylint: disable=import-error
-  BOT_EMAIL_DOMAIN, EnvVar, JobCollectKey, JobConfigKey, JobErrorCategory, JobStatus, RoutineKey,
-  StateKey, TickResultKey,
+  BOT_EMAIL_DOMAIN, DEFAULT_TIMEOUT_SEC, PUMP_ROUTINE, ROUTINE_PROTOCOLS_ENV, ROUTINE_PROTOCOLS_SEP, EnvVar,
+  JobCollectKey, JobConfigKey, JobErrorCategory, JobStatus, RoutineKey, SettingsFile, SettingsKey, StateKey,
+  TickResultKey,
 )
 
 from typing import TYPE_CHECKING
 if TYPE_CHECKING:
-  pass
+  from collections.abc import Sequence
 
 
 VALID_TYPES = { "subprocess", "inbox", "schedule", "git", "md-scan" }
-
-# Default per-routine subprocess timeout; overridable per-routine via routines[<name>].timeout_sec
-DEFAULT_TIMEOUT_SEC = 300
 
 # (routine name, flag) pairs whose retired-key warning already went out this process — the
 # registry is re-validated every daemon iteration, so the warning must not repeat per pass
@@ -196,13 +198,6 @@ COMMON_ALLOWED = {
   RoutineKey.HOOKS_ENABLED, RoutineKey.GIT_AUTHOR,
 }
 
-# Separator used inside `LAZYCORTEX_ROUTINE_PROTOCOLS`. Cannot be `:`
-# because protocol IDs are `<plugin-name>:<artifact-name>` and already
-# contain colons. Semicolon is safe — no current protocol ID carries one
-# and the convention is single-token-with-namespace.
-ROUTINE_PROTOCOLS_ENV = "LAZYCORTEX_ROUTINE_PROTOCOLS"
-_ROUTINE_PROTOCOLS_SEP = ";"
-
 # Environment variable that tells a routine's subprocess how long the daemon waits for it, in
 # seconds, so a worker over a large batch can stop early and report the rest for retry.
 ROUTINE_TIMEOUT_ENV = "LAZY_ROUTINE_TIMEOUT_SEC"
@@ -321,7 +316,7 @@ def build_protocols_env(protocols: list[str]) -> dict[str, str]:
   # declares no protocols must not pass on a stale value its own process inherited, so the
   # variable is always rewritten, never left as found.
 
-  return { ROUTINE_PROTOCOLS_ENV: _ROUTINE_PROTOCOLS_SEP.join(protocols) }
+  return { ROUTINE_PROTOCOLS_ENV: ROUTINE_PROTOCOLS_SEP.join(protocols) }
 
 
 def build_routine_hooks_env(cfg: dict) -> dict[str, str]:
@@ -437,23 +432,6 @@ def build_routine_subprocess_env(cfg: dict) -> dict[str, str]:
   }
 
 
-def parse_routine_protocols_env(env_value: str | None) -> list[str]:
-  """
-  Parse the env-var value produced by `build_routine_protocols_env` back into a list.
-
-  Args:
-    env_value: Raw value of the `LAZYCORTEX_ROUTINE_PROTOCOLS` env var, or None.
-
-  Returns:
-    The list of protocol IDs encoded in the env var, or an empty list when the
-    value is empty or unset.
-  """
-  # guard: env var is empty or unset — nothing to parse
-  if not env_value:
-    return []
-  return [ entry for entry in env_value.split(_ROUTINE_PROTOCOLS_SEP) if entry ]
-
-
 class RoutineConfigError(ValueError):
   """
   Raised when a routine entry's config does not conform to its type schema.
@@ -486,7 +464,8 @@ def _validate_filter_composite(name: str, flt: dict, ctx: str) -> None:
     raise RoutineConfigError(f"routine '{name}': unknown key(s) in '{ctx}': {sorted(unknown)}")
 
   # frontmatter is a per-key {in, not_in} predicate map — validated key by key
-  # waiver: routine-config schema field name, single-source set in _FILTER_COMPOSITE_SUBKEYS, not a reusable cross-module key
+  # waiver: routine-config schema field name, single-source set in _FILTER_COMPOSITE_SUBKEYS,
+  # not a reusable cross-module key
   frontmatter_flt = flt.get("frontmatter")
   if frontmatter_flt is not None:
     # guard: frontmatter sub-filter must be a dict of {in,not_in} predicates
@@ -505,7 +484,8 @@ def _validate_filter_composite(name: str, flt: dict, ctx: str) -> None:
           raise RoutineConfigError(f"routine '{name}': {ctx}.frontmatter['{key}'].{side} must be a list")
 
   # folder_note is a tri-state boolean sub-filter — validated independently of frontmatter/basename
-  # waiver: routine-config schema field name, single-source set in _FILTER_COMPOSITE_SUBKEYS, not a reusable cross-module key
+  # waiver: routine-config schema field name, single-source set in _FILTER_COMPOSITE_SUBKEYS,
+  # not a reusable cross-module key
   folder_note_flt = flt.get("folder_note")
 
   # guard: folder_note, when present, must be a boolean
@@ -513,7 +493,8 @@ def _validate_filter_composite(name: str, flt: dict, ctx: str) -> None:
     raise RoutineConfigError(f"routine '{name}': '{ctx}.folder_note' must be a boolean")
 
   # basename is an {in, not_in} sub-filter, same shape as a single frontmatter predicate
-  # waiver: routine-config schema field name, single-source set in _FILTER_COMPOSITE_SUBKEYS, not a reusable cross-module key
+  # waiver: routine-config schema field name, single-source set in _FILTER_COMPOSITE_SUBKEYS,
+  # not a reusable cross-module key
   basename_flt = flt.get("basename")
   if basename_flt is not None:
     # guard: basename sub-filter must be a dict of {in,not_in}
@@ -918,6 +899,27 @@ def validate_routine_entry(name: str, cfg: dict) -> None:
       )
 
 
+def _routine_wait_sec(repo_root: Path, name: str, cfg: dict) -> float:
+  """
+  Return how long the daemon waits for one run of a command routine.
+
+  Args:
+    repo_root: Absolute path to the repository the daemon is driving.
+    name: Registered routine name.
+    cfg: Routine configuration sub-section.
+
+  Returns:
+    For the pump routine, the longest expert session limit plus the settle grace; for any other routine, its own
+    `timeout_sec`, or `DEFAULT_TIMEOUT_SEC`.
+  """
+  # guard: every routine but the pump is bounded by its own timeout
+  if name != PUMP_ROUTINE:
+    return cfg.get(RoutineKey.TIMEOUT_SEC, DEFAULT_TIMEOUT_SEC)
+
+  # the pump bounds each session itself; the daemon waits for the longest one and the pump's settling after it
+  return expert_runtime.longest_session_timeout_sec(repo_root) + spawn_teardown.SETTLE_GRACE_SEC
+
+
 def dispatch_subprocess(repo_root: Path, name: str, cfg: dict) -> dict:
   """
   Run a `type='subprocess'` routine on the current tick and produce its result record.
@@ -927,6 +929,13 @@ def dispatch_subprocess(repo_root: Path, name: str, cfg: dict) -> dict:
       standard output and error.
     - `expert + request`: queue one job for the named expert, deduplicated by the routine name, so a
       still-active job from a prior tick blocks re-queueing on the next tick.
+
+  Notes:
+    - A `command` routine still running at its wait limit is killed and reported with the error `timeout`. The pump
+      routine is waited for by the longest expert session limit plus the settle grace, every other routine by its own
+      `timeout_sec`, else `DEFAULT_TIMEOUT_SEC`.
+    - A malformed expert `timeout_sec` is left out of the pump routine's wait and named on stderr; it never fails
+      the run.
 
   Args:
     repo_root: Absolute path to the repository the daemon is driving.
@@ -967,21 +976,32 @@ def dispatch_subprocess(repo_root: Path, name: str, cfg: dict) -> dict:
   try:
     argv = plugin_dirs.resolve_routine_command(cfg[RoutineKey.COMMAND], repo_root)
     subprocess_env = { **os.environ, **build_routine_subprocess_env(cfg) }
-    proc = subprocess.run(
-      argv, cwd = repo_root, timeout = cfg.get(RoutineKey.TIMEOUT_SEC, DEFAULT_TIMEOUT_SEC),
-      capture_output = True, text = True, env = subprocess_env, check = False, encoding = "utf-8",
+    with subprocess.Popen(
+      argv, cwd = repo_root, stdout = subprocess.PIPE, stderr = subprocess.PIPE,
+      text = True, env = subprocess_env, encoding = "utf-8",
       # waiver: stdlib decode-error mode, not a domain constant
       errors = "replace",
-    )
+    ) as proc:
+      try:
+        stdout, stderr = proc.communicate(timeout = _routine_wait_sec(Path(repo_root), name, cfg))
+      except subprocess.TimeoutExpired:
+        # the timed-out routine is killed and reaped without draining its pipes: a grandchild that inherited them
+        # would hold them open past the timeout; the expert sessions it claimed are settled before the tick ends
+        proc.kill()
+        proc.wait()
+        return {
+          TickResultKey.NAME: name, TickResultKey.EXIT: -1,
+          TickResultKey.DURATION_SEC: time.time() - started, TickResultKey.ERROR: "timeout",
+          # waiver: small internal subkey, not a reusable domain key
+          "killed_spawns": spawn_teardown.settle_claims_of(
+            Path(repo_root), proc.pid, grace_sec = spawn_teardown.SETTLE_GRACE_SEC),
+        }
+
+    # the routine finished within its timeout; its exit code and output tails are the tick result
     return {
       TickResultKey.NAME: name, TickResultKey.EXIT: proc.returncode,
       TickResultKey.DURATION_SEC: time.time() - started,
-      "stdout_tail": proc.stdout[-2000:], "stderr_tail": proc.stderr[-2000:],
-    }
-  except subprocess.TimeoutExpired:
-    return {
-      TickResultKey.NAME: name, TickResultKey.EXIT: -1,
-      TickResultKey.DURATION_SEC: time.time() - started, TickResultKey.ERROR: "timeout",
+      "stdout_tail": stdout[-2000:], "stderr_tail": stderr[-2000:],
     }
   except FileNotFoundError as error:
     return {
@@ -1132,7 +1152,8 @@ def _match_filter(flt: dict, frontmatter: dict, path: object = None) -> bool:
     return any(_match_filter(member, frontmatter, path) for member in any_of)
 
   # frontmatter sub-filter — evaluated against the item's parsed frontmatter
-  # waiver: filter-block sub-key literal, single-source set in _FILTER_COMPOSITE_SUBKEYS, not a reusable cross-module key
+  # waiver: filter-block sub-key literal, single-source set in _FILTER_COMPOSITE_SUBKEYS,
+  # not a reusable cross-module key
   frontmatter_flt = flt.get("frontmatter")
 
   # a declared frontmatter sub-filter must pass
@@ -1142,7 +1163,8 @@ def _match_filter(flt: dict, frontmatter: dict, path: object = None) -> bool:
   # folder_note (tri-state) constrains matches by folder-note status; path_str below is shared
   # setup for both this block and the basename block that follows it
   path_str = str(path) if path is not None else None
-  # waiver: filter-block sub-key literal, single-source set in _FILTER_COMPOSITE_SUBKEYS, not a reusable cross-module key
+  # waiver: filter-block sub-key literal, single-source set in _FILTER_COMPOSITE_SUBKEYS,
+  # not a reusable cross-module key
   want_folder_note = flt.get("folder_note")
   if want_folder_note is not None:
     is_folder_note = path_str is not None and Path(path_str).stem == Path(path_str).parent.name
@@ -1156,7 +1178,8 @@ def _match_filter(flt: dict, frontmatter: dict, path: object = None) -> bool:
       return False
 
   # basename sub-filter — matches Path(path).name; path=None evaluates against None
-  # waiver: filter-block sub-key literal, single-source set in _FILTER_COMPOSITE_SUBKEYS, not a reusable cross-module key
+  # waiver: filter-block sub-key literal, single-source set in _FILTER_COMPOSITE_SUBKEYS,
+  # not a reusable cross-module key
   basename_flt = flt.get("basename")
 
   # a declared basename sub-filter must pass too
@@ -2075,8 +2098,8 @@ def dispatch_git(repo: Path, name: str, cfg: dict) -> dict:
   # after the first that got as far as dispatching — including a tick whose range was discarded by a
   # force-push or rebase and a tick that ends in a worker spawn failure. A tick that fails earlier
   # (not a git repo, HEAD unreadable, command unresolvable, a fresh item the request template cannot
-  # render) leaves it where it was. The very first tick after a watch is configured records the current HEAD as the baseline
-  # and dispatches nothing; no prior history is ever backfilled. An item a worker subprocess failed
+  # render) leaves it where it was. The very first tick after a watch is configured records the current HEAD as the
+  # baseline and dispatches nothing; no prior history is ever backfilled. An item a worker subprocess failed
   # on is retried on a later tick, ahead of any fresh item, for as long as its commit stays reachable
   # from HEAD; once history rewrites it away it is dropped rather than redelivered.
 
@@ -3792,7 +3815,8 @@ def dispatch_md_scan(repo: Path, name: str, cfg: dict) -> dict:
       continue
     try:
       if use_command:
-        # waiver: resolved_cmd/timeout_sec/subprocess_env/scan_state/next_state/sig_memo/gate_on/gate_identity are set in the use_command else-branch, used under the same guard
+        # waiver: resolved_cmd/timeout_sec/subprocess_env/scan_state/next_state/sig_memo/gate_on/gate_identity are
+        # set in the use_command else-branch, used under the same guard
         # pylint: disable=possibly-used-before-assignment
         sig = _dir_signature(candidate.parent, walk_files, sig_memo) + gate_identity
 
@@ -3922,3 +3946,269 @@ def dispatch_md_scan(repo: Path, name: str, cfg: dict) -> dict:
     result[TickResultKey.EXIT] = 1
     result[TickResultKey.ERROR] = f"md-scan: {len(errors)} candidate(s) failed — retried next tick"
   return result
+
+
+# Which keys of a built-in routine this plugin corrects on every bootstrap, and which it only
+# ever fills in when absent (`reconcile_routine`'s ownership split).
+#
+# The interval routines declared above declare nothing owned. Every key their defaults carry —
+# `interval_sec`, `timeout_sec`, `priority`, `hooks_enabled`, `ignore_halt` — is a cadence or a
+# posture the operator is expected to retune, and `command` is one the operator may repoint at a
+# wrapper of their own; correcting any of them would overwrite an answer rather than a stale
+# shape. The autocheckup owns only `type`: the typed dispatch shape is what the daemon reads to
+# decide how to run the entry at all, and an entry that predates the typed shape is unrunnable
+# without it. Its `cron` is the operator's cadence, and its `expert` / `request` stay theirs too.
+_BUILTIN_MANAGED: tuple[str, ...] = ()
+_AUTOCHECKUP_MANAGED = ( "type", )
+
+
+def register_routine(repo: Path, name: str, cfg: dict | None = None, *,
+                     command: list[str] | None = None,
+                     interval_sec: int | None = None,
+                     timeout_sec: int | None = None,
+                     priority: int | None = None,
+                     ignore_halt: bool | None = None,
+                     hooks_enabled: list[str] | None = None) -> None:
+  """
+  Persist a routine entry under the `routines` section.
+
+  Two call shapes are supported. The typed shape passes a fully-formed
+  `cfg` dict (with `type`, type-specific keys, and an optional shared
+  block) and is the form used by every modern caller. The legacy shape
+  passes `command` + `interval_sec` keyword arguments and is treated as
+  equivalent to `type = "subprocess"`.
+
+  An entry that fails schema validation is rejected and nothing is written. The entry lands in the tracked
+  `lazy.settings.json`, and local-overlay routine entries are never leaked into the shared file.
+
+  Args:
+    repo: Absolute path to the repository whose settings file is updated.
+    name: Routine name to register.
+    cfg: Fully-formed routine config dict for the typed call shape.
+    command: Subprocess command argv for the legacy call shape.
+    interval_sec: Tick interval in seconds for the legacy call shape.
+    timeout_sec: Optional per-tick timeout passed through to the cfg.
+    priority: Ascending per-tick execution order; lower runs earlier;
+      defaults to 100 when unset.
+    ignore_halt: When true the routine runs even when the daemon is
+      halted or the working tree is dirty — intended for recovery
+      routines such as `lazy-runtime.doctor`.
+    hooks_enabled: Short names of the lazycortex hooks allowed to run inside
+      anything this routine spawns; absent leaves every hook silent.
+
+  Raises:
+    TypeError: When neither a typed `cfg` nor the legacy
+      `command` + `interval_sec` pair is supplied.
+    RoutineConfigError: When the resulting entry fails schema validation.
+  """
+  if cfg is None:
+    # guard: legacy shape requires both command and interval_sec
+    if command is None or interval_sec is None:
+      raise TypeError(
+        "register_routine: pass `cfg` (typed shape), "
+        "or pass `command` + `interval_sec` (legacy subprocess shape)"
+      )
+    cfg = { RoutineKey.COMMAND: list(command), RoutineKey.INTERVAL_SEC: interval_sec }
+    if timeout_sec is not None:
+      cfg[RoutineKey.TIMEOUT_SEC] = timeout_sec
+  if priority is not None:
+    cfg[RoutineKey.PRIORITY] = priority
+  if ignore_halt is not None:
+    cfg[RoutineKey.IGNORE_HALT] = ignore_halt
+  if hooks_enabled is not None:
+    cfg[RoutineKey.HOOKS_ENABLED] = list(hooks_enabled)
+  validate_routine_entry(name, cfg)
+
+  # load_tracked_section keeps local-overlay routine entries out of the
+  # tracked file on save_section
+  settings = Path(repo) / SettingsFile.REL
+  routines = load_tracked_section(settings, SettingsKey.ROUTINES)
+  routines[name] = cfg
+  save_section(settings, SettingsKey.ROUTINES, routines)
+
+
+def reconcile_routine(repo: Path,
+                      name: str,
+                      cfg: dict,
+                      managed_fields: Sequence[str],
+                      *,
+                      dry_run: bool = False) -> str:
+  """
+  Register a routine, or bring an already registered one back to the shipped shape.
+
+  Args:
+    repo: Absolute path to the repository whose settings file is updated.
+    name: Routine name, as it appears in the `routines` section.
+    cfg: The shipped reference config the plugin would register today.
+    managed_fields: The config keys this plugin owns, corrected on every call.
+    dry_run: When True, report the status the call would return and write nothing.
+
+  Returns:
+    `registered` when the entry was absent, `refreshed` when an owned key or a missing key
+    was written, or `unchanged` when the entry already matched.
+
+  Raises:
+    RoutineConfigError: When the resulting entry fails schema validation.
+  """
+
+  # Contract:
+  # A key outside `managed_fields` that the registered entry already carries is NEVER
+  # rewritten, whatever its value. A key inside `managed_fields` is ALWAYS set to the
+  # shipped value, whatever the registered entry says.
+
+  # Domain(runtime.routines):
+  # # Who owns which value inside a registered routine
+  # A routine's registration lives in the consumer's own configuration file, but not every value
+  # in it is the consumer's. Some describe a choice only the operator can make — how often the
+  # routine runs, which hooks it may wake. Others are the plugin's own knowledge, written there
+  # because that is where the runtime reads them: the shape of the request it sends its expert,
+  # the mask of paths it watches, the predicates it filters by. When a plugin changes its own
+  # knowledge, a registration made before that change keeps describing the old shape forever,
+  # because registration only ever skipped an entry that already existed. Declaring which keys
+  # are the plugin's is what lets an update correct exactly those and leave the operator's
+  # answers alone; anything the operator could reasonably have decided stays outside the list.
+
+  # the tracked registration is the only safe basis for a write-back
+  existing = load_tracked_section(Path(repo) / SettingsFile.REL, SettingsKey.ROUTINES).get(name)
+
+  # nothing on record — the shipped entry is written whole
+  if not isinstance(existing, dict):
+    if not dry_run:
+      register_routine(repo, name, dict(cfg))
+    # waiver: this function's own documented return vocabulary, not a reusable cross-module key
+    return "registered"
+
+  # an owned key is corrected to the shipped value; every other shipped key is only filled in
+  # when the entry never carried it, so an operator's own answer survives the update
+  merged = dict(existing)
+  for key, value in cfg.items():
+    if key in managed_fields or key not in merged:
+      merged[key] = value
+
+  # a registration that already matches needs no write, so the settings file never churns
+  if merged == existing:
+    # waiver: this function's own documented return vocabulary, not a reusable cross-module key
+    return "unchanged"
+  if not dry_run:
+    register_routine(repo, name, merged)
+  # waiver: this function's own documented return vocabulary, not a reusable cross-module key
+  return "refreshed"
+
+
+def unregister_routine(repo: Path, name: str) -> None:
+  """
+  Remove a routine entry from the `routines` section.
+
+  Built-in routines required by the expert runtime cannot be removed
+  through this entry point — uninstall the plugin instead.
+
+  Args:
+    repo: Absolute path to the repository whose settings file is updated.
+    name: Routine name to remove.
+
+  Raises:
+    ValueError: When `name` matches a protected built-in routine.
+  """
+
+  # Domain(runtime.daemon-loop):
+  # # Built-in routines outlive per-repository configuration
+  # A small set of routines are load-bearing for the runtime itself — without them nothing ever
+  # dispatches work or recovers from a stuck state — so removing one through ordinary
+  # configuration editing is not offered. Retiring a built-in routine is only possible by
+  # retiring the plugin that ships it, never by editing one repository's settings.
+
+  # guard: protected routines may only be removed by uninstalling the plugin
+  if name in expert_runtime.PROTECTED_ROUTINES:
+    raise ValueError(
+      f"cannot unregister built-in routine: {name}. "
+      f"It is required by the expert runtime; uninstall the plugin instead."
+    )
+
+  # load_tracked_section: same reasoning as register_routine — only the
+  # tracked layer participates in the load → modify → save round-trip
+  settings = Path(repo) / SettingsFile.REL
+  routines = load_tracked_section(settings, SettingsKey.ROUTINES)
+  routines.pop(name, None)
+  save_section(settings, SettingsKey.ROUTINES, routines)
+
+
+def bootstrap_default_routines(repo: Path) -> str:
+  """
+  Register the built-in routines when absent.
+
+  A key the defaults gained after the routine was first registered is filled in, since a
+  repository installed before that key existed would otherwise never receive it. Intended to
+  be called from the plugin install skill so the built-in routines exist and stay current
+  after every fresh install or update.
+
+  Guarantees:
+    - Idempotent: never overwrites a value an existing routine already carries, including a
+      value the operator explicitly set to empty or falsy, unless the key is one the built-in
+      declares as its own.
+
+  Args:
+    repo: Absolute path to the repository whose settings file is updated.
+
+  Returns:
+    The strongest per-routine outcome: `registered` when any built-in was absent, else
+    `refreshed` when any gained a key or had an owned key corrected, else `unchanged`.
+  """
+
+  # Contract:
+  # A key already present on a registered built-in routine and NOT named in that routine's
+  # managed-field list MUST NEVER be overwritten by this call, whatever its value — an explicit
+  # empty or falsy value is the operator's decision, not a gap to backfill.
+
+  # Domain(runtime.daemon-loop):
+  # # Built-in routine default backfill guarantee
+  # A built-in routine's own default configuration is allowed to grow new fields over time as
+  # the runtime evolves, and every repository that registered the routine before a field existed
+  # must still receive it — otherwise that repository is stuck on the shape it had at first
+  # install forever. The backfill only ever adds a field the registered routine does not carry
+  # at all; a field the operator already set, even to an empty or falsy value, is never touched,
+  # because an explicit empty answer is a decision, not a gap. The one exception is a field the
+  # built-in declares as its own knowledge rather than the operator's, which is corrected to the
+  # shipped value on every call.
+
+  # the repository's settings file both views below are read from
+  settings = Path(repo) / SettingsFile.REL
+
+  # two views, two questions: the merged one answers "is this routine configured at all",
+  # the tracked one is the only safe basis for a write-back — reconciling an overlay-only
+  # entry would copy the operator's private values into the shared file
+  merged = load_section(settings, SettingsKey.ROUTINES)
+  tracked = load_tracked_section(settings, SettingsKey.ROUTINES)
+  outcomes: list[str] = []
+  for entry in (
+    expert_runtime.DEFAULT_EXPERT_PUMP, expert_runtime.DEFAULT_DOCTOR_TICK, expert_runtime.DEFAULT_INDEX_GUARD,
+    expert_runtime.DEFAULT_RUNTIME_GC,
+  ):
+    # waiver: TypedDict access requires string-literal keys; constants break mypy literal-required
+    name = str(entry["name"])
+
+    # guard: configured only in the local overlay — writing the tracked layer would leave the
+    # repository carrying the routine twice, so the operator's own copy is left to them
+    if name in merged and name not in tracked:
+      continue
+
+    # the registry key lives outside the config body it keys, so it never reaches the entry
+    # waiver: TypedDict iteration yields its own string-literal keys
+    cfg = { key: value for key, value in entry.items() if key != "name" }
+    outcomes.append(reconcile_routine(repo, name, cfg, _BUILTIN_MANAGED))
+
+  # the weekly autocheckup rides the same reconcile discipline as the loop above, in the typed
+  # (`schedule` + `expert`) shape the legacy `_RoutineDefaults` block cannot carry
+  # unless configured only in the local overlay — writing the tracked layer would then leave the
+  # repository carrying the routine twice, so the operator's own copy is left to them
+  autocheckup = expert_runtime.DEFAULT_AUTOCHECKUP_NAME
+  if not (autocheckup in merged and autocheckup not in tracked):
+    outcomes.append(reconcile_routine(
+      repo, autocheckup, dict(expert_runtime.DEFAULT_AUTOCHECKUP_CFG), _AUTOCHECKUP_MANAGED))
+
+  # the install skill reads one word for the whole set, so the strongest per-routine outcome wins
+  # waiver: reconcile_routine's own documented return vocabulary, not a reusable cross-module key
+  for word in ("registered", "refreshed"):
+    if word in outcomes:
+      return word
+  # waiver: reconcile_routine's own documented return vocabulary, not a reusable cross-module key
+  return "unchanged"

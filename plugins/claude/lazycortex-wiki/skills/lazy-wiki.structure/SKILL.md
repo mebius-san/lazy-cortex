@@ -25,7 +25,7 @@ This skill has 4 ordered steps. The executing agent MUST NOT skip, merge, reorde
 
 Resolve `<settings-root>`, the directory whose settings configure the map, via `Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/wiki_locator.py" settings-root)` — the nearest directory holding `.claude/lazy.settings.json` from the working directory upward within its checkout, the checkout's root when none is nearer.
 
-`Read` `<settings-root>/.claude/lazy.settings.json` (and `<settings-root>/.claude/lazy.settings.local.json` when present — scalars from local override tracked, arrays union). Extract the `structure` section: `depth_profiles` (map of class name → `{paths: [<glob>, ...], depth: "file"|"dir"|"brief"}`) and `exclude` (array of glob strings never described).
+Resolve `<core-cli>`, the core plugin's `bin/lazycortex-core` file, with `Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-wiki" core-cli --repo <settings-root>)` (exit 1 with an `error:` line means core is not installed — stop and say so), then run `Bash("${LAZYCORTEX_PYTHON:-python3}" <core-cli> settings-get structure --scope merged --cwd <settings-root>)` (local scalars override tracked, arrays union). It prints the `structure` section: `depth_profiles` (map of class name → `{paths: [<glob>, ...], depth: "file"|"dir"|"brief"}`) and `exclude` (array of glob strings never described).
 
 If the `structure` key is absent entirely, abort: *"No `structure` section — run `/lazy-wiki.install` first."* An absent or empty `depth_profiles` is valid, not an error: every directory resolves to `unclassified` until `/lazy-wiki.configure structure` populates the classes.
 

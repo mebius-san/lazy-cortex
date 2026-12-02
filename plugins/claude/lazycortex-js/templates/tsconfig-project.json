@@ -1,0 +1,5 @@
+{
+  "extends": "./cli/tsconfig/lazy-js-base.json",
+  "include": [ "**/*.js", "**/*.mjs", "**/*.cjs" ],
+  "exclude": [ "node_modules", "**/vendor", ".venv", "~archive", "~sandbox", ".claude", "**/.obsidian", "cli" ]
+}

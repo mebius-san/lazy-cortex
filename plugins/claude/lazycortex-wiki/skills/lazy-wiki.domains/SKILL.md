@@ -29,7 +29,7 @@ This skill has 4 ordered steps. The executing agent MUST NOT skip, merge, reorde
 
 Resolve `<settings-root>`, the directory whose settings declare the domain tree, via `Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/wiki_locator.py" settings-root)` — the nearest directory holding `.claude/lazy.settings.json` from the working directory upward within its checkout, the checkout's root when none is nearer.
 
-`Read` `<settings-root>/.claude/lazy.settings.json`. Extract `[wiki][domains]` — a dict carrying `output` (repo-relative output directory, default `docs/domains` when the key is absent or empty).
+Resolve `<core-cli>`, the core plugin's `bin/lazycortex-core` file, with `Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-wiki" core-cli --repo <settings-root>)` (exit 1 with an `error:` line means core is not installed — stop and say so), then run `Bash("${LAZYCORTEX_PYTHON:-python3}" <core-cli> settings-get wiki --key domains --cwd <settings-root>)`. It prints `[wiki][domains]` — a dict carrying `output` (repo-relative output directory, default `docs/domains` when the key is absent or empty).
 
 If `[wiki][domains]` is absent, not a dict, or empty → outcome `not-configured`; answer *"Domain service not configured — `wiki.domains` is not set up in this repo. Run `/lazy-wiki.configure domains` first."*, mark Phases 2–4 `skipped` with outcome `skipped-per-mode`, and go to the Log step.
 

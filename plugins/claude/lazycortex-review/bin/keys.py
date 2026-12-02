@@ -353,6 +353,7 @@ class JobKey:
     PATH: A path-entry field inside a source / context / result list item.
     DEDUP_KEY: A job-bundle dedup-key field.
     PROTOCOLS: A routine / job-bundle attached-protocols field.
+    INHERIT_PROTOCOLS: A job-bundle switch for inheriting the dispatching routine's protocols.
     ROLE: A free-form expert role field.
     MODE: The structural dispatch-mode field of a request.
     ROUND: The request round-number field.
@@ -487,6 +488,8 @@ class JobKey:
   DEDUP_KEY = "dedup_key"
   # A routine / job-bundle attached-protocols field.
   PROTOCOLS = "protocols"
+  # A job-bundle switch for inheriting the dispatching routine's protocols.
+  INHERIT_PROTOCOLS = "inherit_protocols"
   # A free-form expert role field.
   ROLE = "role"
   # The structural dispatch-mode field of a request.

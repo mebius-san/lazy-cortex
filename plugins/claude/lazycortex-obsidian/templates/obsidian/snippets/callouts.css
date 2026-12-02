@@ -1,55 +1,74 @@
-/* Custom callout styles for lazycortex-authored callout types.
- * Obsidian renders any `[!type]` callout, but an unrecognized type gets no
- * icon/color of its own — this file is where lazycortex gives its own
- * callout vocabulary a look. Grows as lazycortex adds custom callouts;
- * one `.callout[data-callout="<type>"]` block per type, `--callout-color`
- * as an "R, G, B" triple (Obsidian's custom-callout convention, no rgb()
- * wrapper) and `--callout-icon` as a lucide icon name. Background, border,
- * and title color are painted explicitly — themes that ignore a bare
- * `--callout-color` (taking only the icon from it) leave the block grey
- * otherwise.
- * Palette rule: base types run muted; a "candidate" variant of a type
- * takes the SAME hue, brighter, so the pair reads as one family. */
+/*
+  custom callout styles for lazycortex-authored callout types.
+  Obsidian renders any `[!type]` callout, but an unrecognized type gets no
+  icon/color of its own — this file is where lazycortex gives its own
+  callout vocabulary a look. Grows as lazycortex adds custom callouts;
+  one `.callout[data-callout="<type>"]` block per type, `--callout-color`
+  as an "R, G, B" triple (Obsidian's custom-callout convention, no rgb()
+  wrapper) and `--callout-icon` as a lucide icon name. Background, border,
+  and title color are painted explicitly — themes that ignore a bare
+  `--callout-color` (taking only the icon from it) leave the block grey
+  otherwise.
+  Palette rule: base types run muted; a "candidate" variant of a type
+  takes the SAME hue, brighter, so the pair reads as one family.
+*/
 
 /* [!decision] — a settled, binding decision record (spec-decisions-design). */
 .callout[data-callout="decision"] {
+  /* waiver: the name is set by Obsidian */
   --callout-color: 85, 90, 170;
+  /* waiver: the name is set by Obsidian */
   --callout-icon: gavel;
-  background-color: rgba(85, 90, 170, 0.08);
+  --color-callout-wash: rgba(85, 90, 170, 0.08);
+  /* waiver: the name is set by Obsidian, and its R, G, B triple becomes a colour only through rgb() */
   border-left: 3px solid rgb(var(--callout-color));
+  background-color: var(--color-callout-wash);
 }
 
 /* [!decision-candidate] — a proposed decision awaiting the operator's verdict:
    the decision hue, brighter. */
 .callout[data-callout="decision-candidate"] {
+  /* waiver: the name is set by Obsidian */
   --callout-color: 125, 130, 245;
+  /* waiver: the name is set by Obsidian */
   --callout-icon: lightbulb;
-  background-color: rgba(125, 130, 245, 0.10);
+  --color-callout-wash: rgba(125, 130, 245, 0.10);
+  /* waiver: the name is set by Obsidian, and its R, G, B triple becomes a colour only through rgb() */
   border-left: 3px solid rgb(var(--callout-color));
+  background-color: var(--color-callout-wash);
 }
 
 /* [!gate] — a launch checkbox on a status folder-note. */
 .callout[data-callout="gate"] {
+  /* waiver: the name is set by Obsidian */
   --callout-color: 70, 130, 180;
+  /* waiver: the name is set by Obsidian */
   --callout-icon: lucide-flag;
-  background-color: rgba(70, 130, 180, 0.08);
+  --color-callout-wash: rgba(70, 130, 180, 0.08);
+  /* waiver: the name is set by Obsidian, and its R, G, B triple becomes a colour only through rgb() */
   border-left: 3px solid rgb(var(--callout-color));
+  background-color: var(--color-callout-wash);
 }
 
 /* [!asset-proposal] — an expert proposing a new asset (create/link/reopen);
    a candidate awaiting the operator's verdict, so it runs bright like one. */
 .callout[data-callout="asset-proposal"] {
+  /* waiver: the name is set by Obsidian */
   --callout-color: 225, 110, 185;
+  /* waiver: the name is set by Obsidian */
   --callout-icon: lucide-package-plus;
-  background-color: rgba(225, 110, 185, 0.10);
+  --color-callout-wash: rgba(225, 110, 185, 0.10);
+  /* waiver: the name is set by Obsidian, and its R, G, B triple becomes a colour only through rgb() */
   border-left: 3px solid rgb(var(--callout-color));
+  background-color: var(--color-callout-wash);
 }
 
-/* Title + icon follow the type color (SVG icons take currentColor) */
+/* title + icon follow the type color (SVG icons take currentColor) */
 .callout[data-callout="decision"] > .callout-title,
 .callout[data-callout="decision-candidate"] > .callout-title,
 .callout[data-callout="gate"] > .callout-title,
 .callout[data-callout="asset-proposal"] > .callout-title {
+  /* waiver: the name is set by Obsidian, and its R, G, B triple becomes a colour only through rgb() */
   color: rgb(var(--callout-color));
   font-weight: 600;
 }

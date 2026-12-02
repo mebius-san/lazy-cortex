@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "templates": {
+    ".claude/templates/js/js-template.js": ["**/*.js", "**/*.mjs"],
+    ".claude/templates/js/test-template.test.js.template": ["**/*.test.js", "**/*.test.mjs"],
+    ".claude/templates/js/index-template.js": ["**/index.js"]
+  }
+}

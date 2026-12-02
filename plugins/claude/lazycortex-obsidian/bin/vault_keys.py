@@ -28,6 +28,7 @@ class VaultPath:
     THEMES: Directory holding one subdirectory per installed theme.
     PLUGIN_MANIFEST: Per-plugin manifest naming the plugin's id and version.
     PLUGIN_MAIN: Per-plugin bundle entry point.
+    PLUGIN_MAIN_SOURCE: Entry point of a bundle this plugin ships, CommonJS as Obsidian's loader takes it.
     PLUGIN_STYLES: Per-plugin optional stylesheet.
     PLUGIN_DATA: Per-plugin settings file.
     THEME_MANIFEST: Per-theme manifest naming the theme's name and version.
@@ -54,6 +55,8 @@ class VaultPath:
   PLUGIN_MANIFEST = "manifest.json"
   # Per-plugin bundle entry point.
   PLUGIN_MAIN = "main.js"
+  # Entry point of a bundle this plugin ships, CommonJS as Obsidian's loader takes it.
+  PLUGIN_MAIN_SOURCE = "main.cjs"
   # Per-plugin optional stylesheet.
   PLUGIN_STYLES = "styles.css"
   # Per-plugin settings file.

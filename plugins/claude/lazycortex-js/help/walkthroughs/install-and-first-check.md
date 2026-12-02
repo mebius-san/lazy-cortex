@@ -1,0 +1,117 @@
+---
+chapter_type: walkthrough
+summary: Install the JavaScript tooling in a clean repo, prove the checker stack is wired up, then review your first edit against the guidelines.
+diagram_spec:
+  anchor: "How the first check flows"
+  request: "Sequence of the first-check journey: the user runs /lazy-js.install, which writes rules, cli wrappers, project config and node_modules; the user runs chk-js all -q and tst-js -q to confirm a clean baseline; the user edits a JavaScript file and the check-style hook reports format violations as context right after the edit; the user runs /lazy-js.check-style, which reviews the change, runs chk-js and tst-js, fixes issues and re-verifies; the run ends with zero violations."
+source_skills:
+  - lazy-js.install
+  - lazy-js.check-style
+  - lazy-js.check-style.sh
+last_regen: 2026-12-02
+source_sha: ac13f4604a9e7363bd3c5120df42fe38ec9cf1b9
+surface_sha: 185608e4e386c7e30f15c85a808db2a8d29cc65abfea417d52ad1789cfd218c8
+---
+# Install the plugin and run your first check
+
+This walkthrough is for a repo that has no JavaScript tooling yet. You install the plugin's checker stack with one skill, confirm that the gate runs green on a clean tree, then make a real edit and let the plugin review it. When you finish, you know the wrappers, the rules, the edit hook and the review skill all work in your repo.
+
+## Outcome
+
+- The plugin's rules are loaded from `.claude/rules/` in every session.
+- `chk-js`, `tst-js` and `cfg-js` run from your repo (and, if `~/.local/bin` is on your `PATH`, from anywhere under it).
+- `node_modules` holds the checker tools, and your repo has a `package.json`, `eslint.config.mjs` and `tsconfig.json` the checkers build on.
+- You have seen a change reviewed end to end and finish with zero violations.
+
+## What you need
+
+- `lazycortex-core` and `lazycortex-js` installed and enabled in the repo.
+- Node 24 or newer, with npm. The runners and the format checker run on Node; `cfg-js` installs through npm.
+- Python 3.12 or newer, which `/lazy-core.install` resolves. The install does not re-probe it.
+- A git repo. You do not need a `package.json` in advance: the install creates one when it is absent and otherwise adds only what is missing.
+
+## The journey
+
+### Step 1 - Install the tooling
+
+Run `/lazy-js.install`. It is quiet and asks you almost nothing. In one pass it:
+
+- mirrors the plugin's four rules into `.claude/rules/`;
+- plants the `cfg-js`, `chk-js` and `tst-js` wrappers under `cli/`, with the shared ESLint and TypeScript base configs, and makes sure `node_modules` is gitignored;
+- installs per-user copies of the three wrappers in `~/.local/bin`;
+- creates or completes `package.json` (checker tools, Node requirement, the `lazy-js` settings) and creates `eslint.config.mjs` and `tsconfig.json` if the project has neither;
+- scaffolds overlay guideline stubs under `docs/guidelines/js/`, syncs the scaffold templates, and registers the `js.code-reviewer` expert;
+- brings `node_modules` up to date.
+
+The only question it can raise is which script to record as the environment bootstrap, and only when it finds several candidates. Its report has one line per step with an outcome word such as `installed`, `unchanged` or `refreshed`.
+
+Read the report before moving on. Two lines need your attention if they appear: a `path-warning` means `~/.local/bin` is not on your `PATH`, so type `bash ./cli/chk-js` instead of `chk-js` until you add it yourself (the install never edits your shell configuration); a `package-manual-edit` or `modules-refresh-failed` line names what to fix before you re-run the install, which is safe to repeat.
+
+Verification gate: every step in the report has an outcome, and none is `failed`.
+
+### Step 2 - Run the gate on the clean tree
+
+Run `chk-js all -q`. It runs `jscf`, `cmp`, `tsc` and `eslint` in a fixed order and stops at the first phase that fails. On a clean repo it passes. If it ends with a `NOT CHECKED` line saying `tsc` and `eslint` did not run, `node_modules` could not be used; run `cfg-js` and check again.
+
+Then run `tst-js -q`. It runs the `node:test` suites under `tests/`. Passing tests print nothing and one summary line follows. A repo with no test file yet exits 5 instead of passing silently, which is expected on a brand-new project.
+
+Verification gate: `chk-js all -q` exits 0 and `tst-js -q` reports no failures (or exits 5 because there are no tests yet).
+
+### Step 3 - Edit a JavaScript file
+
+Ask Claude to change or add a `.js`, `.mjs` or `.cjs` file, or edit one yourself. As soon as Claude writes the file, the plugin's check-style hook runs the format checker on that one file and passes any violations back as context, so Claude can fix them on its next turn. The hook registers itself when the plugin is enabled and never blocks an edit. If `node` is missing or older than Node 24, it prints one line saying the check did not run; a clean file is silent.
+
+Silence from the hook is not the verdict. It checks format only, one file at a time.
+
+### Step 4 - Review the change
+
+Run `/lazy-js.check-style`. It works through six steps:
+
+1. Reads the canonical guidelines and your project overlays.
+2. Finds the changed JavaScript files from the git diff, or uses the paths you pass. With no changed file it ends at once with `no-files-changed`.
+3. Reviews each file by hand for what the checkers cannot see: documentation-block quality, contract consistency, guard clauses, purpose comments, naming, marker clauses and comment preservation.
+4. Runs `chk-js all` on the files and then on the whole project.
+5. Fixes what it found with minimal edits. If a fix would touch a file under `tests/`, it stops and asks you first, naming the test file.
+6. Re-runs `chk-js all -q` and `tst-js` on the modules it touched.
+
+Verification gate: the final line of its report reads `verified-clean`. If it reads `<N>-issues-remain`, the report lists each remaining issue with its file, line and the checker that raised it; you decide what happens next.
+
+### Step 5 - Confirm zero violations
+
+Run `chk-js all -q` once more yourself. A clean exit means your change passes the gate, and you can commit it with the confidence that the same command means the same thing for you, for Claude and for CI.
+
+## After you're done
+
+- Re-run `/lazy-js.install` after every plugin update. It refreshes the mirrored rules and wrappers and leaves your own configuration alone.
+- Run `/lazy-js.check-style` after each batch of edits and before committing. Run `chk-js all -q` and `tst-js -q` as the gate itself.
+- To make the writer agents honor project-specific style, add it to the overlay stubs the install created under `docs/guidelines/js/`.
+- If the tooling later seems broken, run `/lazy-js.audit`. It is read-only and names a repair route for each finding.
+
+## How the first check flows
+
+```mermaid
+%%{init: {'themeVariables':{'background':'transparent','primaryColor':'#1e3a5f','primaryBorderColor':'#4a90e2','primaryTextColor':'#fff','lineColor':'#4ae290','actorBkg':'#1e3a5f','actorBorder':'#4a90e2','actorTextColor':'#fff','actorLineColor':'#4a90e2','signalColor':'#4ae290','signalTextColor':'#000','noteBkgColor':'#5f4a1e','noteBorderColor':'#e2a14a','noteTextColor':'#fff','labelBoxBkgColor':'#5f4a1e','labelBoxBorderColor':'#e2a14a','labelTextColor':'#fff','loopTextColor':'#e2a14a'},'sequence':{'diagramPadding':5,'useMaxWidth':true}}}%%
+sequenceDiagram
+  participant user as User
+  participant installSkill as /lazy-js.install
+  participant project as Project files
+  participant cli as chk-js and tst-js
+  participant styleHook as check-style hook
+  participant checkStyleSkill as /lazy-js.check-style
+
+  user->>installSkill: run /lazy-js.install
+  installSkill->>project: write rules, cli wrappers, project config, node_modules
+  user->>cli: run chk-js all -q and tst-js -q
+  cli-->>user: clean baseline
+  user->>project: edit a JavaScript file
+  project->>styleHook: file edited
+  styleHook-->>user: format violations as context
+  user->>checkStyleSkill: run /lazy-js.check-style
+  checkStyleSkill->>project: review the change
+  checkStyleSkill->>cli: run chk-js and tst-js
+  cli-->>checkStyleSkill: violations found
+  checkStyleSkill->>project: fix issues
+  checkStyleSkill->>cli: re-verify
+  cli-->>checkStyleSkill: zero violations
+  checkStyleSkill-->>user: run ends with zero violations
+```

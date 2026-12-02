@@ -40,7 +40,7 @@ Outcome: `code-bound` / `design-only` / `refused: <reason>`.
 
 **Skip with outcome `no-source-binding` if Phase 1 found no `source` block.**
 
-1. `Read` `.claude/lazy.settings.json`. If the top-level `structure` key is absent, mark this phase `skipped-per-mode` with outcome `structure-not-configured` and go to Phase 3 — the fallback in Phase 5 covers this repo.
+1. Resolve `<core-cli>`, the core plugin's `bin/lazycortex-core` file, with `Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-specs" core-cli)` (exit 1 with an `error:` line means core is not installed — stop and say so), then run `Bash("${LAZYCORTEX_PYTHON:-python3}" <core-cli> settings-get structure --scope merged)`. If the printed section carries only `_version`, mark this phase `skipped-per-mode` with outcome `structure-not-configured` and go to Phase 3 — the fallback in Phase 5 covers this repo.
 2. Otherwise, for each entry in `source.paths`, invoke `Skill(skill: "lazycortex-wiki:lazy-wiki.structure", args: "query <path>")`. Two possible replies:
    - The map has no entry for that path yet (`docs/structure.md` was never rebuilt, or the path predates it) — outcome `structure-absent`. This is a normal, honest degradation, not an error — report it as such.
    - A slice comes back (directory line + role description, and per-file lines for load-bearing files) — capture it verbatim as the structure-derived capability list for Phase 5. Do NOT read `docs/structure.md` directly; the query mode is the only entry point.
@@ -51,7 +51,7 @@ Outcome: `queried: <n> slices` / `structure-absent` / `structure-not-configured`
 
 **Skip with outcome `no-source-binding` if Phase 1 found no `source` block.**
 
-1. `Read` `.claude/lazy.settings.json[wiki][domains]`. Absent, not a dict, or empty → outcome `domains-not-configured`, go to Phase 4.
+1. Run `Bash("${LAZYCORTEX_PYTHON:-python3}" <core-cli> settings-get wiki --key domains)` (`<core-cli>` as in Phase 2). Absent (`null`), not a dict, or empty → outcome `domains-not-configured`, go to Phase 4.
 2. The domain-spec tree carries no per-group source-path mapping (`domains.md`'s own renderer emits only `- [group](link) — gloss`, and a group query returns Terms/Principles/Mechanics/Contracts prose, never file paths) — so the product's own live group list has to come from the code itself. `Grep` `^\s*#\s*Domain\(([^)]+)\):` across the product's `source.paths` and collect the distinct `<group>` captures — these are the domain groups this product's own code actually carries a `Domain(…)` block for.
 3. `Read` `<output>/domains.md` (default `docs/domains`) for the group index and keep only the groups from step 2 that also appear there — a group the code carries but the tree hasn't synced yet is not yet queryable; note it as `unsynced` rather than silently dropping it (surfaced in Phase 6, not itself a gap-detection input).
 4. For each group confirmed in the index, invoke `Skill(skill: "lazycortex-wiki:lazy-wiki.domains", args: "group <group-key>")` (no section — the overview + heading list is enough to spot named mechanics) and, when a `Mechanics` heading is listed, a second call with that section to get the mechanic bullets. When a `Contracts` heading is also listed, a third call with that section — each entry is a caller-visible guarantee anchored to `path:symbol`, i.e. a capability the code already commits to, not just implements. Capture the returned excerpts (Mechanics and Contracts alike) as the domain-derived capability list for Phase 5.

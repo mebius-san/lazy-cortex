@@ -843,7 +843,8 @@ def acquire(
       _delete_lock(repo_root)
       _write_lock(repo_root, _new_lock_state(repo_root, session_id))
       return AcquireResult(
-        # waiver: AcquireStatus token, single-source set in the AcquireStatus Literal, not a reusable cross-module key
+        # waiver: AcquireStatus token, single-source set in the AcquireStatus Literal,
+        # not a reusable cross-module key
         status = "broke_then_acquired", held_by_us = True,
         break_reason = reason, peer = existing, waited_seconds = waited,
       )
@@ -858,7 +859,8 @@ def acquire(
     # a wait deadline reached without acquiring the lock refuses the attempt
     if now >= deadline:
       return AcquireResult(
-        # waiver: AcquireStatus token, single-source set in the AcquireStatus Literal, not a reusable cross-module key
+        # waiver: AcquireStatus token, single-source set in the AcquireStatus Literal,
+        # not a reusable cross-module key
         status = "refused", held_by_us = False, peer = existing, waited_seconds = waited,
         message = _refusal_message(existing, cfg, now),
       )

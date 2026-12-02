@@ -32,7 +32,7 @@ This skill has 4 ordered steps, run in either mode. The executing agent MUST NOT
 
 Resolve `<settings-root>`, the directory whose settings declare the scopes, via `Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/wiki_locator.py" settings-root)` — the nearest directory holding `.claude/lazy.settings.json` from the working directory upward within its checkout, the checkout's root when none is nearer.
 
-`Read` `<settings-root>/.claude/lazy.settings.json`. Extract `wiki.scopes` — the map of scope-id → config (each carries `topics_index`).
+Resolve `<core-cli>`, the core plugin's `bin/lazycortex-core` file, with `Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-wiki" core-cli --repo <settings-root>)` (exit 1 with an `error:` line means core is not installed — stop and say so), then run `Bash("${LAZYCORTEX_PYTHON:-python3}" <core-cli> settings-get wiki --key scopes --cwd <settings-root>)`. It prints `wiki.scopes` — the map of scope-id → config (each carries `topics_index`).
 
 If the file is absent or `wiki.scopes` is empty, abort: *"No wiki scopes configured — run `/lazy-wiki.install` and `/lazy-wiki.configure` first."*
 

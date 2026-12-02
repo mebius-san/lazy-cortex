@@ -1,7 +1,7 @@
 ---
 chapter_type: faq
 summary: Answers to common questions about setting up scopes, running relinks, mirroring foreign repos, querying the wiki, the terms dictionary, the structure map, the domain-spec tree, the tag-values canon, and the wiki's own writing language.
-last_regen: 2026-11-29
+last_regen: 2026-12-02
 no_diagram: true
 source_skills:
   - lazy-wiki.install
@@ -14,14 +14,15 @@ source_skills:
   - lazy-wiki.domains
   - lazy-wiki.domain-sync
   - lazy-wiki.domain-spec-writer
+  - lazy-wiki.knowledge-sweep
   - lazy-wiki.curator
   - lazy-wiki.gatherer
   - lazy-wiki.seeker
   - lazy-wiki.structure-curator
   - lazy-wiki.tag-curator
   - lazy-wiki.terms-curator
-source_sha: 76a635620b95ab0c740c60043388d3d98bf4b02e
-surface_sha: c0c96bf1aa73a28efa2e186551ed4efee25f280e435dde4053d26bcca852db1b
+source_sha: ef3206a2be47d775e553737c9ff74eacd5d007a4
+surface_sha: 4fed43ac8011a0658265c67093f91da59b2d4310124da816eaf640ce0b30a594
 ---
 # Frequently asked questions
 
@@ -183,7 +184,7 @@ No. It means a scope's `paths` glob reaches the generated domain-spec tree, but 
 
 ## What do the other findings in `/lazy-wiki.audit`'s `domains` section mean?
 
-When `wiki.domains` is configured, the audit adds a repo-level `domains` section reporting on the generated doc tree independently of any wiki scope's findings. `domain-group-unknown` means code carries a `Domain(<group>)` marker whose group is not in the dictionary — edit the dictionary by hand to add it, or run `/lazy-python.knowledge-sweep`, which grows the dictionary together with the operator and refiles the markers under the accepted groups; the sweep is the better route whenever several groups surface at once or markers sit parked under `Domain(unfiled):`. `domain-dictionary-missing` means the file `wiki.domains.dictionary` names doesn't exist — seed an empty skeleton via `/lazy-wiki.configure domains`, or build a populated one with `/lazy-python.knowledge-sweep` when the code already carries domain knowledge to draw from. `domain-doc-unknown` means a doc under the output tree belongs to a group the dictionary no longer lists (typically a rename that stranded it) — the next `/lazy-wiki.domain-sync` or domain routine drops it as an unlisted removal automatically; restore the group key in the dictionary instead if you want the doc back. `domain-gloss-missing` means a group's `## <group>` heading in the dictionary has no one-line gloss underneath — add one; without it the writer has only the code's `Domain(…)` blocks to synthesise the doc's overview from. `domain-hash-stale` means the generated tree is out of date with the code that feeds it — run `/lazy-wiki.domain-sync` or wait for the routine. `domain-routine-mismatch` means the registered domain routines don't match what `/lazy-wiki.install` would register — re-run it. `domain-tag-axis-unknown` means a generated doc carries a `wiki/<axis>/…` tag whose axis `wiki.tag_axes` doesn't declare — the same fix as a wiki scope's `unknown-axis` finding: declare the axis via `/lazy-wiki.configure vault`, or regenerate the doc via `/lazy-wiki.domain-sync` so it drops the stale tag (the doc is always regenerated, never hand-edited for this).
+When `wiki.domains` is configured, the audit adds a repo-level `domains` section reporting on the generated doc tree independently of any wiki scope's findings. `domain-group-unknown` means code carries a `Domain(<group>)` marker whose group is not in the dictionary — edit the dictionary by hand to add it, or run `/lazy-wiki.knowledge-sweep`, which grows the dictionary together with the operator and refiles the markers under the accepted groups; the sweep is the better route whenever several groups surface at once or markers sit parked under `Domain(unfiled):`. `domain-dictionary-missing` means the file `wiki.domains.dictionary` names doesn't exist — seed an empty skeleton via `/lazy-wiki.configure domains`, or build a populated one with `/lazy-wiki.knowledge-sweep` when the code already carries domain knowledge to draw from. `domain-doc-unknown` means a doc under the output tree belongs to a group the dictionary no longer lists (typically a rename that stranded it) — the next `/lazy-wiki.domain-sync` or domain routine drops it as an unlisted removal automatically; restore the group key in the dictionary instead if you want the doc back. `domain-gloss-missing` means a group's `## <group>` heading in the dictionary has no one-line gloss underneath — add one; without it the writer has only the code's `Domain(…)` blocks to synthesise the doc's overview from. `domain-hash-stale` means the generated tree is out of date with the code that feeds it — run `/lazy-wiki.domain-sync` or wait for the routine. `domain-routine-mismatch` means the registered domain routines don't match what `/lazy-wiki.install` would register — re-run it. `domain-tag-axis-unknown` means a generated doc carries a `wiki/<axis>/…` tag whose axis `wiki.tag_axes` doesn't declare — the same fix as a wiki scope's `unknown-axis` finding: declare the axis via `/lazy-wiki.configure vault`, or regenerate the doc via `/lazy-wiki.domain-sync` so it drops the stale tag (the doc is always regenerated, never hand-edited for this).
 
 ---
 
@@ -311,7 +312,7 @@ Setting up `wiki.domains` for the first time only asks you for the code globs to
 
 ## How do I regenerate the domain-spec tree, and do I need the background daemon?
 
-Run `/lazy-wiki.domain-sync` — it works entirely inside your current session, with no daemon required. It computes what changed since the last generation, dispatches the domain-spec writer per changed group — which rewrites the group's folder note and the documents of only those `Domain(…)` blocks whose content changed — removes docs whose block or group no longer exists or was renamed out of the dictionary, repairs moved anchors and dead `Related` links, rebuilds the `domains.md` index, and makes one commit. An optional group key limits the run to that group. If a group's writer returns a missing or empty file, none of that group's files are landed and the run moves on to the next group, so a folder note never describes documents that were not rewritten. If your project does run the background daemon, the same regeneration happens automatically: a git-watch routine reacts per commit, and a weekly routine does a full sweep — `/lazy-wiki.domain-sync` is the manual equivalent for a checkout without it, or for right after a `/lazy-python.knowledge-sweep` backfill.
+Run `/lazy-wiki.domain-sync` — it works entirely inside your current session, with no daemon required. It computes what changed since the last generation, dispatches the domain-spec writer per changed group — which rewrites the group's folder note and the documents of only those `Domain(…)` blocks whose content changed — removes docs whose block or group no longer exists or was renamed out of the dictionary, repairs moved anchors and dead `Related` links, rebuilds the `domains.md` index, and makes one commit. An optional group key limits the run to that group. If a group's writer returns a missing or empty file, none of that group's files are landed and the run moves on to the next group, so a folder note never describes documents that were not rewritten. If your project does run the background daemon, the same regeneration happens automatically: a git-watch routine reacts per commit, and a weekly routine does a full sweep — `/lazy-wiki.domain-sync` is the manual equivalent for a checkout without it, or for right after a `/lazy-wiki.knowledge-sweep` backfill.
 
 ---
 
@@ -323,9 +324,17 @@ If a generated doc carries a `wiki/<axis>/…` tag whose axis is not declared in
 
 ---
 
+## What does `/lazy-wiki.knowledge-sweep` do, and does it work for languages other than Python?
+
+It backfills and grows the domain-groups dictionary. The sweep reads the code that the globs of `wiki.domains` name, in whatever language each file is written, and collects the parked `Domain(unfiled):` blocks. It clusters them by subject, settles the finest sensible cut of groups, writes the accepted groups into the dictionary (creating the dictionary when the repo has none), and has the language plugin that owns each file write or refile the `Domain(<group>):` and `Contract:` blocks. It then verifies the result and commits. Every group it adds or renames is reported back so you can overrule a name or a boundary afterwards.
+
+It needs `wiki.domains` configured (`/lazy-wiki.configure domains`) and at least one language plugin enabled for the code those globs name. A file that no enabled language plugin claims, or one a language plugin cannot parse, is reported with its reason and left unmarked; the sweep never treats such a file as holding no knowledge. The sweep and the dictionary check used to live in the Python plugin and were Python-only; they now belong to the wiki plugin and are language-neutral.
+
+---
+
 ## `/lazy-wiki.domain-sync` reports `unknown_groups` — what do I do?
 
-It means code carries `Domain(<group>)` markers whose group key is not listed in the domain-groups dictionary, so that group's doc is skipped this run rather than generated under an unrecognised name. Either add the group to the dictionary by hand and re-run, or run `/lazy-python.knowledge-sweep`, which grows the dictionary together with the operator and refiles the markers under the accepted groups before the next sync. The sweep is the better route when several groups turn up at once, when markers sit under `Domain(unfiled):`, or after a dictionary rename left the old group name behind in the code.
+It means code carries `Domain(<group>)` markers whose group key is not listed in the domain-groups dictionary, so that group's doc is skipped this run rather than generated under an unrecognised name. Either add the group to the dictionary by hand and re-run, or run `/lazy-wiki.knowledge-sweep`, which grows the dictionary together with the operator and refiles the markers under the accepted groups before the next sync. The sweep is the better route when several groups turn up at once, when markers sit under `Domain(unfiled):`, or after a dictionary rename left the old group name behind in the code.
 
 ---
 

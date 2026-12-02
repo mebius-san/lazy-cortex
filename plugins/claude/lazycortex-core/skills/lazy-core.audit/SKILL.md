@@ -1,7 +1,7 @@
 ---
 name: lazy-core.audit
 description: "Run when the operator asks why sessions start heavy, what is loaded into context at startup, or whether this repo's skills / agents / rules follow the authoring and logging rules. Read-only, reports only — the sibling `/lazy-core.doctor` is the one that checks cross-artifact consistency and offers fixes."
-allowed-tools: Read, Write, Glob, Grep, Bash(wc *), Bash(command -v python3), Bash(python3 --version), Bash(python3 *), Bash("${LAZYCORTEX_PYTHON:-python3}" *), Bash(test *), Bash(mkdir -p *), Bash(date *), Bash(git rev-parse*), Agent
+allowed-tools: Read, Glob, Grep, Bash(wc *), Bash(command -v python3), Bash(python3 --version), Bash(python3 *), Bash("${LAZYCORTEX_PYTHON:-python3}" *), Bash(test *), Bash(date *), Bash(git rev-parse*), Agent
 ---
 # Context Audit
 
@@ -188,7 +188,7 @@ Emit WARN only when the match survives all three gates.
 
 **S2 — read-only.** Three grounds, each on its own finding:
 
-- A body site instructing a `Write`, `Edit`, or `NotebookEdit` whose target is anything other than the skill's own run log under `./.logs/claude/<name>/` → `[FAIL] audit <name> writes <target> — an audit reports, it does not repair | <path>:<line>`; `fix: move the write into the repair skill the finding names, and leave the audit naming the route`.
+- A body site instructing a `Write`, `Edit`, or `NotebookEdit`, whatever its target → `[FAIL] audit <name> writes <target> — an audit reports, it does not repair | <path>:<line>`; `fix: move the write into the repair skill the finding names, and leave the audit naming the route`.
 - An apply-style flag or mode on the audit's **own** invocation (`--apply`, `--fix`, a `fix` argument the skill itself executes) → `[FAIL] audit <name> declares the apply-style flag <flag> | <path>:<line>`; `fix: drop the flag; the repair is a separate run the operator starts`. A flag named in a repair route the operator runs elsewhere (`… doctor <scope> --apply`) is the route, not the audit's own flag, and is never flagged.
 - `AskUserQuestion` in `allowed-tools:`, or a body site instructing this skill to raise one → `[FAIL] audit <name> asks the operator a question | <path>:<line>`; `fix: delete the question and its step; an audit ends at its report`. Skip the exclusions `lazy-core.skill-writing § 11` already names — negations, mentions of another artifact — and skip a line whose subject is the token itself (a check that greps for `AskUserQuestion` names it without raising one).
 
@@ -286,7 +286,7 @@ Perform these 19 sub-checks in order:
 
 **D1 — `lazy.settings.json[experts]` schema**
 
-Read `.claude/lazy.settings.json`. If the file is absent or the `experts` section is missing/empty (after stripping `_version`): emit `[INFO] lazy.settings.json[experts] absent — no experts configured` and skip D2, D5 (D4 runs regardless — routines can exist without experts). If the file is present but not valid JSON: `[FAIL] lazy.settings.json is not valid JSON | .claude/lazy.settings.json`.
+Load the section with `Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-core" settings-get experts --verbatim)` (the tracked file as stored: `null` when the file or the section is absent; an unparseable file exits 1 and prints an `error` JSON). If the section is `null`/empty (after stripping `_version`): emit `[INFO] lazy.settings.json[experts] absent — no experts configured` and skip D2, D5 (D4 runs regardless — routines can exist without experts). If that call exits 1 (the file is present but not valid JSON): `[FAIL] lazy.settings.json is not valid JSON | .claude/lazy.settings.json`.
 
 For every top-level key that is not `_version` (filter by shape — skip keys whose value is not an object, so `_version: int` is excluded without name-checking):
 
@@ -352,7 +352,7 @@ For every global tag file (`.memory/.tags/<topic>.md`):
 
 The runtime config lives in two flat top-level sections of `lazy.settings.json` — `daemon` (daemon-process settings) and `routines` (the routine map). There is no nested `lazy-core.runtime` object; `runtime_daemon.py` reads these via `load_section(path, "daemon")` / `load_section(path, "routines")`.
 
-Read `.claude/lazy.settings.json`. If absent: `[INFO] lazy.settings.json absent — runtime sections not configured` and skip D3 sub-checks. If present, extract both sections separately. `load_section` returns a `{"_version": <current>}` stub when a section is absent, so a section carrying only `_version` (no other keys) means "not configured" — treat that as INFO/skip, not FAIL:
+Extract both sections separately with the two calls below; if the file is absent, `[INFO] lazy.settings.json absent — runtime sections not configured` and skip D3 sub-checks. `load_section` returns a `{"_version": <current>}` stub when a section is absent, so a section carrying only `_version` (no other keys) means "not configured" — treat that as INFO/skip, not FAIL:
 
 ```
 Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-core" settings-get daemon)
@@ -485,7 +485,7 @@ No hook directory, or every hook already listed → emit nothing.
 
 **D16 — Review-class self-validation**
 
-A review class whose validator shares the main writer's expert key proves nothing — the same persona checks its own work. Read `lazy.settings.json[review].classes` (absent or empty → emit nothing). For each class entry: collect the expert names under `experts.main[].name` and the names under `experts.validation.*.name`; a non-empty intersection → `[FAIL] review class <class> is validated by its own main writer <key> | .claude/lazy.settings.json[review.classes]`; `fix: point the validation slot at a different expert, or drop the slot — a class with no validators is legal`. Expert composition is operator content — report only, never auto-repair.
+A review class whose validator shares the main writer's expert key proves nothing — the same persona checks its own work. Load it with `Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-core" settings-get review --key classes)` (absent or empty → emit nothing). For each class entry: collect the expert names under `experts.main[].name` and the names under `experts.validation.*.name`; a non-empty intersection → `[FAIL] review class <class> is validated by its own main writer <key> | .claude/lazy.settings.json[review.classes]`; `fix: point the validation slot at a different expert, or drop the slot — a class with no validators is legal`. Expert composition is operator content — report only, never auto-repair.
 
 **D17 — Aspect conflicts**
 
@@ -505,7 +505,7 @@ Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-core"
 
 The verb prints `{branch_experts, worktree_links, worktree_bootstrap_cmd, gap}` from the merged settings (exit 1 with a `message` when a settings file does not parse — that is D3's `[FAIL]`, emit nothing here).
 
-- `gap: true` → `[INFO] expert(s) <comma-joined branch_experts> run in job worktrees that get no execution environment — daemon.git.worktree_links and daemon.git.worktree_bootstrap_cmd are both empty | .claude/lazy.settings.json[daemon.git]`; `fix: list the gitignored paths the jobs need in daemon.git.worktree_links (a plugin install such as /lazy-python.install adds its own), or set daemon.git.worktree_bootstrap_cmd`.
+- `gap: true` → `[INFO] expert(s) <comma-joined branch_experts> run in job worktrees that get no execution environment — daemon.git.worktree_links and daemon.git.worktree_bootstrap_cmd are both empty | .claude/lazy.settings.json[daemon.git]`; `fix: list the gitignored paths the jobs need in daemon.git.worktree_links (a language plugin's install, such as /lazy-python.install or /lazy-js.install, adds its own), or set daemon.git.worktree_bootstrap_cmd`.
 - `gap: false` → emit nothing.
 
 **D19 — Routine failures bypass the error ledger**

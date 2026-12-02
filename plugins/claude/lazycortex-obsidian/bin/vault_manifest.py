@@ -1500,6 +1500,7 @@ def install_bundled(bundled: Path, destination: Path) -> str:
   Copy a bundle this plugin ships into the vault.
 
   Guarantees:
+    - The bundle's CommonJS entry point lands under the entry-point name Obsidian loads, byte for byte.
     - A stylesheet already in the destination is removed when the bundle carries none.
 
   Args:
@@ -1514,9 +1515,16 @@ def install_bundled(bundled: Path, destination: Path) -> str:
   # After the call the destination holds a stylesheet only when the bundle carries one;
   # a stylesheet left there by an earlier install is never kept alongside a bundle without it.
 
-  # copy each asset the bundle ships and drop a stale stylesheet
-  for name in (VaultPath.PLUGIN_MANIFEST, VaultPath.PLUGIN_MAIN, VaultPath.PLUGIN_STYLES):
-    source = bundled / name
+  # Contract:
+  # The bundle ships its entry point as CommonJS source, the form Obsidian's loader evaluates, and the
+  # destination receives those bytes unchanged under the entry-point name the loader opens.
+
+  # copy each asset the bundle ships under the name the vault expects, and drop a stale stylesheet
+  shipped = ((VaultPath.PLUGIN_MANIFEST, VaultPath.PLUGIN_MANIFEST),
+             (VaultPath.PLUGIN_MAIN_SOURCE, VaultPath.PLUGIN_MAIN),
+             (VaultPath.PLUGIN_STYLES, VaultPath.PLUGIN_STYLES))
+  for source_name, name in shipped:
+    source = bundled / source_name
     if source.is_file():
       write_bytes(destination / name, source.read_bytes())
     elif name == VaultPath.PLUGIN_STYLES:

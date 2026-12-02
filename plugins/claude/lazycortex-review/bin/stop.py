@@ -31,17 +31,23 @@ if str(_BIN) not in sys.path:
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
 import review_locator as _review_locator  # noqa: E402  # pylint: disable=import-error,wrong-import-position
-# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via sys.path
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
 import atomic_io as _atomic_io  # noqa: E402  # pylint: disable=import-error,wrong-import-position
-# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via sys.path
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
 import banner as _banner  # noqa: E402  # pylint: disable=import-error,wrong-import-position
-# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via sys.path
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
 import frontmatter as _fm  # noqa: E402  # pylint: disable=import-error,wrong-import-position
-# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via sys.path
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
 import git_ops as _git_ops  # noqa: E402  # pylint: disable=import-error,wrong-import-position
-# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via sys.path
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
 import job_markers as _job_markers  # noqa: E402  # pylint: disable=import-error,wrong-import-position
-# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via sys.path
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
 # pylint: disable-next=import-error,wrong-import-position
 from keys import EnvVar, JobFile, JobKey, JobMarker, ReviewKey  # noqa: E402
 
@@ -294,7 +300,8 @@ def cancel_review_jobs(file_path: Path) -> JobsCancelResult:
   # Stopping therefore cancels the work in flight on the document first, the coordinator's turn before the
   # expert's. The stop goes ahead only when every cancellation is confirmed; if one is not, the review is refused
   # its stop, the jobs after it are not tried and the document is not changed, since the job may still be
-  # running. A job already confirmed cancelled before it stays cancelled and is reported as such. A cancellation that does not answer
+  # running. A job already confirmed cancelled before it stays cancelled and is reported as such. A cancellation that
+  # does not answer
   # in time counts as unconfirmed. A job that had already finished is not cancelled at all: it stays tracked so
   # that its result is still collected. Before anything is cancelled the stop looks up which jobs are in flight on
   # the document; when that record exists but cannot be read, or can be read but is not a valid record at all, the

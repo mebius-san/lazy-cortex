@@ -12,7 +12,6 @@ from __future__ import annotations
 import argparse
 import ast
 import io
-import json
 import os
 import re
 import sys
@@ -34,16 +33,13 @@ if str(_BIN) not in sys.path:
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
 import python_locator  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
+import py_sources  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 
 
 # Hardcoded exclusions that should never be scanned
 HARDCODED_EXCLUDES = ['.venv', '__pycache__']
-
-# Repo-relative location of the domain-groups dictionary when the project settings name none
-DOMAIN_DICTIONARY_REL = 'docs/guidelines/domain-groups.md'
-
-# Project settings file carrying the configured dictionary location
-LAZY_SETTINGS_REL = '.claude/lazy.settings.json'
 
 # Accepted `allowed_languages` names mapped to the unicode script prefixes their letters
 # carry in `unicodedata.name` -- a language is admitted by its script, so every latin-written
@@ -61,6 +57,42 @@ LANGUAGE_SCRIPTS = {
   'japanese':   ('CJK', 'HIRAGANA', 'KATAKANA'),
   'korean':     ('HANGUL',),
 }
+
+# Name words that open a letter's unicode name without being its script: the width of a halfwidth or
+# fullwidth form, and the class words of a modifier letter.
+_WIDTH_FORMS = frozenset({ 'HALFWIDTH', 'FULLWIDTH' })
+_MODIFIER_PREFIX = ('MODIFIER', 'LETTER')
+
+# Size words naming a modifier letter as the raised form of a letter rather than a phonetic mark
+_MODIFIER_LETTER_FORMS = frozenset({ 'SMALL', 'CAPITAL' })
+
+# The script of a raised letter form that decomposes to no letter -- every such form unicode holds is latin
+_MODIFIER_FORM_SCRIPT = 'LATIN'
+
+# Script words a letter's name opens with that stand for a script under another name
+_SCRIPT_ALIASES = { 'IDEOGRAPHIC': 'CJK', 'CHINESE': 'CJK', 'HENTAIGANA': 'HIRAGANA' }
+
+# Letters whose unicode name does not open with their script and that are no other letter in another shape:
+# each maps to its script, or to an empty string for a mark of no script
+_NAMED_LETTER_SCRIPTS = {
+  'TURNED CAPITAL F':                    'LATIN',
+  'TURNED SMALL F':                      'LATIN',
+  'ROMAN NUMERAL REVERSED ONE HUNDRED':  'LATIN',
+  'VERTICAL IDEOGRAPHIC ITERATION MARK': 'CJK',
+  'OLD CHINESE ITERATION MARK':          'CJK',
+  # phonetic and kana repeat marks belong to every script alike, as unicode's common script does
+  'CARON':                               '',
+  'MASU MARK':                           '',
+  'VERTICAL TILDE':                      '',
+  'VERTICAL KANA REPEAT MARK':           '',
+  'VERTICAL KANA REPEAT WITH VOICED SOUND MARK': '',
+  'VERTICAL KANA REPEAT MARK UPPER HALF': '',
+  'VERTICAL KANA REPEAT WITH VOICED SOUND MARK UPPER HALF': '',
+  'VERTICAL KANA REPEAT MARK LOWER HALF': '',
+}
+
+# The joiner of a script word naming a letter shared by two scripts
+_SCRIPT_JOINER = '-'
 
 # Per-path overrides keyed by a repo-relative glob (`**`, `*`, `?`) or a plain path prefix,
 # applied last-match-wins; the consumer's [tool.pcf.overrides] entries merge after these, so
@@ -439,6 +471,59 @@ def _scripts_for_languages(languages: list[str]) -> set[str]:
   return scripts
 
 
+def _parse_letter_scripts(char: str) -> tuple[str, tuple[str, ...]]:
+  """
+  Parse the scripts a letter is written in from its unicode name and decomposition.
+
+  Args:
+    char: letter to parse.
+
+  Returns:
+    The script word reported for the letter, and every script it stands for; both empty for a letter of no
+    script (no name, or a phonetic modifier mark).
+  """
+
+  # Domain(pytool.code-discipline):
+  # # The writing system of a letter
+  # A letter belongs to the writing system its unicode name opens with. A letter that is another letter
+  # in another shape -- raised, lowered, narrow, wide, in a mathematical font, or a sign standing for a
+  # letter -- belongs to the system of that letter. A letter shared by two systems, such as the mark
+  # that lengthens a sound in both kana, belongs to each of them. An ideographic mark, such as the sign
+  # that repeats the ideograph before it, belongs to the ideographs. A raised small or capital form with
+  # no letter behind it is Latin; any other modifier letter is a phonetic mark (a prime, a stroke, an
+  # accent) and belongs to no system, like punctuation. So does a mark unicode gives to every system
+  # alike, such as the caron or the vertical kana repeat mark.
+
+  # a letter whose name hides its script carries it in the table
+  name = unicodedata.name(char, '')
+  if name in _NAMED_LETTER_SCRIPTS:
+    script = _NAMED_LETTER_SCRIPTS[name]
+    return (script, (script,)) if script else ('', ())
+
+  # a letter in another shape is read as the one letter it decomposes to
+  base = [ part for part in unicodedata.decomposition(char).split() if not part.startswith('<') ]
+  if len(base) == 1 and unicodedata.category(chr(int(base[0], 16))).startswith('L'):
+    return _parse_letter_scripts(chr(int(base[0], 16)))
+
+  # the width of a form is no script, so the script is the word after it
+  words = name.split()
+  if words and words[0] in _WIDTH_FORMS:
+    words = words[1:]
+
+  # a modifier letter with no letter behind it is a latin form when its name gives a size, else a mark
+  if tuple(words[:len(_MODIFIER_PREFIX)]) == _MODIFIER_PREFIX:
+    if set(words[len(_MODIFIER_PREFIX):]) & _MODIFIER_LETTER_FORMS:
+      return _MODIFIER_FORM_SCRIPT, (_MODIFIER_FORM_SCRIPT,)
+    return '', ()
+
+  # guard: a letter with no name has no script to judge
+  if not words:
+    return '', ()
+
+  # the first name word is the script; a hyphenated one names each script the letter is shared by
+  return words[0], tuple(_SCRIPT_ALIASES.get(part, part) for part in words[0].split(_SCRIPT_JOINER))
+
+
 def load_config(start_path: str | None = None) -> dict:
   """
   Load configuration from pyproject.toml.
@@ -485,42 +570,6 @@ def load_config(start_path: str | None = None) -> dict:
 
   # hand back the merged config so callers never see a partially-populated dict
   return config
-
-
-def resolve_dictionary(repo: Path) -> Path:
-  """
-  Resolve the domain-groups dictionary location for a repository.
-
-  The location is the one the project settings name, or the conventional location when they name none. The
-  returned path is not checked for existence.
-
-  Args:
-    repo: Absolute repository root.
-
-  Returns:
-    Path of the dictionary the settings name, with `~` expanded and a relative path taken from `repo`; the
-    conventional location under `repo` when the settings are missing, unreadable, or name none.
-  """
-  settings = repo / LAZY_SETTINGS_REL
-  data: object = {}
-  if settings.is_file():
-    try:
-      data = json.loads(settings.read_text(encoding = 'utf-8'))
-    # unreadable or malformed settings configure nothing, so the conventional path stays the answer
-    except (json.JSONDecodeError, OSError, UnicodeDecodeError):
-      data = {}
-
-  # walk wiki -> domains -> dictionary, treating any non-object level as unconfigured
-  for key in ('wiki', 'domains', 'dictionary'):
-    data = data.get(key) if isinstance(data, dict) else None
-
-  # guard: nothing usable configured, so the conventional location is the dictionary
-  if not isinstance(data, str) or not data:
-    return repo / DOMAIN_DICTIONARY_REL
-
-  # a configured path: `~` expanded, an absolute path kept, a relative one joined onto the repo root
-  path = Path(data).expanduser()
-  return path if path.is_absolute() else repo / path
 
 
 def glob_to_regex(pattern: str) -> re.Pattern[str]:
@@ -2485,7 +2534,7 @@ class CodeFormatAnalyzer:
     """
     # lines of the module under check, scanned by every line-based rule
     self.source_lines = source_lines
-    # longest code line accepted before a line-length finding
+    # longest code or comment line accepted before a line-length finding
     self.max_line_length = max_line_length
     # an `__init__.py` is held to the package-file rules
     self.is_init_file = is_init_file
@@ -2507,14 +2556,14 @@ class CodeFormatAnalyzer:
 
   def _check_line_length(self) -> None:
     """
-    Check that code lines do not exceed the maximum length.
+    Check that code and comment lines do not exceed the maximum length.
 
-    Skip lines that are inside docstrings or are long string literals/URLs.
+    Skip empty lines, lines inside docstrings, long string literals, and lines carrying a URL.
     """
     in_docstring = False
     docstring_delimiter = None
 
-    # the limit covers code only, so docstring state is tracked while scanning
+    # the limit covers code and comment lines but not docstrings, so docstring state is tracked while scanning
     for idx, line in enumerate(self.source_lines):
       line_num = idx + 1
       stripped = line.strip()
@@ -2535,8 +2584,8 @@ class CodeFormatAnalyzer:
           docstring_delimiter = None
         continue
 
-      # empty and comment-only lines are not measured
-      if not stripped or stripped.startswith('#'):
+      # empty lines are not measured; comment-only lines are, like any other line
+      if not stripped:
         continue
 
       # a line carrying a URL is exempt from the width limit
@@ -2547,7 +2596,7 @@ class CodeFormatAnalyzer:
       if stripped.startswith(('"', "'")):
         continue
 
-      # only a real code line reaches this point, so its width is the finding
+      # only a code or comment line reaches this point, so its width is the finding
       if len(line) > self.max_line_length:
         self.issues.append((
           line_num,
@@ -3125,8 +3174,8 @@ class CodeFormatAnalyzer:
       # only letters carry a language -- punctuation and symbols belong to none
       if not unicodedata.category(char).startswith('L'):
         continue
-      script = unicodedata.name(char, '').split()[0] if unicodedata.name(char, '') else ''
-      if script and script not in self.allowed_scripts:
+      script, candidates = _parse_letter_scripts(char)
+      if candidates and self.allowed_scripts.isdisjoint(candidates):
         # the author declared the exemption on the line above
         if _has_waiver(self.source_lines, lineno):
           return
@@ -3193,7 +3242,7 @@ class CodeFormatAnalyzer:
     The `unfiled` group is the writer's parking slot for a block whose real group is not
     in the project's domain-groups dictionary yet. The finding burns on every run until
     the operator adds the real group to the dictionary and renames the block, which is
-    what `/lazy-python.knowledge-sweep` does in bulk.
+    what `/lazy-wiki.knowledge-sweep` does in bulk.
 
     Only real comments are scanned; the same text inside a string literal is not a marker.
     """
@@ -3223,7 +3272,7 @@ class CodeFormatAnalyzer:
         self.issues.append((
           token.start[0],
           "unfiled domain block -- assign a real group from the project's "
-          "domain groups dictionary; /lazy-python.knowledge-sweep grows the "
+          "domain groups dictionary; /lazy-wiki.knowledge-sweep grows the "
           "dictionary and refiles parked blocks"
         ))
 
@@ -4699,7 +4748,8 @@ class DocstringAnalyzer(ast.NodeVisitor):
       return
     no_return_names = ('NoReturn', 'Never')
 
-    # a bare `NoReturn` / `Never` annotation -- the function never returns a value, so a Returns section is meaningless
+    # a bare `NoReturn` / `Never` annotation -- the function never returns a value, so a Returns section is
+    # meaningless
     if isinstance(node.returns, ast.Name) and node.returns.id in no_return_names:
       return
 
@@ -5187,7 +5237,7 @@ class DocstringAnalyzer(ast.NodeVisitor):
 
 def _load_project_identifiers(project_root: str) -> frozenset[str]:
   """
-  Return the frozen set of all identifier tokens found in `project_root`'s `.py` files.
+  Return the frozen set of identifier tokens in the `.py` files under `project_root` that git does not ignore.
 
   Used to validate string literals appearing in member-name contexts
   (e.g., `'_foo' in cls.__dict__`): if the literal matches any identifier that
@@ -5201,7 +5251,7 @@ def _load_project_identifiers(project_root: str) -> frozenset[str]:
     project_root: project root directory to scan recursively.
 
   Returns:
-    Frozen set of identifier tokens seen across all `.py` files under `project_root`.
+    Frozen set of identifier tokens seen across the Python files under `project_root` that git does not ignore.
   """
   # a memoised answer for this root is returned without recomputing it
   if (cached := _PROJECT_IDENTIFIERS_CACHE.get(project_root)) is not None:
@@ -5209,21 +5259,14 @@ def _load_project_identifiers(project_root: str) -> frozenset[str]:
 
   # collect NAME tokens project-wide so a member-name literal can be validated
   idents: set[str] = set()
-  for dirpath, dirnames, filenames in os.walk(project_root):
-    # prune excluded dirs in place so os.walk does not descend into them (e.g., .venv, __pycache__)
-    dirnames[:] = [ name for name in dirnames if name not in HARDCODED_EXCLUDES ]
-    for fname in filenames:
-      # only Python source files are scanned
-      if not fname.endswith('.py'):
-        continue
-      path = os.path.join(dirpath, fname)
-      try:
-        with open(path, 'rb') as handle:
-          for tok in tokenize.tokenize(handle.readline):
-            if tok.type == tokenize.NAME:
-              idents.add(tok.string)
-      except (OSError, tokenize.TokenError, SyntaxError):
-        continue
+  for path in py_sources.query_python_files(project_root):
+    try:
+      with open(path, 'rb') as handle:
+        for tok in tokenize.tokenize(handle.readline):
+          if tok.type == tokenize.NAME:
+            idents.add(tok.string)
+    except (OSError, tokenize.TokenError, SyntaxError):
+      continue
 
   # freeze and memoize -- the scan is expensive and the tree does not change mid-run
   frozen = frozenset(idents)
@@ -5298,7 +5341,7 @@ def _load_waivered_callable_tails(project_root: str) -> frozenset[str]:
   """
   Return the project-wide set of callable tail names exempted by callers-waivers.
 
-  Scans every `.py` file under `project_root` whose contents mention the tag,
+  Scans every `.py` file under `project_root` that git does not ignore and whose contents mention the tag,
   parses each, and aggregates the tails reported by `_collect_waivered_tails_from_tree`.
 
   Args:
@@ -5313,28 +5356,21 @@ def _load_waivered_callable_tails(project_root: str) -> frozenset[str]:
 
   # aggregate every module's waivers -- a call site may live in a different file
   tails: set[str] = set()
-  for dirpath, dirnames, filenames in os.walk(project_root):
-    # prune excluded dirs in place (e.g., .venv, __pycache__)
-    dirnames[:] = [ name for name in dirnames if name not in HARDCODED_EXCLUDES ]
-    for fname in filenames:
-      # only Python source files are scanned
-      if not fname.endswith('.py'):
-        continue
-      path = os.path.join(dirpath, fname)
-      try:
-        with open(path, 'r', encoding = 'utf-8') as handle:
-          source = handle.read()
-      except OSError:
-        continue
+  for path in py_sources.query_python_files(project_root):
+    try:
+      with open(path, 'r', encoding = 'utf-8') as handle:
+        source = handle.read()
+    except OSError:
+      continue
 
-      # a file that does not mention the tag at all is passed over (fast path)
-      if _CALLERS_WAIVER_TAG not in source:
-        continue
-      try:
-        tree = ast.parse(source, filename = path)
-      except SyntaxError:
-        continue
-      tails.update(_collect_waivered_tails_from_tree(tree, source.splitlines()))
+    # a file that does not mention the tag at all is passed over (fast path)
+    if _CALLERS_WAIVER_TAG not in source:
+      continue
+    try:
+      tree = ast.parse(source, filename = path)
+    except SyntaxError:
+      continue
+    tails.update(_collect_waivered_tails_from_tree(tree, source.splitlines()))
 
   # freeze and memoize -- the project-wide scan must run once per root
   frozen = frozenset(tails)
@@ -5413,7 +5449,7 @@ def _load_waivered_classes(project_root: str) -> frozenset[str]:
   """
   Return the project-wide set of class names exempted by class-scope callers-waivers.
 
-  Scans every `.py` file under `project_root` whose contents mention the tag,
+  Scans every `.py` file under `project_root` that git does not ignore and whose contents mention the tag,
   parses each, and aggregates the class names reported by
   `_collect_waivered_classes_from_tree`.
 
@@ -5429,28 +5465,21 @@ def _load_waivered_classes(project_root: str) -> frozenset[str]:
 
   # aggregate every module's class-scope waivers -- callers live in other files
   classes: set[str] = set()
-  for dirpath, dirnames, filenames in os.walk(project_root):
-    # prune excluded dirs in place (e.g., .venv, __pycache__)
-    dirnames[:] = [ name for name in dirnames if name not in HARDCODED_EXCLUDES ]
-    for fname in filenames:
-      # only Python source files are scanned
-      if not fname.endswith('.py'):
-        continue
-      path = os.path.join(dirpath, fname)
-      try:
-        with open(path, 'r', encoding = 'utf-8') as handle:
-          source = handle.read()
-      except OSError:
-        continue
+  for path in py_sources.query_python_files(project_root):
+    try:
+      with open(path, 'r', encoding = 'utf-8') as handle:
+        source = handle.read()
+    except OSError:
+      continue
 
-      # a file that does not mention the tag at all is passed over (fast path)
-      if _CALLERS_WAIVER_TAG not in source:
-        continue
-      try:
-        tree = ast.parse(source, filename = path)
-      except SyntaxError:
-        continue
-      classes.update(_collect_waivered_classes_from_tree(tree, source.splitlines()))
+    # a file that does not mention the tag at all is passed over (fast path)
+    if _CALLERS_WAIVER_TAG not in source:
+      continue
+    try:
+      tree = ast.parse(source, filename = path)
+    except SyntaxError:
+      continue
+    classes.update(_collect_waivered_classes_from_tree(tree, source.splitlines()))
 
   # freeze and memoize -- the project-wide scan must run once per root
   frozen = frozenset(classes)
@@ -6692,7 +6721,9 @@ def walk_dir(root: str,
              exclude_substrings: list[str], 
              config: dict | None = None) -> tuple[SuggestionsMap, int]:
   """
-  Walk the directory tree and analyze all Python files for code format issues.
+  Analyze the Python files under a path for code format issues.
+
+  Inside a git checkout what git ignores within the path is left out, unless git ignores the whole path.
 
   Guarantees:
     - A file that fails to parse is skipped and reported to stderr; the walk
@@ -6701,7 +6732,7 @@ def walk_dir(root: str,
       never analyzed.
 
   Args:
-    root: root directory path to scan.
+    root: directory path to scan.
     exclude_substrings: list of substrings to exclude from file paths.
     config: configuration dictionary with settings.
 
@@ -6727,23 +6758,19 @@ def walk_dir(root: str,
   # per-path overrides are keyed off the project root, not the directory scanned
   project_root = config.get('_project_root', root) if config else root
 
-  # recursively walk directory and process all .py files
-  for dirpath, _, filenames in os.walk(root):
-    for fname in filenames:
-      if fname.endswith('.py'):
-        path = os.path.join(dirpath, fname)
-
-        # excluded paths are left out of the scan
-        if any(sub in path for sub in all_excludes):
-          continue
-        try:
-          file_config = resolve_config_for_file(config, path, project_root) if config else config
-          issues = analyze_file(path, file_config)
-          files_processed += 1
-          if issues:
-            all_issues[path].extend(issues)
-        except SyntaxError as error:
-          print(f'[!] Syntax error in {path}: {error}', file = sys.stderr)
+  # every Python file the tree holds, without what git ignores inside it (a tree git ignores whole is read in full)
+  for path in py_sources.query_python_files(root):
+    # excluded paths are left out of the scan
+    if any(sub in path for sub in all_excludes):
+      continue
+    try:
+      file_config = resolve_config_for_file(config, path, project_root) if config else config
+      issues = analyze_file(path, file_config)
+      files_processed += 1
+      if issues:
+        all_issues[path].extend(issues)
+    except SyntaxError as error:
+      print(f'[!] Syntax error in {path}: {error}', file = sys.stderr)
 
   # the count travels with the findings so the caller can print a summary
   return all_issues, files_processed

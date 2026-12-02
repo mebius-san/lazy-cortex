@@ -794,7 +794,8 @@ def land_result(job_dir: Path, target_doc: Path) -> dict:
   # Contract:
   # A report journal whose returned body carries no `spec_role` frontmatter keeps the existing target's frontmatter
   # when that carries `spec_role`; otherwise, with its folder-note beside it, it gets the frontmatter a fresh seed of
-  # that journal beside that note carries, merged with its own keys, each of which keeps its own value, the text below
+  # that journal beside that note carries, merged with its own keys, each of which keeps its own value, the text
+  # below
   # its frontmatter unchanged. The seeded frontmatter is the one for the product owning the journal's folder and
   # carries the type's `iconize_icon` paint, so the iconize matchers, which read `iconize_icon` and `spec_doc_type`,
   # paint the landed report. A body with its own `spec_role`, a document that is not a report journal, and a journal

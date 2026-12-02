@@ -20,8 +20,8 @@ if TYPE_CHECKING:
 _GROUP_BODY = "body"
 _GROUP_CLOSE = "close"
 
-# The leading block: an optional byte-order mark, an opening `---` line, the lazily-shortest run of whole lines, and a closing
-# `---` line ended by a newline or the end of the text. The body group is lazily optional, so an
+# The leading block: an optional byte-order mark, an opening `---` line, the lazily-shortest run of whole lines, and
+# a closing `---` line ended by a newline or the end of the text. The body group is lazily optional, so an
 # empty block `---\n---\n` closes at once instead of stretching to a later `---` in the body.
 _BLOCK_RE = re.compile(
     rf"\A\ufeff?---[ \t]*\r?\n(?P<{_GROUP_BODY}>(?:.*?\n)??)(?P<{_GROUP_CLOSE}>---[ \t]*(?:\r?\n|\Z))",

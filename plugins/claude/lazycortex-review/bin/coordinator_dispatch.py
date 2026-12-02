@@ -115,7 +115,8 @@ _TICKED_LINE_RE = re.compile(r"^>\s*-\s*\[x\]", re.IGNORECASE)
 # The `review` settings key listing the addresses bots used to commit under before they were renamed or retired.
 FORMER_BOT_EMAILS_KEY = "former_bot_emails"
 
-# Error raised for a settings layer that is not valid JSON, filled with the repo's `.claude` dir and core's own report.
+# Error raised for a settings layer that is not valid JSON, filled with the repo's `.claude` dir and core's own
+# report.
 UNPARSEABLE_SETTINGS_TEMPLATE = "unparseable settings under {path}: {detail}"
 # Stderr line for a git-watch item argument that is not valid JSON, filled with the raw argument.
 MALFORMED_ITEM_TEMPLATE = "malformed git-watch item JSON: {item!r}\n"
@@ -558,7 +559,8 @@ def _resolve_trigger(current_report: dict,
   # purpose — a command is itself delivered by an operator commit, so checking edits first
   # would consume the wake as a plain edit and the command would never be seen.
 
-  # waiver: 'frontmatter' is note_ops.build_report's own wire-shape key (module docstring), not a keys.py-promoted constant
+  # waiver: 'frontmatter' is note_ops.build_report's own wire-shape key (module docstring), not a keys.py-promoted
+  # constant
   current_fm, blob_fm = current_report["frontmatter"], blob_report["frontmatter"]
 
   # 1. review-entry — blob has review_active absent/false, current has it true; any author
@@ -833,7 +835,8 @@ def _is_under_review(current_report: dict, markers: dict) -> bool:
   # becoming a full coordinator turn for every document an operator happens to edit.
 
   # an expert payload landed by the postman is picked up even as the review closes around it
-  # waiver: 'frontmatter' is note_ops.build_report's own wire-shape key (module docstring), not a keys.py-promoted constant
+  # waiver: 'frontmatter' is note_ops.build_report's own wire-shape key (module docstring), not a keys.py-promoted
+  # constant
   return (current_report.get("frontmatter") or {}).get(ReviewKey.ACTIVE) is True or bool(
       markers.get(JobMarker.PENDING_WAKE))
 

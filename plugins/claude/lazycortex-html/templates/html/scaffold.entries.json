@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "templates": {
+    ".claude/templates/html/markup-template.html": ["**/*.html", "**/*.htm"],
+    ".claude/templates/html/jinja-template.html": [
+      "**/*.html.j2",
+      "**/*.html.jinja",
+      "**/*.html.jinja2",
+      "**/templates/**/*.html"
+    ],
+    ".claude/templates/html/fragment-template.html": ["**/partials/**/*.html"],
+    ".claude/templates/html/stylesheet-template.css": ["**/*.css"]
+  }
+}

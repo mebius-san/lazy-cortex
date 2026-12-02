@@ -1,7 +1,7 @@
 ---
 chapter_type: walkthrough
 summary: Register a documentation-guideline clause in the project overlay, then confirm lazy-python.docstring-writer honors it in the generated docstring.
-last_regen: 2026-11-29
+last_regen: 2026-12-02
 diagram_spec:
   - anchor: "Registration and dispatch"
     request: "Sequence diagram, registration and dispatch: the user registers an extra_docstring_sections entry (name/style/anchor/ref_exempt) plus optional d2_exempt_marker_attrs / private_name_allowlist in the pyproject.toml [tool.pcf] block, writes the section's content rules in the overlay docs/guidelines/python/documenting_guidelines.md, and dispatches the lazy-python.docstring-writer agent. Participants: user, pyproject.toml [tool.pcf] block, overlay documenting_guidelines.md, docstring-writer agent."
@@ -16,8 +16,8 @@ source_skills:
   - lazy-python.install
   - lazy-python.docstring-writer
   - lazy-python.coding-guidelines
-source_sha: 0f7bd5a43f90b801c81b838142cc0b5010f9edba
-surface_sha: c55f328f5870a63f7bdb4842bfd8ea4b0633877a2120a88d8641d8c33544861a
+source_sha: f1ea4dd6efef5a4c9cc350df545cf9fa4dac3784
+surface_sha: 7b6a4e963a1cffdf47685a00b1311239d01efc5db57b3969858f5c3ea4e07dfe
 ---
 # Add a project-specific documentation-guideline clause and confirm the docstring writer honors it
 
@@ -120,7 +120,7 @@ Read the docstring the agent wrote (or edited). Confirm:
 - Its content follows the style you declared (`bulleted`, in the example) and the wording rule you wrote in the overlay.
 - Every other section still follows the canon's ordinary rules — the overlay only adds to the section machinery, it doesn't relax the zero-tolerance blockers. Among them: no inventory in Summary or Scope (a sentence walking through the fields, axes or cases one by one), no private attributes in `Attributes` unless your declared escape hatch covers them, and the 117-character line limit.
 
-Before that, the agent's Step 5 walks every docstring it wrote against the canon's nine-check Pre-Return Self-Check and rewrites any docstring a check fails. The checks cover what-not-how, no call sequences in Summary, no private internals in prose, no algorithm narration in Scope, no speculative future plans, no tautological dunder Summary, Returns only for a non-`None` return, no private names in `Attributes`, and no inventory in Scope. Most semantic slips are therefore caught before the checker runs. The agent's own Step 6 then runs `chk-py all <file>.py -q` against the changed file as part of its dispatch — a clean run confirms the file passes the deterministic checks; it does not by itself confirm your new section's wording, which is your judgment call at this step.
+Before that, the agent's Step 5 walks every docstring it wrote against the canon's nine-check Pre-Return Self-Check and rewrites any docstring a check fails. The checks cover what-not-how, no call sequences in Summary, no private internals in prose, no algorithm narration in Scope, no speculative future plans, no tautological dunder Summary, Returns only for a non-`None` return, no private names in `Attributes`, and no inventory in Scope. Most semantic slips are therefore caught before the checker runs. The agent's own Step 6 then runs `chk-py all <file>.py -q` against the changed file as part of its dispatch — a clean run confirms the file passes the deterministic checks; it does not by itself confirm your new section's wording, which is your judgment call at this step. The run names the file explicitly, and a file you name is always checked, even when git ignores it; only a directory expanded by `chk-py` skips git-ignored files.
 
 If the section is missing, confirm the registration in `pyproject.toml` uses the exact section `name` your overlay heading uses — a mismatch means the agent has no rule to follow for a section it isn't told exists.
 

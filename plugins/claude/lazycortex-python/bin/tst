@@ -21,8 +21,8 @@
 #   LAZYCORTEX_TST_PASSTHROUGH_PY   set to anything but empty or `0`: passthrough mode, for a
 #       project's own test runner that calls this one. Every argument goes to pytest as given —
 #       no module check, no `-q`, no help shortcut; the caller owns what is run and what is
-#       refused. The only addition is the CPU-yield plugin; the re-export dedup plugin is not
-#       loaded, so the set of tests the caller selects is exactly what runs.
+#       refused. The only addition is the CPU-yield plugin; the re-export dedup and the git-ignore
+#       plugins are not loaded, so the set of tests the caller selects is exactly what runs.
 #   LAZYCORTEX_TOOL_PYTEST          path to the pytest executable to run. The venv resolver is
 #       skipped — the caller has chosen its environment — and the directory of that executable
 #       goes first on PATH, the way an activated venv would put it. A path that names no file
@@ -119,6 +119,11 @@ export PYTHONPATH="${PYTHONPATH:+$PYTHONPATH:}$script_dir"
 # class on Windows) and caps xdist's automatic worker count at all CPUs but two, so several
 # concurrent test runs leave the machine responsive.
 
+# The git-ignore plugin sits there too and loads with `-p _pytest_git_ignored`. Collection then never
+# enters a path git ignores (installed third-party packages, build output), while a path named on the
+# command line is still collected; outside a git checkout it changes nothing. Like the dedup plugin it
+# is left out of passthrough mode, where the caller owns what is collected.
+
 # passthrough mode: the caller's arguments reach pytest as given, with only the CPU-yield plugin added
 if [ "$passthrough" -eq 1 ]; then
   exec "$pytest_bin" -p _pytest_cpu_yield "$@"
@@ -138,4 +143,4 @@ if [ ! -d "$target" ]; then
   exit 1
 fi
 
-exec "$pytest_bin" -q -p _pytest_dedup -p _pytest_cpu_yield "$target"
+exec "$pytest_bin" -q -p _pytest_dedup -p _pytest_cpu_yield -p _pytest_git_ignored "$target"

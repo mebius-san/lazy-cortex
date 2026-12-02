@@ -49,6 +49,26 @@ Requires: lazycortex-core
 
 See [`plugins/claude/lazycortex-experts/`](plugins/claude/lazycortex-experts/) for details.
 
+### lazycortex-html
+
+HTML, Jinja template and CSS discipline as a plugin: one canon and one chk-html checker for pages, templates and stylesheets, plus the HTML and CSS language provider for other lazycortex plugins. Installs once per repo via /lazy-html.install.
+
+3 skills, 3 agents, 1 command, 2 rules, 1 hook
+
+Requires: lazycortex-core
+
+See [`plugins/claude/lazycortex-html/`](plugins/claude/lazycortex-html/) for details.
+
+### lazycortex-js
+
+JavaScript coding discipline as a plugin: rules, reference guidelines, check and test runners, and the JavaScript language provider for other lazycortex plugins.
+
+3 skills, 6 agents, 1 command, 4 rules, 1 hook
+
+Requires: lazycortex-core
+
+See [`plugins/claude/lazycortex-js/`](plugins/claude/lazycortex-js/) for details.
+
 ### lazycortex-observe
 
 Ship lazycortex-core runtime metrics to a Prometheus-compatible observer (Grafana Alloy or OpenTelemetry Collector) — vendor-neutral, observer-server-blind, headless-portable.
@@ -73,7 +93,7 @@ See [`plugins/claude/lazycortex-obsidian/`](plugins/claude/lazycortex-obsidian/)
 
 Python coding discipline as a plugin: shared rules + reference guidelines + chk/tst checkers + PostToolUse hook + docstring-writer/test-writer agents + canonical file template. Installs once per repo via /lazy-python.install.
 
-4 skills, 6 agents, 1 command, 4 rules, 1 hook
+3 skills, 6 agents, 1 command, 4 rules, 1 hook
 
 Requires: lazycortex-core
 
@@ -103,7 +123,7 @@ See [`plugins/claude/lazycortex-specs/`](plugins/claude/lazycortex-specs/) for d
 
 Maintains a curated, LLM-navigable semantic wiki over a markdown+code base — summaries, hierarchical topic tags, and glossed See-also links, kept in sync via git-watch and weekly full-scan routines.
 
-9 skills, 7 agents, 1 command, 2 rules
+10 skills, 7 agents, 1 command, 2 rules
 
 Requires: lazycortex-core
 
@@ -131,6 +151,8 @@ All plugins live in a single Claude Code marketplace. Add the marketplace once, 
 /plugin install lazycortex-core@lazycortex
 /plugin install lazycortex-diagram@lazycortex
 /plugin install lazycortex-experts@lazycortex
+/plugin install lazycortex-html@lazycortex
+/plugin install lazycortex-js@lazycortex
 /plugin install lazycortex-observe@lazycortex
 /plugin install lazycortex-obsidian@lazycortex
 /plugin install lazycortex-python@lazycortex

@@ -992,7 +992,8 @@ def _restore_owned_and_history(
     # #expert/<flat>/<section-id>), since downstream overlays may carry other prefixes; a report's
     # discussion block is tagged but is the main writer's own content, so it is not preserved here.
     # only foreign-owned tagged sections get re-placed; untagged main-writer body and the
-    # caller's own section are passed over — but an ownerless tagged section (owner is None) never matches a None skip_owner.
+    # caller's own section are passed over — but an ownerless tagged section (owner is None) never matches a None
+    # skip_owner.
     if not tagged or (skip_owner is not None and owner == skip_owner):
       continue
     tag_line = _section_tag_line(section_body_only)

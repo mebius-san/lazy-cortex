@@ -11,7 +11,7 @@ import os
 from pathlib import Path
 
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
-from constants import EnvVar, SettingsFile, SettingsKey  # pylint: disable=import-error
+from constants import EnvVar, JobConfigKey, SettingsFile, SettingsKey  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 from lazy_settings import load_section  # pylint: disable=import-error
 
@@ -21,6 +21,9 @@ if TYPE_CHECKING:
 
 
 PROVIDER_TIERS = ( "fable", "opus", "sonnet", "haiku" )
+
+# The reserved provider name an expert entry uses to run on the Claude subscription.
+CLAUDE_PROVIDER = "claude"
 
 _TIER_ENV = {
   "fable":  "ANTHROPIC_DEFAULT_FABLE_MODEL",
@@ -78,11 +81,24 @@ def validate_entry(name: str, entry: object) -> dict:
     stringified.
 
   Raises:
-    ProviderConfigError: If `entry` is not a dict, if `base_url` or `token_env` is missing
-      or blank, if any tier in `PROVIDER_TIERS` is missing from `models`, if any tier value
-      starts with `claude-`, or if `name` is `openai` and any tier value does not start
-      with `rt-openai/`.
+    ProviderConfigError: If `name` is `CLAUDE_PROVIDER`, if `entry` is not a dict, if `base_url`
+      or `token_env` is missing or blank, if any tier in `PROVIDER_TIERS` is missing from
+      `models`, if any tier value starts with `claude-`, or if `name` is `openai` and any tier
+      value does not start with `rt-openai/`.
   """
+
+  # Domain(runtime.providers):
+  # # The Claude subscription has a name of its own
+  # An expert runs on the Claude subscription when it names no provider, and the name `claude`
+  # says the same thing explicitly, so an operator can switch an expert back from a foreign
+  # endpoint by naming the subscription instead of deleting the field. Because that name means
+  # the subscription, no endpoint can be registered under it: a registry entry named `claude`
+  # would be unreachable, shadowed by the subscription it was meant to replace.
+
+  # guard: the subscription's own name cannot label a registry endpoint
+  if name == CLAUDE_PROVIDER:
+    raise ProviderConfigError(f"provider name {CLAUDE_PROVIDER!r} is reserved for the Claude subscription")
+
   # guard: a provider the settings never declared cannot be spawned against
   if not isinstance(entry, dict):
     raise ProviderConfigError(f"provider {name!r} is not declared in settings [providers]")
@@ -142,7 +158,7 @@ def validate_entry(name: str, entry: object) -> dict:
     if off_prefix:
       raise ProviderConfigError(f"provider 'openai': tiers {off_prefix} must use the rt-openai/ prefix")
 
-  # the resolved block is the config.json snapshot shape the pump consumes verbatim
+  # the resolved block is the shape the dispatcher records and the pump's spawn environment consumes
   return {
     ProviderKey.NAME: name,
     ProviderKey.BASE_URL: base_url,
@@ -212,6 +228,43 @@ def resolve_provider(repo: Path, name: str) -> dict:
   # the merged providers registry is the single source of truth for endpoints
   providers = load_section(Path(repo) / SettingsFile.REL, SettingsKey.PROVIDERS)
   return validate_entry(name, providers.get(name))
+
+
+def resolve_expert_provider(repo: Path, entry: dict) -> dict | None:
+  """
+  Resolve the provider an expert entry runs on.
+
+  Guarantees:
+    - An entry with no `provider` field, an empty one, or the reserved name `CLAUDE_PROVIDER`
+      always resolves to `None`: the Claude subscription.
+    - A named provider is resolved only after the entry's own `model` passed `validate_expert_model`.
+
+  Args:
+    repo: Absolute path to the repository whose settings hold the providers registry.
+    entry: The `experts[<expert>]` settings block.
+
+  Returns:
+    The resolved provider block, or `None` when the expert runs on the Claude subscription.
+
+  Raises:
+    ProviderConfigError: If the named provider is not declared or invalid, or the entry's `model`
+      is not a tier alias.
+  """
+
+  # Contract:
+  # This function is the only reader of an expert entry's `provider` field: an absent, empty or
+  # `claude` value MUST yield `None`; any other value MUST yield the registry block, and only when
+  # the entry's `model` is a tier alias or unset.
+
+  name = entry.get(JobConfigKey.PROVIDER)
+
+  # guard: no field, an empty one, or the subscription's own name means no provider
+  if not name or name == CLAUDE_PROVIDER:
+    return None
+
+  # a provider-bound expert's own model must be a tier alias, so the spawn's model passes the tier map
+  validate_expert_model(name, entry.get(JobConfigKey.MODEL))
+  return resolve_provider(repo, name)
 
 
 def resolve_token(token_env: str, *, env_file: Path | None = None) -> str | None:

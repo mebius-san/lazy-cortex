@@ -33,7 +33,7 @@ Dedupe by `id`, preferring the monorepo hit when the same id appears in both.
 
 ### Subtract the routine's current protocols
 
-`Read` `.claude/lazy.settings.json` and take `routines.<routine>.protocols` (absent → empty). The **optional pool** is every discovered candidate whose `id` is NOT already in that list — the mandatory set the configurator seeded is therefore excluded with no analysis.
+Run `Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-core" settings-get routines --key <routine>/protocols)` and take its value (`null` → empty). The **optional pool** is every discovered candidate whose `id` is NOT already in that list — the mandatory set the configurator seeded is therefore excluded with no analysis.
 
 ### Judge relevance — offer only what fits the context
 

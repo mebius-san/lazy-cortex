@@ -492,7 +492,9 @@ def _queue(repo: Path, doc: str, kept: list[str]) -> str:
       gate_dispatch.WireKey.SOURCE: gate_dispatch.build_path_entries([ doc ]),
       gate_dispatch.WireKey.RESULT: gate_dispatch.build_result_entries([ CoherenceJob.RESULT ]),
       gate_dispatch.WireKey.DEDUP_KEY: f"{doc}{CoherenceJob.DEDUP_SUFFIX}:{_fingerprint(repo / doc)}",
-      gate_dispatch.WireKey.PROTOCOLS: [ CoherenceJob.PROTOCOL ],
+      # the check's own list is complete, so it does not inherit the coordinator's playbooks
+      gate_dispatch.WireKey.PROTOCOLS: [ CoherenceJob.PROTOCOL, CoherenceJob.SIGNALS_PROTOCOL ],
+      gate_dispatch.WireKey.INHERIT_PROTOCOLS: False,
   }
   response = gate_dispatch.core_dispatch_job(repo, bundle)
   job_id: str = response[gate_dispatch.WireKey.JOB_ID]

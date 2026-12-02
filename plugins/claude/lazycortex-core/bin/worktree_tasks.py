@@ -13,6 +13,7 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+import sys
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path, PurePosixPath, PureWindowsPath
@@ -135,8 +136,9 @@ class WorktreeTaskManager:
   Each job gets one worktree directory named after its job id, checked out on the job's own branch. The manager
   brings base into a job branch at every claim, but never merges a branch back into base, never opens pull requests,
   and never registers state: a worktree lives exactly as long as the pump's synchronous run over one job, and
-  anything left behind by a crash is an orphan the hourly orphan collection removes. The daemon's main loop is
-  serial by contract, so no live worktree exists while that collection runs.
+  anything left behind by a crash is removed either by the hourly orphan collection or, when its job is retried, by
+  clearing the leftover, which keeps the uncommitted work as a patch. The daemon's main loop is serial by contract,
+  so no live worktree exists while that collection runs.
   """
 
   _LOCAL_CONFIG = ( ".claude/settings.local.json", ".claude/lazy.settings.local.json" )
@@ -165,7 +167,8 @@ class WorktreeTaskManager:
   _MERGE_OPTIONS = ( "-c", "rerere.enabled=false", "--literal-pathspecs" )
   # The index stage that holds base's side of an unmerged path during a merge into the job branch.
   _BASE_STAGE = 3
-  # The conflict kind of each set of index stages an unmerged path holds: 1 the common ancestor, 2 the branch, 3 base.
+  # The conflict kind of each set of index stages an unmerged path holds: 1 the common ancestor, 2 the branch,
+  # 3 base.
   _KIND_BY_STAGES = {
     frozenset({ 1, 2, 3 }): ConflictKind.BOTH_MODIFIED,
     frozenset({ 2, 3 }): ConflictKind.BOTH_ADDED,
@@ -308,7 +311,8 @@ class WorktreeTaskManager:
 
     # Contract:
     # A `start_point` that does not resolve to a commit, a tree or a blob included, fails the creation with
-    # `WorktreeStartError` BEFORE any branch or worktree is created; this applies only when the branch does not exist.
+    # `WorktreeStartError` BEFORE any branch or worktree is created; this applies only when the branch
+    # does not exist.
 
     # Contract:
     # A provisioning failure removes the worktree it was provisioning, keeps the branch, and raises
@@ -430,8 +434,9 @@ class WorktreeTaskManager:
     """
 
     # Contract:
-    # On every failure `merge_base_into_branch` leaves no merge in progress in the worktree and the job branch EXACTLY
-    # at its tip from before the call, a merge commit that landed but cannot be read back included — unless git cannot abort the
+    # On every failure `merge_base_into_branch` leaves no merge in progress in the worktree and the job branch
+    # EXACTLY at its tip from before the call, a merge commit that landed but cannot be read back included — unless
+    # git cannot abort the
     # merge or move the branch back, which the raised error then says; a merge commit is the only way the call moves
     # the branch other than a fast-forward to base.
 
@@ -490,7 +495,8 @@ class WorktreeTaskManager:
     # the branch now ends in the merge commit
     merge_commit = self._find_commit(wt, self._HEAD)
 
-    # guard: the commit landed but its hash cannot be read — the branch goes back to its tip, never reported as no merge
+    # guard: the commit landed but its hash cannot be read — the branch goes back to its tip,
+    # never reported as no merge
     if merge_commit is None:
       raise self._undo_merge_commit(wt, pre_merge_tip)
     return BaseMerge(base_ref, base_commit, pre_merge_tip, merge_commit, conflicts)
@@ -1326,6 +1332,289 @@ class WorktreeTaskManager:
     # the forced removal drops the directory and git's bookkeeping, the branch untouched
     # waiver: git CLI vocabulary, not a domain constant
     self._git("worktree", "remove", "--force", str(wt))
+
+  def clear_leftover(self, job_id: str, patch_path: Path) -> bool:
+    """
+    Free a job's worktree slot that an earlier session left occupied, keeping its uncommitted work as a patch.
+
+    Guarantees:
+      - A `job_id` that contains a path separator or equals `.` or `..`, and a slot that resolves outside the
+        worktree root, raise `WorktreeStartError` before anything is touched.
+      - After a True return the job's worktree slot no longer exists, even when the leftover worktree is locked, so
+        a following `create` for the same job and an existing branch succeeds; the branch tip is never moved.
+      - A symbolic link in the slot, dangling or not, is never followed: only the link is removed, True is returned,
+        no git command runs through it and no patch is written.
+      - Uncommitted work in the leftover worktree (new, changed and binary files) is written to `patch_path` as one
+        patch against the worktree's HEAD that `git apply` accepts on a fresh worktree of the same branch; no
+        patch file is written when there is no such work or when the directory is not a linked worktree of this
+        manager's repository.
+      - The patch is never written over an existing file: when `patch_path` is taken, it goes to the first free
+        sibling named `<stem>-<n><suffix>`, with `n` counting up from 2.
+      - The primary checkout's index, working tree and stash are never touched.
+      - A failure to save the patch never stops the clearing: a git or write failure writes one line to stderr that
+        names the job and states that no copy was kept, and the clearing continues. Once the slot is accepted, only
+        a directory still present after the removal raises `WorktreeStartError`.
+      - An empty slot returns False and writes nothing.
+
+    Notes:
+      - Deletes the leftover directory and drops git's registration of it, unlocking a locked worktree first; the
+        job's branch is kept.
+      - A symbolic link in the slot is only unlinked; the directory it points at is left untouched.
+      - Writes a patch file only when the leftover holds uncommitted work, never over an existing file.
+      - Writes one line to stderr when the uncommitted work could not be saved because of a git or write failure.
+      - Runs git commands inside the leftover worktree and in the primary checkout.
+
+    Args:
+      job_id: Job identifier; names the worktree directory.
+      patch_path: Preferred file for the uncommitted work; when it is taken, the patch goes to the first free
+        numbered sibling instead.
+
+    Returns:
+      True when a directory occupied the slot and was removed, False when the slot was empty.
+
+    Raises:
+      WorktreeStartError: When `job_id` does not name one plain slot, when the slot resolves outside the worktree
+        root, or when the directory is still in place after the removal.
+    """
+
+    # Contract:
+    # A `job_id` that contains a path separator or equals `.` or `..`, and a slot that resolves outside the worktree
+    # root, raise `WorktreeStartError` before anything is touched.
+
+    # Contract:
+    # After `clear_leftover` returns True, the job's worktree slot NO LONGER exists, even when the leftover worktree
+    # is locked, so a following `create` for the same job on the same existing branch succeeds; the branch tip is
+    # never moved.
+
+    # Contract:
+    # A symbolic link in the slot, dangling or not, is NEVER followed: only the link is removed, True is returned,
+    # no git command runs through it and no patch is written.
+
+    # Contract:
+    # Uncommitted work in the leftover worktree, new, changed and binary files included, is written to `patch_path`
+    # as one patch against the worktree's HEAD that `git apply` accepts on a fresh worktree of the same branch.
+    # No patch file is written when there is no such work or when the directory is not a linked worktree of this
+    # manager's repository.
+
+    # Contract:
+    # The patch is NEVER written over an existing file: when `patch_path` is taken, it goes to the first free
+    # sibling named `<stem>-<n><suffix>`, with `n` counting up from 2.
+
+    # Contract:
+    # The primary checkout's index, working tree and stash are NEVER touched.
+
+    # Contract:
+    # A failure to save the patch NEVER stops the clearing: a git or write failure writes one line to stderr that
+    # names the job and states that no copy was kept, and the clearing continues. Once the slot is accepted, only
+    # a directory still present after the removal raises `WorktreeStartError`.
+
+    # Contract:
+    # An empty slot returns False and writes nothing.
+
+    # Domain(runtime.job-execution):
+    # # Uncommitted work is kept, not continued
+    # Work that never reached a commit is not continued by the runtime; it is kept for the operator.
+    # An isolated job runs in its own worktree on a job branch. When its session is killed, the worktree
+    # stays behind holding whatever the session had not committed. The uncommitted work of a session the
+    # runner itself stops, at its time limit or spend limit, is saved as one patch in the job's bundle
+    # right when it is stopped, before the worktree is removed. The saving on the retry covers a session
+    # that died without the runner stopping it: there the uncommitted work is saved the same way and the
+    # worktree is recreated from the branch, so the retry starts from committed work only.
+    # The runtime never applies the patch; it is there for the operator.
+    # This is why a session is told to commit after each finished piece of work: a stopped session keeps
+    # only what it committed.
+
+    # guard: an id that is not one plain name would put the slot outside the worktree root
+    if os.sep in job_id or "/" in job_id or job_id in ( ".", self._PARENT_SEGMENT ):
+      raise WorktreeStartError(f"job id {job_id!r} does not name a worktree slot")
+    wt = self.path_for(job_id)
+
+    # guard: nothing occupies the slot, not even a dangling link — there is nothing to keep or remove
+    if not wt.exists() and not wt.is_symlink():
+      return False
+
+    # guard: a link in the slot is never followed — git run through it would reach whatever it points at, so only
+    # the link itself goes
+    if wt.is_symlink():
+      wt.unlink()
+      return True
+
+    # guard: a slot that resolves outside the worktree root is not this manager's to touch
+    if wt.resolve().parent != self._root.resolve():
+      raise WorktreeStartError(f"leftover worktree {wt} resolves outside {self._root}")
+
+    # the uncommitted work is kept before the directory goes; a failure to keep it does not stop the clearing
+    self._save_leftover(wt, job_id, patch_path)
+
+    # a lock would keep the worktree's registration through the removal and the prune; the worktree is removed with
+    # its bookkeeping, and a directory git does not know as a worktree is deleted outright and any registration left
+    # pointing at it is pruned
+    # waiver: git CLI vocabulary, not a domain constant
+    self._git("worktree", "unlock", str(wt))
+    self.remove(wt)
+    if wt.exists():
+      shutil.rmtree(wt, ignore_errors = True)
+      # waiver: git CLI vocabulary, not a domain constant
+      self._git("worktree", "prune")
+
+    # guard: the directory survived — a worktree cannot be added in its place
+    if wt.exists():
+      raise WorktreeStartError(f"leftover worktree {wt} could not be removed")
+    return True
+
+  def keep_uncommitted(self, job_id: str, patch_path: Path) -> None:
+    """
+    Keep the uncommitted work of a job's worktree as a patch, leaving the worktree in place.
+
+    Notes:
+      - Stages the worktree's changes in the worktree's own index; the primary checkout is left alone.
+      - Writes a patch file only when the worktree holds uncommitted work, never over an existing file: a taken
+        `patch_path` sends the patch to the next free numbered sibling.
+      - Writes one line to stderr when the work could not be saved because of a git or write failure.
+
+    Args:
+      job_id: Job identifier; names the worktree directory.
+      patch_path: Preferred file for the patch; nothing is written when the slot is empty, holds a symbolic link,
+        resolves outside the worktree root, is not a linked worktree of this repository, or holds no uncommitted
+        work.
+    """
+    # guard: an id that is not one plain name would put the slot outside the worktree root
+    if os.sep in job_id or "/" in job_id or job_id in ( ".", self._PARENT_SEGMENT ):
+      return
+    wt = self.path_for(job_id)
+
+    # guard: an empty slot or a link is never read — git run through a link would reach whatever it points at
+    if wt.is_symlink() or not wt.is_dir():
+      return
+
+    # guard: a slot that resolves outside the worktree root is not this manager's to read
+    if wt.resolve().parent != self._root.resolve():
+      return
+
+    # the same saving the next claim's clearing would do, while the directory still stands
+    self._save_leftover(wt, job_id, patch_path)
+
+  def _is_own_linked_worktree(self, wt: Path) -> bool:
+    """
+    Decide whether a directory is the root of a linked worktree of this manager's repository.
+
+    Args:
+      wt: Path to the directory, already known to be no link and to sit directly under the worktree root.
+
+    Returns:
+      True when git run in the directory works in a worktree of its own, whose shared git directory is this
+      repository's; False otherwise, a git failure included.
+    """
+    # where git finds the repository's shared git directory, from the primary checkout and from the directory
+    # waiver: git CLI vocabulary and stdlib decode-error mode, not domain constants
+    own_common = self._git("rev-parse", "--git-common-dir", errors = "surrogateescape")
+    # waiver: git CLI vocabulary, not domain constants
+    asked = ( "--show-toplevel", "--git-dir", "--git-common-dir" )
+    # waiver: git CLI vocabulary and stdlib decode-error mode, not domain constants
+    found = self._git("rev-parse", *asked, cwd = wt, errors = "surrogateescape")
+
+    # guard: git cannot answer for one side — the directory is not taken for a worktree
+    if own_common.returncode != 0 or found.returncode != 0:
+      return False
+    lines = found.stdout.splitlines()
+
+    # guard: an answer of an unexpected shape is not taken for a worktree
+    if len(lines) != len(asked):
+      return False
+
+    # git prints the git directories relative to where it ran, or absolute
+    toplevel, git_dir, common_dir = ( ( wt / line ).resolve() for line in lines )
+
+    # a linked worktree is its own top level, keeps a git directory apart from the shared one, and shares this
+    # repository's
+    return (toplevel == wt.resolve() and git_dir != common_dir
+            and common_dir == ( self._repo / own_common.stdout.strip() ).resolve())
+
+  @staticmethod
+  def _find_free_path(path: Path) -> Path:
+    """
+    Return the given path, or the first sibling `<stem>-<n><suffix>` from 2 upwards, that names no existing file.
+
+    Args:
+      path: The preferred path.
+
+    Returns:
+      A path no file occupies at the time of the call.
+    """
+    # the preferred name first, then numbered siblings until one is free
+    candidate, number = path, 2
+    while candidate.exists() or candidate.is_symlink():
+      candidate = path.with_name(f"{path.stem}-{number}{path.suffix}")
+      number += 1
+    return candidate
+
+  def _save_leftover(self, wt: Path, job_id: str, patch_path: Path) -> None:
+    """
+    Write the uncommitted work of a worktree, new and binary files included, as one patch against its HEAD.
+
+    Notes:
+      - Stages the worktree's changes in the worktree's own index; the primary checkout is left alone.
+      - Never raises on a git or write failure; such a failure writes one line naming the job to stderr instead.
+      - Never overwrites an existing file: a taken `patch_path` sends the patch to the next free numbered sibling.
+
+    Args:
+      wt: Path to the worktree directory.
+      job_id: Job identifier, named in the failure line.
+      patch_path: Preferred file for the patch; nothing is written when there is no work, the directory is not a
+        linked worktree of this repository, or git or the write fails.
+    """
+    # guard: a directory that is not a linked worktree of this repository has no index of its own — git run there
+    # would reach another checkout
+    if not self._is_own_linked_worktree(wt):
+      return
+
+    # the recorded byproducts of provisioning and the bootstrap are not the session's work
+    exclude = self.exclude_file(wt)
+    # waiver: git CLI vocabulary, not a domain constant
+    options = () if exclude is None else ( "-c", f"core.excludesFile={exclude}" )
+
+    # every change, new files included, is staged in the worktree's own index
+    # waiver: git CLI vocabulary, not a domain constant
+    staged = self._git(*options, "add", "-A", cwd = wt)
+
+    # guard: what could not be staged cannot be diffed — no patch is written, and the loss is said
+    if staged.returncode != 0:
+      self._report_lost_leftover(job_id, staged.stderr)
+      return
+
+    # the staged work is taken as one binary-safe diff against the worktree's HEAD
+    # waiver: git CLI vocabulary, not a domain constant
+    diff = subprocess.run([ "git", "diff", "--cached", "--binary", self._HEAD ], cwd = str(wt),
+                          capture_output = True, check = False)
+
+    # guard: git failed — no patch is written, and the loss is said
+    if diff.returncode != 0:
+      # waiver: stdlib codec name and decode-error mode, not domain constants
+      self._report_lost_leftover(job_id, diff.stderr.decode("utf-8", errors = "replace"))
+      return
+
+    # guard: there is no uncommitted work — nothing to keep
+    if not diff.stdout:
+      return
+
+    # the patch lands beside the job's other records, never over an earlier copy; a write failure is said
+    try:
+      self._find_free_path(patch_path).write_bytes(diff.stdout)
+    except OSError as error:
+      self._report_lost_leftover(job_id, str(error))
+
+  @staticmethod
+  def _report_lost_leftover(job_id: str, detail: str) -> None:
+    """
+    Write one stderr line saying that no copy of a job's leftover uncommitted work was kept.
+
+    Args:
+      job_id: Job identifier the line names.
+      detail: The failure's own text; only its last line is kept.
+    """
+    # one line, the failure's last line as its cause
+    cause = ( detail.strip().splitlines() or [ "unknown failure" ] )[-1]
+    sys.stderr.write(f"worktree: job {job_id}: no copy of the leftover uncommitted work was kept: {cause}\n")
 
   def sweep(self) -> list[str]:
     """

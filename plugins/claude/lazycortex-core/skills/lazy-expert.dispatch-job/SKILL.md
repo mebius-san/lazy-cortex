@@ -30,6 +30,10 @@ Required inputs from the caller:
 - `source_inline` / `context_inline` (dicts of filename → text, optional) — content that exists in no file, written into the same two buckets at dispatch time.
 - `result` (list of `{"path": "result/<filename>"}` objects, optional) — each names one file created as an empty placeholder under `<job_dir>/result/` for the expert to fill.
 - `can_commit_in_repo` (boolean, optional) — the commit right of this one job, overriding the expert's `can_commit_in_repo` default; `false` makes the pump inject the no-commit clause. Absent, the expert's default applies; a non-boolean is refused by `dispatch-job`.
+- `inherit_protocols` (boolean, optional) — whether the job also receives the protocols of the routine or job that dispatches it.
+  - Absent or `true`: the job receives the dispatching routine's or job's protocols, then the bundle's `protocols`.
+  - `false`: the job receives only the bundle's `protocols`.
+  - Non-boolean, `null` included: `dispatch-job` refuses the bundle and queues no job.
 
 Pre-flight checks:
 1. `expert_name` must be a non-empty string. If absent → abort: "`expert_name` is required."
@@ -62,7 +66,7 @@ Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-core"
 
 If it prints `null` → abort with outcome `aborted-no-experts-entry` and the message "`<expert_name>` is not registered in `lazy.settings.json[experts]`."
 
-Then run the core `dispatch-job` verb with the job bundle on stdin — `expert`, `payload`, `protocols` (a JSON array, `[]` when empty), plus whichever of the io keys `source` / `context` / `source_inline` / `context_inline` / `result` and the `can_commit_in_repo` override the caller passed:
+Then run the core `dispatch-job` verb with the job bundle on stdin — `expert`, `payload`, `protocols` (a JSON array, `[]` when empty), plus whichever of the io keys `source` / `context` / `source_inline` / `context_inline` / `result` and the `can_commit_in_repo` and `inherit_protocols` overrides the caller passed:
 
 ```
 Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-core" dispatch-job <<'EOF'

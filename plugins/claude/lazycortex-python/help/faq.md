@@ -1,13 +1,12 @@
 ---
 chapter_type: faq
 summary: Answers to common questions about installing, running, and customising lazycortex-python across style, docstrings, knowledge markers, tests, and the checker stack.
-last_regen: 2026-11-29
+last_regen: 2026-12-02
 no_diagram: true
 source_skills:
   - lazy-python.install
   - lazy-python.audit
   - lazy-python.check-style
-  - lazy-python.knowledge-sweep
   - lazy-python.docstring-writer
   - lazy-python.test-writer
   - lazy-python.code-reviewer
@@ -22,8 +21,8 @@ source_skills:
   - review.py
   - lazy-python.coding-guidelines
   - lazy-python.checking-guidelines
-source_sha: 0f7bd5a43f90b801c81b838142cc0b5010f9edba
-surface_sha: 6faa7d89061e158aef74aa76499144492d90075eb6d5a85fe3e83a89482e24c0
+source_sha: fa621e7f582bcd9f28e0d750dcd52a92df159c53
+surface_sha: 26151e833f7a51cf7f8b318d5ddd63696126a0f891dc1c8ffdd3ea39b62319e4
 ---
 # Frequently asked questions
 
@@ -92,6 +91,12 @@ The always-loaded style rule's Verification Order scopes each run by the moment 
 ## Can I run `mypy`, `pylint`, or `ruff` directly instead of `chk-py`?
 
 No. The plugin enforces running all style and type validation through `chk-py`. The aggregator runs `pcf`, `toi`, `cmp`, `mypy`, `ruff`, and `pylint` in that order with shared config from `pyproject.toml` (the guideline review, `chk-py review`, is its own subcommand); calling any one tool directly skips earlier phases and can produce misleading results. Similarly, use `tst-py` rather than raw `pytest` — the wrapper applies project-wide pytest args and uses the correct venv, and it takes the bare module name (`tst-py core -q`, `tst-py billing -q`), never a file path or a `.py` filename.
+
+---
+
+## I passed a directory to `chk-py` and files under it were not checked. Why?
+
+When a checker scans a directory inside a git checkout, it sees what the repository sees: tracked files and new files git does not ignore. Anything git ignores — installed third-party packages, build output, a vendored tree — is somebody else's code and is skipped by a scan that only passes through it. Two cases are still checked: a single file you name explicitly is always checked, whatever git ignores, and a directory that git ignores as a whole is scanned in full when you name it on purpose. Outside a git checkout no ignore rule exists, so the whole directory is scanned apart from the venv and bytecode caches. If git's listing fails for a directory inside a checkout, the scan falls back to walking the tree and prints the failure on stderr rather than passing over it silently.
 
 ---
 
@@ -269,13 +274,15 @@ If a new `__init__.py` in your project is not picking up the dedicated template,
 
 Always use `lazy-python.domain-writer` for a `Domain(…):` block and `lazy-python.contract-writer` for a `Contract:` block. Both agents read the documenting canon and the project's domain-groups dictionary (for domain-writer) on every dispatch, validate against them, and verify their own edits with `chk-py all <file>.py -q` before finishing — a hand-written block reliably drifts from the format canon or, for domain blocks, uses a group that is not in the project's dictionary. `lazy-python.contract-writer` also carries the one sanctioned exception to "docstrings go through `lazy-python.docstring-writer`": it syncs the owning docstring's `Guarantees` (or `Subclassing`) section in the same pass, since that section's content is authoritative from the contract block it was written for.
 
-A `Domain(…):` block opens with just the group name in parentheses — `# Domain(network.retries):` — nothing after the colon. Neither agent invents a domain group: when no listed group in the dictionary fits a mechanic, `lazy-python.domain-writer` parks the block under the reserved `Domain(unfiled):` group and reports a candidate name and gloss for you to file. That parked block shows up as a checker finding on every run until it is filed — see the next question for the sweep that clears a backlog of them.
+A `Domain(…):` block opens with just the group name in parentheses — `# Domain(network.retries):` — nothing after the colon. Neither agent invents a domain group: when no listed group in the dictionary fits a mechanic, `lazy-python.domain-writer` parks the block under the reserved `Domain(unfiled):` group and reports a candidate name and gloss for you to file. That parked block shows up as a checker finding on every run until it is filed — see the next question for the sweep, which now lives in the wiki plugin, that clears a backlog of them.
 
 ---
 
-## What is `/lazy-python.knowledge-sweep`, and when do I need it?
+## Where did `/lazy-python.knowledge-sweep` go, and when do I need the sweep?
 
-The canon expects `Domain(…):` and `Contract:` markers to be written at the same time as the code they describe — `lazy-python.domain-writer` and `lazy-python.contract-writer` are the per-edit route. `/lazy-python.knowledge-sweep` is the backfill route for code that predates that discipline, or for a repo whose domain-groups dictionary just grew: it walks a scope of Python sources, first growing the dictionary from whatever `Domain(unfiled):` blocks and subject-area vocabulary are already parked in the sources, then dispatches the two writer agents file by file against the grown dictionary, runs two corpus-wide consolidation passes over what the writers produced, and finally re-verifies and commits everything it touched.
+The skill no longer ships with this plugin. The knowledge sweep, together with the dictionary check, now lives in the wiki plugin as `/lazy-wiki.knowledge-sweep`, which is language-neutral: it sweeps the code the domain tooling reads, whatever language each file is written in. This plugin remains the Python language provider — it supplies the Python side of the sweep, namely the scan of Python sources for knowledge-marker blocks (the `knowledge-blocks` verb of the plugin's CLI) and the two writer agents that actually write the blocks. If a note, script or habit of yours still names `/lazy-python.knowledge-sweep`, use `/lazy-wiki.knowledge-sweep` instead; it needs the wiki plugin installed.
+
+The canon expects `Domain(…):` and `Contract:` markers to be written at the same time as the code they describe — `lazy-python.domain-writer` and `lazy-python.contract-writer` are the per-edit route. `/lazy-wiki.knowledge-sweep` is the backfill route for code that predates that discipline, or for a repo whose domain-groups dictionary just grew: it walks a scope of sources, first growing the dictionary from whatever `Domain(unfiled):` blocks and subject-area vocabulary are already parked in them, then dispatches the writer agents of the language plugin that owns each file, file by file, against the grown dictionary, runs two corpus-wide consolidation passes over what the writers produced, and finally re-verifies and commits everything it touched.
 
 The sweep is non-interactive throughout: growing the dictionary, consolidating it, and consolidating the contracts are each settled by the sweep itself rather than asked about cluster by cluster or block by block. Every settled cut — every group added, renamed, merged, or split; every contract removed or reworded — is reported back in full so you can overrule a specific name or boundary against the finished result, but nothing waits on an `AskUserQuestion` mid-run.
 
@@ -283,7 +290,7 @@ Run it when: a batch of `Domain(unfiled):` findings has piled up and nobody is c
 
 ---
 
-## What do the dictionary-consolidation and contract-consolidation steps in the sweep actually do?
+## What do the dictionary-consolidation and contract-consolidation steps in `/lazy-wiki.knowledge-sweep` actually do?
 
 After the writer agents run file by file, two passes catch drift that no single dispatch could see — each dispatch only ever looked at one file, never the corpus. Dictionary consolidation collapses synonym group names into one, splits a group whose blocks turned out to cover two unrelated subjects, folds a group holding a single block into its nearest neighbour unless the subject is genuinely separate, re-checks every surviving name against the dictionary's own naming law, and rewrites glosses to match what each group actually ended up holding — then refiles every block whose group changed. Contract consolidation removes any block the documenting canon's exclusions reject (presentation details, signature-obvious facts, pure implementation details), converges one guarantee stated across sibling classes into a single phrasing — moving it to the base class when the base is what enforces it — and folds redundant copies of one guarantee, but only when the copies address the same audience: a block on a hook that a subclass overrides, or on a surface with its own readers, survives even when its wording matches another block word for word. Both passes settle their cut and report it in full rather than asking about each merge.
 
@@ -311,7 +318,7 @@ A guarantee that is part of an interface's protocol belongs on the interface (or
 
 ## Where does the domain-groups dictionary live, and who owns it?
 
-The default path is `docs/guidelines/domain-groups.md`, beside the project's other guideline documents — a language-neutral registry of `## <group>` headings with one-line glosses, shared by every language's knowledge markers (not just Python's). `.claude/lazy.settings.json[wiki.domains.dictionary]` overrides that convention when set. `/lazy-python.install` deliberately does not seed this file — it is either created by the wiki plugin's domain configurator (for a repo that runs that tooling) or by `/lazy-python.knowledge-sweep` the first time it grows a dictionary from parked knowledge. Both `lazy-python.domain-writer` and `/lazy-python.knowledge-sweep` read whatever path the dispatch or settings name, falling back to the `docs/guidelines/domain-groups.md` convention only when nothing else is configured.
+The default path is `docs/guidelines/domain-groups.md`, beside the project's other guideline documents — a language-neutral registry of `## <group>` headings with one-line glosses, shared by every language's knowledge markers (not just Python's). `.claude/lazy.settings.json[wiki.domains.dictionary]` overrides that convention when set. `/lazy-python.install` deliberately does not seed this file — it is either created by the wiki plugin's domain configurator (for a repo that runs that tooling) or by `/lazy-wiki.knowledge-sweep` the first time it grows a dictionary from parked knowledge. Both `lazy-python.domain-writer` and `/lazy-wiki.knowledge-sweep` read whatever path the dispatch or settings name, falling back to the `docs/guidelines/domain-groups.md` convention only when nothing else is configured.
 
 ---
 
@@ -335,7 +342,7 @@ Check 14 fires when an expert with `workspace: branch` exists, your project venv
 
 ## `/lazy-python.audit` warns about the domain-groups dictionary (Check 12). What does that mean?
 
-Check 12 fires when your sources already carry `Domain(…):` blocks but no dictionary exists at the configured (or conventional) path. The style checker deliberately never reads the dictionary itself — it only recognises the reserved `unfiled` literal — so marked code with no dictionary passes every checker while validating its groups against nothing. The fix is `/lazy-python.knowledge-sweep`: it builds the dictionary from whatever knowledge is already parked and refiles the blocks against it. A repo with no `Domain(…)` blocks yet, or one whose dictionary already exists, reports `PASS` here regardless.
+Check 12 fires when your sources already carry `Domain(…):` blocks but no dictionary exists at the configured (or conventional) path. The style checker deliberately never reads the dictionary itself — it only recognises the reserved `unfiled` literal — so marked code with no dictionary passes every checker while validating its groups against nothing. The fix is `/lazy-wiki.knowledge-sweep` (the sweep lives in the wiki plugin now): it builds the dictionary from whatever knowledge is already parked and refiles the blocks against it. A repo with no `Domain(…)` blocks yet, or one whose dictionary already exists, reports `PASS` here regardless.
 
 ---
 

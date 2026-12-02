@@ -1024,6 +1024,8 @@ def _build_bundle(  # pylint: disable=too-many-locals
       JobKey.EXPERT: expert,
       JobKey.PAYLOAD: request,
       JobKey.PROTOCOLS: _build_protocols(review, class_cfg),
+      # the writer's own list is complete, so it does not inherit the coordinator's playbook
+      JobKey.INHERIT_PROTOCOLS: False,
       JobKey.RESULT: request[JobKey.RESULT],
   }
 

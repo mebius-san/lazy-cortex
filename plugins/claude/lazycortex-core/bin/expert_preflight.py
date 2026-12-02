@@ -62,11 +62,15 @@ from expert_pump import (  # noqa: E402
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
 # pylint: disable-next=import-error,wrong-import-position
-from expert_runtime import resolve_agent_model  # noqa: E402
+from expert_runtime import SessionTimeoutConfigError, resolve_agent_model, resolve_session_timeout_sec  # noqa: E402
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
 # pylint: disable-next=import-error,wrong-import-position
 from lazy_settings import load_section, resolve_agent_model_tier  # noqa: E402
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
+# pylint: disable-next=import-error,wrong-import-position
+from model_limits import ModelLimitsConfigError, resolve_max_budget_usd, validate  # noqa: E402
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
 # pylint: disable-next=import-error,wrong-import-position
@@ -79,7 +83,8 @@ from plugin_locator import query_repo_root  # noqa: E402
 # sys.path
 # pylint: disable-next=import-error,wrong-import-position
 from provider_env import (  # noqa: E402
-  ProviderConfigError, ProviderKey, apply_spawn_env, resolve_provider, resolve_token, validate_expert_model,
+  CLAUDE_PROVIDER, ProviderConfigError, ProviderKey, apply_spawn_env, resolve_expert_provider, resolve_token,
+  validate_entry,
 )
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
@@ -569,10 +574,11 @@ def _repo_checks(repo: Path) -> list[dict]:
     one `fail` per uncovered sandbox write location, plus one `warn` per uncovered sandbox read
     location, one `fail` per gated `permissions.additionalDirectories` entry in the tracked
     `.claude/settings.json`, one `warn` per gated entry in `.claude/settings.local.json`, and one
-    `fail` per settings file that does not parse; empty when the checkout owns every inbox it scans,
-    its sandbox scope matches its declaration and covers everything it grants with the retry closed
-    (or records no scope and declares none, or confinement off), and its settings files carry no
-    gated entry.
+    `fail` per settings file that does not parse, one `fail` for a malformed `models` block, and one `warn`
+    for a `providers` entry under the reserved name `claude`; empty when the checkout owns every inbox it
+    scans, its sandbox scope matches its declaration and covers everything it grants with the retry closed
+    (or records no scope and declares none, or confinement off), its settings files carry no gated entry,
+    and its `models` block and providers registry are sound.
 
   Raises:
     json.JSONDecodeError: If the tracked `lazy.settings.json` or its local overlay is not valid JSON.
@@ -582,7 +588,7 @@ def _repo_checks(repo: Path) -> list[dict]:
   return [
     _build_finding(Level.FAIL, f"inbox ownership: {finding[InboxGuardKey.DETAIL]}")
     for finding in check_inbox_collision(repo)
-  ] + _sandbox_checks(repo) + _settings_scope_checks(repo)
+  ] + _sandbox_checks(repo) + _settings_scope_checks(repo) + _checkout_limit_checks(repo)
 
 
 def _read_settings_doc(path: Path) -> tuple[object, str | None]:
@@ -798,7 +804,9 @@ def _static_checks(repo: Path, expert: str, entry: dict | None) -> list[dict]:
   launching nothing. A missing or unresolvable required reference and an unresolved model are
   reported as `fail`. An explicit model outside the four tier aliases is a `fail` for an expert
   bound to a provider, matching the refusal dispatch raises, and a soft `warn` for an expert
-  without one. A declared queue `priority` that is not an integer is reported as a `warn`.
+  without one. A declared queue `priority` that is not an integer is reported as a `warn`. The findings of the
+  expert's own session-limit checks, a malformed `timeout_sec` or `max_budget_usd`, are reported too; the
+  checkout-wide `models` block is left to the checkout-level checks.
 
   Notes:
     - Reads `lazy.settings.json`, its local overlay, the referenced files and each declared
@@ -863,23 +871,26 @@ def _static_checks(repo: Path, expert: str, entry: dict | None) -> list[dict]:
   findings.extend(_mcp_config_checks(repo, entry.get(JobConfigKey.MCP_CONFIG)))
   findings.extend(_setting_sources_checks(entry.get(JobConfigKey.SETTING_SOURCES)))
   findings.extend(_priority_checks(entry))
+  findings.extend(_limit_checks(repo, expert))
 
   # the operator's own settings file reaches a spawn only when the expert opts into the user scope
   # waiver: external Claude Code setting-source scope name, not an internal key
   if "user" in normalize_setting_sources(entry.get(JobConfigKey.SETTING_SOURCES)):
     findings.extend(_user_scope_checks())
 
-  # a provider-bound expert's own model must be a tier alias — the dispatch refuses anything else
+  # the provider the dispatch would resolve: a refusal it would raise is a FAIL here too
   model = entry.get(JobConfigKey.MODEL)
-  provider_name = entry.get(JobConfigKey.PROVIDER)
-  if provider_name and model:
-    try:
-      validate_expert_model(provider_name, model)
-    except ProviderConfigError as error:
-      findings.append(_build_finding(Level.FAIL, str(error)))
+  provider_refused = False
+  provider = None
+  try:
+    provider = resolve_expert_provider(repo, entry)
+  except ProviderConfigError as error:
+    provider_refused = True
+    findings.append(_build_finding(Level.FAIL, str(error)))
 
-  # elsewhere an unrecognized pin is only a soft warning — the CLI may still accept the alias
-  elif model and isinstance(model, str) and not _is_known_model(repo, model):
+  # on the Claude subscription an unrecognized pin is only a soft warning — the CLI may still accept the alias
+  if provider is None and not provider_refused and model and isinstance(model, str) \
+      and not _is_known_model(repo, model):
     findings.append(_build_finding(Level.WARN, f"model '{model}' is not a known tier nor present in agent_models"))
 
   # Domain(runtime.preflight):
@@ -1018,6 +1029,77 @@ def _priority_checks(entry: dict) -> list[dict]:
     f"priority value {entry[EXPERT_PRIORITY_KEY]!r} is not an integer "
     f"(served at the default {DEFAULT_EXPERT_PRIORITY})",
   ) ]
+
+
+def _limit_checks(repo: Path, expert: str) -> list[dict]:
+  """
+  Flag the expert's own session limits that a dispatch or a claim of the expert would refuse.
+
+  The checkout-wide `models` block is judged once per run by the checkout-level checks, never here.
+
+  Args:
+    repo: Repository root whose settings hold the limits.
+    expert: Bare local expert name being validated.
+
+  Returns:
+    A `fail` finding for an expert `timeout_sec` that is not a positive integer and a `fail` finding for a
+    malformed expert `max_budget_usd`; empty when none applies or when the `models` block itself is malformed.
+
+  Raises:
+    json.JSONDecodeError: If the tracked `lazy.settings.json` or its local overlay is not valid JSON.
+  """
+  findings: list[dict] = []
+
+  # the session time limit, checked as dispatch checks it
+  try:
+    resolve_session_timeout_sec(repo, expert)
+  except SessionTimeoutConfigError as error:
+    findings.append(_build_finding(Level.FAIL, str(error)))
+
+  # guard: a malformed `models` block hides the expert's own limit; the checkout-level checks report the block
+  try:
+    validate(repo)
+  except ModelLimitsConfigError:
+    return findings
+
+  # the expert's own spend limit, checked as dispatch checks it
+  try:
+    validate(repo, expert = expert)
+  except ModelLimitsConfigError as error:
+    findings.append(_build_finding(Level.FAIL, str(error)))
+  return findings
+
+
+def _checkout_limit_checks(repo: Path) -> list[dict]:
+  """
+  Flag the checkout-wide spend-limit block and provider registry entries every expert's job would meet.
+
+  Args:
+    repo: Repository root whose settings hold the `models` block and the providers registry.
+
+  Returns:
+    A `fail` finding for a malformed `models` block and a `warn` finding for a `providers` entry under the
+    reserved name `claude`; empty when neither applies.
+
+  Raises:
+    json.JSONDecodeError: If the tracked `lazy.settings.json` or its local overlay is not valid JSON.
+  """
+  findings: list[dict] = []
+
+  # the `models` block, checked as the pump checks it before any job is claimed
+  try:
+    validate(repo)
+  except ModelLimitsConfigError as error:
+    findings.append(_build_finding(Level.FAIL, str(error)))
+
+  # a registry entry under the subscription's own name can never be reached; the registry check names why
+  providers = load_section(_resolve_settings_path(repo), SettingsKey.PROVIDERS)
+  if CLAUDE_PROVIDER in providers:
+    try:
+      validate_entry(CLAUDE_PROVIDER, providers[CLAUDE_PROVIDER])
+    except ProviderConfigError as error:
+      findings.append(_build_finding(Level.WARN, f"providers.{CLAUDE_PROVIDER}: {error}"))
+  return findings
 
 
 def _is_known_model(repo: Path, model: str) -> bool:
@@ -1259,7 +1341,8 @@ def _read_and_unlink_debug_file(debug_file: str) -> str:
   return text
 
 
-def _apply_provider_probe(repo: Path, entry: dict, env: dict[str, str]) -> tuple[str | None, str | None]:
+def _apply_provider_probe(repo: Path, entry: dict,
+                          env: dict[str, str]) -> tuple[str | None, str | None, str | None]:
   """
   Point a provider-bound expert's probe at the endpoint and model its real job would use.
 
@@ -1272,34 +1355,40 @@ def _apply_provider_probe(repo: Path, entry: dict, env: dict[str, str]) -> tuple
     env: Probe spawn environment to rewrite.
 
   Returns:
-    A tuple of the refusal message (or `None` when the probe may spawn) and the model the probe runs on.
+    A tuple of the refusal message (or `None` when the probe may spawn), the model the probe runs on, and the
+    name of the provider the probe is bound to (`None` for the Claude subscription).
 
   Raises:
     json.JSONDecodeError: If the tracked `lazy.settings.json` or its local overlay is not valid JSON.
   """
-  # the job's model: the expert's own pin, else its agent's tier — exactly what dispatch records
-  model = entry.get(JobConfigKey.MODEL) or resolve_agent_model(repo, entry.get(JobConfigKey.AGENT))
-
   # guard: a provider the dispatch would refuse leaves nothing to probe
   try:
-    provider = resolve_provider(repo, entry[JobConfigKey.PROVIDER])
+    provider = resolve_expert_provider(repo, entry)
   except ProviderConfigError as error:
-    return str(error), model
+    refused_model = entry.get(JobConfigKey.MODEL) or resolve_agent_model(repo, entry.get(JobConfigKey.AGENT))
+    return str(error), refused_model, None
+
+  # guard: the Claude subscription needs no endpoint, token or environment rewrite, and pins only its own model
+  if provider is None:
+    return None, entry.get(JobConfigKey.MODEL), None
+
+  # the job's model: the expert's own pin, else its agent's tier — exactly what dispatch records
+  model = entry.get(JobConfigKey.MODEL) or resolve_agent_model(repo, entry.get(JobConfigKey.AGENT))
 
   # guard: the pump fails the job before the spawn when the token is nowhere to be found
   if (token := resolve_token(provider[ProviderKey.TOKEN_ENV])) is None:
     return (
       f"provider {provider[ProviderKey.NAME]!r}: token variable {provider[ProviderKey.TOKEN_ENV]!r} "
       f"is set neither in the environment nor in ~/.claude/.env"
-    ), model
+    ), model, provider[ProviderKey.NAME]
 
   # the probe's environment becomes the job's: provider endpoint in, operator credentials out
   daemon_token_env = load_section(_resolve_settings_path(repo), SettingsKey.DAEMON).get(DaemonKey.TOKEN_ENV)
   apply_spawn_env(env, provider, token, daemon_token_env = daemon_token_env)
-  return None, model
+  return None, model, provider[ProviderKey.NAME]
 
 
-def _run_probe(repo: Path, entry: dict) -> dict:
+def _run_probe(repo: Path, entry: dict, *, expert: str | None = None) -> dict:
   """
   Emulate one expert launch and classify its MCP init and agent resolution.
 
@@ -1314,6 +1403,11 @@ def _run_probe(repo: Path, entry: dict) -> dict:
   provider's environment, so it reaches the same endpoint and model as the real job. A provider the
   dispatch would refuse, or a token found nowhere, is reported as a spawn error and nothing is
   launched.
+
+  For a probe that names its expert, the command line carries the same `--max-budget-usd` limit the
+  pump would resolve for that expert, provider and model. That model is the one the pump uses: the
+  expert's pin, else the tier of its agent; a subscription probe still carries no `--model`. A
+  malformed `models` settings block is reported as a spawn error and nothing is launched.
 
   Notes:
     - Spawns one real `claude` subprocess inside the repository and blocks until it exits or the
@@ -1330,10 +1424,12 @@ def _run_probe(repo: Path, entry: dict) -> dict:
   Args:
     repo: Repository root the probe spawn runs inside.
     entry: The `experts[<expert>]` settings block.
+    expert: Expert key the probe stands for, used to resolve its session spend limit; `None` probes without a limit.
 
   Returns:
     A dynamic-result dict with `exit`, `duration_s`, `timed_out`, `spawn_error` (the message, or
-    `None` when the spawn started; carries the refusal message when the provider is refused),
+    `None` when the spawn started; carries the refusal message when the provider is refused
+    or the `models` block is malformed),
     `agent_resolved`, a per-server `servers` list, and a
     `best_effort_plugin_dirs` flag.
 
@@ -1342,20 +1438,30 @@ def _run_probe(repo: Path, entry: dict) -> dict:
   """
   env, best_effort = _build_probe_env(repo)
   mcp_config = entry.get(JobConfigKey.MCP_CONFIG)
-  model = entry.get(JobConfigKey.MODEL)
 
   # a provider-bound probe reaches the job's own endpoint and model; a refusal the pump would meet is
-  # reported as a spawn error and nothing is launched
-  spawn_error: str | None = None
-  if entry.get(JobConfigKey.PROVIDER):
-    spawn_error, model = _apply_provider_probe(repo, entry, env)
+  # reported as a spawn error and nothing is launched; a subscription expert keeps its own env and model
+  spawn_error, model, provider_name = _apply_provider_probe(repo, entry, env)
+
+  # the session spend limit the real spawn of this expert would get; a malformed block is a refusal the pump
+  # would meet too, so it is reported as a spawn error and nothing is launched
+  max_budget_usd = None
+  if expert is not None and spawn_error is None:
+    try:
+      max_budget_usd = resolve_max_budget_usd(
+        repo, expert = expert, provider = provider_name,
+        # the limit follows the model the pump resolves, the agent's tier when the expert pins none
+        model = model or resolve_agent_model(repo, entry.get(JobConfigKey.AGENT)),
+      )
+    except ModelLimitsConfigError as error:
+      spawn_error = str(error)
 
   # build the same command line the pump would spawn, then bolt on MCP debug output
   argv = build_expert_argv(
     repo, env,
     contract_path = _resolve_contract_path(), model = model, mcp_config = mcp_config,
     agent_ref = entry.get(JobConfigKey.AGENT) or "", prompt = _PROBE_PROMPT,
-    setting_sources = entry.get(JobConfigKey.SETTING_SOURCES),
+    setting_sources = entry.get(JobConfigKey.SETTING_SOURCES), max_budget_usd = max_budget_usd,
   )
 
   # the MCP debug log lands in a temp file the probe writes and this run removes once read
@@ -1607,7 +1713,7 @@ def evaluate_expert(repo: Path, expert: str, *, probe: bool) -> dict:
     if _load_rate_guard_cfg(repo)[RateLimitGuardKey.ENABLED] and rate_limit_flag.is_raised():
       dynamic = { ResultKey.SKIPPED: HaltReason.RATE_LIMIT }
     else:
-      dynamic = _run_probe(repo, entry)
+      dynamic = _run_probe(repo, entry, expert = expert)
 
   # fixes are proposed only for a failing expert — a passing one has nothing to repair
   verdict = _compute_verdict(static, dynamic)

@@ -239,8 +239,8 @@ def _find_open_command(text: str) -> str | None:
   """
   # the coordinator's own reading of an open command: never one inside a code fence or a foreign protected section;
   # a revision read from git keeps its CRLF endings, and the reading takes LF text
-  # waiver: `plugins/claude/lazycortex-specs/bin/note_ops.py` shares this basename; in a whole-project mypy run the bare
-  # import resolves to that unrelated module, so mypy checks the attribute against the wrong file's shape
+  # waiver: `plugins/claude/lazycortex-specs/bin/note_ops.py` shares this basename; in a whole-project mypy run the
+  # bare import resolves to that unrelated module, so mypy checks the attribute against the wrong file's shape
   return _note_ops.find_open_command_body(text.replace("\r\n", "\n"))  # type: ignore[attr-defined]
 
 
@@ -518,8 +518,8 @@ def main(argv: list[str]) -> int:
 
   # the system identities and the history are read together; either failing leaves the answer unknown
   try:
-    # waiver: `plugins/claude/lazycortex-specs/bin/coordinator_dispatch.py` shares this basename; a whole-project mypy
-    # run resolves the bare import to that unrelated module and checks the attributes against the wrong file
+    # waiver: `plugins/claude/lazycortex-specs/bin/coordinator_dispatch.py` shares this basename; a whole-project
+    # mypy run resolves the bare import to that unrelated module and checks the attributes against the wrong file
     bot_emails = _coordinator_dispatch.collect_bot_emails(  # type: ignore[attr-defined]
         _coordinator_dispatch.load_settings(  # type: ignore[attr-defined]
             _review_locator.query_settings_root(file_path.parent)),

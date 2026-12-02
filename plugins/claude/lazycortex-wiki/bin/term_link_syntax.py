@@ -135,8 +135,8 @@ class TermLink:
     # A wikilink is read from left to right. The first pipe ends the link's target, and everything after it is the
     # link text. Inside a table row a pipe has to be escaped with a backslash to survive the row, so an escaped pipe
     # ends the target exactly as a plain one does, and the backslash belongs to the separator, never to the target.
-    # The first hash mark of the target opens its anchor, and everything after it up to the pipe is the anchor. A hash
-    # mark that appears only in the link text is just text and opens nothing.
+    # The first hash mark of the target opens its anchor, and everything after it up to the pipe is the anchor.
+    # A hash mark that appears only in the link text is just text and opens nothing.
 
     # the first pipe, plain or escaped, ends the target; the first `#` of the target opens its anchor
     pipe = inner.find(PIPE)

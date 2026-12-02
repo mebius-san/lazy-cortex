@@ -23,8 +23,8 @@ import banner as _banner  # pylint: disable=import-error
 import core_settings as _core_settings  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 import doc_class as _doc_class  # pylint: disable=import-error
-# waiver: `plugins/claude/lazycortex-specs/bin/note_ops.py` shares this basename; in a whole-project mypy run the bare
-# `import note_ops` below resolves to that unrelated module instead (this dir's `__init__.py` makes review's
+# waiver: `plugins/claude/lazycortex-specs/bin/note_ops.py` shares this basename; in a whole-project mypy run the
+# bare `import note_ops` below resolves to that unrelated module instead (this dir's `__init__.py` makes review's
 # own copy package-qualified as `bin.note_ops`), so mypy checks the attribute against the wrong file's shape
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 import note_ops as _note_ops  # type: ignore  # pylint: disable=import-error
@@ -375,7 +375,8 @@ def _check_callout_tags(settings_root: Path, settings: dict, findings: list[dict
       # callout had no author and no way to be answered.
 
       # every callout not in the closed vocabulary FAILs, named by its repo-relative path and line
-      # waiver: 'callouts'/'tag'/'line' are note_ops.build_report's own wire-shape keys, not keys.py-promoted constants
+      # waiver: 'callouts'/'tag'/'line' are note_ops.build_report's own wire-shape keys, not keys.py-promoted
+      # constants
       for callout in report["callouts"]:
         # waiver: 'tag' is note_ops.build_report's own wire-shape key, not a keys.py-promoted constant
         tag = callout["tag"]

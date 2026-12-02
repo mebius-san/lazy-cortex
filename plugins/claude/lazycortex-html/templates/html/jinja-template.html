@@ -1,0 +1,42 @@
+{% extends "base.html" %}
+{% import "macros/cards.html" as cards %}
+
+{# constants of the page #}
+{% set page_size = 20 %}
+
+{# one row of the entry list #}
+{% macro render_entry_row(entry) %}
+  <li class="entry-row">{{ cards.render_card(entry, compact = true) }}</li>
+{% endmacro render_entry_row %}
+
+{# page title #}
+{% block title %}Page title{% endblock title %}
+
+{# main content #}
+{% block content %}
+  <ul class="entry-list">
+    {% for entry in entries[:page_size] %}
+      {{ render_entry_row(entry) }}
+    {% endfor %}
+  </ul>
+{% endblock content %}
+
+{#
+  authoring notes (delete before saving):
+
+  - Order of a template: extends, import / from (one per line), set
+    constants, macros, blocks in the order the parent declares them.
+  - A template that extends another holds nothing outside its blocks; every
+    endblock and endmacro names what it closes.
+  - Comments are template comments, never HTML comments: a template comment
+    does not reach the browser.
+  - Two spaces per level; elements and template blocks nest in one ladder.
+  - Every chunk after a blank line starts with a lowercase purpose comment.
+  - Names a template defines are snake_case, three characters or more; a
+    macro name starts with a verb, a loop variable is named after its item.
+  - One space on each side of = in set and in keyword arguments; strings in
+    template tags take double quotes.
+  - A set names a constant used more than once; a value used once goes where
+    it is used.
+  - Run the project's chk-html on the file before finishing.
+#}

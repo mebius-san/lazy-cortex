@@ -39,7 +39,8 @@ if TYPE_CHECKING:
 
 _BIN_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(_BIN_DIR))
-# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via sys.path
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
 # pylint: disable-next=import-error,wrong-import-position
 from constants import EnvVar, HooksKey, SettingsFile, SettingsKey  # noqa: E402
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
@@ -177,7 +178,8 @@ def _disabled_hooks(cwd: Path | None) -> frozenset[str]:
   try:
     # waiver: lazy_settings is imported inside this try so any failure to load it leaves no hook disabled;
     # a module-level import would make a broken settings loader take the hook down instead of failing open
-    # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via sys.path
+    # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime
+    # via sys.path
     import lazy_settings  # type: ignore  # noqa: E402  # pylint: disable=import-error
     section = lazy_settings.load_section(settings_path, SettingsKey.HOOKS)
   except Exception:

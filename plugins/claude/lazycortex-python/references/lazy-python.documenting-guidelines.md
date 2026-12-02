@@ -29,7 +29,7 @@ in the sibling `lazy-python.comment-guidelines.md`.
   - Adding speculative future plans (“Future additions can be added”, “Could be extended with”); they are not a caller contract.
   - A dunder Summary that only restates the dunder (“Initialize the instance”, “Enter the context manager”, “Exit the context manager”) with no caller-visible purpose.
   - Grounding a rule in an example from another module (`as X does in path/to/module.py`) in `Subclassing`, `Notes`, or `Guarantees`; a docstring states the rule and stops.
-  - Exciding the line length limit of 117 characters.
+  - Exceeding the line-length limit (`max_line_length` in `[tool.pcf]`).
 - Preservation rules:
   - When editing an existing docstring, keep all valid parts intact unless they are: Probably wrong or Do not describe the current code or describe it incorrectly or Violate these guidelines.
   - Do not remove existing **Guarantees** sections from method docstrings unless they are factually wrong or contradict the current code behavior.
@@ -63,7 +63,7 @@ in the sibling `lazy-python.comment-guidelines.md`.
   - Keep paragraphs short and task-oriented.
   - Avoid redundant sections when there is nothing meaningful to add.
   - Start section text with two spaces of indentation relative to the section title.
-  - Limit the length of any text line to 117 characters.
+  - Keep every text line within the line-length limit (`max_line_length` in `[tool.pcf]`).
   - No LaTeX or math markup anywhere in Python source — docstrings and ALL comments alike: `Domain(...)` blocks, `Contract:` blocks, `Decision:` markers, and plain `#` comments. Forbidden in any docstring section and in any comment: `$...$` / `$$...$$` inline and block math, `\(...\)` / `\[...\]` delimiters, and backslash commands (`\frac`, `\sum`, `\in`, `\leq`, `\geq`, `\cdot`, `\times`, `\alpha`–`\omega`, `\sqrt`, `\mathbb`, etc.). Write formulas in plain prose with backticked identifiers and unicode operators where needed (e.g. "the effective factor is `1 - r`, with `r` in `[-1, 1]`"). Source is read in the editor by humans and by Python tooling, neither of which renders math; producing Obsidian-compatible LaTeX from these plain-text formulas belongs to the markdown-assembly tooling, at build time.
 
 ## Docstrings

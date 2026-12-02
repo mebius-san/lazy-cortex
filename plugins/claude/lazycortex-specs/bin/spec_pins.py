@@ -352,7 +352,8 @@ def main(argv: list[str]) -> int:
 
   # Contract:
   # With `--check` the verb MUST write nothing and exit 0 when at least one document would change, 1 when none
-  # would; any failure MUST exit 2, so a migration step's `applies_when` predicate never reads a failure as an answer.
+  # would; any failure MUST exit 2, so a migration step's `applies_when` predicate never reads a failure as an
+  # answer.
 
   parser = argparse.ArgumentParser(prog = Keys.PROG)
   parser.add_argument(Keys.ARG_CWD, default = None, help = Keys.ARG_CWD_HELP)

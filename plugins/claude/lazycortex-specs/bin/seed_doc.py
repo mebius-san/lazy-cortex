@@ -420,8 +420,8 @@ def render_seed(repo: Path,
 
   # Contract:
   # Rendering a seed writes nothing. The rendered document carries `spec_stage: empty` and the folder-note's
-  # `spec_source_requests` only when its type is declared with `stages: true`; a document of any other type, such as a
-  # report journal, carries neither key, whatever its template held.
+  # `spec_source_requests` only when its type is declared with `stages: true`; a document of any other type, such as
+  # a report journal, carries neither key, whatever its template held.
 
   # the note's own declarations drive the template chain, exactly as a scaffold's would
   note_text = note_path.read_text(encoding = "utf-8")

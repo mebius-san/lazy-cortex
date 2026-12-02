@@ -102,6 +102,10 @@ The `version:` frontmatter field on protocols is the **protocol's own** version 
 
 Reference files document contracts, schemas, and protocols. They MUST NOT contain executable steps, "Execution discipline" preambles, or Report sections — those belong in skills/agents that *apply* the contract.
 
+### 8.1 Clause style
+
+A contract, protocol or aspect clause follows `lazy-core.rule-writing § 6.1`: a case and an action, as bullets, with no scene-setting and no back-references.
+
 ## 9. Protocol scope fence — no consumer-config leakage
 
 A `*-protocol.md` file documents the WIRE contract: what the dispatcher writes into `request.json`, what the expert writes into `response.json`, the per-kind contents of `source/` / `context/` / `result/`, and the side-effect rules the expert respects while handling one request. See `lazy-core.expert-protocols-contract.md § 1 Out of scope` for the full negative list.

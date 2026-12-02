@@ -1,0 +1,193 @@
+#!/usr/bin/env bash
+# tst — JavaScript test runner for the lazycortex-js plugin (`tst-js`).
+#
+# Needs `node` and nothing else: a `node:test` suite runs on the interpreter alone, so tst
+# never reads package.json, never looks at node_modules and never installs anything — in
+# protected mode (LAZYCORTEX_PROTECTED) exactly as outside it. It settles the node executable
+# (Node >= 24 on PATH, or the one LAZYCORTEX_TOOL_NODE names), sources the optional
+# project-env bootstrap (js.env_source in .claude/lazy.settings.json), then runs `node --test`
+# on the test files of the requested module under tests/<module>/, or of all of tests/ if no
+# arg is given. `all` is the module name for the whole suite, so `tst all` and a bare `tst`
+# are the same run; a module with no tests/<module>/ directory is refused up front, naming
+# the modules that do exist.
+#
+# The tests/ tree is the one at the project root — the top level of the checkout the run
+# belongs to, a linked worktree's own root inside a worktree — and node runs from there, so a
+# call from a subdirectory runs the same suite as a call from the root.
+#
+# Test files are `*.test.js`, `*.test.mjs` and `*.test.cjs`, at any depth under the scope
+# (node_modules directories excepted). The tests/ tree is shared with other languages' tests
+# (`test_*.py`), so node is always handed explicit globs — `tests/**/*.test.js`,
+# `tests/<module>/**/*.test.mjs` — never a bare directory, in which `node --test` finds nothing.
+#
+# A scope that holds no test file is NOT a green run: `node --test` itself exits 0 without a
+# word when its globs match nothing, so tst refuses before node runs, with one line on stderr
+# and exit code 5 (the code pytest gives for "no tests collected"). This covers a module
+# directory that holds only another language's tests, and a tests/ tree with no JavaScript
+# test at all. Test files that define no test end the same way: a file without a test is not
+# a passing test, and a run that executed none prints `no tests ran` and exits 5.
+#
+# Output: quiet. `bin/tst-reporter.mjs` prints nothing for passing tests, every failure in
+# full, one summary line such as `1 failed, 14 passed in 0.42s`, and after it one
+# `SLOW <seconds>s <file>:<line>:<column> - <name>` line per test that ran longer than 0.5 s
+# (told only; it never changes the exit code).
+#
+# CPU yield: `bin/tst-cpu-yield.mjs` is preloaded into the runner and every test-file process
+# and lowers their priority (niceness 10 / below-normal class), and `--test-concurrency` is
+# set to the number of CPUs minus two, at least one, so several concurrent test runs leave
+# the machine responsive.
+#
+# Usage:
+#   tst                  # run every test file under tests/
+#   tst all              # the same whole-suite run, by name
+#   tst <module>         # run the test files under tests/<module>/ only
+#   tst -q [<module>]    # -q is accepted as a no-op
+#   tst --help           # print this usage
+#
+# Exit codes:
+#   0   every test passed
+#   1   a test failed (node's own code); also a bad argument, an unknown module, a missing
+#       tests/ directory, no node on PATH or one older than Node 24, LAZYCORTEX_TOOL_NODE
+#       naming no file, and a failure of the env bootstrap (each with its cause on stderr)
+#   5   the scope holds no `*.test.js` / `*.test.mjs` / `*.test.cjs` file, or its test files
+#       define no test
+#
+# Two environment variables change the run; with neither set it is as described above.
+#
+#   LAZYCORTEX_TST_PASSTHROUGH_JS   set to anything but empty or `0`: passthrough mode, for a
+#       project's own test runner that calls this one. Every argument goes to `node --test`
+#       as given — no module check, no `-q`, no help shortcut, no no-test-files refusal, no
+#       reporter; the caller owns what is run and what is refused. The only additions are the
+#       CPU-yield preload and the `--test-concurrency` cap, placed before the caller's
+#       arguments so a `--test-concurrency` of the caller's own wins. The run stays in the
+#       caller's working directory.
+#   LAZYCORTEX_TOOL_NODE            path to the node executable to run. The Node 24 floor is
+#       not checked — the caller has chosen its node — and the directory of that executable
+#       goes first on PATH. A path that names no file is refused.
+#
+# Runs standalone from a bare terminal — CLAUDE_PLUGIN_ROOT / CLAUDE_PLUGIN_DATA are not
+# read: the shared helpers (_cfg_modules.sh) derive the project root themselves. Of those
+# helpers tst uses the node probe and the project root only, never the modules resolver.
+set -e
+set -u
+set -o pipefail
+
+# directory containing the script
+script_dir="$(cd "$(dirname "$0")" && pwd)"
+
+# exit code of a run whose scope holds no test file
+no_tests_exit=5
+
+function print_help() {
+  echo "run JavaScript tests via node --test"
+  echo "usage: tst [<module>]"
+  echo
+  echo "  <module>   one of the names under tests/ (e.g., 'core', 'api'), or 'all'"
+  echo "             omit (or pass 'all') to run the whole suite"
+  echo "             test files are *.test.js, *.test.mjs and *.test.cjs; a scope with none exits 5"
+  echo
+  echo "  -q         accepted as no-op"
+  echo "  --help     this help"
+  echo
+  echo "environment:"
+  echo "  LAZYCORTEX_TST_PASSTHROUGH_JS   anything but empty or 0: every argument goes to node --test as given"
+  echo "  LAZYCORTEX_TOOL_NODE            path to the node executable to run instead of the one on PATH"
+  echo
+}
+
+# passthrough mode: LAZYCORTEX_TST_PASSTHROUGH_JS set to anything but empty or `0`
+passthrough=0
+if [ -n "${LAZYCORTEX_TST_PASSTHROUGH_JS:-}" ] && [ "${LAZYCORTEX_TST_PASSTHROUGH_JS}" != "0" ]; then
+  passthrough=1
+fi
+
+# the module argument is parsed only when this runner is the endpoint; in passthrough mode the
+# arguments stay untouched in "$@" for node
+mod=""
+if [ "$passthrough" -eq 0 ]; then
+  # help shortcut
+  if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
+    print_help
+    exit 0
+  fi
+
+  # parse args: collect non-flag positional, swallow -q
+  while [ -n "${1-}" ]; do
+    if [ "$1" = "-q" ]; then
+      shift
+      continue
+    fi
+    if [ -z "$mod" ]; then
+      mod="$1"
+    else
+      echo "tst: unexpected extra arg: $1" >&2
+      print_help
+      exit 1
+    fi
+    shift
+  done
+fi
+
+# the node to run: the one the caller names, else the one on PATH at the supported version;
+# each refusal is one line on stderr naming the cause. The helpers file is sourced for the
+# node probe and the project root alone — nothing here reads package.json or node_modules.
+source "$script_dir/_cfg_modules.sh"
+_require_node || exit 1
+node_bin="$_lazy_js_node_bin"
+
+# Optional project-env bootstrap (js.env_source) — must run after node is settled and before
+# node is exec'd, in this same shell so exports are inherited.
+source "$script_dir/_ensure_env.sh"
+
+# the test-file processes run at once: all CPUs this process may use but two, at least one
+concurrency="$("${LAZYCORTEX_PYTHON:-python3}" -c \
+  'import os; print(max(1, len(os.sched_getaffinity(0)) - 2) if hasattr(os, "sched_getaffinity") else max(1, (os.cpu_count() or 1) - 2))' \
+  2>/dev/null)" || concurrency=1
+
+# passthrough mode: the caller's arguments reach node --test as given, with only the CPU yield added
+if [ "$passthrough" -eq 1 ]; then
+  exec "$node_bin" --import "$script_dir/tst-cpu-yield.mjs" --test "--test-concurrency=${concurrency}" "$@"
+fi
+
+# the suite is the one of the project root, wherever below it the run was started
+if ! cd "$_project_dir" 2>/dev/null; then
+  echo "tst: cannot enter the project root $_project_dir" >&2
+  exit 1
+fi
+
+# `all` and no argument are the same whole-suite run; anything else scopes to tests/<mod>/
+if [ -z "$mod" ] || [ "$mod" = "all" ]; then
+  target="tests/"
+else
+  target="tests/${mod}/"
+fi
+
+# refuse an unknown module before node runs, naming what tests/ actually holds
+if [ ! -d "$target" ]; then
+  if [ "$target" = "tests/" ]; then
+    echo "tst: no tests/ directory in $PWD" >&2
+  else
+    echo "tst: no such module '${mod}' — tests/${mod}/ does not exist" >&2
+    modules=""
+    for module_dir in tests/*/; do
+      if [ -d "$module_dir" ]; then
+        modules="${modules}$(basename "$module_dir") "
+      fi
+    done
+    echo "tst: modules under tests/: ${modules}" >&2
+  fi
+  exit 1
+fi
+
+# refuse a scope without a single test file: node --test exits 0 in silence when its globs match nothing
+first_test="$(find "$target" -name node_modules -prune -o -type f \
+  \( -name '*.test.js' -o -name '*.test.mjs' -o -name '*.test.cjs' \) -print -quit 2>/dev/null || true)"
+if [ -z "$first_test" ]; then
+  echo "tst: no test files (*.test.js, *.test.mjs, *.test.cjs) under ${target}" >&2
+  exit "$no_tests_exit"
+fi
+
+exec "$node_bin" --import "$script_dir/tst-cpu-yield.mjs" --test \
+  "--test-reporter=$script_dir/tst-reporter.mjs" "--test-reporter-destination=stdout" \
+  "--test-concurrency=${concurrency}" \
+  "${target}**/*.test.js" "${target}**/*.test.mjs" "${target}**/*.test.cjs"

@@ -1,0 +1,38 @@
+// This template encodes lazy-js.testing-guidelines.md § Test File Pattern.
+// One describe per production class, titled with the class name; every describe and every test carries
+// a comment line above it; every assertion carries a message. The class under test is imported by its
+// full relative specifier, in a block of its own after the Node built-ins:
+//   import { ExampleClass } from "../../src/example/example-class.js";
+// Replace placeholders, delete this authoring comment block, and start filling in real tests.
+
+import assert from "node:assert/strict";
+import { describe, test } from "node:test";
+
+/**
+ * @import { TestContext } from "node:test"
+ */
+
+
+/**
+ * Make <WHAT_THE_BUILDER_MAKES>.
+ *
+ * @param {TestContext} ctx - Context of the test that asks, which runs the cleanup when the test ends.
+ * @returns {string[]} <RETURN_DESCRIPTION>.
+ */
+function makeItems(ctx) {
+  // <WHAT_IS_BUILT_AND_WHAT_IS_CLEANED_UP>
+  const items = [ "first" ];
+  ctx.after(() => items.splice(0));
+  return items;
+}
+
+
+// Test unit for ExampleClass.
+describe("ExampleClass", () => {
+  // Test that <EXPECTED_BEHAVIOUR>.
+  test("<subject>: <variation>", (ctx) => {
+    // <WHAT_THIS_BLOCK_ARRANGES_AND_CHECKS>
+    const items = makeItems(ctx);
+    assert.equal(items.length, 1, `expected one item, got ${items.length}`);
+  });
+});

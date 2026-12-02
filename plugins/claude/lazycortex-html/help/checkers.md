@@ -1,0 +1,104 @@
+---
+chapter_type: block
+summary: One command, chk-html, checks pages, templates, fragments and stylesheets in two phases plus a guideline review, and /lazy-html.check-style drives the whole pass.
+diagram_spec:
+  anchor: "How a check run flows"
+  request: "Flow of a markup check: chk-html all runs the hcf phase and then the djl phase, both always run, findings share one format and waivers; chk-html review is a separate step that writes a manifest and exits 2 while pending, the lazy-html.code-reviewer agent writes findings JSON, and chk-html review --render prints them and exits 1 on a FAIL"
+source_skills:
+  - lazy-html.check-style
+  - chk
+  - djl.py
+  - hcf.py
+  - html_changed_files.py
+  - html_review.py
+last_regen: 2026-12-02
+source_sha: 56db5207d6853233715997d17008016c5aac1d0e
+surface_sha: ce79d8aa93d48ae1fae2da8c58c8d5ba08355afb8998d876c41013f8c33f0dc1
+---
+# Checking markup with one command
+
+Markup drifts quietly: the browser accepts almost anything, so nobody notices an unindented loop body, an inline style or a colour repeated in forty rules until the file is unreadable. This block is how you find out. `chk-html` is the one command that checks HTML pages, Jinja templates, template fragments and CSS, and `/lazy-html.check-style` is the guided pass that wraps it with a read of the files and a judgement review.
+
+A page without template tags is simply a template that uses none, so there is no per-kind mode and no per-kind configuration. A page, a template, a fragment and a stylesheet all go through the same phases, print findings in the same format and are silenced by the same waiver mechanism.
+
+## What's in this block
+
+**`chk-html all`** runs the two mechanical phases in sequence. Both always run, even when the first leaves findings, so one run shows everything. The command exits 0 when nothing is left, 1 when a phase left findings, and 2 on a usage or environment error. Pass `-q` in every automated run. Without a path it checks every file in the project that carries one of the plugin's extensions and that git does not ignore; with a path it checks that file or directory. You can also run one phase alone with `chk-html hcf` or `chk-html djl`. The `chk-html` wrapper is deployed into your project's `cli/` folder by `/lazy-html.install`; run it as `bash ./cli/chk-html ...`.
+
+**The `hcf` phase** ships with the plugin and needs nothing installed beyond Python. It checks layout (indentation, line length, blank lines, trailing whitespace, how an opening tag wraps), comments (every block that follows a blank line starts with a purpose comment, markers carry their clause, comments do not share a line with markup), naming (kebab-case classes, ids and custom properties, snake_case template names, an allowed-languages check), template conventions (quote style, spacing around `=`, ordering of imports, macros and sets, named `endblock` and `endmacro`) and the CSS rules (one declaration per line, no hex or named colours outside a custom property, no `!important`, no vendor prefixes, no duplicate properties, bounded selector depth, declaration order). Each finding prints as `<path>:<line>: note: [<check>] <message>`.
+
+**The `djl` phase** runs djLint at the version the plugin pins, under the canon's own rule set rather than djLint's defaults. It covers the structure of HTML and template tags, attribute rules and the accessibility floor. It finds djLint on `PATH` at the pinned version first, then through `uvx`. With neither, it stops with one line naming the pinned version, so a missing tool never passes silently. `/lazy-html.install` installs the pinned djLint with `uv` when it is available. Never run djLint by hand: its defaults are a different rule set and its findings would ignore your waivers.
+
+**`chk-html review`** is the third phase and is deliberately not part of `all`. It judges what depends on meaning: whether a purpose comment states a purpose, whether a name says what an element is rather than how it looks, whether repeated markup should be one macro, whether a stylesheet goes from the general to the specific, whether a waiver's reason holds. It never calls a model itself. It collects the scope (the paths you give, otherwise the files changed against `HEAD` plus untracked ones; `--base <ref>` diffs against a ref you name instead, which is how a multi-commit unit of work is reviewed whole), gathers every guideline layer that applies, writes a manifest under `.runtime/lazy-html/review/`, names the `lazy-html.code-reviewer` agent to dispatch, and exits 2 while the review is pending. `chk-html review --render <findings.json>` then prints what the agent wrote, with a severity of `FAIL`, `WARN` or `INFO`, and exits 1 when a `FAIL` is among them. `--render` takes the findings file alone; combining it with a path or `--base` is a usage error.
+
+**The changed-files listing** is the plugin's `changed-files` verb. It prints the changed and untracked files that carry one of the plugin's extensions, one repo-relative path per line, relative to `HEAD`. Deleted files, minified stylesheets, dependency and vendor folders and paths your project excludes are left out. `/lazy-html.check-style` uses it to find its scope when you name no files; it needs a git repository.
+
+**`/lazy-html.check-style`** is the guided pass you run after a batch of markup edits and before committing. It works through seven steps and reports one outcome line per step: read the canon and your project overlays; identify the modified files; review them manually for what no checker can prove (purpose comments, names, repeated structure, values that deserve a custom property, waiver reasons, knowledge blocks, preserved markers); run `chk-html all` on the files and then on the whole project; run the guideline review; fix what remains; re-verify. Findings are fixed in the markup, never by switching a check off.
+
+## How they work together
+
+Day to day you rarely type the phases yourself. The edit hook, covered in its own block, runs the `hcf` phase on each file Claude edits and feeds findings back as context. When you want the full picture, run `bash ./cli/chk-html all <file> -q` on one file, or on the directory when more than three files in it changed, and `bash ./cli/chk-html all -q` for the whole project before you commit. A file you touched leaves the loop clean as a whole, including findings that were there before your edit.
+
+A green `chk-html all` proves form only. Reach for `/lazy-html.check-style` when you want the judged rules covered too: it adds the manual read and the review phase, dispatches `lazy-html.code-reviewer` for you when the review is pending, and carries every `FAIL` back into the fix step. The review repeats only while a `FAIL` is open. `WARN` and `INFO` findings are not fixed on their own: the report counts them per file and asks you whether to fix those too.
+
+If the review is pending and the agent cannot be dispatched where you are working, the pass asks you what to do. You can leave the manifest for a session that can dispatch it, or skip the review for this run; a pending review is never passed over silently.
+
+When a check complains, fix the markup. Where the markup is right as written and the check is not, write a `waiver: <reason>` comment on the line directly above the offending line, in the comment syntax the place calls for. The reason must be real; an empty one silences nothing. Checks the canon marks as not waivable (indentation, line length, blank lines, tag wrapping, purpose comments, element closing and the tool-directive check, among others) ignore waivers. The text `djlint:off` is itself a finding.
+
+## Common adjustments
+
+The runner reads an optional `html` section of the project's settings with three keys: `exclude` (path globs neither phase reads), `allowed_languages` (default English only) and `max_line_length` (default 117). Git-ignored files, `node_modules/`, `.venv/`, `vendor/`, `.obsidian/` and `*.min.css` are always left out. A file you name explicitly is checked even when an exclude glob matches it. Treat these keys as a last resort: adding an exclude, allowing another language or raising the line limit weakens the pipeline, and the canon requires your explicit approval for that exact change. The review flags a diff that does it quietly.
+
+To review a whole unit of work that spans several commits, pass `--base <ref>` naming the commit the work started from. To review the whole project rather than the diff, name the root: `chk-html review .`.
+
+## Where this fits
+
+The rules that define what these checks enforce are in the discipline block, the edit hook that runs `hcf` automatically is in the hook block, and the reviewer agent and the knowledge-block writers are in the agents block. `/lazy-html.install` deploys the wrapper and the pinned djLint; `/lazy-html.audit` verifies both are in place.
+
+## How a check run flows
+
+```mermaid
+%%{init: {'themeVariables':{'background':'transparent','lineColor':'#000','textColor':'#000','edgeLabelBackground':'#fff'},'themeCSS':'.edgeLabel{background-color:transparent!important}.edgeLabel p{background-color:transparent!important}','flowchart':{'diagramPadding':5,'useMaxWidth':true}}}%%
+flowchart LR
+  chkHtmlAll["chk-html all"]
+  runHcfPhase["Run hcf phase"]
+  runDjlPhase["Run djl phase"]
+  shareFindings["Findings share one format and waivers"]
+  chkHtmlReview["chk-html review"]
+  writeManifest["Write manifest"]
+  exitPending["Exit 2 while pending"]
+  codeReviewerWrites["lazy-html.code-reviewer writes findings JSON"]
+  renderFindings["chk-html review --render prints findings"]
+  failSchemeCheck{"FAIL scheme?"}
+  exitFail["Exit 1"]
+  exitClean["Exit without failure"]
+
+  chkHtmlAll -->|starts| runHcfPhase
+  runHcfPhase -->|then always| runDjlPhase
+  runDjlPhase -->|always runs| shareFindings
+  chkHtmlReview -->|writes| writeManifest
+  writeManifest -->|pending| exitPending
+  exitPending -->|hands off| codeReviewerWrites
+  codeReviewerWrites -->|findings JSON| renderFindings
+  renderFindings -->|checks| failSchemeCheck
+  failSchemeCheck -->|FAIL| exitFail
+  failSchemeCheck -->|no FAIL| exitClean
+
+  classDef entry fill:#1e3a5f,stroke:#4a90e2,color:#fff
+  classDef guard fill:#5f4a1e,stroke:#e2a14a,color:#fff
+  classDef action fill:#1e5f3a,stroke:#4ae290,color:#fff
+  classDef success fill:#0d4d2a,stroke:#4ae290,color:#fff,stroke-width:2px
+  classDef error fill:#5f1e1e,stroke:#e24a4a,color:#fff,stroke-width:2px
+  class chkHtmlAll entry
+  class chkHtmlReview entry
+  class runHcfPhase action
+  class runDjlPhase action
+  class shareFindings action
+  class writeManifest action
+  class exitPending action
+  class codeReviewerWrites action
+  class renderFindings action
+  class failSchemeCheck guard
+  class exitFail error
+  class exitClean success
+```

@@ -823,7 +823,8 @@ def _parse_hook_payload_path(payload: str) -> str:
   if not isinstance(data, dict):
     return ""
 
-  # the response carries the path the tool actually wrote; the input path is the request, used when no response names one
+  # the response carries the path the tool actually wrote; the input path is the request, used when no response names
+  # one
   path = (data[_HOOK_RESPONSE].get(_HOOK_RESPONSE_PATH) if isinstance(data.get(_HOOK_RESPONSE), dict) else None) \
       or (data[_HOOK_INPUT].get(_HOOK_INPUT_PATH) if isinstance(data.get(_HOOK_INPUT), dict) else None)
   return path if isinstance(path, str) else ""
@@ -2730,7 +2731,8 @@ def eval_when(when: dict, path: str, frontmatter: dict) -> bool:
     elif key == WhenKey.BASENAME_IN:
       # guard: 'basename_in' must carry an iterable container
       if not isinstance(expected, (list, tuple, set)):
-        # waiver: reporting the type name of an arbitrary YAML-supplied value; type(x).__name__ is the right idiom here — no project class-system object to query
+        # waiver: reporting the type name of an arbitrary YAML-supplied value; type(x).__name__ is the right idiom
+        # here — no project class-system object to query
         raise IconizeError(BASENAME_IN_NOT_LIST.format(kind = type(expected).__name__))
 
       # the basename must be in the container

@@ -1,0 +1,42 @@
+---
+chapter_type: block
+summary: Per-project additions to the markup and CSS canon, kept in two overlay files that are read after the canon and win on conflict.
+no_diagram: true
+source_skills:
+  - lazy-html.install
+  - lazy-html.markup-guidelines
+  - lazy-html.css-guidelines
+  - lazy-html.guidelines-index
+last_regen: 2026-12-02
+source_sha: 56db5207d6853233715997d17008016c5aac1d0e
+surface_sha: f19556c14c623637888ef46a8cbbb0e135dff4574f578da057b369feb7fda241
+---
+# Overlay: your project's own additions to the markup canon
+
+The canon that `lazycortex-html` ships is the same for every project. Your project is not: it may name its CSS custom properties in a house style, fix a set of layout classes, or settle a Jinja convention the canon leaves open. The overlay is where those conventions live. It is two plain markdown files in your repository, owned by you, that Claude and the reviewer read right after the canon and obey when the two disagree.
+
+Nothing in this block is shipped as an executable. The only plugin action involved is the one that creates the empty stubs when you install.
+
+## What's in this block
+
+**`docs/guidelines/html/markup_guidelines.md`.** Your additions to `lazy-html.markup-guidelines`: the canon for HTML pages, Jinja templates and template fragments. Use it for conventions about structure, naming, template tags or accessibility that go beyond what the canon says.
+
+**`docs/guidelines/html/css_guidelines.md`.** Your additions to `lazy-html.css-guidelines`: the canon for stylesheets, whether they sit in a `.css` file or in a `<style>` element. Use it for conventions about custom-property names, selector style or file organisation.
+
+Both files start as stubs. Each opens with a heading, `Project additions to markup guidelines` or `Project additions to CSS guidelines`, and one sentence saying that the file refines the matching canon reference and is read after it. Everything below that sentence is yours to write.
+
+## How they work together
+
+**Creation.** `/lazy-html.install` writes a stub for each overlay that does not exist yet. An overlay that is already there is never touched, whatever it holds, so re-running install after a plugin update cannot overwrite your text. The install report says `overlay-created-N` when it wrote at least one stub and `overlay-already-present` when both files were already in place.
+
+**Precedence.** The canon's index states the order: an overlay is read after the canon file it refines and overrides it on conflict. When the canon asks for one thing and your overlay another, the overlay is what Claude follows while writing markup and what the reviewer judges against. The markup overlay refines the markup canon and the CSS overlay refines the CSS canon, so a change to a template draws on the markup pair and a change to a stylesheet draws on the CSS pair.
+
+**The limit.** An overlay refines the canon; it never switches a check off. Turning a check off, or loosening it with an `exclude` entry, an extra allowed language or a higher line limit, is a configuration change that needs your explicit approval for that exact change, and an overlay is not the place for it. When the markup is right and a check is wrong, the route is a narrow waiver comment on the construct, not a sentence in the overlay.
+
+**What to put in it.** Write a convention the project actually holds and a reader can apply without asking: a naming scheme, a required structure, a preference between two forms the canon allows. Keep each entry short and state the rule, not the history. Because the overlay is read after the canon, there is no need to repeat canon rules in it.
+
+**Keeping it healthy.** `/lazy-html.audit` includes the overlays in its read-only checks, so a deleted or missing overlay shows up as a finding. Its repair route is `/lazy-html.install`, which writes the missing stub and leaves every existing file alone.
+
+## Where this fits
+
+The `discipline` block holds the canon the overlay refines: the two always-on rules and the four reference guidelines. The `install-and-audit` block is where the stubs are created and checked. The `agents` block's reviewer reads the overlay with the canon when it judges the rules that only review can prove, so a convention you record here is held to the same standard as a canon rule.

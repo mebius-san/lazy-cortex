@@ -1,0 +1,91 @@
+#!/usr/bin/env bash
+# cfg — project modules configurator for the lazycortex-js plugin (`cfg-js`).
+#
+# Installs the project's `node_modules` to the project's requirements, all read from
+# `package.json` at the project root (the checkout toplevel): `npm ci --no-audit --no-fund`
+# when `package-lock.json` exists and agrees with `package.json`, else
+# `npm install --no-audit --no-fund`. The checker tools (eslint, @stylistic/eslint-plugin,
+# globals, typescript, @types/node) are part of `devDependencies` once /lazy-js.install has
+# added them; cfg verifies they are there after the install and records the requirement stamp
+# in `node_modules/.lazy-js-cfg`. The logic is shared with chk / tst (bin/_cfg_modules.sh),
+# which run it automatically when `node_modules` is missing or unusable unless protected mode
+# or `"lazy-js": { "bootstrap-fallback": false }` forbids it.
+#
+# Protected mode (LAZYCORTEX_PROTECTED set to anything but empty or `0`) installs
+# nothing: cfg refuses with a non-zero exit. Run it from an interactive session or a
+# console instead.
+#
+# Usage:
+#   cfg              # install / update the project's node_modules
+#   cfg --if-stale   # leave fresh modules untouched and print `fresh`; else configure them and print `configured`
+#   cfg -q           # -q is accepted as a no-op
+#   cfg --help       # print this usage
+#
+# Exit codes: 0 configured (or fresh); 1 on a bad argument, in protected mode, and on every
+# failure branch of the install — a missing node / npm, node older than 24, a node the project
+# does not ask for (`engines.node`, `.nvmrc`, `.node-version`; the line names the running
+# version and what is required), a pin file that cannot be read, no package.json, a read-only
+# project directory, npm failing, a checker tool absent after the install — each with one line
+# on stderr naming the cause.
+set -e
+set -u
+set -o pipefail
+
+# directory containing the script
+script_dir="$(cd "$(dirname "$0")" && pwd)"
+
+function print_help() {
+  echo "install or update the project's node_modules from package.json"
+  echo "usage: cfg [--if-stale]"
+  echo
+  echo "  runs npm ci when package-lock.json agrees with package.json, else npm install,"
+  echo "  then verifies the lazy-js checker tools are installed"
+  echo
+  echo "  --if-stale leave fresh modules untouched (prints fresh), else configure them (prints configured)"
+  echo "  -q         accepted as no-op"
+  echo "  --help     this help"
+  echo
+}
+
+# help shortcut
+if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
+  print_help
+  exit 0
+fi
+
+# parse args: -q is a no-op, --if-stale keeps fresh modules as they are and names the outcome on stdout
+if_stale=0
+while [ -n "${1-}" ]; do
+  case "$1" in
+    -q) ;;
+    --if-stale) if_stale=1 ;;
+    *)
+      echo "cfg: unexpected arg: $1" >&2
+      print_help
+      exit 1
+      ;;
+  esac
+  shift
+done
+
+source "$script_dir/_cfg_modules.sh"
+
+# guard: protected mode installs nothing — refuse before touching anything
+if _lazy_js_protected; then
+  echo "cfg-js: refusing to run in protected mode (LAZYCORTEX_PROTECTED is set): it installs packages" >&2
+  echo "cfg-js: run it from an interactive session or console, not in protected mode" >&2
+  exit 1
+fi
+
+# fresh modules (tools present, stamp matching the current requirement inputs) are left as they are
+if [ "$if_stale" = 1 ] && _modules_is_fresh; then
+  echo "[lazy-js] project node_modules at ${_modules_dir} is up to date" >&2
+  echo "fresh"
+  exit 0
+fi
+
+_cfg_modules || exit 1
+echo "[lazy-js] project node_modules at ${_modules_dir} is configured" >&2
+if [ "$if_stale" = 1 ]; then
+  echo "configured"
+fi

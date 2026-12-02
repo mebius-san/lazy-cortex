@@ -413,7 +413,7 @@ When `is_git = true`, continue straight to 9c and run Steps 10–13.6.
 
 ### 9c. Write the flat `daemon` + `routines` sections
 
-The runtime daemon reads its config from **flat top-level section keys** — `runtime_daemon.py` calls `load_section(path, "daemon")` and `load_section(path, "routines")` directly, and `expert_runtime.register_routine` writes the flat `routines` section. Seed those two sections (never a nested `lazy-core.runtime` object — nothing reads that shape).
+The runtime daemon reads its config from **flat top-level section keys** — `runtime_daemon.py` calls `load_section(path, "daemon")` and `load_section(path, "routines")` directly, and `routine_types.register_routine` writes the flat `routines` section. Seed those two sections (never a nested `lazy-core.runtime` object — nothing reads that shape).
 
 Seed the default daemon keys with `setdefault` (so any existing value is preserved — never overwrite), seed an empty `routines` section when absent, and derive the `daemon.git` block from the checkout. `enabled` is one of the seeded defaults and its default is `false`: a project declares itself daemon-supervised by writing the flag, and until it does, the runtime still installs whole and is ticked by hand.
 
@@ -426,6 +426,14 @@ Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-core"
 This runs here, not in `/lazy-core.daemon-setup`: `daemon.git` is config every machine driving the project needs, while that skill's `run_here` gate names the one that actually drives it. Gating the block on `run_here` would leave it unseeded on exactly the machines that clone the repo and expect the config to travel with it.
 
 State **bootstrapped** if any default key or the routines section was newly written; **already-present** if everything was already present; **skipped-not-in-git-repo** if 9b left the checkout without a repo. Report the `daemon.git` outcome verbatim from the receipt: **seeded**, **kept-local**, or **skipped-no-branch** (detached `HEAD` — re-run after checking out a branch).
+
+The phase also seeds the base session spend limit `models.max_budget_usd` = 27 as an install seed and prints one line `models: <state>`; report it verbatim:
+
+- `added`: the key was absent and got `{"value": 27, "seeded_from": 27}`.
+- `unchanged`: the seed already carries the shipped default.
+- `refreshed`: an untouched seed followed a moved shipped default.
+- `kept-local`: the operator's own number, or an edited seed, stays as it is.
+- `error <message>`: the `models` section is not an object; the phase exits non-zero and writes nothing to `models`. Report the line verbatim; the operator fixes `models` in `.claude/lazy.settings.json` and re-runs.
 
 ## Step 10: Bootstrap experts directory
 
@@ -890,6 +898,7 @@ Report to the user:
 - **Step 9c reports `git: skipped-no-branch`** — the checkout is on a detached `HEAD`, so there is no branch for the daemon to ride → `git checkout <branch>`, then re-run; until then the daemon does no remote sync.
 - **The daemon commits but never pushes** — `daemon.git` carries `base_branch` without `remote_sync`, which is what a checkout with no `origin` remote gets → add the remote (`git remote add origin <url>`), delete the `git` block from `.claude/lazy.settings.json`, and re-run to have it re-derived.
 - **Step 8 fails: settings.json malformed JSON** — one of the four standard settings paths contains invalid JSON → fix the file manually, then re-run.
+- **Step 9c reports `models: error …`** — the `models` section of `.claude/lazy.settings.json` is not an object, so the base spend limit cannot be seeded → make `models` an object (or remove it), then re-run.
 - **Step 9 fails: settings file unwritable** — `install-phase daemon-defaults` reports a permission or I/O error when writing the flat `daemon` / `routines` sections into `.claude/lazy.settings.json` → check file permissions on `.claude/lazy.settings.json` and the `.claude/` directory, then re-run.
 - **Step 11 wizard: "no candidates found"** — no agent files with `expert_protocol:` frontmatter were found under any of the three discovery scopes → no experts are available to register; the wizard skips automatically.
 - **Step 11 wizard: frontmatter parse failure** — a candidate agent file's frontmatter is malformed YAML → the candidate is skipped and flagged in the report as `parse-error`; fix the frontmatter manually and re-run `/lazy-core.install` to pick it up.

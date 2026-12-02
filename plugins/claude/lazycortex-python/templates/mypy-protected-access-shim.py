@@ -69,8 +69,8 @@ def _resolve() -> Path:
       place searched and the repair route.
   """
 
-  # the plugin wherever the shared locator finds it, starting from the shim's own place in the checkout; a plugin found
-  # nowhere stops the type check with an error naming every place searched
+  # the plugin wherever the shared locator finds it, starting from the shim's own place in the checkout; a plugin
+  # found nowhere stops the type check with an error naming every place searched
   locator = _load_locator()
   try:
     root, _stage = locator.plugin_root(_PLUGIN_KEY, Path(__file__).resolve().parent)

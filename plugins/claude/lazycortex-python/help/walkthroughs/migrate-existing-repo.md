@@ -1,23 +1,22 @@
 ---
 chapter_type: walkthrough
-summary: Adopt lazycortex-python in a repo with pre-existing Python, run chk-py all to surface every drift violation (including pcf's language and project-package checks), then backfill Domain/Contract markers with knowledge-sweep.
-last_regen: 2026-11-29
+summary: Adopt lazycortex-python in a repo with pre-existing Python, run chk-py all to surface every drift violation (including pcf's language and project-package checks), then backfill Domain/Contract markers with /lazy-wiki.knowledge-sweep.
+last_regen: 2026-12-02
 diagram_spec:
   anchor: "Migration flow"
-  request: "Sequence diagram: user invokes /lazy-python.install in a repo with pre-existing Python → install runs its ordered steps fully automatically (mirror rules, deploy cfg-py/chk-py/tst-py wrappers, detect PyCharm, bootstrap pyproject.toml, scaffold overlay, sync scaffold template, record python.env_source with a one-time disambiguation prompt only when multiple bootstrap-script candidates exist, seed agent-model tiers, register the code-reviewer expert, log) → user runs chk-py all -q → the six-step gate (pcf, toi, cmp, mypy, ruff, pylint) surfaces existing violations, including pcf's language and project-package findings → user fixes violations in chunks and commits iteratively until chk-py all exits clean → user dispatches lazy-python.knowledge-sweep to grow the domain-groups dictionary from any parked Domain(unfiled) blocks the fixes surfaced and file them under real groups"
+  request: "Sequence diagram: user invokes /lazy-python.install in a repo with pre-existing Python → install runs its ordered steps fully automatically (mirror rules, deploy cfg-py/chk-py/tst-py wrappers, detect PyCharm, bootstrap pyproject.toml, scaffold overlay, sync scaffold template, record python.env_source with a one-time disambiguation prompt only when multiple bootstrap-script candidates exist, seed agent-model tiers, register the code-reviewer expert, log) → user runs chk-py all -q → the six-step gate (pcf, toi, cmp, mypy, ruff, pylint) surfaces existing violations, including pcf's language and project-package findings → user fixes violations in chunks and commits iteratively until chk-py all exits clean → user runs /lazy-wiki.knowledge-sweep (owned by the wiki plugin; the Python plugin supplies the language provider and its writer agents) to grow the domain-groups dictionary from any parked Domain(unfiled) blocks the fixes surfaced and file them under real groups"
   kind_hint: sequence
 source_skills:
   - lazy-python.install
   - chk
   - pcf.py
-  - lazy-python.knowledge-sweep
   - lazy-python.contract-writer
-source_sha: 0f7bd5a43f90b801c81b838142cc0b5010f9edba
-surface_sha: 86f0c41685cd6b905739aed97cd7efad282f7e12548cbbc66187c953c9128f2a
+source_sha: f1ea4dd6efef5a4c9cc350df545cf9fa4dac3784
+surface_sha: 47804d517316744d6723fe02150a8dc839f50944c6ed697943927e89ed690797
 ---
 # Adopt the plugin in a repo with pre-existing Python that drifted from the canon
 
-This walkthrough is for anyone bringing `lazycortex-python` into a repo that already has Python files — code written before the plugin existed, imported from another project, or accumulated without a consistent discipline layer. The install wires up the checker stack without touching your existing source; `chk-py all -q` then inventories every violation the canon sees against your tree — style, imports, type-only imports, syntax, types, and lint — so you can work through them in small, committed chunks rather than one enormous diff. A drifted repo commonly surfaces two findings that a green-field repo never does: `pcf`'s language check (comments and docstrings not written in a configured language) and its project-package resolution (import-boundary checks aimed at the wrong first-party package). Once the checker gate is clean, `lazy-python.knowledge-sweep` catches up the repo's `Domain(...):` / `Contract:` knowledge markers — building the domain-groups dictionary from whatever the remediation pass parked along the way. By the end, every checker passes, the domain-groups dictionary reflects the repo's actual subject areas, and the PostToolUse hook prevents new drift from silently accumulating.
+This walkthrough is for anyone bringing `lazycortex-python` into a repo that already has Python files — code written before the plugin existed, imported from another project, or accumulated without a consistent discipline layer. The install wires up the checker stack without touching your existing source; `chk-py all -q` then inventories every violation the canon sees against your tree — style, imports, type-only imports, syntax, types, and lint — so you can work through them in small, committed chunks rather than one enormous diff. A drifted repo commonly surfaces two findings that a green-field repo never does: `pcf`'s language check (comments and docstrings not written in a configured language) and its project-package resolution (import-boundary checks aimed at the wrong first-party package). Once the checker gate is clean, `/lazy-wiki.knowledge-sweep` — a skill of the wiki plugin, with `lazycortex-python` acting as the Python language provider — catches up the repo's `Domain(...):` / `Contract:` knowledge markers, building the domain-groups dictionary from whatever the remediation pass parked along the way. By the end, every checker passes, the domain-groups dictionary reflects the repo's actual subject areas, and the PostToolUse hook prevents new drift from silently accumulating.
 
 ## Outcome
 
@@ -27,7 +26,7 @@ After this walkthrough you have:
 - A baseline `chk-py all` run with every pre-existing violation captured in its output — nothing hidden, nothing auto-fixed.
 - A `[tool.pcf]` section in `pyproject.toml` that actually matches this repo — `allowed_languages` declared if the existing comments/docstrings aren't English, `project_package` pinned if autodetection picked the wrong first-party package.
 - Each violation batch committed as a separate, passing checkpoint so `git log` reflects coherent units of remediation work.
-- A domain-groups dictionary built (or grown) from the `Domain(unfiled):` blocks the remediation pass parked, with every block filed under a real group via `lazy-python.knowledge-sweep`.
+- A domain-groups dictionary built (or grown) from the `Domain(unfiled):` blocks the remediation pass parked, with every block filed under a real group via `/lazy-wiki.knowledge-sweep`.
 - A clean `chk-py all -q` exit on the final tree — the repo is now on the same footing as a green-field install.
 
 ## What you need
@@ -35,6 +34,7 @@ After this walkthrough you have:
 - `lazycortex-core` installed and enabled in Claude Code.
 - `lazycortex-python@lazycortex` installed and enabled — `enabledPlugins` in your `~/.claude/settings.json`.
 - Python 3.12 or newer reachable on `$PATH` — the version floor is checked by `/lazy-core.install`, so this install does not ask about it again.
+- For Step 4: `lazycortex-wiki` installed and enabled, and domain tooling configured with `/lazy-wiki.configure domains` (the sweep refuses to start without a `wiki.domains` section that lists code globs). Steps 1–3, 5 and 6 need nothing from the wiki plugin.
 - Write access to the repo root (`pyproject.toml`, `.gitignore`, `cli/`, `docs/guidelines/python/`, `.claude/`).
 - A `pyproject.toml` at the repo root — even a minimal one. If the repo predates `pyproject.toml`, create a stub with `[project]` before running the install; Step 4 merges checker sections into it without replacing consumer sections.
 - A sense of what language the existing comments and docstrings are written in — `pcf` checks this by default (see Step 2) and a repo that isn't purely English needs a decision before remediation starts.
@@ -59,7 +59,7 @@ If your repo also runs background expert jobs that work in an isolated git workt
 
 The install then brings the project venv up to date: a fresh venv is left untouched, a missing or stale one is created or updated from `pyproject.toml` and stamped. When your repo runs a daemon from a different checkout on this host, that checkout's venv is refreshed the same way. A refresh that fails (no `uv` on `PATH`, a package that does not install, protected mode) is reported with its output; fix what it names and re-run the install.
 
-One step matters specifically for a migration: the install scaffolds the four overlay stubs (`coding`, `documenting`, `testing`, `checking` guidelines) under `docs/guidelines/python/` but deliberately does **not** seed `docs/guidelines/domain-groups.md` — that dictionary is a language-neutral project registry, and when the repo adopts domain markers without separate domain tooling, Step 4 of this walkthrough builds it from what your repo actually contains rather than guessing at empty groups up front.
+One step matters specifically for a migration: the install scaffolds the four overlay stubs (`coding`, `documenting`, `testing`, `checking` guidelines) under `docs/guidelines/python/` but deliberately does **not** seed `docs/guidelines/domain-groups.md` — that dictionary is a language-neutral project registry, and the wiki plugin owns it, and Step 4 of this walkthrough builds it from what your repo actually contains rather than guessing at empty groups up front.
 
 Every step is idempotent — safe to re-run if interrupted.
 
@@ -85,7 +85,7 @@ bash ./cli/chk-py all -q
 
 The wrapper launches through `bash` rather than relying on an execute bit; once `~/.local/bin` is on your `$PATH` (Step 1 put it there), the same run is just `chk-py all -q` typed from anywhere under the repo. The install already configured the project venv (`.venv/` at the repo root by default) with the checker tools and the repo's own `pyproject.toml` requirements; if it is ever missing or stale (for instance after you change dependencies), the runner re-creates it before checking, which takes a while the first time. To refresh it up front from an interactive session, run `bash ./cli/cfg-py` (it needs `uv`, and refuses in protected mode).
 
-`chk-py all` runs the six-step gate in order: `pcf` (style critical-fail) → `toi` (type-only imports) → `cmp` (py_compile syntax check) → `mypy` → `ruff` → `pylint`. The `-q` flag suppresses per-file progress and shows only violations and the final summary.
+`chk-py all` runs the six-step gate in order: `pcf` (style critical-fail) → `toi` (type-only imports) → `cmp` (py_compile syntax check) → `mypy` → `ruff` → `pylint`. The `-q` flag suppresses per-file progress and shows only violations and the final summary. The checkers skip files git ignores, so generated or vendored trees listed in `.gitignore` do not add noise to the inventory.
 
 Save the full output — it is your remediation queue. Do not start fixing yet; complete the inventory first so you know the scope before touching any file.
 
@@ -133,17 +133,19 @@ Repeat until `chk-py all -q` exits with `All checks passed`.
 
 **Chunk sizing guidance**: aim for commits where `chk-py all -q` passes — not just "fewer violations than before". A partial-fix commit that still fails `mypy` is harder to bisect later than a commit that leaves `mypy` files untouched until they are fully resolved.
 
-### Step 4 — Backfill domain and contract markers with knowledge-sweep
+### Step 4 — Backfill domain and contract markers with the knowledge sweep
 
-A drifted repo's remediation pass in Step 3 routinely surfaces (or writes) `Domain(unfiled):` blocks — mechanics documented without a listed group to file them under, because the repo has no domain-groups dictionary yet. Rather than filing these by hand, dispatch the sweep:
+A drifted repo's remediation pass in Step 3 routinely surfaces (or writes) `Domain(unfiled):` blocks — mechanics documented without a listed group to file them under, because the repo has no domain-groups dictionary yet. This step belongs to the wiki plugin. If you have not yet told it where your code lives, run `/lazy-wiki.configure domains` first, then dispatch the sweep:
 
 ```
-/lazy-python.knowledge-sweep
+/lazy-wiki.knowledge-sweep
 ```
 
-The sweep resolves the dictionary path (`.claude/lazy.settings.json[wiki.domains.dictionary]` when set, else `docs/guidelines/domain-groups.md`), then always runs its dictionary-growth step: it collects every parked `Domain(unfiled):` block plus the sources' recurring subject-area vocabulary, clusters them into candidate groups. The sweep is non-interactive — it does not stop to ask. It settles the finest cut the clusters justify itself (one group per subject a reader would open separately, nothing merged just to keep the count down) and writes the accepted groups straight into the dictionary, reporting the full cut back so you can overrule a name or a boundary afterward, against a finished result rather than a hypothetical. It also catches groups that are misspelled or simply invented at the keyboard (present in a `Domain(<group>):` block but not listed in the dictionary) — these too it resolves itself, adding a sound name to the dictionary or renaming into the listed group it duplicates, and reports every add and rename it made.
+The sweep works out the dictionary path and its scope — the tracked files your configured `wiki.domains` code globs match, or only the paths you name — and then grows the dictionary from every parked `Domain(unfiled):` block plus the recurring subject-area vocabulary in your sources. It is non-interactive: it settles the finest cut the clusters justify, writes the groups into the dictionary, and reports the full cut back so you can overrule a name or a boundary against a finished result. Groups that are misspelled or invented at the keyboard (named in a `Domain(<group>):` block but absent from the dictionary) are resolved the same way — added when the name is sound, renamed into the listed group they duplicate — and every add and rename is reported.
 
-Once the dictionary reflects this repo's real subject areas, the sweep enumerates its scope (explicit paths, `wiki.domains.code` globs when configured, or every tracked `.py` file), and dispatches the `lazy-python.domain-writer` and `lazy-python.contract-writer` agents across it — `refile=true` is set automatically so blocks already parked under `unfiled` get re-picked against the grown dictionary, not just newly-written ones. Two corpus-level consolidation passes follow, each settled by the sweep itself and reported for you to overrule rather than asked up front: one over the dictionary (collapsing synonym group names, splitting a group that turned out to cover two unrelated subjects, folding thin single-block groups into a neighbour, re-checking every surviving name against the naming law), and one over the `Contract:` blocks the writers just wrote — dropping guarantees the canon excludes (presentation details such as exact message text, signature-obvious facts), converging one guarantee stated across sibling classes onto a single phrasing, and folding a redundant block only when its audience already reads the block it duplicates. A block on a hook any subclass overrides, or on a surface with its own distinct readers, keeps its own copy even on a word-for-word text match — a fold happens only when the copy's readers already read the surviving block. Contract blocks live only on the public and protected surface: the writer declines a private helper (a leading-underscore method or function nothing overrides and nothing outside its class or module calls) and reports where the guarantee belongs instead — the public method through which callers see it, or a `Domain(...):` block for a domain rule. It also declines a hollow contract: one that only restates the docstring's summary line, the signature or a type hint, describes how the code is built rather than what callers may rely on, pins presentation details such as exact message text, or copies a base class's contract verbatim. A guarantee that records a real fork with a reason is reported as belonging in a `Decision:` marker instead. When a method is declared on an interface or abstract base, the block goes on that declaration only and the implementation just gets a synced `Guarantees` section. Contracts are written in English whatever language the project's documents use, and each writer run ends with a `chk-py all` pass over the file it changed. It then re-runs `chk-py all -q` over the touched files to catch cross-file fallout, and commits everything it touched (marker edits plus the dictionary) under an explicit pathspec. Before it starts, the sweep snapshots which scope files and the dictionary you already had uncommitted; any such file the sweep also changed stays out of its commit and is listed as `held` for you to commit by hand. If the index already holds staged content, the commit step refuses — commit or unstage it, and the commit step re-runs. On a checkout without a background runtime, run `/lazy-wiki.domain-sync` afterwards so the generated domain documents catch up with the changed groups.
+`lazycortex-python` takes part as the Python language provider: the sweep asks it which files it owns and dispatches its `lazy-python.domain-writer` and `lazy-python.contract-writer` agents over them. Blocks already parked under `unfiled` are re-picked against the grown dictionary, not just newly written ones. Contract blocks live only on the public and protected surface: the contract writer declines a private helper and a hollow contract (one that only restates the docstring, the signature or a type hint, or pins presentation details such as exact message text), and reports where the guarantee belongs instead — the public method through which callers see it, or a `Domain(...):` or `Decision:` block. A file no enabled language plugin claims, or one that does not parse, is listed in the report and left alone; fix the parse error and the next sweep picks the file up.
+
+Two corpus-level consolidation passes follow, each settled by the sweep itself and reported for you to overrule: one over the dictionary (collapsing synonym group names, splitting an overloaded group, folding thin single-block groups into a neighbour, re-checking names against the naming law) and one over the `Contract:` blocks the writers just wrote (dropping guarantees the canon excludes, converging one guarantee stated across sibling classes onto a single phrasing, folding a redundant block only when its readers already read the one it duplicates). The sweep then re-runs the checker gate over the touched files to catch cross-file fallout and commits what it changed under an explicit pathspec. Files you already had uncommitted that the sweep also changed stay out of its commit and are listed as `held` for you to commit by hand. If the index already holds staged content, the commit step refuses — commit or unstage it and the commit step re-runs. On a checkout without a background runtime, run `/lazy-wiki.domain-sync` afterwards so the generated domain documents catch up with the changed groups.
 
 **A repo with nothing parked and no recognisable domain vocabulary yet** is a legitimate outcome — the sweep proposes no candidates and leaves the dictionary untouched. That's not a failure; it means this repo's Python doesn't (yet) carry domain-marker discipline, and the sweep has nothing to cluster from until some markers exist.
 
@@ -174,7 +176,7 @@ The install is idempotent — re-running `/lazy-python.install` after any future
 
 `bash ./cli/chk-py all` (or bare `chk-py all` once `~/.local/bin` is on your `$PATH`), paired with `bash ./cli/tst-py` (or bare `tst-py`) for the test layer, is the routine pre-commit gate going forward. The PostToolUse hook covers the inner loop — every `.py` edit surfaces `pcf.py` violations (style, imports, language, project-package boundary) inline so drift is caught at the moment it is introduced rather than at commit time.
 
-`lazy-python.knowledge-sweep` isn't a one-time migration step — run it again whenever parked `Domain(unfiled):` findings pile up, or when the dictionary needs new groups for a subject area the codebase has grown into.
+`/lazy-wiki.knowledge-sweep` isn't a one-time migration step — run it again whenever parked `Domain(unfiled):` findings pile up, or when the dictionary needs new groups for a subject area the codebase has grown into.
 
 ## Migration flow
 
@@ -182,33 +184,33 @@ The install is idempotent — re-running `/lazy-python.install` after any future
 %%{init: {'themeVariables':{'background':'transparent','primaryColor':'#1e3a5f','primaryBorderColor':'#4a90e2','primaryTextColor':'#fff','lineColor':'#4ae290','actorBkg':'#1e3a5f','actorBorder':'#4a90e2','actorTextColor':'#fff','actorLineColor':'#4a90e2','signalColor':'#4ae290','signalTextColor':'#000','noteBkgColor':'#5f4a1e','noteBorderColor':'#e2a14a','noteTextColor':'#fff','labelBoxBkgColor':'#5f4a1e','labelBoxBorderColor':'#e2a14a','labelTextColor':'#fff','loopTextColor':'#e2a14a'},'sequence':{'diagramPadding':5,'useMaxWidth':true}}}%%
 sequenceDiagram
   participant user as User
-  participant install as lazy-python.install
-  participant repo as Repo with existing Python
-  participant gate as chk-py all gate
-  participant sweep as lazy-python.knowledge-sweep
+  participant install as /lazy-python.install
+  participant chkPy as chk-py all
+  participant sweep as /lazy-wiki.knowledge-sweep
+  participant pyProvider as Python language provider and writer agents
 
-  user->>install: /lazy-python.install
-  Note over install,repo: Ordered steps run fully automatically: mirror rules, deploy cfg-py/chk-py/tst-py wrappers, detect PyCharm, bootstrap pyproject.toml, scaffold overlay, sync scaffold template
-  alt multiple bootstrap-script candidates
-    install->>user: one-time disambiguation prompt
-    user-->>install: chosen bootstrap script
-  else single or no candidate
-    Note over install: no prompt
+  user->>install: invoke in repo with pre-existing Python
+  Note over install: Fully automatic ordered steps - mirror rules, deploy cfg-py/chk-py/tst-py wrappers, detect PyCharm, bootstrap pyproject.toml, scaffold overlay, sync scaffold template
+  opt multiple bootstrap-script candidates
+    install->>user: one-time prompt which bootstrap script
+    user-->>install: chosen script
   end
-  install->>repo: record python.env_source
-  install->>repo: seed agent-model tiers, register code-reviewer expert, log
+  Note over install: Record python.env_source, seed agent-model tiers, register code-reviewer expert, log
   install-->>user: install complete
 
-  user->>gate: chk-py all -q
-  Note over gate: six steps: pcf, toi, cmp, mypy, ruff, pylint
-  gate-->>user: existing violations incl. pcf language and project-package findings
+  user->>chkPy: chk-py all -q
+  Note over chkPy: Six-step gate - pcf, toi, cmp, mypy, ruff, pylint
+  chkPy-->>user: existing violations, including pcf language and project-package findings
 
   loop until chk-py all exits clean
-    user->>repo: fix violations in a chunk and commit
-    user->>gate: chk-py all -q
-    gate-->>user: remaining violations or clean exit
+    user->>user: fix violations in chunks and commit
+    user->>chkPy: chk-py all -q
+    chkPy-->>user: remaining violations or clean exit
   end
 
-  user->>sweep: dispatch lazy-python.knowledge-sweep
-  sweep->>repo: grow domain-groups dictionary from parked Domain(unfiled) blocks and file them under real groups
+  user->>sweep: run knowledge sweep
+  Note over sweep: Owned by the wiki plugin
+  sweep->>pyProvider: file parked Domain(unfiled) blocks
+  pyProvider-->>sweep: blocks filed under real groups
+  sweep-->>user: domain-groups dictionary grown
 ```

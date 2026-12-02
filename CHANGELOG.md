@@ -4,6 +4,17 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 
 ## lazycortex-core
 
+### 12.4.0 — 2026-12-02 UTC
+
+- Runaway session guards: expert sessions now die with their pump, carry per-session spend and time limits, and halt on a budget stop or a provider refusal. The provider is fixed at claim time, `claude` is a reserved provider name, and a switch controls protocol inheritance.
+- Limit stops now retry within their own daemon budgets instead of halting the daemon, and install seeds the session limits.
+- New `language-providers` verb lists the enabled language plugins from their manifests. It also finds an enabled plugin in the sibling source tree, and the language provider contract states how an unanswered file is treated.
+- Default model tiers ship for the six `lazycortex-js` agents and for the HTML plugin's reviewer and knowledge writers.
+- `lazy-core.doctor` now runs the audits of the `lazycortex-js` and `lazycortex-html` plugins.
+- Audits write no file at all: the run-log exemption is gone and the audit skill declares no write tool.
+- Fixed: a plugin manifest nested too deeply to parse is reported as unreadable instead of crashing the listing.
+- Fixed: a template target the file system refuses to write is reported as failed instead of crashing the sync.
+
 ### 12.3.0 — 2026-11-29 UTC
 
 - An expert entry can now carry a `priority`. The expert pump serves ready jobs of the lower-numbered expert first, then the oldest job, so a background expert can wait until nothing else is ready. Experts without the key count as 100, so existing queues behave as before. A changed value reaches jobs already waiting, and the runtime preflight warns about a value that is not a whole number.
@@ -898,6 +909,10 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 
 ## lazycortex-specs
 
+### 17.0.3 — 2026-12-02 UTC
+
+- Coherence checks now run with only their own protocols, including the signals protocol, instead of inheriting the coordinator's playbooks. `lazy-spec.coverage` and `lazy-spec.install` read their settings through the core CLI, so they get the merged `structure`, `wiki` and `products` sections.
+
 ### 17.0.2 — 2026-11-29 UTC
 
 - The coherence checker now writes each conflict's summary in the language of the document it checks, not a fixed one.
@@ -1441,6 +1456,11 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 
 ## lazycortex-obsidian
 
+### 7.0.5 — 2026-12-02 UTC
+
+- The iconize reloader no longer misbehaves on a shared debounce timer, an unguarded file watcher, folder notes with CRLF line endings, `$` in folder names, or icons stripped while you type.
+- The diagram-fit (`ascii-fit`, `mermaid-fit`) and callout CSS snippets now follow the same styling as the `lazy-html` plugin, so diagrams and callouts look the same in Obsidian.
+
 ### 7.0.4 — 2026-11-29 UTC
 
 - Install skills now run against the installed copy of `lazycortex-core`, even when the current repository carries plugin sources. The in-repo sources are used only when you export them explicitly or the calling plugin itself runs from them.
@@ -1742,6 +1762,10 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 
 ## lazycortex-diagram
 
+### 2.1.3 — 2026-12-02 UTC
+
+- The `lazy-diagram.audit` skill no longer has the Write tool, so the read-only audit of the plugin's templates and schemes cannot modify files.
+
 ### 2.1.2 — 2026-11-27 UTC
 
 - Drawing or fixing a diagram now checks that the colour scheme and the template exist by listing their paths. A missing one fails with a clear "not found" error instead of an unreported exit code. The install report also recognises the new `converted` state of a seeded agent model tier.
@@ -1861,6 +1885,10 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 - Initial scaffold. Format-agnostic diagram engine: planner skill + per-format writer agents (mermaid, ascii, more later). Picks kind and format from request context, ships exemplar templates plus an authoring contract, and bundles a fixture-based regression suite.
 
 ## lazycortex-review
+
+### 6.17.2 — 2026-12-02 UTC
+
+- A writer job now receives only its own protocols, and the doc-review protocol documents the target-file and section-writer fields, so writers get a leaner, accurate brief.
 
 ### 6.17.1 — 2026-11-29 UTC
 
@@ -2179,6 +2207,10 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 
 ## lazycortex-observe
 
+### 2.3.1 — 2026-12-02 UTC
+
+- `lazy-observe.audit` no longer requests write or directory-creation tools, so the read-only metrics-shipping check runs strictly read-only.
+
 ### 2.3.0 — 2026-11-29 UTC
 
 - The runtime dashboard has a new table of open error-ledger incidents. It groups them by repo, kind, cause, source and state, and shows the total above the table.
@@ -2358,6 +2390,12 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 - Initial scaffold. Ship lazycortex-core runtime metrics to a Prometheus-compatible observer (Grafana Alloy or OpenTelemetry Collector) — vendor-neutral, observer-server-blind, headless-portable.
 
 ## lazycortex-experts
+
+### 3.1.0 — 2026-12-02 UTC
+
+- Install now seeds a spend limit (57 USD) and a time limit (2 hours) on every developer expert, and backfills existing ones; limits you have already set are kept.
+- The expert-composition audit no longer requests a write tool, so it runs strictly read-only.
+- The install skill reads back each settings section through the settings reader during verification, so the check reflects what the runtime sees.
 
 ### 3.0.2 — 2026-11-29 UTC
 
@@ -2636,6 +2674,18 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 - `lazy-experts.install` skill and `lazy-experts.help` command are included: `install` registers the plugin's agents and aspects into the active project; `help` surfaces available experts and usage patterns.
 
 ## lazycortex-python
+
+### 7.1.0 — 2026-12-02 UTC
+
+- The `lazy-python.knowledge-sweep` skill is removed from this plugin and now lives in lazycortex-wiki as `/lazy-wiki.knowledge-sweep`; plugin texts point there.
+- The domain-groups dictionary check moves to `/lazy-wiki.audit`; audit check 12 and the checker's dictionary lookup are gone from this plugin.
+- The plugin is now a Python language provider: a new `knowledge-blocks` verb lets the wiki read `Domain` and `Contract` blocks from Python code, counting lines as editors do and never reading outside the repository.
+- `chk-py` and `tst-py` no longer enter paths that git ignores; a path named explicitly on the command line is still checked.
+- The check-style hook honours `LAZYCORTEX_HOOKS_ALLOW_LIST` before running anything that calls git.
+- The foreign-letter check now identifies a letter's script from its decomposition and full name, not the first word of the name, which fixes misclassified letters.
+- Comment-only lines are now measured against the configured `max_line_length`, and the style canon names the setting instead of a fixed number.
+- A pending review prints its manifest and render paths relative to the directory it was started in.
+- Install phase 2 leaves current `cli/` copies unwritten and reports each file in a JSON receipt.
 
 ### 7.0.0 — 2026-11-29 UTC
 
@@ -2981,6 +3031,17 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 
 ## lazycortex-wiki
 
+### 5.2.0 — 2026-12-02 UTC
+
+- The knowledge sweep (`/lazy-wiki.knowledge-sweep`) moved here from lazycortex-python and is language-neutral: one sweep serves every language plugin.
+- The wiki audit now also checks the domain dictionary.
+- The domain scan asks the enabled language plugins for knowledge blocks instead of parsing Python itself, so domain docs follow whichever languages are installed. A file a plugin leaves unanswered holds back only the groups it names.
+- A file whose bytes are not line text is held back as unknown, with the reason stated in the incident, instead of being read as empty.
+- A malformed language plugin answer (missing key, wrongly typed marker, nesting too deep to parse) or a malformed core listing is read as no answer instead of crashing the scan.
+- A refused refile now restores every file it can and names the rest; a cleanup failure no longer stops the restore.
+- A failed provider listing is reported instead of being read as "no blocks", and its warnings stay readable.
+- The audit skill no longer declares a write tool, so it stays read-only.
+
 ### 5.1.0 — 2026-11-29 UTC
 
 - Wiki experts now queue at priority 500, and reclassifying a node without changing it no longer sends its neighbours back to relink.
@@ -3309,3 +3370,34 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 - Fixed a dispatcher deduplication bug where classify and link jobs for the same node collapsed to the same key (causing link jobs to be silently dropped), and where relative vs. absolute paths produced different keys for the same node.
 - Fixed broken wiki installation: `/wiki.install` was seeding `wiki.scan.watch` as a list instead of a string, crashing the git-routine validator and preventing scan dispatch on every file change.
 - Fixed wiki curator commits using the wrong author identity: the agent's commit step now explicitly instructs the curator not to pass `--author`, relying on the `GIT_AUTHOR_NAME`/`GIT_AUTHOR_EMAIL` env vars the pump already sets.
+
+## lazycortex-js
+
+### 0.2.0 — 2026-12-02 UTC
+
+- JavaScript now gets the same coding discipline as Python: path-scoped style, documentation-block, comment, and test rules, backed by reference guidelines, constrain how Claude writes `.js`, `.mjs`, and `.cjs` files, with a per-repo overlay under `docs/guidelines/js/` for project-specific additions.
+- New `chk-js` and `tst-js` runners gate every change: `chk-js all` runs the `jscf` code-format checker, a syntax pass, `tsc` type checking over plain JavaScript through its documentation blocks, and ESLint; `tst-js` runs `node:test` suites with a quiet summary. `chk-js review` builds a guideline-review manifest for the reviewer agent.
+- New `lazy-js.install` skill sets up a repo in one step: it mirrors the rules, plants the `cfg-js` / `chk-js` / `tst-js` wrappers and shared ESLint and TypeScript base configs, completes `package.json`, `eslint.config.mjs`, and `tsconfig.json` without overwriting your values, installs `node_modules`, and adds file templates for new JavaScript files. New `lazy-js.audit` skill checks that setup read-only and names a repair route per finding.
+- New `lazy-js.check-style` skill reviews JavaScript you just changed against the guidelines and re-runs the full check and test gate, and a PostToolUse hook reports format violations inline after every JavaScript edit.
+- New agents: `lazy-js.code-reviewer` and `lazy-js.bug-hunter`, plus writers for documentation blocks, tests, `Domain(…)` blocks, and `Contract:` blocks. JavaScript sources are also readable by other lazycortex plugins that collect knowledge blocks, such as the wiki domain documents.
+
+### 0.1.0 — 2026-11-30
+
+- Initial scaffold. JavaScript coding discipline as a plugin: rules, reference guidelines, check and test runners, and the JavaScript language provider for other lazycortex plugins.
+
+## lazycortex-html
+
+### 0.2.0 — 2026-12-02 UTC
+
+- First public release of `lazycortex-html`: a checked-in canon for HTML, Jinja templates and CSS, with the checks, review agents and install flow to enforce it.
+- New `chk-html` checker runs markup checks, djLint for Jinja templates, and a guideline review pass, and reports findings per file.
+- New `lazy-html.check-style` skill and a check-style hook catch style drift in changed HTML, Jinja and CSS files as you edit.
+- New `lazy-html.install` skill sets up the checker wrappers, djLint config and scaffold templates for markup, Jinja, fragment and stylesheet files in a repo.
+- `lazy-html.audit` now checks the install end to end (rules, wrappers, config, templates) instead of only the scaffold.
+- New `lazy-html.code-reviewer`, `lazy-html.contract-writer` and `lazy-html.domain-writer` agents review HTML against the guidelines and write contract and domain comments.
+- Ships HTML markup, CSS, comment and checking guidelines, plus `lazy-html.style` and `lazy-html.comments` rules that load automatically.
+- Provides knowledge blocks (contracts and domain notes in HTML comments) to the wiki, and a `lazy-html.help` command.
+
+### 0.1.0 — 2026-11-30
+
+- Initial scaffold. HTML and template markup discipline as a plugin: rules, reference guidelines, a markup checker, and the HTML language provider for other lazycortex plugins.

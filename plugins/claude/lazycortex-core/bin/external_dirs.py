@@ -496,7 +496,8 @@ def apply(repo: Path | str) -> list[dict]:
     except OSError as error:
       # a refused repair is reported like every other unrepairable state instead of aborting the
       # pass, so the paths after it are still repaired and the operator sees what blocked this one
-      # waiver: reporting the type name of an arbitrary value; type(x).__name__ is the right idiom here — no class-system object
+      # waiver: reporting the type name of an arbitrary value; type(x).__name__ is the right idiom here —
+      # no class-system object
       records.append(_record(rel, f"{status}: {type(error).__name__}: {error}", ExternalDirAction.SKIPPED))
       continue
     action = ExternalDirAction.RELINKED if relinked else ExternalDirAction.LINKED

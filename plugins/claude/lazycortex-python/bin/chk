@@ -49,6 +49,38 @@ ensure_venv() {
   source "$script_dir/_ensure_env.sh"
 }
 
+# extra options handed to the file listing by the phase that needs them
+list_opts=()
+
+# expand every directory target into the Python files under it, leaving out what git ignores there (a directory
+# git ignores as a whole, or one outside a git checkout, is listed in full); a target that is no directory -- a
+# file named explicitly -- passes through as named. Fills the `targets` array; `.` is expanded too unless the
+# caller handles it before. A listing that fails stops the phase rather than checking a wrong set of files.
+expand_targets() {
+  local keep_dot=$1
+  shift
+  targets=()
+  # extra options for the listing, set by the phase before the call
+  local opts=( ${list_opts[@]+"${list_opts[@]}"} )
+  local listing
+  listing="$(mktemp)"
+  for m in "$@"; do
+    if [ -d "$m" ] && { [ "$m" != "." ] || [ "$keep_dot" = "0" ]; }; then
+      if ! python "$script_dir/py_sources.py" ${opts[@]+"${opts[@]}"} "$m" > "$listing"; then
+        rm -f "$listing"
+        echo "chk: cannot list the Python files under '$m'" >&2
+        exit 1
+      fi
+      while IFS= read -r -d $'\0' f; do
+        targets+=("$f")
+      done < "$listing"
+    else
+      targets+=("$m")
+    fi
+  done
+  rm -f "$listing"
+}
+
 function print_help()
 {
   echo "run Python code style and type checks"
@@ -143,19 +175,23 @@ elif [ "$cmd" = "mypy" ]; then
   ensure_venv
   # an explicitly named directory is checked even when the config's `exclude` covers it:
   # mypy applies `exclude` while discovering files under a directory but never to a file
-  # named on the command line, so the directory is expanded to its files here. A bare `.`
-  # stays as is -- that is the recursive run whose excludes are the whole point.
-  targets=()
-  for m in "${mods[@]}"; do
-    if [ -d "$m" ] && [ "$m" != "." ]; then
-      while IFS= read -r f; do
-        targets+=("$f")
-      done < <(find "$m" -name '*.py' -not -path '*/.venv/*' -not -path '*/__pycache__/*' | sort)
-    else
-      targets+=("$m")
-    fi
-  done
-  mypy "${targets[@]}"
+  # named on the command line, so the directory is expanded to its files here, without
+  # what git ignores. A bare `.` stays as is -- that is the recursive run whose excludes are
+  # the whole point -- and mypy's own discovery leaves out what .gitignore files ignore,
+  # when the installed mypy knows the flag (1.18 and later).
+  expand_targets 1 "${mods[@]}"
+  # the help text is read whole first, so an early grep exit cannot break mypy's pipe under pipefail
+  gitignore_flag=()
+  mypy_help="$(mypy --help 2>/dev/null || true)"
+  case "$mypy_help" in
+    *--exclude-gitignore*) gitignore_flag=(--exclude-gitignore) ;;
+  esac
+  # guard: a directory holding no Python file leaves mypy nothing to check
+  if [ "${#targets[@]}" -eq 0 ]; then
+    echo "no Python files found in '${mods[*]}'"
+  else
+    mypy ${gitignore_flag[@]+"${gitignore_flag[@]}"} "${targets[@]}"
+  fi
 
 # pylint checks (excludes read from pyproject.toml)
 elif [ "$cmd" = "pylint" ]; then
@@ -164,12 +200,33 @@ elif [ "$cmd" = "pylint" ]; then
   # process pool, whose system-limits check calls os.sysconf("SC_SEM_NSEMS_MAX"), and the
   # Claude Code sandbox forbids that call (PermissionError), so pylint would crash before
   # checking anything. The CLI flag overrides any config value; the checks run are the same.
-  pylint --jobs=1 "${mods[@]}"
+  # Every directory, `.` included, is expanded to the Python files git shows under it, because
+  # pylint walks a directory without regard to .gitignore. pylint applies its `ignore` and
+  # `ignore-patterns` to directories only while it walks them, so the listing drops the files
+  # under a directory those settings name, read from pylint's own effective configuration;
+  # `ignore-paths` and the file-name checks pylint still applies to every file it is given.
+  pylint_cfg="$(mktemp)"
+  if ! pylint --generate-toml-config > "$pylint_cfg"; then
+    rm -f "$pylint_cfg"
+    echo "chk: pylint cannot report its configuration (pylint --generate-toml-config failed)" >&2
+    exit 1
+  fi
+  list_opts=(--pylint-config "$pylint_cfg")
+  expand_targets 0 "${mods[@]}"
+  rm -f "$pylint_cfg"
+  # guard: a directory holding no Python file leaves pylint nothing to check
+  if [ "${#targets[@]}" -eq 0 ]; then
+    echo "no Python files found in '${mods[*]}'"
+  else
+    pylint --jobs=1 "${targets[@]}"
+  fi
 
 # ruff checks (excludes read from pyproject.toml)
 elif [ "$cmd" = "rf" ]; then
   ensure_venv
-  ruff check "${mods[@]}"
+  # ruff walks a directory itself and leaves out what git ignores when asked to; the flag
+  # holds even where the project config turns that off, and a file named explicitly is checked
+  ruff check --respect-gitignore "${mods[@]}"
 
 # Python code format check
 elif [ "$cmd" = "pcf" ]; then
@@ -212,15 +269,19 @@ elif [ "$cmd" = "pch" ]; then
 # py_compile syntax / bytecode-compile check
 elif [ "$cmd" = "cmp" ]; then
   ensure_venv
+  # every Python file of every target, without what git ignores under a directory; a file named
+  # explicitly is compiled when it is a .py file. The venv, ~archive and ~sandbox are never compiled.
+  expand_targets 0 "${mods[@]}"
   files=()
-  for mod in "${mods[@]}"; do
-    while IFS= read -r -d $'\0' pyf; do
-      files+=("$pyf")
-    done < <(find "$mod" \
-      -name ".venv" -prune -o \
-      -path "*/~archive/*" -prune -o \
-      -path "*/~sandbox/*" -prune -o \
-      -type f -name "*.py" -print0)
+  for pyf in ${targets[@]+"${targets[@]}"}; do
+    case "$pyf" in
+      *.py) ;;
+      *) continue ;;
+    esac
+    case "/$pyf" in
+      */.venv/*|*/~archive/*|*/~sandbox/*) continue ;;
+    esac
+    files+=("$pyf")
   done
 
   if [ "${#files[@]}" -eq 0 ]; then

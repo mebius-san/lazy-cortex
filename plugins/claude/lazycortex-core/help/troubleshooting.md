@@ -1,7 +1,7 @@
 ---
 chapter_type: troubleshooting
 summary: Common failure modes across lazycortex-core skills — symptoms, likely causes, and fixes.
-last_regen: 2026-11-29
+last_regen: 2026-12-02
 diagram_spec:
   anchor: "Diagnostic flowchart"
   request: "Top-level router for the lazycortex-core troubleshooting entries: one root decision node asking which symptom group the reader is in, branching to ten group nodes and stopping there — no per-entry leaves. The groups are: install-or-setup (Python floor, plugin cache, settings writes, daemon supervisor and run_here map, scaffold registry, generic iteration loops, audit and doctor findings), agent-models (tier routing, scope flags, floor env, duplicate keys, seed data gaps), mcp-or-security (allow-mcp server resolution, mark-public gates, pre-commit hook), git-coordination (staging lock, pathspec discipline), expert-runtime (dispatch payloads, collect and cancel status, preflight validation, spawn timeouts, stream-idle watchdog re-spawns, unpinned models, plugin-path resolution, stale source paths at claim time), routines (register and unregister, name format, protocol offers), daemon-or-runtime (stale daemon, halts and recovery, remote-sync backoff, post-push hook), memory (persona marking, note frontmatter, index and reflect sources, worker import errors), log-clean (log dir resolution, commit recording), and migration (moving off the retired lazycortex-log plugin). Each group node names the section of this page the reader should jump to; the individual entry headings on the page are the leaves and are not repeated in the diagram."
@@ -42,8 +42,8 @@ source_skills:
   - lazy-runtime.preflight
   - lazy-runtime.recover
   - lazy-runtime.tick
-source_sha: 0f7bd5a43f90b801c81b838142cc0b5010f9edba
-surface_sha: b68f2988d8bfa5f28030def1a14d6371e317a820261f9a2c1946bd3f86e3e326
+source_sha: 44d33a64895ce3676b152a3401f6f86c68057b1e
+surface_sha: de8991e81881b5c2a93b0a93e22ae7fd1f236d7c8a921b8349774173b370b229
 ---
 # Troubleshooting
 
@@ -266,6 +266,16 @@ Restart Claude Code, then re-run `/lazy-core.install`. For a cache problem, run 
 **Likely cause**: The checkout is on a detached `HEAD` — there is no current branch for the daemon to track, so Step 9c has nothing to derive `daemon.git.base_branch` from.
 
 **Fix**: Check out a branch (`git checkout <branch>`), then re-run `/lazy-core.install`. Until then the daemon does no remote sync at all — it neither commits nor pushes on your behalf.
+
+---
+
+## `/lazy-core.install` Step 9c reports `models: error …`
+
+**Symptom**: Step 9c of `/lazy-core.install` reports `models: error …` in its summary, and the base spend limit is not seeded for this checkout.
+
+**Likely cause**: The `models` section of `.claude/lazy.settings.json` is present but is not an object (for example a list or a string), so install has nowhere to seed the base spend limit and leaves the section untouched.
+
+**Fix**: Make the `models` section an object, or remove it so install can create it, then re-run `/lazy-core.install`.
 
 ---
 
@@ -1306,6 +1316,16 @@ Restart Claude Code, then re-run `/lazy-core.install`. For a cache problem, run 
 
 ---
 
+## The daemon halts with `rate_limit` and the detail reads `provider <name> refused requests (429)`
+
+**Symptom**: The daemon is halted with reason `rate_limit`, and the halt's incident detail reads `provider <name> refused requests (429)`. `/lazy-runtime.recover` describes the halt as a rate-limit halt, yet nothing in the host-local rate-limit cache shows a closed subscription window.
+
+**Likely cause**: An expert bound to a provider (see `/lazy-core.providers`) ran, retried through HTTP 429 responses, and still exited non-zero — typically an exhausted balance, a quota, or a suspended key on the provider's side. This is the second source of a `rate_limit` halt: it has no host-local flag record, so only this runtime halts. The job that was refused goes back to the queue with its attempt unspent, so nothing is lost. A subscription run, or a provider run that never saw a 429, is treated as an ordinary transient error and raises no halt.
+
+**Fix**: Nothing is required — the daemon lifts this halt itself half an hour after the refusal, and the next tick spawns one job against the provider. If the provider still refuses, the daemon halts for another half hour. Fix the cause on the provider's side (top up the balance, restore the key) to make the retry succeed. To retry sooner, run `/lazy-runtime.recover`; that re-spawns the job against the same provider at once, and a provider that still refuses halts the daemon again.
+
+---
+
 ## `/lazy-runtime.recover` reports a `git_local_failed` halt
 
 **Symptom**: `/lazy-runtime.recover` (or the daemon's own state file) reports a halt with reason `git_local_failed`, but network, VPN, and `git remote -v` all look fine -- there is clearly nothing wrong with reaching the remote.
@@ -1498,7 +1518,7 @@ Restart Claude Code, then re-run `/lazy-core.install`. For a cache problem, run 
 
 **Likely cause (Step 1 failed)**: The canonical-name resolver script (`bin/resolve_canonical.py` in the core plugin) errored — typically because `CLAUDE_PLUGIN_ROOT` is unset, Python is missing, or the script produced malformed JSON.
 
-**Fix (absent)**: Run any logged skill once (for example `/lazy-core.audit`) to create `.logs/claude/` and at least one log file. Then re-run `/lazy-log.clean`.
+**Fix (absent)**: Nothing needs tidying yet, so no action is required. Only a skill that opts in to run logging writes into `.logs/claude/`; the directory appears the first time one of them runs in this repo (for example `/lazy-diagram.draw`). A read-only check such as `/lazy-core.audit` writes no log and will not create it. Once a logging skill has run, re-run `/lazy-log.clean`.
 
 **Fix (Step 1)**: Check the reason string in the error. Ensure `lazycortex-core` is properly installed by re-running `/lazy-core.install`. If the error mentions Python, verify that `python3` resolves to 3.12 or higher in the current shell environment.
 

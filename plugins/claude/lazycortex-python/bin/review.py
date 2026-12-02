@@ -638,12 +638,13 @@ def cmd_review(repo: Path, plugin_root: Path, paths: list[str], base: str | None
   if os.environ.get('CHK_REVIEW') == 'headless':
     return dispatch_headless(repo, manifest_path)
 
-  # no agent available here — hand the operator the dispatch and render directives verbatim
+  # no agent available here — hand the operator the dispatch and render directives verbatim, with every path
+  # taken from the directory the review was started in, where the caller runs them
   print(f'review: PENDING — {len(files)} file(s) in scope')
-  print(f'review: manifest {manifest_path.relative_to(repo)}')
+  print(f'review: manifest {os.path.relpath(manifest_path, start or repo)}')
   print(f'review: dispatch agent {REVIEWER_AGENT} with that manifest, '
         f'then render its findings:')
-  print(f'review:   chk-py review --render {findings_path.relative_to(repo)}')
+  print(f'review:   chk-py review --render {os.path.relpath(findings_path, start or repo)}')
   print('review: a pending review is unfinished work — dispatch the agent, or ask the operator '
         'to waive this scope.')
 

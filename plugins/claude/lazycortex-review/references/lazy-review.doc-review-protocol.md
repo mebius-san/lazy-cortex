@@ -1,10 +1,10 @@
 ---
 name: lazy-review.doc-review-protocol
-version: 13
+version: 14
 routine_protocol_candidate: true
 description: Markdown-document review protocol for lazycortex-review — minimal request/response contract for jobs dispatched to experts via lazycortex-core's expert runtime queue.
 ---
-# doc-review protocol v13
+# doc-review protocol v14
 
 Canonical contract for jobs dispatched to experts by the ``lazycortex-review`` dispatcher (or any other consumer producing doc-review-shaped jobs). The dispatcher enforces ownership-isolation in code (``reapply.py`` + ``body.py``); the agent does NOT need to self-police section boundaries — those are restored by reapply byte-for-byte. The dispatcher classifies each dispatch into a structural ``mode`` (see § Mode rules) that determines what bytes the dispatcher will accept back. Consumer-side state machine, banner vocabulary, finalize behavior, and approve-gesture flow are out of scope for this wire contract — they belong to the consumer that drives the dispatcher.
 
@@ -22,6 +22,11 @@ Canonical contract for jobs dispatched to experts by the ``lazycortex-review`` d
   "decisions":             ["<repo-relative path>", ...],
   "guidelines":            ["<absolute path>", ...],
   "report":                true,
+  "_target_file":          "<absolute path>",
+  "expert":                "<expert name>",
+  "section_id":            "<section id>",
+  "section":               "<H1 title>",
+  "position":              "top | bottom",
   "concerns": [
     {
       "group":            "<section-id>",
@@ -45,6 +50,12 @@ Field notes:
 - ``guidelines`` — optional array of absolute paths into a plugin tree: the canon the plugins enabled in the repository declare for the writer's role, in the order the writer reads them. A repo-relative project overlay a plugin declares next to its canon travels in ``context`` like every other repo-relative guideline; the canon comes before it. The field is absent when no plugin declares canon for the role and on ``mode=repair``. The expert reads every listed file in place, as it reads ``context``; the files are not copied into the job dir.
 - ``concerns`` — present only on ``mode=main`` dispatches AND only when at least one ``mode=validation`` section currently holds non-empty content. Each entry names one validation H1 section and carries its body (heading + ownership tag stripped). The main writer cannot edit the validation section content directly (the dispatcher restores it byte-for-byte on reapply); the field exists so the main writer's agent body has access to what the validator said.
 - ``report`` — present, with the value ``true``, only on a ``mode=main`` dispatch for a report (§ A report's main round); absent on every other dispatch. The field alone tells the writer the document is a report, whatever banner the source carries.
+- ``_target_file`` — the absolute path of the reviewed document in the repository. Present on every dispatch.
+- ``expert``, ``section_id``, ``section``, ``position`` — present on ``mode=validation`` and ``mode=terminal`` dispatches only; the payload is the only place the owned section is named.
+  - ``expert`` — the dispatch name of the section-owning writer. Always present.
+  - ``section_id`` — the id of the owned section. Always present.
+  - ``section`` — the H1 title of the owned section. Absent when neither the dispatch nor the class names one; the section's title is then derived from ``section_id`` at landing.
+  - ``position`` — ``top`` or ``bottom``. Absent when neither the dispatch nor the class names one; the section then lands at the bottom.
 
 ## Response shape (``response.json``)
 
@@ -183,7 +194,7 @@ An extra ``result`` entry on any other mode is dropped with a line in the daemon
 
 - Expert MUST NOT touch any file outside its job dir.
 - Expert writes ONLY into ``result/`` (paths declared in the response's ``result`` array) — the document first, attachments after it, and nothing anywhere else in the working tree.
-- A task line tagged ``#review/send-back`` is the document producer's record of an open problem, not review content: a writer keeps every such line, its tick state included, exactly as it stands.
+- A task line tagged ``#review/send-back`` is the document producer's record of an open problem, not review content: a writer keeps every such line, its tick state included, exactly as it stands. A writer never adds a ``#review/send-back`` line.
 
 ## Frontmatter reserved keys
 

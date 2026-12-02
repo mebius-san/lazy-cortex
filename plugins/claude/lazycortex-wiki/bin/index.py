@@ -27,13 +27,17 @@ _BIN = Path(__file__).resolve().parent
 if str(_BIN) not in sys.path:
   sys.path.insert(0, str(_BIN))
 
-# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via sys.path
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
 import explainers as _explainers  # noqa: E402  # pylint: disable=import-error,wrong-import-position
-# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via sys.path
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
 import nodes as _nodes  # noqa: E402  # pylint: disable=import-error,wrong-import-position
-# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via sys.path
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
 import scope as _scope  # noqa: E402  # pylint: disable=import-error,wrong-import-position
-# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via sys.path
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
 from textfile import TextFile  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 
 
@@ -218,7 +222,8 @@ class TopicIndex:
     # listed once under each of them. A node earns a place by declaring at least one well-formed topic: the
     # catalog is organised by topic, so a node with a gloss but no usable topic has no heading to sit under
     # and is not listed, and one that declares nothing says nothing about itself and stays out, as do files of
-    # a kind the wiki does not know how to read. Each listing is named by the node's file name; when several listed nodes share
+    # a kind the wiki does not know how to read. Each listing is named by the node's file name; when several listed
+    # nodes share
     # a file name, each of them takes on its enclosing folders, one at a time and only as far as needed to tell
     # it apart from the others, the parts separated by a middle dot. Only nodes the catalog actually lists count
     # when judging whether a name is shared, and the judgement spans the whole scope rather than one topic, so a

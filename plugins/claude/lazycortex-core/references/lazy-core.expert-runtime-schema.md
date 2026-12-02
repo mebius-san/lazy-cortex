@@ -31,6 +31,18 @@ Absent or `false`, the pump appends the foreign-execution no-commit clause to th
 
 A dispatching routine may override the entry's value for its own jobs; today only `md-scan` does — see `lazy-core.routine-types-schema.md`.
 
+### Protocol inheritance — on by default
+
+A job's `config.json` lists the protocols its agent reads: the dispatching routine's own, followed by the ones the dispatcher names. A dispatcher whose job names its complete protocol list switches the routine's protocols off for that job with the bundle field of the `dispatch-job` verb:
+
+```
+{ "expert": "<name>", "payload": { ... }, "protocols": [ "<plugin>:<protocol>" ], "inherit_protocols": false }
+```
+
+- Field absent or `true`: the job carries the routine's protocols, then the bundle's.
+- `false`: the job carries exactly the bundle's `protocols`.
+- Any other value, `null` included: the verb refuses the bundle with an error and queues no job.
+
 ### Queue priority — 100 by default
 
 An expert whose jobs should yield to the rest of the queue, or overtake it, carries a priority in its own entry:
@@ -71,6 +83,17 @@ experts:
 ```
 
 Valid scopes are exactly `user`, `project`, `local`; anything else is dropped (surfaced as a `warn` by `/lazy-runtime.preflight`). An absent or empty `setting_sources`, or one that leaves no valid scope, resolves to the hermetic `project,local` default — the flag is always emitted, so every expert is hermetic out of the box with no per-expert config, exactly like `--strict-mcp-config`. The default does not touch authentication: OAuth login keeps working.
+
+### Session spend limit
+
+Every expert spawn and every launchability probe takes the limit `model_limits.resolve_max_budget_usd` picks for the expert, its provider and its model.
+
+- Limit resolved: the command line carries `--max-budget-usd <n>` before `--agent`; `<n>` is the number in `%g` form (`27`, `12.5`).
+- No level names a limit: the flag is absent.
+- `models` block or expert limit malformed: the pump closes the job with a `logical` error before the claim and spawns nothing; the probe reports the message as a spawn error.
+- Pump and probe: one builder, `build_expert_argv`, so the probed command line carries the number the real spawn gets.
+- Session stopped at its limit (a result frame of subtype `error_max_budget_usd`): the transcript is kept, the job is retried while `daemon.budget_max_retries` lasts (absent: 0, counter `spend_limit_stops` in the bundle), then closed as a `logical` error; the runtime never halts for it.
+- Seeded limit `{"value": N, "seeded_from": N}`: the session runs under `value`.
 
 ### Lazycortex hooks — hermetic by default
 
@@ -126,6 +149,15 @@ experts:
 **`merge` is dispatcher-owned, not pump-owned.** The pump never merges a branch back into base — the base merge above runs the other way — only the coordinating dispatcher does, per its own playbook judgment (see `lazy-spec.coordination-playbook.md` § 6 for the spec-system's own instance of this). `merge: auto` / `merge: ask` (default `ask`) is read by that dispatcher logic alone; it has no runtime effect inside `expert_pump.py`.
 
 **A claimant killed mid-job leaves only an orphan directory.** The primary checkout was never switched, so there is nothing to restore; the abandoned worktree is collected by the hourly `sweep()` (every directory under `worktree_root` is an orphan by definition — a live worktree exists only inside one synchronous pump run, and the serial main loop never sweeps concurrently with one). The same holds in a no-daemon drive session (`lazycortex-specs.lazy-spec.drive` pumping `expert-pump-once` by hand): an interrupted manual pump leaves an orphan worktree and an untouched checkout, nothing more.
+
+**A retry clears the worktree a killed session left.**
+
+- A job claimed while its worktree directory is still in place: the pump stops every process whose command line names the job directory, saves the directory's uncommitted work against the worktree's `HEAD` — new, changed and binary files, without the recorded provisioning and bootstrap byproducts — as one patch `worktree-leftover-<n>.patch` in the job bundle, removes the directory, and creates the worktree again on the same branch. `<n>` is the number of the job's earlier claims. The pump never applies the patch: it is kept for the operator, and the retry starts from the branch's committed work only.
+- A patch of that name already in the bundle: it is kept, and the new patch takes the next free name, `worktree-leftover-<n>-2.patch` and upwards.
+- No uncommitted work in the directory, or a directory that is not a linked worktree of the repository: no patch is written; the directory is removed all the same.
+- A symlink in the worktree's place: only the link is removed; nothing it points at is read or changed.
+- Git failing while the work is saved: the pump writes one stderr line naming the job and saying no copy was kept; the directory is removed all the same.
+- The directory still in place after the removal: the job fails (`error`, category `logical`) before any spawn.
 
 **The git guard stands down inside a linked worktree.** `lazy-core.git-guard` skips both the pathspec discipline and the staging-window mutex when the invocation's `--git-dir` differs from `--git-common-dir` — a linked worktree has its own index, so the shared-index premise both rows rest on does not hold there.
 
@@ -190,9 +222,23 @@ The registry is a machine fact — an endpoint plus the *name* of the variable c
 | `token_env` | string | **yes** | Name of the environment variable holding the endpoint's credential — never the credential itself. Resolved at spawn time from the process environment first, then from `~/.claude/.env` (last assignment of the variable wins). |
 | `models` | object | **yes** | One model alias per tier. All four of `fable`, `opus`, `sonnet`, `haiku` are mandatory: an uncovered tier would leak to the foreign endpoint under its Claude alias name. |
 
-**Validation** — `provider_env.validate_entry`, disk-free and identical at wizard time and dispatch time, raises `ProviderConfigError` when: the entry is missing or is not a dict; `base_url` or `token_env` is blank or not a string; any of the four tiers is missing or blank; any tier value starts with `claude-` (Anthropic's namespace passes through neither a foreign endpoint nor the proxy); or — for the entry named `openai` specifically — any tier value lacks the `rt-openai/` prefix, since the proxy reserves the bare `openai/*` route for the operator's own interactive key and runtime traffic must never borrow it.
+**Validation** — `provider_env.validate_entry`, disk-free and identical at wizard time and dispatch time, raises `ProviderConfigError` when: the entry's name is `claude`, which is reserved for the Claude subscription; the entry is missing or is not a dict; `base_url` or `token_env` is blank or not a string; any of the four tiers is missing or blank; any tier value starts with `claude-` (Anthropic's namespace passes through neither a foreign endpoint nor the proxy); or — for the entry named `openai` specifically — any tier value lacks the `rt-openai/` prefix, since the proxy reserves the bare `openai/*` route for the operator's own interactive key and runtime traffic must never borrow it.
 
-**Where it fires.** `dispatch_job` resolves and validates the expert's `provider` **before** writing any part of the job bundle, so a misconfigured endpoint fails the dispatch loudly instead of queueing a job that dies at spawn. The same pre-bundle check covers the expert's own `model`: on an expert with `provider`, an explicit `model` must be one of the four tier aliases `fable` / `opus` / `sonnet` / `haiku`, so the spawn's `--model` always passes through the provider's tier map. Any other value — a full model id, a provider-native name, `default` — raises `ProviderConfigError`, and `/lazy-runtime.preflight` reports it as `fail`. An expert with no explicit `model` takes its agent's tier, which is always one of the four aliases. The resolved block is snapshotted into the job's `config.json`; the pump consumes that snapshot verbatim, so a registry edit never retargets a job already in the queue.
+**Where it fires.** `dispatch_job` resolves and validates the expert's `provider` **before** writing any part of the job bundle, so a misconfigured endpoint fails the dispatch loudly instead of queueing a job that dies at spawn. The same pre-bundle check covers the expert's own `model`: on an expert with `provider`, an explicit `model` must be one of the four tier aliases `fable` / `opus` / `sonnet` / `haiku`, so the spawn's `--model` always passes through the provider's tier map. Any other value — a full model id, a provider-native name, `default` — raises `ProviderConfigError`, and `/lazy-runtime.preflight` reports it as `fail`. An expert with no explicit `model` takes its agent's tier, which is always one of the four aliases.
+
+**Claim-time read.** The `model` and `provider` fields of a job's `config.json` are the dispatch-time record:
+- Expert has an `experts` entry in settings when the pump claims the job: the pump resolves `provider` (`provider_env.resolve_expert_provider`) and `model` (the entry's `model`, else its agent's tier) from that entry; a registry or expert edit retargets a job already in the queue.
+- Expert has no entry: the pump uses the recorded `model` and `provider`.
+- Provider no longer resolves, or the entry's `model` is not a tier alias for it: the job closes as `error`, category `logical`, before anything is spawned.
+- Provider removed from the entry: the job runs on the Claude subscription.
+- Job claimed: the spend limit, the spawn environment and the refusal check use the provider and model resolved at claim.
+
+**The reserved name `claude`.** `provider_env.resolve_expert_provider` is the only reader of an expert's `provider` field:
+
+- Field absent, empty or `"claude"`: the expert runs on the Claude subscription; the job's `config.json` carries `provider: null`.
+- `"claude"` on an expert: `model` may be a full model name, the tier-alias rule does not apply.
+- `claude` as a `providers` entry name: `validate_entry` raises `ProviderConfigError`, the name is reserved.
+- Any other name: the entry is read from `providers`, and the expert's `model`, when set, must be a tier alias.
 
 **What a provider-bound spawn's environment becomes** (`provider_env.build_spawn_env`):
 

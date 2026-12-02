@@ -1,7 +1,7 @@
 ---
 chapter_type: block
 summary: Associative Q&A over the wiki graph — /lazy-wiki.query runs in dispatcher mode (seeker + gatherer subagents) when the Agent tool is available, and agentless mode otherwise.
-last_regen: 2026-11-27
+last_regen: 2026-12-02
 diagram_spec:
   anchor: "How the query pipeline works"
   request: "Sequence diagram showing /lazy-wiki.query dispatching one seeker per scope in parallel to read topics.md and return entry points, then dispatching a single gatherer to traverse See-also links depth-first and return a synthesised answer block back to the skill, which presents the answer and entry-point seed to the user."
@@ -9,8 +9,8 @@ source_skills:
   - lazy-wiki.query
   - lazy-wiki.seeker
   - lazy-wiki.gatherer
-source_sha: ce4f4eb40b71492e32a7ae93e9e378ba050211be
-surface_sha: e66bbe59754b79e6082f0331364fa601e1de2ca8c0c79c662556d24da5baa238
+source_sha: 8b15625781f7ff077e7cf0f913689cf98eb7d6f7
+surface_sha: 9ec3d2fcfe4be38754272a023f164fefbf92deeec84c50b3d09dd826717ee7eb
 ---
 # Wiki query
 

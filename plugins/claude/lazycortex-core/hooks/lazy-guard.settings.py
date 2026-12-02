@@ -37,9 +37,11 @@ if TYPE_CHECKING:
 # Resolve the sibling bin/ dir so the enablement gate is importable.
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "bin"))
-# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via sys.path
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
 import hook_gate  # noqa: E402
-# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via sys.path
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
 from constants import HookName  # noqa: E402
 
 

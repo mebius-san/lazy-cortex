@@ -1,0 +1,126 @@
+#!/usr/bin/env bash
+# chk — markup check aggregator for the lazycortex-html plugin.
+#
+# Dispatches the phases that check HTML pages, Jinja templates and CSS. Each phase is a
+# Python file beside this script and reads the project's settings itself, so the script is
+# project-neutral and needs no virtual environment.
+#
+# Subcommands:
+#   all        run both phases, hcf then djl; both always run
+#   hcf        layout, comments, naming and CSS rules (shipped: bin/hcf.py)
+#   djl        structure and attribute rules through the pinned djLint (shipped: bin/djl.py)
+#   review     guideline review phase (shipped: bin/html_review.py) — standalone, NOT in `all`;
+#              builds the manifest for the lazy-html.code-reviewer agent; renders its findings
+#              with --render; --base <ref> widens the scope from the last commit to a
+#              work-start ref; paths are reviewed as given, so `review .` is the whole project;
+#              --render with a path or --base is a usage error (exit 2)
+#
+# Usage:
+#   chk <subcommand> [-q] [path ...]
+#   chk review [-q] [--base <ref>] [path ...]
+#   chk review --render <findings.json>
+#
+# Exit status: 0 when no finding is left, 1 when a phase left findings, 2 on a usage or
+# environment error. `review` exits 0 when the review is decided with no FAIL finding (or has
+# nothing in scope), 1 on a FAIL finding or a run it refuses, 2 while the review is pending.
+set -u
+set -o pipefail
+
+# directory containing the script
+script_dir="$(cd "$(dirname "$0")" && pwd)"
+
+function print_help()
+{
+  echo "check HTML pages, Jinja templates and CSS"
+  echo "usage: chk <subcommand> [-q] [path ...]"
+  echo
+  echo "subcommands:"
+  echo "  all        run both phases in sequence (hcf, djl)"
+  echo "  hcf        layout, comments, naming and CSS rules"
+  echo "  djl        structure and attribute rules (djLint at the pinned version)"
+  echo "  review     guideline review of the current diff (standalone, not in 'all')"
+  echo "             --base <ref> scopes the diff to a ref instead of the last commit"
+  echo "             --render <findings.json> renders findings the reviewer agent produced"
+  echo "             exits 2 while the review is pending"
+  echo
+  echo "options:"
+  echo "  path...    files or directories to check (default: the whole project;"
+  echo "             for review: the files changed against HEAD plus untracked ones)."
+  echo "             review takes paths as given: 'review .' reviews the whole project."
+  echo "             --render takes the findings document alone: no path, no --base"
+  echo "  -q         accepted for automated runs; the output is the same"
+  echo
+}
+
+# help shortcut
+if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
+  print_help
+  exit 0
+fi
+
+# parse main arguments
+cmd=""
+paths=()
+
+if [ -n "${1-}" ]; then
+  cmd=$1
+  shift
+fi
+
+while [ $# -gt 0 ]; do
+  # accept -q as a no-op: the mandate of every automated run
+  if [ "$1" = "-q" ]; then
+    shift
+    continue
+  fi
+  paths+=("$1")
+  shift
+done
+
+# no subcommand → usage + usage-error exit
+if [ -z "$cmd" ]; then
+  print_help
+  exit 2
+fi
+
+# run one phase over the parsed paths; bash 3.2 cannot expand an empty array under `set -u`
+run_phase() {
+  if [ ${#paths[@]} -eq 0 ]; then
+    "${LAZYCORTEX_PYTHON:-python3}" "$script_dir/$1.py"
+  else
+    "${LAZYCORTEX_PYTHON:-python3}" "$script_dir/$1.py" "${paths[@]}"
+  fi
+}
+
+# run both phases in sequence; the second runs whatever the first found
+if [ "$cmd" = "all" ]; then
+  status=0
+
+  echo ">>> [1/2] hcf - markup format check"
+  run_phase hcf || status=$(( $? > status ? $? : status ))
+  echo
+
+  echo ">>> [2/2] djl - djLint check"
+  run_phase djl || status=$(( $? > status ? $? : status ))
+  echo
+
+  exit "$status"
+
+# one phase
+elif [ "$cmd" = "hcf" ] || [ "$cmd" = "djl" ]; then
+  run_phase "$cmd"
+  exit $?
+
+# guideline review: builds the manifest and names the agent to dispatch; never part of `all`,
+# because one dispatch carries the whole canon and runs once per unit of work. A pending
+# review exits 2.
+elif [ "$cmd" = "review" ]; then
+  run_phase html_review
+  exit $?
+
+# unknown subcommand
+else
+  echo "Unknown subcommand: '$cmd'" >&2
+  print_help
+  exit 2
+fi

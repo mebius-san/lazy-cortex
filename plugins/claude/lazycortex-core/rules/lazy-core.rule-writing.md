@@ -79,6 +79,16 @@ Slash-commands (`/name`), agent subagent-types, rule filenames, `references/…`
 
 Same denylist as `lazy-core.skill-writing § 4`: `\bv\d+\.\d+\.\d+`, `user had to`, `we got burned`, `in a past session`, `in a previous run`. Match → `WARN`. Author owns final call.
 
+### 6.1 A clause is a case and an action
+
+- **Shape**: `<case>: <action>`. Cases that differ are separate bullets.
+- **Case**: named by a sign the reader can observe, never by a setting it cannot see.
+- **Reason**: one short clause after the action, or none.
+- **Banned**: scene-setting ("Some experts run on a job-scoped branch…"); a back-reference the reader must resolve ("on such a branch", "as described above"); a rule inside a paragraph of rationale; one rule said twice in different words.
+- **Test**: rewrite the passage as `<case>: <action>` bullets. When nothing the reader acts on is lost, the bullets replace the passage.
+
+No tool checks this clause; review reports a violation as `WARN`.
+
 ## 7. Rules are read, not executed
 
 Rules describe invariants. They do not carry `Execution discipline` preambles or Report steps — those belong in skills/agents that *apply* the rule.

@@ -1,0 +1,17 @@
+{
+  "description": "LazyCortex JavaScript hooks — PostToolUse check-style pass that runs jscf.cjs on edited .js / .mjs / .cjs files",
+  "hooks": {
+    "PostToolUse": [
+      {
+        "matcher": "Edit|Write",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/lazy-js.check-style.sh\"",
+            "timeout": 30
+          }
+        ]
+      }
+    ]
+  }
+}

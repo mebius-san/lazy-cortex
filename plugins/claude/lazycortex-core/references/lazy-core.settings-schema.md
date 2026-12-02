@@ -69,7 +69,63 @@ Sections are **owned by individual plugins** and migrate independently. There is
 |---|---|---|
 | `providers` | `provider_env.resolve_provider` | `{<name>: {base_url, token_env, models}}` — see `lazy-core.expert-runtime-schema` § Providers |
 | `hooks` | `hook_gate` | `{disabled: [<hook short name>, ...]}` — see `lazy-core.expert-runtime-schema` § Lazycortex hooks |
+| `models` | `model_limits.validate`, `model_limits.resolve_max_budget_usd` | `{max_budget_usd, providers: {<name>: {max_budget_usd, tiers: {<tier>: {max_budget_usd}}}}}` — see **The `models` section** below |
 | `sandbox` | `sandbox_scope.load_declared` | Claude Code's own `sandbox` object (`network.allowedDomains` above all), laid over the expert-spawn sandbox file — see `lazy-core.expert-runtime-schema` § Sandbox |
+
+**The `provider` field of an expert.** `experts.<expert>.provider` is read through `provider_env.resolve_expert_provider` only:
+
+- Field absent or empty: the expert runs on the Claude subscription.
+- `"claude"`: the expert runs on the Claude subscription; the name is reserved, so no `providers` entry can carry it, and a local-file value of `claude` overrides a tracked provider name.
+- Any other name: the expert runs on that `providers` entry, and its `model`, when set, is one of the four tier aliases.
+- Expert on the Claude subscription: `model` may be a full model name.
+
+**The `models` section.** Per-session spend limits, one number per session (`claude -p --max-budget-usd`):
+
+```json
+{
+  "models": {
+    "max_budget_usd": 27,
+    "providers": {
+      "claude": { "tiers": { "opus": { "max_budget_usd": 30 } } },
+      "kimi-rt": { "max_budget_usd": 20 }
+    }
+  },
+  "experts": { "software.editor": { "max_budget_usd": 15 } }
+}
+```
+
+- Unit: dollars, as Claude Code estimates them; tokens of a third-party provider's model are counted at Claude prices.
+- Order of the pick, first level that names a number wins: `experts.<expert>.max_budget_usd`, then `models.providers.<provider>.tiers.<tier>.max_budget_usd`, then `models.providers.<provider>.max_budget_usd`, then `models.max_budget_usd`.
+- Tier level: applies only when the session's `model` is one of the four tier aliases; a full model name skips it.
+- Provider name: the expert's `provider`, `claude` when it has none.
+- No key at any level: the session has no limit.
+- `claude`: reserved; may appear in `models.providers` with no `providers` record. Any other name in `models.providers` must exist in the `providers` section.
+- Valid value: a positive finite number; a string, `0`, a negative number, a bool, `null` and a list are refused.
+- Install seed: `models.max_budget_usd` and `experts.<expert>.max_budget_usd` may be `{"value": N, "seeded_from": N}`; the limit is `value`; `value` and `seeded_from` are each checked like a bare number, an error naming `<path>.seeded_from` for the latter. An object with other keys, or a seed at a provider or tier level, is refused.
+- Seeded by install: `/lazy-core.install` seeds `models.max_budget_usd` = 27; `/lazy-experts.install` seeds `max_budget_usd` = 57 on every expert whose role is `developer`. Both go through `seed-value`: an absent key gets the seed, an untouched seed (`value` equal to `seeded_from`) follows the shipped default, a bare number or an edited seed is never touched.
+- Session stopped at its limit: retried while `daemon.budget_max_retries` lasts (absent: 0), then the job fails as a logical error; the runtime never halts for it.
+- Unknown key, or a tier outside `fable`, `opus`, `sonnet`, `haiku`: refused. Keys starting with `_` are ignored.
+- Refusal: `dispatch_job` raises `ModelLimitsConfigError` before any job bundle is written.
+
+**The `timeout_sec` field of an expert.** The time limit of one session of the expert, in seconds, read through `expert_runtime.resolve_session_timeout_sec`:
+
+```json
+{
+  "routines": { "lazy-expert.pump": { "timeout_sec": 1800 } },
+  "experts": { "software.developer": { "timeout_sec": 7200 } }
+}
+```
+
+- `experts.<expert>.timeout_sec` set: the session's limit.
+- Field absent: the limit is `routines["lazy-expert.pump"].timeout_sec`; with that absent too, the routine default of 300.
+- Counting: the limit runs from the moment the pump takes the job, so the work before the spawn (stopping a leftover session, the base merge, the worktree bootstrap) counts against it.
+- Session still running at its limit: the pump kills it and keeps its transcript; a job on a job branch keeps the session's uncommitted work as `worktree-leftover-<n>.patch` in its bundle. The job stays queued with a transient error while `daemon.time_limit_max_retries` lasts (absent: 1), then fails as a logical error; these stops never spend `daemon.transient_max_retries`.
+- Pump routine run: the daemon waits for the longest limit plus 60 s; the pump routine's own `timeout_sec` counts as one of those limits.
+- Valid value: a positive integer; a string, `0`, a negative number, a bool, a fraction and `null` are refused.
+- Install seed: `{"value": N, "seeded_from": N}` counts as `value`; `value` and `seeded_from` are each checked like a bare integer; `/lazy-experts.install` seeds 7200 on every expert whose role is `developer`.
+- Refusal at dispatch: `dispatch_job` raises `SessionTimeoutConfigError` naming the expert before any job bundle is written.
+- Refusal at claim: the pump closes the job as a logical error before anything is spawned.
+- Malformed value in the daemon's wait for the pump routine: left out of the longest limit and named in one stderr line.
 
 **Retired sections.** A section no plugin reads any more is listed in `RETIRED_SECTIONS` (`bin/lazy_settings.py`) instead: `migrate_all` deletes it from the file whatever its `_version` or content, and never stamps it back. `repos` is retired — a product's code always lives in the repository that holds its spec catalog.
 

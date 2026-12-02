@@ -19,15 +19,16 @@ from pathlib import Path
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 import lazy_setup  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
-from plugin_locator import PluginNotFoundError, plugin_root, query_repo_root  # pylint: disable=import-error
+from plugin_locator import query_repo_root  # pylint: disable=import-error
+# waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
+from plugin_manifests import find_plugin_root, read_manifest  # pylint: disable=import-error
 
 from typing import TYPE_CHECKING
 if TYPE_CHECKING:
   pass
 
 
-# Where a plugin keeps its manifest and the reference files a key names
-_MANIFEST = ".claude-plugin/plugin.json"
+# Where a plugin keeps the reference files a key names
 _REFERENCES = "references"
 # The manifest field mapping a role to the guideline entries the plugin provides for it
 _PROVIDES = "provides_guidelines"
@@ -86,10 +87,7 @@ def _find_plugin_root(plugin: str, repo: Path, roots: dict[str, Path | None]) ->
 
   # opt: one call's lookups share `roots`, which lives only for that call, so no answer outlives the plugin trees
   if plugin not in roots:
-    try:
-      roots[plugin] = plugin_root(plugin, start = repo)[0]
-    except PluginNotFoundError:
-      roots[plugin] = None
+    roots[plugin] = find_plugin_root(plugin, repo)
 
   # the remembered root, or None when no stage located the plugin
   return roots[plugin]
@@ -109,15 +107,11 @@ def _read_provided(root: Path, role: str) -> list[str] | None:
   """
 
   # guard: a manifest that cannot be read or parsed contributes nothing
-  try:
-    # waiver: stdlib encoding idiom
-    manifest = json.loads((root / _MANIFEST).read_text(encoding = "utf-8"))
-  except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+  if (manifest := read_manifest(root)) is None:
     return None
 
-  # guard: the manifest and its field must be objects; an absent field provides nothing
-  provided = manifest.get(_PROVIDES, {}) if isinstance(manifest, dict) else None
-  if not isinstance(provided, dict):
+  # guard: the field must be an object; an absent field provides nothing
+  if not isinstance(provided := manifest.get(_PROVIDES, {}), dict):
     return None
 
   # guard: the role's entries, when declared, must be a list of strings

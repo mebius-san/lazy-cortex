@@ -19,15 +19,20 @@ _BIN = Path(__file__).resolve().parent
 if str(_BIN) not in sys.path:
   sys.path.insert(0, str(_BIN))
 
-# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via sys.path
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
 import axes as _axes  # noqa: E402  # pylint: disable=import-error,wrong-import-position
-# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via sys.path
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
 import wiki_job_response as _job_response  # noqa: E402  # pylint: disable=import-error,wrong-import-position
-# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via sys.path
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
 import scope as _scope  # noqa: E402  # pylint: disable=import-error,wrong-import-position
-# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via sys.path
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
 import term_link_syntax as _term_link_syntax  # noqa: E402  # pylint: disable=import-error,wrong-import-position
-# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via sys.path
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
 from textfile import TextFile  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 
 
@@ -213,8 +218,9 @@ def compute_term_title(term: str) -> str:
   # was written in, so a proper name inside it keeps its capital. Any other term is English: every word starts with a
   # capital. A word is a token between whitespace made of letters, hyphens and apostrophes with no capital after its
   # first letter; any other token, such as an identifier (`change_gate`, `lazy-diagram.fix`) or a brand spelling
-  # (`iOS`), keeps its spelling. A letter is never lowered, and only a token's first letter is raised, so a part after
-  # a hyphen keeps its case (`Back-channel`). A Russian term whose first word is not a plain word is left as written.
+  # (`iOS`), keeps its spelling. A letter is never lowered, and only a token's first letter is raised, so a part
+  # after a hyphen keeps its case (`Back-channel`). A Russian term whose first word is not a plain word is left as
+  # written.
 
   russian = any(unicodedata.name(char, "").startswith(_CYRILLIC) for char in term)
 
@@ -643,9 +649,9 @@ class TermDictionary:
     # Domain(wiki.terms):
     # # Where a term lives in the dictionary
     # The dictionary is a directory with one file per term. The file is named after the term by the file-name rule,
-    # and it holds the term on its title line, then its definition. The title carries the spelling the term was given,
-    # with its first letters raised as the term's language asks and never lowered; the file name is what links point
-    # at. A directory that is missing is an empty dictionary: git keeps no
+    # and it holds the term on its title line, then its definition. The title carries the spelling the term was
+    # given, with its first letters raised as the term's language asks and never lowered; the file name is what links
+    # point at. A directory that is missing is an empty dictionary: git keeps no
     # empty directory, so a scope with no terms yet has none in a fresh clone. The batch is worked out against no
     # terms, and the directory appears when the first term file is written.
     # Two terms whose names give one file name are one term. A new term, or a renamed one, that lands on a file name
@@ -686,7 +692,8 @@ class TermDictionary:
     for index, operation in enumerate(operations):
       try:
         self._validate_keys(operation)
-        # guard: a link of a word that another link of it competes with is never applied, whatever else is wrong with it
+        # guard: a link of a word that another link of it competes with is never applied, whatever else is wrong with
+        # it
         if ( conflict := conflicts.get(index) ) is not None:
           raise _job_response.JobRefusedError(category = _job_response.CATEGORY_TECHNICAL, reason = conflict)
         self._validate_form(operation)
@@ -1183,9 +1190,9 @@ class _Batch:
     # word as a term. The word is judged twice: by the file name the term rule gives it, and as a link target written
     # in a document, the way a link to it would be read. A word whose link reading names an existing term, such as
     # `notes.md` while the term `notes` exists, is refused like a rejection of that term itself. The name the curator
-    # wrote is, read as a link, the existing term's own name, so the rejection would leave that term's links standing,
-    # an existing term always winning, and pass as if the word had been dealt with; it is refused so the curator
-    # learns the word is a term.
+    # wrote is, read as a link, the existing term's own name, so the rejection would leave that term's links
+    # standing, an existing term always winning, and pass as if the word had been dealt with; it is refused so the
+    # curator learns the word is a term.
 
     # guard: a word the dictionary holds, by its own file name or by the term it names read as a link target, cannot
     # be rejected

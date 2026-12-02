@@ -1,0 +1,65 @@
+{
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "devDependencies": {
+    "eslint": "10.16.0",
+    "@stylistic/eslint-plugin": "6.0.1",
+    "globals": "17.14.0",
+    "typescript": "7.0.2",
+    "@types/node": "26.6.11"
+  },
+  "lazy-js": {
+    "bootstrap-fallback": true,
+    "jscf": {
+      "exclude": [ "~archive", "~sandbox", "tests", "vendor/", ".venv", ".claude", ".obsidian/" ],
+      "check_docstrings": true,
+      "check_docstring_content": true,
+      "check_imports": true,
+      "check_index_imports": true,
+      "check_code_format": true,
+      "check_block_comments": true,
+      "check_magic_literal": true,
+      "check_language": true,
+      "check_line_length": true,
+      "max_line_length": 117,
+      "allowed_languages": [ "english" ],
+      "allowed_import_aliases": [],
+      "banned_docstring_phrases": [
+        "Enter the context manager",
+        "Exit the context manager",
+        "It validates",
+        "It sets up",
+        "It assigns",
+        "Stores ",
+        "Keeps ",
+        "extended with",
+        "by combining",
+        "sourced from",
+        "under the hood",
+        "internally"
+      ],
+      "overrides": {
+        "**/*.test.js": {
+          "check_magic_literal": false,
+          "check_index_imports": false
+        },
+        "**/*.test.mjs": {
+          "check_magic_literal": false,
+          "check_index_imports": false
+        },
+        "**/*.test.cjs": {
+          "check_magic_literal": false,
+          "check_index_imports": false
+        }
+      }
+    },
+    "pch": {
+      "exclude": [ "~archive", "~sandbox", "tests", "vendor/", ".venv", ".claude", ".obsidian/" ],
+      "include_extensions": [ ".js", ".mjs", ".cjs" ],
+      "ignore": [ "Grammar", "Spelling", "Duplicated code fragment" ]
+    }
+  }
+}

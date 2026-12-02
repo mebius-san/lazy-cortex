@@ -191,6 +191,9 @@ class Phase2Wrappers:
 
   Guarantees:
     - Leaves a `.gitignore` that already ignores `.venv` byte-for-byte untouched.
+    - Leaves a copy that already equals its shipped source unwritten.
+    - Reports each file's outcome (`installed`, `unchanged`, `refreshed` or `failed`) in one JSON receipt.
+    - Verifies each write by re-reading the target before reporting a successful outcome.
 
   Attributes:
     consumer_dir: Root directory of the consumer repository.
@@ -220,31 +223,79 @@ class Phase2Wrappers:
 
     Guarantees:
       - Leaves a `.gitignore` that already ignores `.venv` byte-for-byte untouched.
+      - Writes each shipped file only when it is absent or differs from its shipped source; a copy already
+        byte-identical to its source is never rewritten.
+      - Prints one JSON receipt reporting each file as `installed`, `unchanged`, `refreshed` or `failed`, and
+        the `.gitignore` outcome as `ensured` or `already-present`.
+      - Reports a file as installed or refreshed only after its target has been read back and found to hold
+        the shipped bytes; a write that does not verify is reported as failed and the run returns 1.
 
     Returns:
-      0 on success.
+      0 when every copy verified, 1 when at least one write failed verification.
     """
 
     # Contract:
     # A `.gitignore` that already ignores `.venv` is left byte-for-byte untouched; the
     # ignore line is appended only when genuinely absent.
 
+    # Contract:
+    # Each shipped file is written only when it is absent or its bytes differ from the
+    # shipped source; a copy byte-identical to its source is never rewritten, so a re-run
+    # over current copies touches nothing in the consumer's tracked `cli/` directory.
+
+    # Contract:
+    # The single printed JSON receipt has the keys `phase` (`phase2`), `wrappers` and
+    # `gitignore`. `wrappers` maps each target file name to `installed` when the file was
+    # absent, `refreshed` when its bytes differed, `unchanged`, or `failed` when the written
+    # copy does not hold the shipped bytes; `gitignore` is `ensured` or `already-present`.
+    # Callers parse this structure.
+
+    # Contract:
+    # A file is reported as installed or refreshed only after its target has been read back and
+    # found to hold the shipped bytes; a write that does not verify is reported as failed, and
+    # the run then returns 1.
+
     self.target_dir.mkdir(parents = True, exist_ok = True)
+    receipt: dict[str, str] = {}
     for source_rel, target_name in self.WRAPPERS:
       # The shipped files are path-agnostic: deployed verbatim, they resolve the active
       # plugin install at exec time through the deployed locator. No path is substituted here — that is the
       # whole point (a baked path goes stale on the next plugin update). Bytes, not text, so no
       # host turns LF into CRLF: bash rejects a CRLF script and the audit compares the shim and the locator bytewise.
       target = self.target_dir / target_name
-      target.parent.mkdir(parents = True, exist_ok = True)
-      target.write_bytes((PLUGIN_ROOT / source_rel).read_bytes())
-    self._ensure_venv_gitignored()
+      body = (PLUGIN_ROOT / source_rel).read_bytes()
+
+      # an absent copy is installed, a differing one refreshed, an identical one left as it is
+      state = "unchanged"
+      if not target.exists():
+        state = "installed"
+      elif target.read_bytes() != body:
+        state = "refreshed"
+      if state != "unchanged":
+        target.parent.mkdir(parents = True, exist_ok = True)
+        target.write_bytes(body)
+
+        # the write is only an outcome once the target actually holds the shipped bytes
+        if target.read_bytes() != body:
+          state = "failed"
+      receipt[target_name] = state
+
+    # one JSON receipt covers every copy and the ignore line
+    gitignore = self._ensure_venv_gitignored()
+    print(json.dumps({ "phase": "phase2", "wrappers": receipt, "gitignore": gitignore }, indent = 2))
+
+    # an unverified write must not read as a successful deploy, so it decides the exit code
+    if "failed" in receipt.values():
+      return 1
     return 0
 
 
-  def _ensure_venv_gitignored(self) -> None:
+  def _ensure_venv_gitignored(self) -> str:
     """
     Append `.venv/` to the consumer's `.gitignore` when absent.
+
+    Returns:
+      `ensured` when the line was appended, `already-present` when the file already ignored `.venv`.
     """
 
     # Domain(install.reconciliation):
@@ -260,11 +311,12 @@ class Phase2Wrappers:
 
     # guard: already ignored → leave the file byte-for-byte
     if any(line.strip() in (".venv", ".venv/") for line in existing.splitlines()):
-      print("gitignore-already-present")
-      return
+      return "already-present"
+
+    # append the line after a guaranteed trailing newline
     prefix = existing if existing == "" or existing.endswith("\n") else existing + "\n"
     self.gitignore.write_text(prefix + ".venv/\n", encoding = "utf-8")
-    print("gitignore-ensured")
+    return "ensured"
 
 
 # ----------------------------------------------------------------------------------------

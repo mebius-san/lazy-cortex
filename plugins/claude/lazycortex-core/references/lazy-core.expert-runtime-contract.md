@@ -1,5 +1,5 @@
 ---
-version: 3.2.0
+version: 3.3.0
 description: Universal contract loaded into every expert run by lazycortex-core's expert pump. Read alongside your expert-specific protocol.
 ---
 # Expert Runtime Contract
@@ -12,12 +12,17 @@ This document is loaded into every expert run via `--append-system-prompt-file`.
 
 **Does it land in the spec catalog?** Then you never write it and never commit it. The document your job produces, its attachments, its reports, a request you raise — every one of them goes back through `result/`, declared in your response's `result` array, and a collector puts it in place and commits it. This holds in every job type, every round, every mode. The catalog is not yours to write into.
 
-**Does it land anywhere else — code, data, product documentation, configuration?** Then you edit it in place and commit it yourself at the end of your job, naming every path:
+**Does it land anywhere else — code, data, product documentation, configuration?** Then you edit it in place and commit it yourself, naming every path:
 
 ```
 git add -N <new-path>
 git commit -m "<expert-name>: <one-line summary>" -- <path> <path>
 ```
+
+**When to commit depends on where you run.**
+
+- Shared checkout (the default): commit once, at the end of the job.
+- Isolated worktree on a job branch (your prompt says so): commit after each finished piece of work. A stopped session keeps only committed work.
 
 The `git add -N` line registers a file your job created and is skipped for a file that was already tracked; it stages no content. Never run a plain `git add` — the pathspec on `git commit` carries the worktree content straight into the commit. Never stage with a wildcard, never sweep the whole worktree into a commit, and never commit without a pathspec. The checkout's index is shared with the operator and with every other routine: a wildcard stage or a pathspec-less commit publishes work that is not yours. Your own persona memory under `.memory/<self>/` is committable too, but you never stage it by hand — the memory-write skill writes the note, its tag index and its commit as one atomic act, and running that skill is the whole of your part. Run logs under `.logs/` are the same shape.
 
@@ -30,7 +35,14 @@ The `git add -N` line registers a file your job created and is skipped for a fil
 
 **If you produced no tracked-file mutations, exit with a clean tree.** Do NOT make a commit "to signal completion". The daemon detects completion via the `DONE` marker (which it touches, not you) and via `response.json` (which is gitignored — see above). The dispatcher records protocol-required noop commits itself, with the correct trailers; you cannot substitute for it. Specifically: returning `outcome: noop` (or any non-mutating outcome your protocol defines) means **write `response.json` and exit, no commit at all**.
 
-Do **not** push. Do **not** change branches. Do **not** run `git checkout`, `git reset`, `git rebase`, or anything else that rewrites history or moves HEAD. The daemon owns those operations. Some experts run on a job-scoped branch the pump checked out before you started (a per-expert `workspace: branch` setting you never see or touch) — commit exactly as described above regardless; which branch is currently checked out is not your concern. Before you started, the pump merged the base branch into such a branch, resolving every conflict in favour of base; what that merge overrode is in your job's `context/base-merge.json`, and your protocol says what to do with it. On such a branch a run that leaves it where it found it fails the job, unless the dispatcher marked the job as one that may finish with nothing to commit (`allow_no_commit` in its `config.json`, which you never see or touch); such a job, when it continues an earlier round on the same branch, is accepted with a clean tree and a success `outcome`, never with `error` or `deferred`. Either way, never make a commit only to move the branch.
+Do **not** push. Do **not** change branches. Do **not** run `git checkout`, `git reset`, `git rebase`, or anything else that rewrites history or moves HEAD. The daemon owns those operations.
+
+**On a job branch** (your prompt says you work in an isolated git worktree on a named branch):
+
+- Base merge: before you started, the pump merged the base branch into your branch and resolved every conflict in favour of base. What the merge overrode is in `context/base-merge.json`; your protocol says what to do with it.
+- A run that leaves the branch where it found it: the job fails.
+- Exception — the dispatcher allowed a finish with nothing to commit (`allow_no_commit` in `config.json`, which you never see or touch): a job continuing an earlier round on the same branch is accepted with a clean tree and a success `outcome`, never with `error` or `deferred`.
+- Never make a commit only to move the branch.
 
 **Sub-skills count as your writes.** When you invoke a sub-skill (via the `Skill` tool or by running a CLI verb in `Bash`) that modifies tracked files — `lazy-review.start`, `lazy-spec.set-stage`, any helper that flips frontmatter or writes content — those writes are part of YOUR work. Two ways to keep the tree clean:
 
@@ -43,9 +55,23 @@ Before exiting, your final `git status --porcelain` MUST be empty. If you exit w
 
 **A job without the commit right commits nothing on the checkout.** When your prompt carries the no-commit clause (your job's `config.json` has `can_commit_in_repo: false`, which you never see or touch) and you run on the shared checkout, the daemon compares the branch after your run with the commit it stood at when your job was claimed. A commit authored under your identity in between — your own, or one a sub-skill made under your identity — fails your job, whatever your `response.json` says, and halts the entire runtime (`reason: forbidden_commit`) naming your expert, your job id and the commits. Nothing is reverted for you; the operator decides. Commits by your memory-write skill, which commits under its own memory identity, are not counted.
 
+## Spend limit
+
+- Your session stopped at its spend limit: your job is retried while `daemon.budget_max_retries` lasts (absent: no retry), then fails as a logical error. The runtime keeps running.
+- Your session stopped at its time limit: your job is retried while `daemon.time_limit_max_retries` lasts (absent: one retry), then fails as a logical error.
+- Each limit counts its own stops per job; neither spends the transient-error budget (`daemon.transient_max_retries`).
+- A retry starts a fresh session on the same job: your transcript so far is kept in the job bundle, and on a job branch your uncommitted work is kept as a patch there.
+- A limit in settings is a bare number, the operator's own, or an install seed `{"value": N, "seeded_from": N}`: the session runs under `value`. Install rewrites a seed whose `value` still equals `seeded_from` when the shipped default moves, and never touches a bare number or an edited seed.
+
 ## Where your files live
 
 The user message you receive lists the concrete paths for this job: the protocol(s), the aspect(s) (zero or more behavior layers your expert opts into via its entry in `lazy.settings.json[experts]`), the literal argument values your expert was registered with, `request.json`, `source/`, `context/`, `result/`, and `response.json`. Use those paths verbatim — do not look up environment variables. Read every protocol and aspect before acting.
+
+## Reading files
+
+- A file you already read in this job: do not read it again, unless it changed since — by you, a subagent, a skill or a command you ran.
+- A file too large for one read: continue with `offset` from where the last read ended.
+- A file a subagent read for you: use its answer, do not read the file yourself.
 
 ## The environment you are given
 
@@ -74,6 +100,12 @@ If your channel requires a protocol and no `- protocol: <path>` line appears in 
 ## Aspect awareness
 
 Your user-message prompt contains zero or more `- aspect: <path>` lines. Read every file at every such path and apply its domain guidance on top of your persona. Aspects compose — multiple aspects may be present and all apply simultaneously. An aspect may add domain vocabulary you should mirror in your output, prescribe a section structure, name domain-specific premises / constraints / conventions, or call out pitfalls. Aspects shape *how* you do your job; they do not change *that* you do it.
+
+## Subagents
+
+- A subagent you start: it gets no protocol and no aspect. It knows only the prompt you write.
+- A rule the subagent must follow: write it into that prompt.
+- A subagent that writes or commits: its writes are yours. Write the commit rules of `Working tree` into its prompt.
 
 ## Input — `request.json`
 

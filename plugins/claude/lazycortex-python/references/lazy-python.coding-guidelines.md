@@ -142,7 +142,8 @@ def launch(self, *, db = None) -> None:
 
 ## Function/Method Signatures — Multi-line Wrapping
 - Keep the function name and opening parenthesis on the same line. Do not place the opening parenthesis on its own line.
-- If parameters do not fit on one line (or the line would exceed the 117-character limit), break after self, * (or after * for functions) and put one parameter per line. End each line with a comma.
+- If parameters do not fit on one line (or the line would exceed the line-length limit), break after self, * (or after * for functions) and put one parameter per line. End each line with a comma.
+- The line-length limit, `max_line_length` in `[tool.pcf]`, covers every line, comment-only lines included (plain comments, `Domain(…)` and `Contract:` blocks); only a line carrying a URL is exempt.
 - Keep * after cls/self on its own line, put * on a separate line if there are other positional parameters.
 - Vertically align all continued parameters to the same column.
 - Place the closing parenthesis `)` on the same line as the last parameter, followed by the return annotation and the colon on that same line.

@@ -27,7 +27,7 @@ This skill has 12 ordered steps. The executing agent MUST NOT skip, merge, reord
    - `Step 7.6 — Register the code-reviewer expert`
    - `Step 7.7 — Carry the project venv into job worktrees`
    - `Step 7.8 — Bring the project venv up to date`
-2. **Re-emit the ledger line for each step — `in_progress` on enter, `completed` on exit.** "Completed" means "I executed the step's logic AND produced an outcome word for it". No-ops count only if they emit an explicit outcome (`installed`, `unchanged`, `merged`, `wrappers-deployed-3`, `already-present`, …).
+2. **Re-emit the ledger line for each step — `in_progress` on enter, `completed` on exit.** "Completed" means "I executed the step's logic AND produced an outcome word for it". No-ops count only if they emit an explicit outcome (`installed`, `unchanged`, `merged`, `refreshed`, `already-present`, …).
 3. **Do not reach the Report step until the ledger shows every prior task `completed` or explicitly `skipped` with an outcome.** A still-`pending` task is a bug — stop and execute it first.
 4. **The Report step is a structural verifier.** Its output MUST contain one line per task above. A missing line is a bug; do not render the report with gaps.
 
@@ -85,9 +85,11 @@ Run:
 Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/install_phases.py" phase2 <repo-root>)
 ```
 
-The wrappers are rendered plugin artifacts (substituted absolute paths, not consumer-authored). They are install-managed mirrors — `phase2` writes the current render unconditionally, so a re-run with an unchanged render is a no-op rewrite and a stale wrapper is replaced. The `.gitignore` append is consumer-owned config and idempotent: the `.venv/` line is added only when absent.
+The five files are install-managed mirrors of plugin sources, not consumer-authored. `phase2` writes a file only when it is absent or its bytes differ from the shipped source, so a re-run over current copies touches nothing and a stale copy is replaced. The `.gitignore` append is consumer-owned config and idempotent: the `.venv/` line is added only when absent.
 
-Outcome: `wrappers-deployed-4 + gitignore-ensured` when `.venv/` was added to the consumer's `.gitignore`; `wrappers-deployed-4 + gitignore-already-present` when the `.venv/` line was already there (idempotent re-run).
+The phase prints one JSON receipt: `wrappers` maps each of the five target names to `installed`, `unchanged`, `refreshed` or `failed`, and `gitignore` is `ensured` when `.venv/` was appended or `already-present` when the line was already there. A written copy is read back; one that does not hold the shipped bytes is `failed`, and the phase exits 1.
+
+Outcome: `wrappers: <N> installed, <M> refreshed, <K> unchanged + gitignore-<ensured|already-present>`, the counts taken from the receipt; `failed: <names>` when any copy is `failed`.
 
 ## Step 2b: Install `~/.local/bin/cfg-py`, `chk-py` and `tst-py`
 
@@ -143,7 +145,7 @@ Outcome: `pyproject-bootstrapped` when at least one section is `installed` or `e
 
 ## Step 5: Scaffold project overlay guidelines under `docs/guidelines/python/`
 
-Creates stub overlay files (`coding_guidelines.md`, `documenting_guidelines.md`, `testing_guidelines.md`, `checking_guidelines.md`) under `<consumer>/docs/guidelines/python/`, all under the **File-sync policy**'s consumer-owned-config half: absent → write silently; present → left untouched silently (the consumer's file is authoritative — case "kept-local"). A stub vs a consumer-edited file is never a conflict, so this step never asks. The domain-groups dictionary `domain-groups.md` is NOT seeded here — it is a language-neutral project registry owned by the wiki plugin's domain tooling; `/lazy-python.knowledge-sweep` builds it when the repo adopts markers without that tooling.
+Creates stub overlay files (`coding_guidelines.md`, `documenting_guidelines.md`, `testing_guidelines.md`, `checking_guidelines.md`) under `<consumer>/docs/guidelines/python/`, all under the **File-sync policy**'s consumer-owned-config half: absent → write silently; present → left untouched silently (the consumer's file is authoritative — case "kept-local"). A stub vs a consumer-edited file is never a conflict, so this step never asks. The domain-groups dictionary `domain-groups.md` is NOT seeded here — it is a language-neutral project registry owned by the wiki plugin's domain tooling; `/lazy-wiki.knowledge-sweep` builds it once `wiki.domains` is configured.
 
 Run:
 

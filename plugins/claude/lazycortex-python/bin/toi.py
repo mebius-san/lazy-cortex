@@ -23,6 +23,9 @@ if str(_BIN) not in sys.path:
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
 import python_locator  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
+import py_sources  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 
 
 # Hardcoded exclusions that should never be scanned
@@ -620,14 +623,16 @@ def analyze_file(path: str) -> tuple[list[Suggestion], str | None, int, list[Sug
 
 def walk_dir(root: str, exclude_substrings: list[str]) -> tuple[SuggestionsMap, list[str], int, int, SuggestionsMap]:
   """
-  Walk the directory tree and analyze all Python files for type-only imports.
+  Analyze the Python files under a path for type-only imports.
+
+  Inside a git checkout what git ignores within the path is left out, unless git ignores the whole path.
 
   Guarantees:
     - A file that fails to parse as Python is excluded from every returned channel; the failure
       is reported only as a message printed to stderr.
 
   Args:
-    root: root directory path to scan
+    root: file or directory path to scan; a file is analyzed as named
     exclude_substrings: list of substrings to exclude from file paths
 
   Returns:
@@ -644,34 +649,31 @@ def walk_dir(root: str, exclude_substrings: list[str]) -> tuple[SuggestionsMap, 
   # combine hardcoded and user-provided exclusions
   all_excludes = HARDCODED_EXCLUDES + exclude_substrings
 
-  # recursively walk directory and process all .py files
-  for dirpath, _, filenames in os.walk(root):
-    for fname in filenames:
-      if fname.endswith('.py'):
-        path = os.path.join(dirpath, fname)
+  # every Python file the tree holds, without what git ignores inside it (a tree git ignores whole is read in
+  # full); a file named explicitly is the one file
+  for path in py_sources.query_python_files(root):
+    # files matching any exclusion substring are left out of the scan
+    if any(sub in path for sub in all_excludes):
+      continue
 
-        # files matching any exclusion substring are left out of the scan
-        if any(sub in path for sub in all_excludes):
-          continue
+    # Contract:
+    # A file that fails to parse as Python is excluded from every returned channel —
+    # `files_processed`, the suggestion map, the warning list, and the waived count all
+    # skip it; the only trace of the failure is a message printed to stderr.
 
-        # Contract:
-        # A file that fails to parse as Python is excluded from every returned channel —
-        # `files_processed`, the suggestion map, the warning list, and the waived count all
-        # skip it; the only trace of the failure is a message printed to stderr.
-
-        # parse the file, tallying it only on success
-        try:
-          suggestions, warning, waived, invalid = analyze_file(path)
-          files_processed += 1
-          total_waived += waived
-          if suggestions:
-            all_suggestions[path].extend(suggestions)
-          if invalid:
-            invalid_map[path].extend(invalid)
-          if warning:
-            warnings.append(warning)
-        except (SyntaxError, UnicodeDecodeError) as error:
-          print(f'[!] Cannot parse {path} ({type(error).__name__}): {error}', file = sys.stderr)
+    # parse the file, tallying it only on success
+    try:
+      suggestions, warning, waived, invalid = analyze_file(path)
+      files_processed += 1
+      total_waived += waived
+      if suggestions:
+        all_suggestions[path].extend(suggestions)
+      if invalid:
+        invalid_map[path].extend(invalid)
+      if warning:
+        warnings.append(warning)
+    except (SyntaxError, UnicodeDecodeError) as error:
+      print(f'[!] Cannot parse {path} ({type(error).__name__}): {error}', file = sys.stderr)
 
   # the processed count is reported even on a clean run, so it travels with the findings
   return all_suggestions, warnings, files_processed, total_waived, invalid_map
