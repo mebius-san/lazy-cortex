@@ -1,20 +1,20 @@
 ---
 name: lazy-python.audit
-description: "Run when the operator asks whether the Python tooling is wired up correctly, or when it silently isn't working — `chk-py` / `tst-py` missing or failing to launch, the check-style hook never firing, the python rules absent from `.claude/rules/`, a checker not in the venv. Read-only; every finding names its own repair route on its own line — most of them a re-run of `/lazy-python.install`."
+description: "Run when the operator asks whether the Python tooling is wired up correctly, or when it silently isn't working — `chk-py` / `tst-py` missing or failing to launch, the check-style hook never firing, the python rules absent from `.claude/rules/`, a checker not in the venv. Read-only; every finding that asks for an action names its own repair route — most of them a re-run of `/lazy-python.install`."
 allowed-tools: Bash, Read, Glob, Grep, Agent
 user-invocable: true
 ---
 # Audit lazycortex-python
 
-Read-only health check that walks the 14 invariants the Python surface promises to hold. The check numbers skip 12: the domain-groups dictionary that check once covered is checked by `/lazy-wiki.audit`. Each check is a separate sub-process call against `bin/audit_checks.py`; the skill aggregates `{severity, message}` payloads into a single report. Findings are surfaced; nothing is mutated, and every finding carries its own repair route.
+Read-only health check that walks the 20 invariants the Python surface promises to hold: what the plugin ships, and everything `/lazy-python.install` puts in place. The checks are numbered 1–11, 13–19, 21 and 22: a check that does the same job as a `/lazy-js.audit` check carries that check's number in both audits. Number 20 belongs to a JavaScript check with no Python counterpart. Check 12 is retired and its number is not reused: the domain-groups dictionary it once covered is checked by `/lazy-wiki.audit`. Each check is a separate sub-process call against `bin/audit_checks.py`; the skill aggregates `{severity, message}` payloads into a single report. Findings are surfaced and nothing is mutated. Every finding that asks for an action ends with its repair route; an INFO that reports a state needing no action carries none.
 
 The run follows the shared audit shape in `plugins/claude/lazycortex-core/references/lazy-core.audit-contract.md` — severity vocabulary, finding shape, and the read-only boundary come from there.
 
-A check that reports `FAIL` is a finding, and its exit code stays 0. A non-zero exit from `audit_checks.py check<N>` is the check itself crashing — a missing positional argument, an unknown check id, an internal exception — so inspect its stderr and re-run that check with a valid argument before judging the surface.
+Every check prints one JSON line, `{"severity": "<word>", "message": "<what is wrong> — <repair route>"}` (no route on an INFO that reports a state needing no action), its severity one of `PASS`, `INFO`, `WARN` and `FAIL`. A check that reports `FAIL` is a finding, and its exit code stays 0. Every check answers a file of the project it cannot read — unreadable, not UTF-8 text, not valid JSON or TOML — with a finding too: `WARN`, naming the file and the cause, with the route "fix the file by hand". Checks 5 and 13 keep `FAIL` for a `pyproject.toml` that cannot be read, and Check 11 adds `run cfg-py` to the route. A wrapper and a `CLAUDE.md` are read leniently: a byte that is not UTF-8 never hides what the rest of the file says. A non-zero exit from `audit_checks.py check<N>` is the check itself crashing — a missing positional argument, an unknown check id, an internal exception — so inspect its stderr and re-run that check with a valid argument before judging the surface.
 
 ## Execution discipline (MANDATORY — read before any action)
 
-This skill has 14 ordered steps, one per check. The executing agent MUST NOT skip, merge, reorder, or silently omit any step. To make dropped steps structurally impossible:
+This skill has 20 ordered steps, one per check, numbered 1–11, 13–19, 21 and 22. The executing agent MUST NOT skip, merge, reorder, or silently omit any step. To make dropped steps structurally impossible:
 
 1. **Before calling any other tool**, write out the step ledger — one line per step below, each marked `pending` — no merging, no abbreviation, no renaming. The canonical list (use these titles verbatim):
    - `Check 1 — Rules mirror integrity`
@@ -31,7 +31,13 @@ This skill has 14 ordered steps, one per check. The executing agent MUST NOT ski
    - `Check 13 — Protected-access mypy plugin wired`
    - `Check 14 — Job worktrees reach the project venv`
    - `Check 15 — Legacy overlay path`
-2. **Re-emit the ledger line for each step — `in_progress` on enter, `completed` on exit.** "Completed" means "I executed the step's logic AND captured an outcome word for it" — `PASS` / `WARN` / `FAIL` for the check steps.
+   - `Check 16 — Code-reviewer expert registered`
+   - `Check 17 — Agent model tiers`
+   - `Check 18 — .venv gitignored`
+   - `Check 19 — python.env_source script exists`
+   - `Check 21 — Seeded checker settings present`
+   - `Check 22 — Per-user command wrappers`
+2. **Re-emit the ledger line for each step — `in_progress` on enter, `completed` on exit.** "Completed" means "I executed the step's logic AND captured an outcome word for it" — `PASS` / `INFO` / `WARN` / `FAIL` for the check steps.
 3. **Do not reach the Report block until the ledger shows every prior task `completed`.** A still-`pending` task is a bug — stop and execute it first.
 4. **The Report block is a structural verifier.** Its output MUST contain one line per check above with its severity. A missing line is a bug; do not render the report with gaps.
 
@@ -57,7 +63,7 @@ Run:
 Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/audit_checks.py" check2 ${CLAUDE_PROJECT_DIR})
 ```
 
-Outcome: `PASS` / `WARN` (no mirrored rules under `<consumer>/.claude/rules/` to scan → re-run `/lazy-python.install` (idempotent; it overwrites the mirror artifacts)) / `FAIL` (a mirrored rule cites a `${CLAUDE_PLUGIN_ROOT}/references/lazy-python.*.md` path that no longer exists → re-run `/lazy-python.install` (idempotent; it overwrites the mirror artifacts) when the mirror is stale; when the canon itself is gone from the plugin tree, file a plugin bug).
+Outcome: `PASS` / `WARN` (no mirrored rules under `<consumer>/.claude/rules/` to scan → re-run `/lazy-python.install` (idempotent; it overwrites the mirror artifacts)) / `FAIL` (a mirrored rule cites a `${CLAUDE_PLUGIN_ROOT}/references/lazy-python.*.md` path that no longer exists → re-run `/lazy-python.install` (idempotent; it overwrites the mirror artifacts) when the mirror is stale; when the canon itself is gone from the plugin tree, update or reinstall the lazycortex-python plugin, then run `/lazy-python.install`).
 
 ## Check 3: Artifacts present
 
@@ -93,7 +99,7 @@ Run:
 Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/audit_checks.py" check5 ${CLAUDE_PROJECT_DIR})
 ```
 
-Outcome: `PASS` (all six always-on sections present) / `WARN` (1-2 sections missing from `<consumer>/pyproject.toml` → re-run `/lazy-python.install` (idempotent; it overwrites the mirror artifacts), which merges them from `pyproject-defaults.toml`) / `FAIL` (3+ sections missing, or `pyproject.toml` itself absent → re-run `/lazy-python.install` (idempotent; it overwrites the mirror artifacts)).
+Outcome: `PASS` (all six always-on sections present) / `WARN` (1-2 sections missing from `<consumer>/pyproject.toml` → re-run `/lazy-python.install` (idempotent; it overwrites the mirror artifacts), which merges them from `pyproject-defaults.toml`) / `FAIL` (3+ sections missing, or `pyproject.toml` itself absent → re-run `/lazy-python.install` (idempotent; it overwrites the mirror artifacts); `pyproject.toml` that cannot be read or is not valid TOML, or a `tool` that is not a table → fix the file by hand, then run `/lazy-python.install`).
 
 ## Check 6: PyCharm inspect.sh available
 
@@ -153,7 +159,7 @@ Run:
 Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/audit_checks.py" check10 ${CLAUDE_PROJECT_DIR})
 ```
 
-Outcome: `PASS` (manifest present + declares the hook) / `WARN` (`${CLAUDE_PLUGIN_ROOT}/hooks/hooks.json` missing, or no PostToolUse entry references `lazy-python.check-style.sh` → `/plugin update lazycortex-python@lazycortex` restores the shipped manifest) / `FAIL` (`hooks.json` is invalid JSON, so the engine loads none of the plugin's hooks → `/plugin update lazycortex-python@lazycortex`).
+Outcome: `PASS` (manifest present + declares the hook) / `WARN` (`${CLAUDE_PLUGIN_ROOT}/hooks/hooks.json` missing, or no PostToolUse entry references `lazy-python.check-style.sh` → `/plugin update lazycortex-python@lazycortex` restores the shipped manifest) / `FAIL` (`hooks.json` is invalid JSON or not a JSON object, so the engine loads none of the plugin's hooks → `/plugin update lazycortex-python@lazycortex`).
 
 ## Check 11: Venv bootstrap state
 
@@ -165,7 +171,7 @@ Run:
 Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/audit_checks.py" check11 ${CLAUDE_PROJECT_DIR})
 ```
 
-Outcome: `PASS` (venv complete and fresh, or creatable on first run) / `WARN` (recoverable degradation — a found venv missing tools or pytest plugins, a stale venv, no venv plus `bootstrap-fallback = false`, or no `uv` on `$PATH` → run `cfg-py` from an interactive session or console (it refuses in protected mode, `LAZYCORTEX_PROTECTED`), after installing `uv` when it is missing).
+Outcome: `PASS` (venv complete and fresh, or creatable on first run) / `WARN` (recoverable degradation — a found venv missing tools or pytest plugins, a stale venv, no venv plus `bootstrap-fallback = false`, or no `uv` on `$PATH` → run `cfg-py` from an interactive session or console (it refuses in protected mode, `LAZYCORTEX_PROTECTED`), after installing `uv` when it is missing; a `$VIRTUAL_ENV` venv missing tools → install the checker tools into it, or deactivate it; a `pyproject.toml` that cannot be read or is not valid TOML → fix the file by hand, then run `cfg-py`).
 
 ## Check 13: protected-access mypy plugin wired
 
@@ -177,7 +183,7 @@ Run:
 Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/audit_checks.py" check13 ${CLAUDE_PROJECT_DIR})
 ```
 
-Outcome: `PASS` (plugin listed, shim present and current) / `WARN` (`[tool.mypy]` `plugins` omits `cli/mypy/protected_access.py`, the shim file is missing, or the shim is stale against the template → re-run `/lazy-python.install` (idempotent; it overwrites the mirror artifacts); a string-form `plugins` without the entry, or a non-table `tool` / `tool.mypy` → make the edit the message names by hand) / `FAIL` (`pyproject.toml` absent or not valid TOML → re-run `/lazy-python.install` (idempotent; it overwrites the mirror artifacts)).
+Outcome: `PASS` (plugin listed, shim present and current) / `WARN` (`[tool.mypy]` `plugins` omits `cli/mypy/protected_access.py`, the shim file is missing, or the shim is stale against the template → re-run `/lazy-python.install` (idempotent; it overwrites the mirror artifacts); a string-form `plugins` without the entry, or a non-table `tool` / `tool.mypy` → make the edit the message names by hand) / `FAIL` (`pyproject.toml` absent → re-run `/lazy-python.install` (idempotent; it overwrites the mirror artifacts); `pyproject.toml` that cannot be read or is not valid TOML → fix the file by hand, then run `/lazy-python.install`).
 
 ## Check 14: Job worktrees reach the project venv
 
@@ -189,7 +195,7 @@ Run:
 Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/audit_checks.py" check14 ${CLAUDE_PROJECT_DIR})
 ```
 
-Outcome: `PASS` (no `workspace: branch` expert, a venv at an absolute path outside the checkout, or a venv the worktrees reach) / `WARN` (a `workspace: branch` expert exists, the venv lies inside the checkout, and its path is in neither `worktree_links` nor `worktree_bootstrap_cmd` → re-run `/lazy-python.install`, whose Step 7.7 lists it; a `workspace: branch` expert exists and the venv is a relative path outside the checkout → make `[tool.lazy-python].venv` an absolute path; a settings file or `pyproject.toml` that does not parse → fix the file by hand).
+Outcome: `PASS` (no `workspace: branch` expert, a venv at an absolute path outside the checkout, or a venv the worktrees reach) / `WARN` (a `workspace: branch` expert exists, the venv lies inside the checkout, and its path is in neither `worktree_links` nor `worktree_bootstrap_cmd` → re-run `/lazy-python.install`, whose Step 7.7 lists it; a `workspace: branch` expert exists and the venv is a relative path outside the checkout → make `[tool.lazy-python].venv` an absolute path; a settings file or `pyproject.toml` that cannot be read or does not parse → fix the file by hand).
 
 ## Check 15: Legacy overlay path
 
@@ -203,9 +209,81 @@ Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/audit_checks.py"
 
 Outcome: `PASS` (no overlay at the legacy path) / `WARN` (a legacy overlay the migration can settle → run `/lazy-core.migrate`; both files of a topic carry real content → settle the pair by hand, merging what matters into `docs/guidelines/python/<topic>_guidelines.md` and deleting the legacy file; a legacy path that is not a regular file → fix the path by hand).
 
+## Check 16: Code-reviewer expert registered
+
+Verify `.claude/lazy.settings.json` (its local overlay merged on top) registers the expert `python.code-reviewer` that install Step 7.6 writes, and that the two install-managed fields of the entry, `agent` and `aspects`, hold what the plugin ships. Every other field of the entry is the operator's and is not judged. Without a whole entry the review phase is not dispatchable from the expert runtime.
+
+Run:
+
+```
+Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/audit_checks.py" check16 ${CLAUDE_PROJECT_DIR})
+```
+
+Outcome: `PASS` (entry registered, managed fields current) / `WARN` (no entry, an entry that is no object, or a managed field holding another value → run `/lazy-python.install`; a settings file that cannot be read → fix the file by hand).
+
+## Check 17: Agent model tiers
+
+Verify every agent of this plugin the repository can dispatch has a model tier in `agent_models`, which install Step 7.5 seeds. The check asks the core plugin's `agent-discover` verb, which knows which agents are dispatchable from this repository and which of them no settings layer gives a tier; only the `lazycortex-python:` agents among its `missing` list are this audit's finding.
+
+Run:
+
+```
+Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/audit_checks.py" check17 ${CLAUDE_PROJECT_DIR})
+```
+
+Outcome: `PASS` (every dispatchable agent of the plugin has a tier) / `INFO` (the repository can dispatch no agent of the plugin — it is not enabled here — so no tier is needed) / `WARN` (an agent of the plugin has no tier → run `/lazy-python.install`; the core verb cannot be reached or refuses, with its reason in the message → install or enable the lazycortex-core plugin, then run `/lazy-python.install`).
+
+## Check 18: .venv gitignored
+
+Verify `<consumer>/.gitignore` carries a line of its own that ignores the project venv — one of the spellings install Step 2 accepts before appending its own, `.venv` or `/.venv`. A directory-only `.venv/` or `/.venv/` does not count: a job worktree gets the venv as a symbolic link, which a directory-only pattern does not ignore, and install rewrites such a line.
+
+Run:
+
+```
+Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/audit_checks.py" check18 ${CLAUDE_PROJECT_DIR})
+```
+
+Outcome: `PASS` (the line is there) / `WARN` (no `.gitignore`, or none of the spellings in it → run `/lazy-python.install`; a `.gitignore` that is not UTF-8 text → fix the file by hand).
+
+## Check 19: python.env_source script exists
+
+Verify the bootstrap script `python.env_source` names in `<consumer>/.claude/lazy.settings.json` is a file, resolved the way the runners resolve it (a relative path from the directory holding the settings). The runners abort before any checker or test when the key names no file, so this is the one check whose defect stops every run. A key that is absent, null or blank is fine: nothing is sourced.
+
+Run:
+
+```
+Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/audit_checks.py" check19 ${CLAUDE_PROJECT_DIR})
+```
+
+Outcome: `PASS` (key not set, or the named script exists) / `WARN` (the settings file cannot be read → fix the file by hand) / `FAIL` (the key names a path that is no file → fix the path or remove the key).
+
+## Check 21: Seeded checker settings present
+
+Verify every checker section install Step 4 merges into `<consumer>/pyproject.toml` carries every key it seeds from the plugin's `templates/pyproject-defaults.toml` — the keys directly under each `[tool.<section>]`, not its nested tables. Only the presence of a key is checked: its value is the project's own, and install never changes one. A key that is absent means the checker runs on its built-in default for it and a later change of the shipped default would reach this project unseen. Check 5 judges only whether six of the sections exist; this check also covers `[tool.protected_access]` and every key inside the sections.
+
+Run:
+
+```
+Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/audit_checks.py" check21 ${CLAUDE_PROJECT_DIR})
+```
+
+Outcome: `PASS` (every seeded key present) / `WARN` (no `pyproject.toml`, a checker section missing, or a seeded key missing → run `/lazy-python.install`; a `pyproject.toml` that is not valid TOML, or a `tool` or checker section that is not a table → fix the file by hand) / `FAIL` (the plugin's own defaults file is unreadable or lacks a checker section → update or reinstall the lazycortex-python plugin).
+
+## Check 22: Per-user command wrappers
+
+Observe whether `~/.local/bin/cfg-py`, `chk-py` and `tst-py` — the wrappers install Step 2b deploys — are present, equal the shipped ones and are executable. They sit outside the repository and belong to one user, and the repository's own `cli/` wrappers work without them, so this check never reports above `INFO`.
+
+Run:
+
+```
+Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/audit_checks.py" check22 ${CLAUDE_PROJECT_DIR})
+```
+
+Outcome: `PASS` (all three current and executable) / `INFO` (one is missing, differs from the shipped wrapper or is not executable — no action needed; `/lazy-python.install` deploys them).
+
 ## Report
 
-One line per check in the canonical list, with its severity and the repair route that check's own outcome names — the contract's `[<SEVERITY>] <path-or-artifact> — <what is wrong>; <repair route>` shape, laid out as the fixed-width table below so fourteen checks read as one block. A missing line is a bug, and a route repeated across several lines stays repeated — there is no trailing recommendations section. The closing line is the contract's summary, its verdict the highest severity present with `INFO` counting as `PASS`.
+One line per check in the canonical list, with its severity and the repair route that check's own outcome names — the contract's `[<SEVERITY>] <path-or-artifact> — <what is wrong>; <repair route>` shape, laid out as the fixed-width table below so twenty checks read as one block. A missing line is a bug, and a route repeated across several lines stays repeated — there is no trailing recommendations section. The closing line is the contract's summary, its verdict the highest severity present with `INFO` counting as `PASS`.
 
 ```
 Check  1 — Rules mirror integrity         [<sev>] <message> | <route>
@@ -222,6 +300,12 @@ Check 11 — Venv bootstrap state           [<sev>] <message> | <route>
 Check 13 — Protected-access mypy plugin   [<sev>] <message> | <route>
 Check 14 — Worktrees reach the venv       [<sev>] <message> | <route>
 Check 15 — Legacy overlay path            [<sev>] <message> | <route>
+Check 16 — Code-reviewer expert           [<sev>] <message> | <route>
+Check 17 — Agent model tiers              [<sev>] <message> | <route>
+Check 18 — .venv gitignored               [<sev>] <message> | <route>
+Check 19 — python.env_source script       [<sev>] <message> | <route>
+Check 21 — Seeded checker settings        [<sev>] <message> | <route>
+Check 22 — Per-user command wrappers      [<sev>] <message> | <route>
 
 audit: <PASS|WARN|FAIL> (<n> findings)   pass=<n> info=<n> warn=<n> fail=<n>
 ```

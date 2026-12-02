@@ -1122,7 +1122,8 @@ def _is_in_territory(glob: str, spec_root: str | None, terms: tuple[str, ...] | 
   # # A migration step writes only what the plugins own in a consumer repository
   # A step may touch the Claude configuration tree, the generated domain-document tree, the project guideline
   # tree whose files the plugins' installs scaffold, the tracked state corner, the project's Python tool
-  # configuration file, and the spec catalog. Through the terms token only,
+  # configuration file, the project settings file at the root and in every nested subproject, the Claude
+  # settings file of every nested subproject, and the spec catalog. Through the terms token only,
   # it may also touch each terms scope's dictionary: its legacy dictionary file, the term files in its
   # dictionary directory, and the documents the scope serves. A path written literally that names a
   # dictionary is still outside. Anything else, the consumer's own code above all, is outside; so is any
@@ -1142,10 +1143,34 @@ def _is_in_territory(glob: str, spec_root: str | None, terms: tuple[str, ...] | 
   if expanded.startswith("/") or ".." in expanded.split("/"):
     return False
 
-  # an entry ending in `/` is a directory prefix, any other entry an exact file
+  # an entry ending in `/` is a directory prefix, one starting with `**/` a file path at any depth, any other
+  # entry an exact file
   catalog = () if spec_root is None else ( f"{spec_root}/", )
-  return any(expanded.startswith(entry) if entry.endswith("/") else expanded == entry
-             for entry in ( *MigrationTerritory.PREFIXES, *catalog ))
+  return any(_is_entry_match(expanded, entry) for entry in ( *MigrationTerritory.PREFIXES, *catalog ))
+
+
+def _is_entry_match(path: str, entry: str) -> bool:
+  """
+  Tell whether a write glob falls under one territory entry.
+
+  Args:
+    path: The write glob, its catalog placeholder already substituted.
+    entry: A territory entry: a directory prefix ending in `/`, a file path at any depth starting with `**/`, or
+      an exact file path.
+
+  Returns:
+    Whether the glob stays under the entry; a file path at any depth holds the entry itself and any glob whose
+    last segments are that file path.
+  """
+
+  # a directory prefix holds everything under it
+  if entry.endswith("/"):
+    return path.startswith(entry)
+
+  # a file path at any depth holds the entry as written and the same file under any folder
+  if entry.startswith(MigrationTerritory.ANY_DEPTH):
+    return path == entry or path.endswith("/" + entry.removeprefix(MigrationTerritory.ANY_DEPTH))
+  return path == entry
 
 
 def _locate_stamp(repo: Path, plugin: str) -> Path:

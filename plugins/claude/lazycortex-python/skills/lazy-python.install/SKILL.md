@@ -6,7 +6,7 @@ user-invocable: true
 ---
 # Install lazycortex-python
 
-Idempotent and quiet install (plus a log write). Mirrors the four plugin rules into `.claude/rules/`, deploys the `cfg-py` / `chk-py` / `tst-py` wrappers, the plugin locator they run and the mypy plugin shim (`cli/mypy/`) into `cli/`, bootstraps the checker sections of `pyproject.toml` (including `[tool.pch]` when PyCharm is present), scaffolds project-overlay guideline stubs, syncs the scaffold template, records `python.env_source` when the repo ships an env-bootstrap script, lists a project venv kept inside the checkout in `daemon.git.worktree_links` so isolated job worktrees reach it, and brings the project venv — and the venv of the checkout this host's daemon runs in — up to date. Every file it writes follows the File-sync policy below — plugin-owned mirrors are refreshed from the shipped source without asking; consumer-owned config gains what it lacks and asks only on a direct contradiction. It asks the user almost nothing: install scope and `pch` enablement are derived, and it never touches `CLAUDE.md`; the sole extra prompt is disambiguating multiple `env_source` candidates in Step 7. The Python ≥ 3.12 floor is owned by `/lazy-core.install` and not re-probed here. Safe to re-run after every plugin update.
+Idempotent and quiet install (plus a log write). Mirrors the four plugin rules into `.claude/rules/`, deploys the `cfg-py` / `chk-py` / `tst-py` wrappers, the plugin locator they run and the mypy plugin shim (`cli/mypy/`) into `cli/`, bootstraps the checker sections of `pyproject.toml` (including `[tool.pch]` when PyCharm is present), scaffolds project-overlay guideline stubs, syncs the scaffold template, records `python.env_source` when the repo ships an env-bootstrap script, lists a project venv kept inside the checkout in `daemon.git.worktree_links` so isolated job worktrees reach it, and brings the project venv — and the venv of the checkout this host's daemon runs in — up to date. Every file it writes follows the File-sync policy below — plugin-owned mirrors are refreshed from the shipped source without asking; consumer-owned config gains what it lacks and asks nothing. It asks the user almost nothing: install scope and `pch` enablement are derived, and it never touches `CLAUDE.md`; the sole extra prompt is disambiguating multiple `env_source` candidates in Step 7. The Python ≥ 3.12 floor is owned by `/lazy-core.install` and not re-probed here. Safe to re-run after every plugin update.
 
 The PostToolUse check-style hook auto-registers from the plugin's `hooks/hooks.json` when the plugin is enabled — no install step writes to the consumer's settings.json.
 
@@ -16,7 +16,7 @@ This skill has 12 ordered steps. The executing agent MUST NOT skip, merge, reord
 
 1. **Before calling any other tool**, write out the step ledger — one line per step below, each marked `pending` — no merging, no abbreviation, no renaming. The canonical list (use these titles verbatim):
    - `Step 1 — Mirror plugin rules into .claude/rules/`
-   - `Step 2 — Deploy cfg-py, chk-py, tst-py and the mypy shim into cli/ and ensure .venv/ gitignored`
+   - `Step 2 — Deploy cfg-py, chk-py, tst-py and the mypy shim into cli/ and ensure .venv gitignored`
    - `Step 2b — Install ~/.local/bin/cfg-py, chk-py and tst-py`
    - `Step 3 — Detect PyCharm inspect.sh prerequisite`
    - `Step 4 — Bootstrap pyproject.toml checker sections (pch gated on PyCharm presence)`
@@ -37,7 +37,7 @@ This skill is **idempotent and quiet on re-run**. Every choice it makes is read 
 
 - **Plugin enabled = full functionality.** An enabled plugin installs its whole surface. There is no per-file "install this?" prompt and no per-artifact opt-in — wanting the plugin means wanting its rules, wrappers, checker stack, overlays, and template.
 - **Install scope is not asked.** lazycortex-python is per-repo tooling — the rule mirror, wrappers, checker stack, and overlays all land under `<repo-root>` regardless of where the plugin is enabled, so there is no user-vs-project branch to resolve here. (Scope detection for plugins that DO branch their target lives in `lazy-core.install` Step 1, keyed on enablement rather than the install record's `scope`.)
-- **This skill asks the user almost nothing.** It does not touch `CLAUDE.md` (the plugin rules load from `.claude/rules/` regardless, so a pointer would be redundant). Everything is derived: install scope (above), and `pch` (PyCharm offline inspections) follows `inspect.sh` presence — Step 3 probes for PyCharm, Step 4 deploys `[tool.pch]` when it is found and omits it otherwise, with no prompt and no persisted flag. Only two `AskUserQuestion`s can ever fire: a genuine contradiction in consumer-owned config (below), and — in Step 7 only — the disambiguation prompt when **more than one** `python.env_source` candidate script is present. Zero or one candidate is handled silently; a recorded value is never re-asked.
+- **This skill asks the user almost nothing.** It does not touch `CLAUDE.md` (the plugin rules load from `.claude/rules/` regardless, so a pointer would be redundant). Everything is derived: install scope (above), and `pch` (PyCharm offline inspections) follows `inspect.sh` presence — Step 3 probes for PyCharm, Step 4 deploys `[tool.pch]` when it is found and omits it otherwise, with no prompt and no persisted flag. Only one `AskUserQuestion` can ever fire: in Step 7, the disambiguation prompt when **more than one** `python.env_source` candidate script is present. Zero or one candidate is handled silently; a recorded value is never re-asked.
 
 The Python ≥ 3.12 floor is owned by `/lazy-core.install` (its single Step 0 probe). This skill MUST NOT re-probe the floor — there is no Python-version question here.
 
@@ -47,7 +47,11 @@ Two classes of file, two policies. Which applies follows from who owns the bytes
 
 **Install-managed mirrors** — the four plugin rules, the `cfg-py` / `chk-py` / `tst-py` wrappers, and the scaffold template: files copied or rendered verbatim out of the plugin. The plugin owns them end to end; a consumer who wants different content authors **their own** rule file (or registers a `_local` scaffold entry), so a target that differs from the shipped source is a stale copy by construction. Absent → copy (`installed`); byte-identical → nothing (`unchanged`); different → overwrite from the source (`refreshed`). No diff preview, no merge, no question. A no-longer-shipped rule (orphan) is left in place silently (`kept-orphan`) — this skill never deletes consumer files. The verdict comes from a byte comparison plus a post-write re-check, never from reading the two files and judging.
 
-**Consumer-owned config** — `pyproject.toml`, the `docs/guidelines/python/*.md` overlays, `.gitignore`, `lazy.settings.json`: files the consumer routinely edits, where this skill only contributes sections. Add what is missing (always silent), leave what is there byte-for-byte. A direct contradiction — the consumer set a checker key to a value that opposes a required one — is the ONLY case that asks. "Conflict" means you cannot determine what should survive, **not** merely that the bytes differ. The site that hits one prints the four context items before the call, filled from the run: **Where** — `/lazy-python.install · Step <N> — <title>`; target the conflicting file's path. **Found** — the consumer's region quoted, the shipped value it opposes, and a unified diff between them. **Why asking** — local and shipped contradict each other and the skill cannot tell which should survive. **Answers** — `merge-shipped` — the shipped value replaces the consumer's in that region now, nothing else in the file moves, not re-asked while the values agree; `keep-local` — the file stays byte-for-byte, the region is reported `kept-local`, nothing is persisted so the next run asks again while the contradiction persists. Then `AskUserQuestion`: header `"<file basename> conflict"`, question `"<file path> sets <key> to <local value>; lazycortex-python requires <shipped value>. Which survives?"`, options `merge-shipped` / `keep-local` with those descriptions.
+**Consumer-owned config** — `pyproject.toml`, the `docs/guidelines/python/*.md` overlays, `.gitignore`, `lazy.settings.json`: files the consumer routinely edits, where this skill only contributes what is missing. Add what is missing (always silent), leave what is there byte-for-byte, and ask nothing. A value the consumer set always stands, also where it differs from the shipped one:
+
+- A checker sub-key the consumer set to another value than the shipped one → the consumer's value stands; nothing is asked and nothing is changed.
+- A file or a section that cannot be completed without guessing at its layout (a `pyproject.toml` that is not valid TOML, a `tool` key that is not a table, a `plugins` value that is not a list) → nothing is written there; Step 4 reports it `manual-edit` and names the edit in `manual_edits` for the operator to make.
+- An existing overlay file → never compared and never written, whatever it holds.
 
 ## Step 1: Mirror plugin rules into `.claude/rules/`
 
@@ -69,13 +73,13 @@ The rules are install-managed mirrors, so the **File-sync policy** applies: abse
 Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/install_phases.py" phase1 <repo-root>)
 ```
 
-It prints a JSON receipt mapping each rule to its state and exits non-zero when any write failed to verify. Quote the receipt in the report — an `already-current` claim with no receipt behind it is a reporting defect.
+It prints a JSON receipt mapping each rule to its state and exits non-zero when any write failed to verify. A plugin tree that carries no rule is a broken install: nothing is written, the receipt carries `"rules": {}` and an `error` naming the directory searched, and the phase exits 1 — relay the `error` verbatim and stop. Quote the receipt in the report — an `already-current` claim with no receipt behind it is a reporting defect.
 
-Outcome per rule: `installed` (absent → copied) / `unchanged` (byte-identical) / `refreshed` (stale → overwritten) / `failed` (write did not verify).
+Outcome per rule: `installed` (absent → copied) / `unchanged` (byte-identical) / `refreshed` (stale → overwritten) / `failed` (write did not verify); `rules-missing` when the receipt carries an `error`.
 
-## Step 2: Deploy cfg-py, chk-py, tst-py and the mypy shim into `cli/` and ensure `.venv/` gitignored
+## Step 2: Deploy cfg-py, chk-py, tst-py and the mypy shim into `cli/` and ensure `.venv` gitignored
 
-Copy `${CLAUDE_PLUGIN_ROOT}/templates/cfg-wrapper.sh`, `chk-wrapper.sh` and `tst-wrapper.sh` verbatim to `<consumer>/cli/cfg-py`, `<consumer>/cli/chk-py` and `<consumer>/cli/tst-py`, and `${CLAUDE_PLUGIN_ROOT}/templates/mypy-protected-access-shim.py` verbatim to `<consumer>/cli/mypy/protected_access.py` — an install-managed mirror that the consumer's `pyproject.toml` references by that relative path — and `${CLAUDE_PLUGIN_ROOT}/bin/python_locator.py` verbatim to `<consumer>/cli/lazy_python_locator.py`. **Substitute nothing.** The templates are path-agnostic by design: the wrappers and the shim resolve the active plugin install at exec time through that locator — the exported plugin directories, then the install recorded for this repository or the whole user, never another project's, and never the checkout's own `plugins/claude/` tree unless an export names it — so the wrapper keeps working after the next `/plugin update`, and a miss stops the run with the locator's error naming every place searched. Baking an absolute path — which necessarily carries a plugin version — into the consumer's tracked `cli/` pins them to a directory that the next update deletes. Then ensure the consumer's `.gitignore` contains a `.venv/` line — the project venv `cfg-py` configures (and `chk-py` / `tst-py` configure automatically when it is missing or stale) defaults to `<consumer>/.venv` in the repo root, so it must be ignored. The phase reads `<consumer>/.gitignore` (creating it if absent) and appends `.venv/` only when no `.venv` / `.venv/` line is already present — idempotent.
+Copy `${CLAUDE_PLUGIN_ROOT}/templates/cfg-wrapper.sh`, `chk-wrapper.sh` and `tst-wrapper.sh` verbatim to `<consumer>/cli/cfg-py`, `<consumer>/cli/chk-py` and `<consumer>/cli/tst-py`, and `${CLAUDE_PLUGIN_ROOT}/templates/mypy-protected-access-shim.py` verbatim to `<consumer>/cli/mypy/protected_access.py` — an install-managed mirror that the consumer's `pyproject.toml` references by that relative path — and `${CLAUDE_PLUGIN_ROOT}/bin/python_locator.py` verbatim to `<consumer>/cli/lazy_python_locator.py`. **Substitute nothing.** The templates are path-agnostic by design: the wrappers and the shim resolve the active plugin install at exec time through that locator — the exported plugin directories, then the install recorded for this repository or the whole user, never another project's, and never the checkout's own `plugins/claude/` tree unless an export names it — so the wrapper keeps working after the next `/plugin update`, and a miss stops the run with the locator's error naming every place searched. Baking an absolute path — which necessarily carries a plugin version — into the consumer's tracked `cli/` pins them to a directory that the next update deletes. Then ensure the consumer's `.gitignore` contains a `.venv` line — the project venv `cfg-py` configures (and `chk-py` / `tst-py` configure automatically when it is missing or stale) defaults to `<consumer>/.venv` in the repo root, so it must be ignored. The line carries no trailing slash: a pattern ending in one matches directories only, and in a daemon job worktree the venv arrives as a symbolic link, which `.venv/` would leave untracked. The phase reads `<consumer>/.gitignore` (creating it if absent) and appends `.venv` only when no `.venv` / `/.venv` line is present; a directory-only `.venv/` or `/.venv/` line loses its trailing slash where it stands, and every other byte of the file stays — idempotent.
 
 After this step `bash ./cli/cfg-py`, `bash ./cli/chk-py` and `bash ./cli/tst-py` work from the repo root; the wrappers carry no exec bit on purpose (see `lazy-core.skill-writing § 12`).
 
@@ -85,11 +89,11 @@ Run:
 Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/install_phases.py" phase2 <repo-root>)
 ```
 
-The five files are install-managed mirrors of plugin sources, not consumer-authored. `phase2` writes a file only when it is absent or its bytes differ from the shipped source, so a re-run over current copies touches nothing and a stale copy is replaced. The `.gitignore` append is consumer-owned config and idempotent: the `.venv/` line is added only when absent.
+The five files are install-managed mirrors of plugin sources, not consumer-authored. `phase2` writes a file only when it is absent or its bytes differ from the shipped source, so a re-run over current copies touches nothing and a stale copy is replaced. The `.gitignore` edit is consumer-owned config and idempotent: the `.venv` line is added only when absent, and a directory-only spelling is repaired in place.
 
-The phase prints one JSON receipt: `wrappers` maps each of the five target names to `installed`, `unchanged`, `refreshed` or `failed`, and `gitignore` is `ensured` when `.venv/` was appended or `already-present` when the line was already there. A written copy is read back; one that does not hold the shipped bytes is `failed`, and the phase exits 1.
+The phase prints one JSON receipt: `wrappers` maps each of the five target names to `installed`, `unchanged`, `refreshed` or `failed`, and `gitignore` is `ensured` when `.venv` was appended or a directory-only line was repaired, `already-present` when a slash-less line was already there, `failed` when that write did not land. A written file is read back; one that does not hold the intended bytes is `failed`, and the phase exits 1.
 
-Outcome: `wrappers: <N> installed, <M> refreshed, <K> unchanged + gitignore-<ensured|already-present>`, the counts taken from the receipt; `failed: <names>` when any copy is `failed`.
+Outcome: `wrappers: <N> installed, <M> refreshed, <K> unchanged + gitignore-<ensured|already-present|failed>`, the counts taken from the receipt; `failed: <names>` when any copy is `failed`.
 
 ## Step 2b: Install `~/.local/bin/cfg-py`, `chk-py` and `tst-py`
 
@@ -103,7 +107,7 @@ Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/install_phases.p
 
 Quote the printed receipt in the report. Then check `command -v chk-py` — if it fails, `~/.local/bin` is not on the operator's `$PATH`; report **path-warning** and note that they need to add it themselves (this skill never edits shell rc files).
 
-Outcome: the receipt's per-wrapper state (`installed` / `unchanged` / `refreshed`), plus `path-warning` when `command -v chk-py` fails after install.
+Outcome: the receipt's per-wrapper state (`installed` / `unchanged` / `refreshed` / `failed`), plus `path-warning` when `command -v chk-py` fails after install. A wrapper is `failed` when its write did not land or its exec bit could not be set, and the phase exits 1.
 
 ## Step 3: Detect PyCharm inspect.sh prerequisite
 
@@ -121,7 +125,7 @@ Outcome: `pch-ready` or `pch-missing-inspect-sh`.
 
 ## Step 4: Bootstrap pyproject.toml checker sections (pch gated on PyCharm presence)
 
-Merges checker sections from `${CLAUDE_PLUGIN_ROOT}/templates/pyproject-defaults.toml` into the consumer's `pyproject.toml` under the **File-sync policy**'s consumer-owned-config half: missing sections are appended (clean merge, silent); existing sections are preserved verbatim (consumer wins). Only a direct contradiction — a consumer checker key set to a value that opposes a required one — is a conflict that asks.
+Merges checker sections from `${CLAUDE_PLUGIN_ROOT}/templates/pyproject-defaults.toml` into the consumer's `pyproject.toml` under the **File-sync policy**'s consumer-owned-config half: missing sections are appended and missing sub-keys added (silent); every value the consumer already set stays as it is (consumer wins), and nothing is asked. A repo with no `pyproject.toml` gets one whose `[project]` `name` is derived from the repo directory's name; an existing file is never renamed.
 
 The always-on sections (`pcf`, `toi`, `pytest`, `mypy`, `protected_access`, `pylint`, `ruff`) deploy unconditionally. The `pch` section is **fully derived from `<pycharm_present>`** (Step 3) — no question, no persisted flag. An enabled plugin installs its whole surface, so when PyCharm is here, pch is part of it:
 
@@ -139,9 +143,9 @@ Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/install_phases.p
 
 A `[tool.mypy]` `plugins` list the consumer already has gains `cli/mypy/protected_access.py` after the consumer's own entries. phase3 writes no edit it cannot make safely — a section without a header line of its own, a `plugins` value that is not a list, or an edit that would not parse back to the intended TOML — and names it in the receipt instead. A `pyproject.toml` that does not parse as TOML, or whose `tool` key is not a table, is left untouched: every section and `plugins` come back `manual-edit` with one `manual_edits` note.
 
-phase3 prints one JSON receipt: `{"phase": "phase3", "sections": {<section>: <state>}, "plugins": <state>, "manual_edits": [<what to change by hand>, …]}`. A section's state is `installed` (the whole section appended), `extended` (its missing sub-keys added), `unchanged`, or `manual-edit`; `plugins` — the consumer's existing `[tool.mypy]` `plugins` list — is `extended`, `unchanged`, or `manual-edit`. Quote the receipt in the report, and relay every `manual_edits` entry to the operator verbatim in the Report; never apply it yourself.
+phase3 prints one JSON receipt: `{"phase": "phase3", "sections": {<section>: <state>}, "plugins": <state>, "manual_edits": [<what to change by hand>, …]}`. A section's state is `installed` (the whole section appended), `extended` (its missing sub-keys added), `unchanged`, `manual-edit`, or `failed` (the write did not land); `plugins` — the consumer's existing `[tool.mypy]` `plugins` list — is `extended`, `unchanged`, `manual-edit`, or `failed`. Exit 1 means the write did not land and the file is as it was; an edit left to the operator does not fail the phase. Quote the receipt in the report, and relay every `manual_edits` entry to the operator verbatim in the Report; never apply it yourself.
 
-Outcome: `pyproject-bootstrapped` when at least one section is `installed` or `extended`, or `plugins` is `extended`; `pyproject-already-complete` when every item is `unchanged`; `pyproject-manual-edit` when nothing is `installed` or `extended` and at least one item is `manual-edit` (the file was left untouched) — suffixed `+pch-enabled` (PyCharm present) / `+pch-skipped-no-pycharm` (no PyCharm here), and `+manual-edit` when `manual_edits` is not empty.
+Outcome: `pyproject-bootstrapped` when at least one section is `installed` or `extended`, or `plugins` is `extended`; `pyproject-already-complete` when every item is `unchanged`; `pyproject-manual-edit` when nothing is `installed` or `extended` and at least one item is `manual-edit` (the file was left untouched); `pyproject-failed` on exit 1 — suffixed `+pch-enabled` (PyCharm present) / `+pch-skipped-no-pycharm` (no PyCharm here), and `+manual-edit` when `manual_edits` is not empty.
 
 ## Step 5: Scaffold project overlay guidelines under `docs/guidelines/python/`
 
@@ -153,9 +157,9 @@ Run:
 Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/install_phases.py" phase5 <repo-root>)
 ```
 
-phase5 prints one JSON receipt: `{"phase": "phase5", "overlays": {<file>: <state>}}`, the state `installed` (stub written) or `unchanged` (the file already existed and was left alone). Quote it in the report.
+phase5 prints one JSON receipt: `{"phase": "phase5", "overlays": {<file>: <state>}}`, the state `installed` (stub written), `unchanged` (the file already existed and was left alone) or `failed` (the write did not land; exit 1). Quote it in the report.
 
-Outcome: `overlay-created-N` (where `N` is the count of `installed` overlays) when at least one was scaffolded; `overlay-already-present` when every overlay is `unchanged`.
+Outcome: `overlay-created-N` (where `N` is the count of `installed` overlays) when at least one was scaffolded; `overlay-already-present` when every overlay is `unchanged`; `overlay-failed` on exit 1.
 
 ## Step 6: Sync scaffold templates via scaffold sync-plugin
 
@@ -186,6 +190,7 @@ The phase reads the current value and probes the candidate scripts (`cli/env`, `
 - `env-source-already-set` — a value is on record → nothing written (never overwritten).
 - `env-source-no-candidate` — no bootstrap script found → nothing written.
 - `env-source-recorded: <path>` — exactly one candidate found (or a disambiguated choice supplied) → recorded silently.
+- `env-source-failed: <reason>` (exit 1) — the settings file cannot be read or the write did not land; the file is as it was. Relay the reason verbatim.
 - `env-source-multiple: <a>,<b>[,…]` — several candidates found → the phase wrote nothing. Ask which to record:
 
   ```
@@ -207,7 +212,7 @@ The phase reads the current value and probes the candidate scripts (`cli/env`, `
 
 The zero- and single-candidate paths are silent; the only prompt this step can raise is the multiple-candidate disambiguation.
 
-Outcome: `env-source-already-set` / `env-source-no-candidate` / `env-source-recorded:<path>` / `env-source-skipped-per-user-choice`.
+Outcome: `env-source-already-set` / `env-source-no-candidate` / `env-source-recorded:<path>` / `env-source-skipped-per-user-choice` / `env-source-failed`.
 
 ## Step 7.5: Seed agent-model tiers
 
@@ -233,7 +238,7 @@ Run:
 Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/install_phases.py" phase7 <repo-root>)
 ```
 
-Outcome: `expert-registered: python.code-reviewer` (added), `expert-refreshed: python.code-reviewer` (install-managed field completed or corrected), or `expert-already-registered` (entry whole, left untouched).
+Outcome: `expert-registered: python.code-reviewer` (added), `expert-refreshed: python.code-reviewer` (install-managed field completed or corrected), `expert-already-registered` (entry whole, left untouched), or `expert-failed: <reason>` (exit 1 — the settings file cannot be read or the write did not land, and the file is as it was; relay the reason verbatim).
 
 ## Step 7.7: Carry the project venv into job worktrees
 
@@ -280,7 +285,8 @@ One line per task in the canonical list, with its outcome word. A missing line i
 
 ## Failure modes
 
-- **`/lazy-python.install` aborts: plugin source not found** — `${CLAUDE_PLUGIN_ROOT}` is unset or points at a path with no `rules/lazy-python.*.md` files → ensure the plugin is installed and enabled, then re-run.
+- **`/lazy-python.install` aborts at Step 1 with an `error` saying the plugin carries no rule file** — `${CLAUDE_PLUGIN_ROOT}` is unset or points at a path with no `rules/lazy-python.*.md` files → ensure the plugin is installed and enabled (`/plugin update lazycortex-python@lazycortex`), then re-run.
+- **Step 4 reports `pyproject-failed`** — the `pyproject.toml` write did not land (a read-only file or directory) → make it writable and re-run; the file was left as it was.
 - **Step 1: target rule file is read-only** — consumer's `.claude/rules/lazy-python.*.md` is write-protected → unlock the file and re-run; the mirror always overwrites.
 - **Step 2: wrapper template missing** — `${CLAUDE_PLUGIN_ROOT}/templates/{cfg,chk,tst}-wrapper.sh` absent from the plugin cache → run `/plugin update lazycortex-python@lazycortex` to restore templates, then re-run.
 - **Step 7.7 reports `worktree-link-failed`** — `<repo-root>/pyproject.toml` is not valid TOML, so the venv location is unknown → fix the file and re-run.

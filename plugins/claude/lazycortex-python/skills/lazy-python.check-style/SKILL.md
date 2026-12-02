@@ -44,18 +44,17 @@ Outcome: `guidelines-loaded`.
 
 ## Step 2 — Identify modified files
 
-Enumerate Python files in the current change set:
+- The user passed explicit file paths: use those and skip the listing.
+- Otherwise run the plugin's own listing, which prints the changed, staged and untracked Python files git does not ignore, one path per line, relative to the repository root:
 
-```bash
-git diff --name-only HEAD
-git diff --name-only HEAD --cached
+```
+Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-python" changed-files)
 ```
 
-Union the two lists, filter to `*.py`, deduplicate. If the user passed explicit file paths to the skill, use those instead and skip the `git diff` enumeration.
+- The listing is empty: emit `no-files-changed` and go to the Report — there is nothing to review.
+- The listing exits non-zero: relay its one-line message and go to the Report with `listing-failed`.
 
-If the set is empty, emit outcome `no-files-changed` and exit cleanly — there is nothing to review.
-
-Outcome: `<N>-files-identified`.
+Outcome: `<N>-files-identified`, `no-files-changed` or `listing-failed`.
 
 ## Step 3 — Manual review
 
@@ -66,7 +65,7 @@ For each modified file, walk every category below. The categories cover rules th
 - **Guard clauses** — every guard `if` (early-return for invalid state) has a `# guard:` comment on the preceding line.
 - **Method organization** — public-before-private inside each class; classmethods before instance methods; properties grouped per the canon ordering.
 - **Naming** — `snake_case` for functions, methods, and variables; `_private` prefix for non-public attributes; full words (no abbreviations like `cfg`, `tmp_v`, single-letter loop vars outside short comprehensions).
-- **Structural rules** — 2-space indentation; 117-char line limit; no `typing.cast()`; no bare `Any` in annotations (waiver required to exempt); `__init__` parameters with defaults are keyword-only (after `*`).
+- **Structural rules** — 2-space indentation; line length within `max_line_length` (`[tool.pcf]`), comment lines included; no `typing.cast()`; no bare `Any` in annotations (waiver required to exempt); `__init__` parameters with defaults are keyword-only (after `*`).
 - **Marker clauses** — every `# opt:` names the assumption outside the marked lines that keeps the optimization correct (a cache, memo, or precomputed table without one is an issue; `pcf` catches only the `functools` decorators); every `# limit:` names the ceiling and the upgrade path past it, and sits on code that is finished as written (unfinished work is `TODO:`); every `# Decision:` records a real fork per the canon's three tests; every `Contract:`, `Domain(…):`, and `opt:` block in changed code has a test derived from it, and every `opt:` in a file whose contracts, domain blocks, or function bodies changed still holds against the change. `pcf` proves the clause is non-empty; judging what it says is this pass. A `Domain(unfiled):` block is a parked marker rather than a violation — route it to `/lazy-wiki.knowledge-sweep`, which grows the domain-groups dictionary, reports every group it settles for the operator to overrule, and refiles what accumulated.
 - **Comment preservation** — the special markers (`TODO:`, `TMP:`, `DBG:`, `ref:`, `opt:`, `guard:`, `limit:`, `Decision:`, `Domain(...)`) are untouched anywhere they appeared before the edit. Removing or rewording any of them is an issue regardless of whether the surrounding code looks cleaner without them.
 
@@ -125,6 +124,7 @@ One line per task in the canonical list above, each with its outcome word. A mis
 
 ## Failure modes
 
+- **Step 2 reports `listing-failed`** — the directory is not a git repository, or `git` is not on `PATH` → pass the files explicitly.
 - **Step 3 manual review finds issues but Step 4 `chk-py` reports clean** — the checkers do not enforce every canon rule (semantic docstring quality, contract consistency, comment preservation are out of their scope). The manual pass is mandatory; do not interpret a clean `chk-py` as evidence the file is review-complete.
 - **Step 5 fix would modify a file under `tests/**`** — STOP and ask the user via `AskUserQuestion` naming the specific test file. Never silently retune a test to keep the suite green, and never bend correct code to satisfy a test that encodes an outdated contract; which side is wrong is the user's call.
 - **Step 6 re-verify still reports violations after Step 5 fixes landed** — escalate to the user with the remaining issue list rather than looping silently. A persistent violation after a targeted fix usually means the issue spans more than one file or the canon rule was misread; surfacing it is correct behaviour.

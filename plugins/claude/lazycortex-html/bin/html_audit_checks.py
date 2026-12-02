@@ -13,7 +13,9 @@ from typing import Protocol, TypeAlias
 import json
 import os
 import re
+import subprocess
 import sys
+import tomllib
 from pathlib import Path
 
 from typing import TYPE_CHECKING
@@ -30,8 +32,14 @@ if str(_BIN) not in sys.path:
 from djl import DJLINT_VERSION  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
+import html_locator  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
 # pylint: disable-next=import-error,wrong-import-position
 from html_files import (  # noqa: E402
+  PROJECT_FILE,
+  TABLE_LANGUAGE,
+  TABLE_TOOL,
   CheckSettings,
   CheckSetupError,
 )
@@ -39,13 +47,9 @@ from html_files import (  # noqa: E402
 # sys.path
 # pylint: disable-next=import-error,wrong-import-position
 from html_install_phases import (  # noqa: E402
-  AGENT_PREFIX,
-  AGENT_SUFFIX,
-  AGENTS_REL,
   CLI_REL,
   DJLINT_MISSING,
   DJLINT_ON_PATH,
-  EXPERT_FIELD_AGENT,
   EXPERT_KEY,
   HOME_BIN_REL,
   HOME_WRAPPER_SOURCE_REL,
@@ -55,16 +59,19 @@ from html_install_phases import (  # noqa: E402
   OVERLAYS,
   OVERLAYS_REL,
   PLUGIN_ROOT,
+  PROJECT_DEFAULTS_REL,
   RULE_SUFFIX,
   RULES_REL,
   RULES_TARGET_REL,
   SETTINGS_EXPERTS,
   SETTINGS_REL,
   WRAPPER_NAME,
-  WRAPPER_SOURCE_REL,
   DjlintPhase,
-  HomeWrapperPhase,
 )
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
+# pylint: disable-next=import-error,wrong-import-position
+from html_install_phases import EXPERT_MANAGED  # noqa: E402
 
 
 # One finding of a check: its severity and its message.
@@ -103,10 +110,14 @@ ARTIFACTS = (
   "bin/html_review.py",
   "bin/html_check_style_hook.py",
   "bin/html_changed_files.py",
+  "bin/html_settings_drop.py",
+  "bin/html_overlay_stubs.py",
+  "bin/html_project_file.py",
   "templates/chk-wrapper.sh",
   "templates/chk-home-wrapper.sh",
   "templates/djlint.toml",
   "templates/djlint-rules.yaml",
+  "templates/project-defaults.toml",
   "templates/html/markup-template.html",
   "templates/html/jinja-template.html",
   "templates/html/fragment-template.html",
@@ -147,8 +158,8 @@ _KEY_END = ":"
 _TEMPLATE_INDENT = "  "
 _QUOTES = "\"'"
 
-# The home directory as a message names it.
-_HOME_LABEL = "~"
+# A bin-path placeholder a wrapper template once carried, which a deployed wrapper must not hold.
+_PLACEHOLDER_RE = re.compile(r"\{\{[A-Z_]+_BIN_PATH\}\}")
 
 # The hook manifest of the plugin, the event its hook answers, and the script the hook runs.
 _HOOK_MANIFEST_REL = Path("hooks") / "hooks.json"
@@ -166,6 +177,30 @@ _ENCODING = "utf-8"
 _ROUTE_REINSTALL = "re-run `/lazy-html.install`"
 _ROUTE_BY_HAND = "fix the file by hand"
 
+# The share of the overlays, as a fraction, from which bad overlays fail the check instead of warning: three
+# quarters, as in the other language plugins.
+_BAD_SHARE_NUMERATOR = 3
+_BAD_SHARE_DENOMINATOR = 4
+
+# Repair routes that close a message: run the install, and repair the plugin tree.
+_ROUTE_INSTALL = "run /lazy-html.install"
+_ROUTE_PLUGIN = "update or reinstall the lazycortex-html plugin"
+
+# The consumer settings files: the tracked one and its local overlay.
+_SETTINGS_LOCAL_REL = Path(".claude") / "lazy.settings.local.json"
+
+# The core plugin, the path of its command line inside its root, and the verb that tells the agents without a tier.
+_PLUGIN = "lazycortex-html"
+_CORE_PLUGIN = "lazycortex-core"
+_CORE_CLI_REL = Path("bin") / "lazycortex-core"
+_DISCOVER_ARGV = ( "agent-discover", "--cwd" )
+
+# Keys of the answer of the discovery verb and of one agent record in it.
+_KEY_AGENTS = "agents"
+_KEY_MISSING = "missing"
+_KEY_AGENT_PLUGIN = "plugin"
+_KEY_DISPATCH = "dispatch"
+
 # Severities of a finding.
 _PASS = "PASS"
 _INFO = "INFO"
@@ -179,17 +214,24 @@ _MSG_RULES_MIRRORED = "every shipped rule is mirrored byte for byte"
 _KEY_SEVERITY = "severity"
 _KEY_MESSAGE = "message"
 
-# Names of the checks.
-_CHECK_RULES = "rules"
-_CHECK_REFERENCES = "references"
-_CHECK_ARTIFACTS = "artifacts"
-_CHECK_WRAPPERS = "wrappers"
-_CHECK_OVERLAYS = "overlays"
-_CHECK_SCAFFOLD = "scaffold"
-_CHECK_DJLINT = "djlint"
-_CHECK_SETTINGS = "settings"
-_CHECK_HOOK = "hook"
-_CHECK_EXPERT = "expert"
+# Names of the checks, `check<N>`: a check every language plugin shares carries the number it has in all of them,
+# a check of this plugin alone a number no other one uses.
+_CHECK_RULES = "check1"
+_CHECK_REFERENCES = "check2"
+_CHECK_ARTIFACTS = "check3"
+_CHECK_WRAPPERS = "check4"
+_CHECK_OVERLAYS = "check7"
+_CHECK_SCAFFOLD = "check8"
+_CHECK_HOOK = "check10"
+_CHECK_DJLINT = "check12"
+_CHECK_EXPERT = "check16"
+_CHECK_AGENT_MODELS = "check17"
+_CHECK_SEEDED = "check21"
+_CHECK_HOME_WRAPPERS = "check22"
+_CHECK_SETTINGS = "check23"
+
+# The usage line of a command line that names no check or no repository root.
+_MSG_USAGE = "usage: html_audit_checks.py check<N> <consumer_repo_dir>\n"
 
 # Exit codes: a check that ran, and a wrong command line.
 _EXIT_OK = 0
@@ -387,9 +429,8 @@ class ArtifactsCheck:
 # ----------------------------------------------------------------------------------------
 class WrappersCheck:
   """
-  Check that the `chk-html` wrapper, the plugin locator and the launcher are deployed and current.
-
-  The wrapper and the locator are looked for in the consumer's `cli/`, the launcher in the home directory.
+  Check that the `chk-html` wrapper is deployed, opens with a shebang and carries no unsubstituted placeholder, and
+  that the plugin locator it runs is deployed beside it and current.
 
   Attributes:
     consumer_dir: Root of the consumer repository.
@@ -408,50 +449,44 @@ class WrappersCheck:
 
   def run(self) -> _Finding:
     """
-    Inspect the deployed wrapper, locator and launcher.
+    Inspect the deployed wrapper and locator.
 
     Notes:
-      - Reads the deployed files and their shipped sources.
-      - Looks for the launcher where the install phase writes it, under `HOME` when that variable is set.
+      - Reads the deployed files and the shipped locator.
 
     Returns:
-      `WARN` when the wrapper, the locator or the launcher under the home directory is missing or differs from
-      its shipped source, or the wrapper opens with no shebang; `PASS` otherwise.
+      `FAIL` when the wrapper still carries a bin-path placeholder; `WARN` when the wrapper is missing or opens
+      with no shebang, or the locator is missing or differs from the shipped one; `PASS` otherwise.
 
     Raises:
-      OSError: If a deployed file that is there, or its shipped source, cannot be read.
+      OSError: If a deployed file that is there, or the shipped locator, cannot be read.
     """
 
-    # the wrapper must be there, name its interpreter and equal the shipped one
+    # the wrapper must be there and name its interpreter; a leftover placeholder breaks it
     wrapper = self.consumer_dir / CLI_REL / WRAPPER_NAME
-    locator = self.consumer_dir / CLI_REL / LOCATOR_NAME
-    cli = CLI_REL.as_posix()
-    problems: list[str] = []
+    missing: list[str] = []
+    broken: list[str] = []
     if not wrapper.is_file():
-      problems.append(f"{cli}/{WRAPPER_NAME} is missing")
+      missing.append(WRAPPER_NAME)
     elif not wrapper.read_bytes().startswith(_SHEBANG):
-      problems.append(f"{cli}/{WRAPPER_NAME} opens with no shebang")
-    elif wrapper.read_bytes() != (PLUGIN_ROOT / WRAPPER_SOURCE_REL).read_bytes():
-      problems.append(f"{cli}/{WRAPPER_NAME} is stale")
+      missing.append(f"{WRAPPER_NAME} (no shebang)")
+    elif _PLACEHOLDER_RE.search(wrapper.read_text(encoding = _ENCODING)):
+      broken.append(WRAPPER_NAME)
 
-    # the locator must be there and equal the shipped one byte for byte
+    # a broken wrapper outranks a missing one
+    if broken:
+      return make_finding(_FAIL, f"wrappers contain unsubstituted placeholders: {broken}")
+    if missing:
+      return make_finding(_WARN, f"wrappers missing or no shebang: {missing}")
+
+    # the locator the wrapper runs, deployed beside it and equal to the shipped one byte for byte
+    locator = self.consumer_dir / CLI_REL / LOCATOR_NAME
+    locator_rel = ( CLI_REL / LOCATOR_NAME ).as_posix()
     if not locator.is_file():
-      problems.append(f"{cli}/{LOCATOR_NAME} is missing")
-    elif locator.read_bytes() != (PLUGIN_ROOT / LOCATOR_SOURCE_REL).read_bytes():
-      problems.append(f"{cli}/{LOCATOR_NAME} is stale")
-
-    # the launcher a person types sits where the install phase puts it, and equals the shipped one
-    launcher = HomeWrapperPhase(consumer_dir = self.consumer_dir).target_dir / WRAPPER_NAME
-    label = f"{_HOME_LABEL}/{HOME_BIN_REL.as_posix()}/{WRAPPER_NAME}"
-    if not launcher.is_file():
-      problems.append(f"{label} is missing")
-    elif launcher.read_bytes() != (PLUGIN_ROOT / HOME_WRAPPER_SOURCE_REL).read_bytes():
-      problems.append(f"{label} is stale")
-
-    # any problem is one finding
-    if problems:
-      return make_finding(_WARN, "; ".join(problems))
-    return make_finding(_PASS, f"{WRAPPER_NAME}, {LOCATOR_NAME} and the launcher are deployed and current")
+      return make_finding(_WARN, f"{locator_rel} is missing — {_ROUTE_REINSTALL}")
+    if locator.read_bytes() != (PLUGIN_ROOT / LOCATOR_SOURCE_REL).read_bytes():
+      return make_finding(_WARN, f"{locator_rel} is stale against the plugin's locator — {_ROUTE_REINSTALL}")
+    return make_finding(_PASS, f"all wrappers deployed, shebang-led, and substituted; {locator_rel} current")
 
 
 # ----------------------------------------------------------------------------------------
@@ -482,8 +517,9 @@ class OverlaysCheck:
       - Reads the overlay files.
 
     Returns:
-      `FAIL` when an overlay cannot be read as UTF-8 text, naming it and the route to fix the file by hand; `WARN`
-      when an overlay is missing or opens with another header; `PASS` otherwise.
+      `FAIL` when an overlay cannot be read as UTF-8 text, naming it and the route to fix the file by hand, or when
+      at least three quarters of the overlays are missing or open with another header; `WARN` when fewer are;
+      `PASS` otherwise.
     """
 
     # each overlay must be there and open with the header of its topic
@@ -508,9 +544,10 @@ class OverlaysCheck:
       if not first.startswith(OVERLAY_HEADER + topic):
         problems.append(f"{name} does not open with `{OVERLAY_HEADER}{topic}`")
 
-    # any problem is one finding
+    # guard: at least three quarters of the overlays bad fail, fewer warn
     if problems:
-      return make_finding(_WARN, f"{OVERLAYS_REL.as_posix()}/: {'; '.join(problems)}")
+      severity = _FAIL if len(problems) * _BAD_SHARE_DENOMINATOR >= len(OVERLAYS) * _BAD_SHARE_NUMERATOR else _WARN
+      return make_finding(severity, f"{OVERLAYS_REL.as_posix()}/: {'; '.join(problems)}")
     return make_finding(_PASS, f"all {len(OVERLAYS)} overlays open with their header")
 
 
@@ -693,7 +730,7 @@ class DjlintCheck:
 # ----------------------------------------------------------------------------------------
 class SettingsCheck:
   """
-  Check that the settings of the markup runner in the consumer's settings file can be read by the runner.
+  Check that the settings of the markup runner in the consumer's project settings file can be read by the runner.
 
   Attributes:
     consumer_dir: Root of the consumer repository.
@@ -727,7 +764,7 @@ class SettingsCheck:
     # settings the runner refuses stop every run of it
     except CheckSetupError as error:
       return make_finding(_FAIL, str(error))
-    return make_finding(_PASS, f"the runner reads its settings in {SETTINGS_REL.as_posix()}")
+    return make_finding(_PASS, f"the runner reads `[{TABLE_LANGUAGE}.{TABLE_TOOL}]` of {PROJECT_FILE}")
 
 
 # ----------------------------------------------------------------------------------------
@@ -811,9 +848,81 @@ class HookCheck:
 
 
 # ----------------------------------------------------------------------------------------
+class UnreadableFileError(Exception):
+  """
+  Error for a file of the consumer a check cannot read; its message names the file and the cause.
+  """
+
+
+def merge_overlay(base: _Json, overlay: _Json) -> _Json:
+  """
+  Merge a local-overlay value onto a tracked one, as the runtime merges the two settings layers.
+
+  Args:
+    base: The tracked value.
+    overlay: The local-overlay value laid on top of it.
+
+  Returns:
+    The merged value: objects merged key by key, lists with the overlay's new entries appended, any other overlay
+    value in place of the tracked one.
+  """
+
+  # objects merge key by key, each shared key merged in turn
+  if isinstance(base, dict) and isinstance(overlay, dict):
+    merged = { **base }
+    for key, value in overlay.items():
+      merged[key] = merge_overlay(merged[key], value) if key in merged else value
+    return merged
+
+  # lists append the overlay's new entries, anything else is replaced
+  if isinstance(base, list) and isinstance(overlay, list):
+    return base + [ item for item in overlay if item not in base ]
+  return overlay
+
+
+def read_settings(consumer_dir: Path) -> dict:
+  """
+  Read the consumer's tracked settings file with its local overlay merged on top.
+
+  Notes:
+    - Reads both settings files.
+
+  Args:
+    consumer_dir: Root of the consumer repository.
+
+  Returns:
+    The effective settings; an empty mapping when neither file exists.
+
+  Raises:
+    UnreadableFileError: If a layer exists and cannot be opened, is not UTF-8 text, or is not valid JSON.
+  """
+
+  # each layer that is there merges onto what the layers before it gave
+  merged: _Json = {}
+  for rel in ( SETTINGS_REL, _SETTINGS_LOCAL_REL ):
+    path = consumer_dir / rel
+
+    # guard: an absent layer declares nothing
+    if not path.is_file():
+      continue
+
+    # the layer's content; an empty file reads as an empty object
+    try:
+      data = json.loads(path.read_text(encoding = _ENCODING) or "{}")
+    except (OSError, ValueError) as error:
+      raise UnreadableFileError(f"{path} cannot be read: {error}") from error
+
+    # a layer that is a JSON object merges; any other shape declares nothing
+    if isinstance(data, dict):
+      merged = merge_overlay(merged, data)
+  return merged if isinstance(merged, dict) else {}
+
+
+# ----------------------------------------------------------------------------------------
 class ExpertCheck:
   """
-  Check that the reviewer expert is registered in the consumer's settings and runs an agent the plugin ships.
+  Check that the settings register the code-reviewer expert the install writes, with its install-managed fields
+  current.
 
   Attributes:
     consumer_dir: Root of the consumer repository.
@@ -832,41 +941,287 @@ class ExpertCheck:
 
   def run(self) -> _Finding:
     """
-    Look up the expert entry and the agent it names.
+    Compare the registered expert entry with the fields the install phase manages.
 
     Notes:
-      - Reads the settings file and looks for the agent file in the plugin tree.
+      - Reads the settings file and its local overlay.
 
     Returns:
-      `WARN` when the settings file cannot be read or registers no such expert, `FAIL` when the entry names no
-      agent the plugin ships, `PASS` otherwise.
+      `WARN` when the settings cannot be read, register no usable entry, or hold another value in a managed field;
+      `PASS` otherwise.
     """
 
-    # the settings file that registers experts
-    path = self.consumer_dir / SETTINGS_REL
-
-    # settings that cannot be read register nothing that can be verified
+    # the effective settings; a file that cannot be read is the operator's to repair
     try:
-      data: _Json = json.loads(path.read_text(encoding = _ENCODING)) if path.is_file() else {}
+      experts = read_settings(self.consumer_dir).get(SETTINGS_EXPERTS)
+    except UnreadableFileError as error:
+      return make_finding(_WARN, f"{error} — {_ROUTE_BY_HAND}")
+    entry = experts.get(EXPERT_KEY) if isinstance(experts, dict) else None
+
+    # guard: no usable entry, so the expert runtime cannot dispatch the reviewer
+    if not isinstance(entry, dict):
+      return make_finding(_WARN, f"{SETTINGS_REL.as_posix()} registers no usable expert `{EXPERT_KEY}` — "
+                                 f"{_ROUTE_INSTALL}")
+
+    # the fields the install owns must hold what it ships; every other field is the operator's
+    if (stale := [ field for field, value in EXPERT_MANAGED.items() if entry.get(field) != value ]):
+      return make_finding(_WARN, f"expert `{EXPERT_KEY}` in {SETTINGS_REL.as_posix()} holds another value than the "
+                                 f"plugin ships in {stale} — {_ROUTE_INSTALL}")
+    return make_finding(_PASS, f"expert `{EXPERT_KEY}` is registered with its shipped fields")
+
+
+# ----------------------------------------------------------------------------------------
+class CoreVerbError(Exception):
+  """
+  Error for a core-plugin verb a check asked and got no usable answer from; its message carries the reason.
+  """
+
+
+# ----------------------------------------------------------------------------------------
+class AgentModelsCheck:
+  """
+  Check that every agent of the plugin the repository can dispatch has a model tier.
+
+  Attributes:
+    consumer_dir: Root of the consumer repository.
+  """
+
+  def __init__(self, *, consumer_dir: Path) -> None:
+    """
+    Prepare the check for a consumer repository.
+
+    Args:
+      consumer_dir: Root of the consumer repository.
+    """
+
+    # the repository whose dispatchable agents are asked about
+    self.consumer_dir: Path = consumer_dir
+
+  def _discover(self) -> dict:
+    """
+    Ask the core plugin which agents the repository can dispatch and which of them have no model tier.
+
+    Notes:
+      - Starts the core plugin's command line.
+
+    Returns:
+      The verb's answer.
+
+    Raises:
+      CoreVerbError: If the core plugin cannot be located, its verb cannot be started or refuses, or its answer is
+        not a JSON object.
+    """
+
+    # guard: without the core plugin nobody can tell which agents are dispatchable
+    try:
+      core, _stage = html_locator.plugin_root(_CORE_PLUGIN, self.consumer_dir, sibling_base = PLUGIN_ROOT.parent)
+      done = subprocess.run([ sys.executable, str(core / _CORE_CLI_REL), *_DISCOVER_ARGV, str(self.consumer_dir) ],
+                            capture_output = True, text = True, check = False, encoding = _ENCODING)
+    except (html_locator.PluginNotFoundError, OSError) as error:
+      raise CoreVerbError(str(error)) from error
+
+    # guard: a verb that refused says why on its stderr
+    if done.returncode != 0:
+      raise CoreVerbError(done.stderr.strip() or f"agent-discover exited {done.returncode}")
+
+    # the answer is one JSON object
+    try:
+      answer = json.loads(done.stdout)
+    except ValueError as error:
+      raise CoreVerbError(f"agent-discover printed no JSON answer ({error})") from error
+
+    # guard: an answer of another shape names no agents
+    if not isinstance(answer, dict):
+      raise CoreVerbError("agent-discover printed no JSON object")
+    return answer
+
+  def run(self) -> _Finding:
+    """
+    Report the agents of the plugin that the repository can dispatch and that have no model tier.
+
+    Notes:
+      - Starts the core plugin's command line.
+
+    Returns:
+      `INFO` when the repository can dispatch no agent of the plugin, `WARN` when one has no tier or the core verb
+      cannot answer, `PASS` otherwise.
+    """
+
+    # guard: a core verb that cannot answer leaves the question open, and its reason is told
+    try:
+      answer = self._discover()
+    except CoreVerbError as error:
+      return make_finding(_WARN, f"cannot ask {_CORE_PLUGIN} which agents lack a model tier: {error} — install or "
+                                 f"enable the {_CORE_PLUGIN} plugin, then {_ROUTE_INSTALL}")
+
+    # the agents of this plugin the repository can dispatch
+    agents = answer.get(_KEY_AGENTS)
+    own = sorted(
+      str(agent.get(_KEY_DISPATCH)) for agent in ( agents if isinstance(agents, list) else [] )
+      if isinstance(agent, dict) and agent.get(_KEY_AGENT_PLUGIN) == _PLUGIN
+    )
+
+    # guard: a repository that dispatches none of them needs no tier for them
+    if not own:
+      return make_finding(_INFO, f"this repository can dispatch no agent of {_PLUGIN} (the plugin is not enabled "
+                                 f"for it), so no model tier is needed")
+
+    # the ones no settings layer gives a tier
+    missing = answer.get(_KEY_MISSING)
+    if (untiered := [ dispatch for dispatch in own if isinstance(missing, list) and dispatch in missing ]):
+      return make_finding(_WARN, f"no model tier for {untiered} in agent_models — {_ROUTE_INSTALL}")
+    return make_finding(_PASS, f"all {len(own)} dispatchable agents of {_PLUGIN} have a model tier")
+
+
+# ----------------------------------------------------------------------------------------
+class SeededSettingsCheck:
+  """
+  Check that the project's checker settings table carries every key the install seeds.
+
+  Attributes:
+    consumer_dir: Root of the consumer repository.
+  """
+
+  def __init__(self, *, consumer_dir: Path) -> None:
+    """
+    Prepare the check for a consumer repository.
+
+    Args:
+      consumer_dir: Root of the consumer repository.
+    """
+
+    # the repository whose project settings file is inspected
+    self.consumer_dir: Path = consumer_dir
+
+  @staticmethod
+  def _find_table(document: dict) -> dict | None:
+    """
+    Take the checker settings table out of a parsed settings file.
+
+    Args:
+      document: A parsed `project.toml`, the consumer's or the shipped defaults.
+
+    Returns:
+      The table, or None when the document carries none.
+    """
+
+    # the table of the tool sits inside the table of the language
+    language = document.get(TABLE_LANGUAGE)
+    table = language.get(TABLE_TOOL) if isinstance(language, dict) else None
+    return table if isinstance(table, dict) else None
+
+  def run(self) -> _Finding:
+    """
+    Compare the keys of the project's checker settings table with those of the shipped defaults.
+
+    Only the presence of each seeded key is judged, never its value.
+
+    Notes:
+      - Reads the shipped defaults and the project settings file.
+
+    Returns:
+      `FAIL` when the plugin's own defaults are unreadable or seed no table, `WARN` when the project's table or a
+      seeded key is missing or the project settings file cannot be read, `PASS` otherwise.
+    """
+
+    # where the table stands, as the messages name it
+    where = f"{PROJECT_FILE}[{TABLE_LANGUAGE}.{TABLE_TOOL}]"
+    defaults = PLUGIN_ROOT / PROJECT_DEFAULTS_REL
+
+    # guard: without the shipped defaults the seeded keys are unknown
+    try:
+      seeded = self._find_table(tomllib.loads(defaults.read_text(encoding = _ENCODING)))
     except (OSError, ValueError) as error:
-      return make_finding(_WARN, f"{SETTINGS_REL.as_posix()} cannot be read, `{EXPERT_KEY}` is unverified: {error}")
+      return make_finding(_FAIL, f"the plugin's {PROJECT_DEFAULTS_REL.as_posix()} is unreadable: {error} — "
+                                 f"{_ROUTE_PLUGIN}")
 
-    # the experts the settings register, when the file is shaped as one
-    experts = data.get(SETTINGS_EXPERTS) if isinstance(data, dict) else None
+    # guard: defaults that seed no table are a broken plugin tree too
+    if seeded is None:
+      return make_finding(_FAIL, f"the plugin's {PROJECT_DEFAULTS_REL.as_posix()} seeds no checker settings — "
+                                 f"{_ROUTE_PLUGIN}")
 
-    # guard: the expert is not registered
-    if not isinstance(experts, dict) or EXPERT_KEY not in experts:
-      return make_finding(_WARN, f"{SETTINGS_REL.as_posix()} registers no `{EXPERT_KEY}` expert")
+    # the project's own table; a project without the file or the table lacks every seeded key
+    path = self.consumer_dir / PROJECT_FILE
+    try:
+      present = self._find_table(tomllib.loads(path.read_text(encoding = _ENCODING))) if path.is_file() else None
+    except (OSError, ValueError) as error:
+      return make_finding(_WARN, f"{path} cannot be read: {error} — {_ROUTE_BY_HAND}")
+    if present is None:
+      return make_finding(_WARN, f"{where} is missing — {_ROUTE_INSTALL}")
 
-    # the agent the entry names, when the entry is shaped as one
-    entry = experts[EXPERT_KEY]
-    agent = entry.get(EXPERT_FIELD_AGENT) if isinstance(entry, dict) else None
+    # the install adds a key the table lacks and never changes one it carries
+    if (absent := [ key for key in seeded if key not in present ]):
+      return make_finding(_WARN, f"{where} lacks {absent} — {_ROUTE_INSTALL}")
+    return make_finding(_PASS, f"{where} carries all {len(seeded)} seeded keys")
 
-    # an entry that names no agent of the plugin resolves to nothing at dispatch
-    if not isinstance(agent, str) or not agent.startswith(AGENT_PREFIX) \
-        or not (PLUGIN_ROOT / AGENTS_REL / (agent.removeprefix(AGENT_PREFIX) + AGENT_SUFFIX)).is_file():
-      return make_finding(_FAIL, f"`{EXPERT_KEY}` names no agent the plugin ships: {agent!r}")
-    return make_finding(_PASS, f"`{EXPERT_KEY}` is registered and runs {agent}")
+
+# ----------------------------------------------------------------------------------------
+class HomeWrappersCheck:
+  """
+  Observe whether the invoking user's home directory carries the command wrapper the install deploys.
+
+  The wrapper sits outside the repository and belongs to one user, so its absence is never a defect of the
+  repository: the check answers `PASS` or `INFO` and nothing else.
+
+  Attributes:
+    consumer_dir: Root of the consumer repository; kept for the common check shape, never read.
+  """
+
+  def __init__(self, *, consumer_dir: Path) -> None:
+    """
+    Prepare the check for a consumer repository.
+
+    Args:
+      consumer_dir: Root of the consumer repository.
+    """
+
+    # the wrapper is per user, not per repository
+    self.consumer_dir: Path = consumer_dir
+
+  @staticmethod
+  def _read_bytes(path: Path) -> bytes | None:
+    """
+    Read a file's bytes, or nothing when it cannot be read.
+
+    Args:
+      path: File to read.
+
+    Returns:
+      The bytes, or None for a file that is absent or unreadable.
+    """
+
+    # a file that cannot be read is no deployed wrapper
+    try:
+      return path.read_bytes()
+    except OSError:
+      return None
+
+  def run(self) -> _Finding:
+    """
+    Compare the wrapper in the user's command directory with the one the plugin ships.
+
+    Notes:
+      - Reads the process environment, the deployed wrapper and the shipped one.
+
+    Returns:
+      `PASS` or `INFO`, never higher.
+    """
+
+    # the wrapper must be there, hold the shipped bytes and be executable to work as a typed command
+    target = Path(os.environ.get("HOME") or Path.home()) / HOME_BIN_REL / WRAPPER_NAME
+    deployed = self._read_bytes(target)
+    if deployed is None:
+      problem = f"{WRAPPER_NAME} is missing"
+    elif deployed != self._read_bytes(PLUGIN_ROOT / HOME_WRAPPER_SOURCE_REL):
+      problem = f"{WRAPPER_NAME} differs from the shipped wrapper"
+    elif not os.access(target, os.X_OK):
+      problem = f"{WRAPPER_NAME} is not executable"
+    else:
+      return make_finding(_PASS, f"per-user wrapper in {target.parent} is current and executable")
+
+    # an observation only: the repository's own `cli/` wrapper works without it
+    return make_finding(_INFO, f"per-user wrapper in {target.parent}: {problem}; it only shortens "
+                               f"`bash ./cli/chk-html` to `chk-html`, and /lazy-html.install deploys it")
 
 
 def main(argv: list[str]) -> int:
@@ -874,11 +1229,13 @@ def main(argv: list[str]) -> int:
   Run one named audit check against a consumer repository.
 
   Notes:
-    - Prints exactly one JSON line with the finding to standard output for a known check, a `FAIL` finding when
-      the check meets a file it cannot read included; prints a usage line to standard error on a wrong command line.
+    - Prints exactly one JSON line with the finding to standard output for a known check; a file the check cannot
+      read gives a `FAIL` finding on that line.
+    - Prints a usage line to standard error on a wrong command line.
 
   Args:
-    argv: Command-line arguments, without the program name: the check and the repository root.
+    argv: Command-line arguments, without the program name: the check and the repository root; later arguments
+      are ignored.
 
   Returns:
     0 for a known check, whatever the severity of its finding; 2 on a wrong command line or an unknown check.
@@ -892,15 +1249,23 @@ def main(argv: list[str]) -> int:
     _CHECK_WRAPPERS: WrappersCheck,
     _CHECK_OVERLAYS: OverlaysCheck,
     _CHECK_SCAFFOLD: ScaffoldCheck,
-    _CHECK_DJLINT: DjlintCheck,
-    _CHECK_SETTINGS: SettingsCheck,
     _CHECK_HOOK: HookCheck,
+    _CHECK_DJLINT: DjlintCheck,
     _CHECK_EXPERT: ExpertCheck,
+    _CHECK_AGENT_MODELS: AgentModelsCheck,
+    _CHECK_SEEDED: SeededSettingsCheck,
+    _CHECK_HOME_WRAPPERS: HomeWrappersCheck,
+    _CHECK_SETTINGS: SettingsCheck,
   }
 
-  # guard: the command line names a known check and a repository root
-  if len(argv) != _ARG_COUNT or argv[0] not in checks:
-    sys.stderr.write(f"usage: html_audit_checks.py <{'|'.join(checks)}> <repo-root>\n")
+  # guard: the command line names a check and a repository root
+  if len(argv) < _ARG_COUNT:
+    sys.stderr.write(_MSG_USAGE)
+    return _EXIT_USAGE
+
+  # guard: an unknown check is a usage error, not a check to run
+  if argv[0] not in checks:
+    sys.stderr.write(f"unknown check: {argv[0]!r}; supported: {sorted(checks)}\n")
     return _EXIT_USAGE
 
   # a file the check cannot read is a finding of its own, never a crash that leaves the audit without a line

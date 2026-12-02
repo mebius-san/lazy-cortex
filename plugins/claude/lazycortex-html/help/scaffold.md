@@ -12,7 +12,7 @@ source_skills:
   - html/scaffold.entries.json
   - html/stylesheet-template.css
 last_regen: 2026-12-02
-source_sha: 56db5207d6853233715997d17008016c5aac1d0e
+source_sha: cee258d2e21ce920d5256ba991e469d7adb16d58
 surface_sha: 852af9a33854c62a34ef9f3cbc96ca78a8e28472f48164fbe5fb6b0422090aa2
 ---
 # Start new markup from the canon's skeletons

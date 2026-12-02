@@ -8,8 +8,8 @@ source_skills:
   - lazycortex-html
   - html_blocks.py
 last_regen: 2026-12-02
-source_sha: 56db5207d6853233715997d17008016c5aac1d0e
-surface_sha: ec823df0c0c472f796bfbac497ba9180978b55dcd849e72c58c192cac2e7752c
+source_sha: 1f9dc51178154ac9b64448a170469e242a97e3e2
+surface_sha: 38caf9e7a9ce197957e1cfbd8631275a4d2e78b9e0c72ad7e53222b3a5d63f2a
 ---
 
 # Knowledge
@@ -20,9 +20,9 @@ You do not run this block by hand in everyday work. It runs when a consumer such
 
 ## What's in this block
 
-**The plugin command line.** The plugin ships one command-line entry point with two subcommands, `knowledge-blocks` and `changed-files`. Run with no arguments or with a help flag, it prints its usage text. An unknown subcommand prints that text to the error stream and exits with code 2. It is a Python file, so you run it through your interpreter and never as a bare command name: `"${LAZYCORTEX_PYTHON:-python3}" <path-to-cli> knowledge-blocks`. This block is about the first subcommand. `changed-files` belongs to the checker side and is covered with the `checkers` block.
+**The plugin command line.** The plugin ships one command-line entry point with four subcommands: `knowledge-blocks`, `changed-files`, `drop-settings-section` and `rewrite-overlay-stubs`. Run with no arguments or with a help flag, it prints its usage text. An unknown subcommand prints that text to the error stream and exits with code 2. It is a Python file, so you run it through your interpreter and never as a bare command name: `"${LAZYCORTEX_PYTHON:-python3}" <path-to-cli> knowledge-blocks`. This block is about the first subcommand. `changed-files` belongs to the checker side and is covered with the `checkers` block. The other two, `drop-settings-section` and `rewrite-overlay-stubs`, are upkeep helpers for state an earlier plugin version left behind (an old `html` section in the project settings file and the overlay stubs an earlier install wrote); the update and install flow runs them, so you do not call them by hand for knowledge blocks.
 
-**The `knowledge-blocks` reader.** This is the language provider itself. It takes one request on standard input and prints one answer as a single line of JSON. The request names the files to scan, as paths relative to the repository root, and the header pattern of each marker that opens a block. For every file it returns the blocks it found. The reader is standard-library Python and needs no extra install.
+**The `knowledge-blocks` reader.** This is the language provider itself. It takes one request on standard input and prints one answer as a single line of JSON; an optional `--cwd` argument names a directory whose checkout root the request's paths are relative to. The request names the files to scan, as paths relative to the repository root, and the header pattern of each marker that opens a block. For every file it returns the blocks it found. The reader is standard-library Python and needs no extra install.
 
 ## How they work together
 

@@ -9,6 +9,12 @@ progress), then runs `pcf.py --honor-excludes` so `pcf` owns the exclude decisio
 a PostToolUse `additionalContext` JSON payload carrying every `: note:` violation line,
 and exits 0 on every path. Exists so the hook needs no `jq`, which is absent from Git Bash
 on Windows.
+
+The project is the directory `CLAUDE_PROJECT_DIR` names, else the root of the checkout the
+payload's `cwd` sits in. A plugin without its checker tells the session in one line that the
+check did not run. The checker run is bounded by `CHECK_TIMEOUT`; that bound plus
+`MANIFEST_MARGIN` stays inside the limit `hooks/hooks.json` gives the hook, so the hook ends on
+its own terms before the harness cuts it off, and a run that runs out of time is a no-op.
 """
 
 from __future__ import annotations
@@ -24,6 +30,15 @@ if TYPE_CHECKING:
   pass
 
 
+_BIN = Path(__file__).resolve().parent
+if str(_BIN) not in sys.path:
+  sys.path.insert(0, str(_BIN))
+
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
+import python_locator  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+
+
 # the style checker this hook runs, shipped beside this script
 _PCF = Path(__file__).with_name("pcf.py")
 
@@ -33,6 +48,23 @@ _PY_SUFFIX = ".py"
 
 # the marker pcf puts on every violation line
 _NOTE_MARKER = ": note:"
+
+# the variable that names the project the edited file belongs to, and the payload field that names the directory
+# the session works in
+_PROJECT_ENV = "CLAUDE_PROJECT_DIR"
+_CWD_KEY = "cwd"
+
+# seconds the checker run may take, generous enough for a machine busy with other work
+CHECK_TIMEOUT = 10
+
+# seconds of the limit hooks.json gives the hook that the checker run leaves free, for the start of the
+# interpreter, the shim and the project lookup
+MANIFEST_MARGIN = 10
+
+# the lines told to the session: the style check could not run, and the violations found
+_MSG_NO_PCF = ("lazy-python.check-style: the plugin carries no bin/pcf.py, so the style check of {file} did not "
+               "run — update or reinstall the lazycortex-python plugin")
+_MSG_VIOLATIONS = "Style violations in {file}:\n\n{notes}"
 
 
 # ----------------------------------------------------------------------------------------
@@ -71,6 +103,37 @@ def parse_edited_py_file(payload: str) -> str | None:
 
 
 # ----------------------------------------------------------------------------------------
+def find_project_dir(payload: str) -> str | None:
+  """
+  Find the project the edited file is checked and reported against.
+
+  Args:
+    payload: Raw PostToolUse JSON payload read from the hook's stdin.
+
+  Returns:
+    The directory `CLAUDE_PROJECT_DIR` names when it is one; else the root of the checkout the payload's `cwd`
+    sits in, that directory itself outside git; None when neither names an existing directory.
+  """
+  named = os.environ.get(_PROJECT_ENV, "")
+
+  # the variable the session sets decides whenever it names a directory
+  if os.path.isdir(named):
+    return named
+
+  # guard: a payload that is not a JSON object carries no working directory
+  try:
+    data = json.loads(payload)
+  except ValueError:
+    return None
+  cwd = data.get(_CWD_KEY) if isinstance(data, dict) else None
+
+  # guard: a working directory that is missing, empty, no text or no directory names no project
+  if not isinstance(cwd, str) or not os.path.isdir(cwd):
+    return None
+  return str(python_locator.query_repo_root(cwd))
+
+
+# ----------------------------------------------------------------------------------------
 def format_report_path(real_file: str, project_dir: str) -> str:
   """
   Render a file path for display, relative to the project directory when possible.
@@ -104,7 +167,7 @@ def collect_violations(real_file: str, *, project_dir: str) -> list[str]:
 
   Returns:
     Each `pcf` violation line for the file, or an empty list when the file is clean,
-    excluded, or does not compile.
+    excluded, or does not compile, or when the checker could not be run to its end.
   """
   # guard: a file that does not parse is an edit in progress, not a style problem
   try:
@@ -114,11 +177,29 @@ def collect_violations(real_file: str, *, project_dir: str) -> list[str]:
 
   # pcf owns the exclude decision; --honor-excludes makes an excluded path a no-op.
   # pcf names the file relative to its working directory, so it runs from the project root
-  result = subprocess.run(
-    [ sys.executable, str(_PCF), "--honor-excludes", real_file ],
-    capture_output = True, text = True, check = False, encoding = "utf-8", cwd = project_dir,
-  )
+  try:
+    result = subprocess.run(
+      [ sys.executable, str(_PCF), "--honor-excludes", real_file ],
+      capture_output = True, text = True, check = False, encoding = "utf-8", cwd = project_dir,
+      timeout = CHECK_TIMEOUT,
+    )
+  except (OSError, subprocess.SubprocessError):
+    return []
+
+  # every violation line pcf reports
   return [ line for line in (result.stdout + result.stderr).splitlines() if _NOTE_MARKER in line ]
+
+
+# ----------------------------------------------------------------------------------------
+def emit_context(message: str) -> None:
+  """
+  Tell the invoking session one message through the PostToolUse hook output.
+
+  Args:
+    message: The text the session reads as additional context.
+  """
+  # waiver: external-format field names of the Claude Code hook output, not internal keys
+  print(json.dumps({ "hookSpecificOutput": { "hookEventName": "PostToolUse", "additionalContext": message } }))
 
 
 # ----------------------------------------------------------------------------------------
@@ -130,24 +211,32 @@ def main() -> int:
     Process exit code; always 0, since a style problem is reported through
     `additionalContext` rather than through hook failure.
   """
-  path = parse_edited_py_file(sys.stdin.read())
-  project_dir = os.environ.get("CLAUDE_PROJECT_DIR", "")
+  payload = sys.stdin.read()
+  path = parse_edited_py_file(payload)
 
-  # guard: no .py edit, or no project to report against — nothing to check
-  if path is None or not os.path.isdir(project_dir):
+  # guard: no .py edit — nothing to check
+  if path is None:
     return 0
 
-  # resolve symlinks, then collect the style violations of the edited file
-  real_file = os.path.realpath(path)
-  notes = collect_violations(real_file, project_dir = project_dir)
+  # guard: no project to report against — nothing to check
+  if ( project_dir := find_project_dir(payload) ) is None:
+    return 0
 
-  # guard: a clean or excluded file stays silent
-  if not notes:
+  # the checker reads the file a symlink points at, and the session reads it by its project-relative name
+  real_file = os.path.realpath(path)
+  report_path = format_report_path(real_file, project_dir)
+
+  # guard: a plugin without its checker cannot check anything, and the session is told
+  if not _PCF.is_file():
+    emit_context(_MSG_NO_PCF.format(file = report_path))
+    return 0
+
+  # guard: a clean, excluded or unparsable file yields no violation line, and the hook stays silent
+  if not ( notes := collect_violations(real_file, project_dir = project_dir) ):
     return 0
 
   # the violations reach the session as PostToolUse additionalContext
-  context = f"Style violations in {format_report_path(real_file, project_dir)}:\n\n" + "\n".join(notes)
-  print(json.dumps({ "hookSpecificOutput": { "hookEventName": "PostToolUse", "additionalContext": context } }))
+  emit_context(_MSG_VIOLATIONS.format(file = report_path, notes = "\n".join(notes)))
   return 0
 
 

@@ -153,6 +153,15 @@ _target_venv() {
 
 # Print the venv's own python when it can run the plugin's scripts (needs >= 3.11 for tomllib); fail saying why
 # when it cannot.
+#
+# Contract:
+#   - the version threshold is the physical requirement of the code this python runs today — venv_spec.py
+#     and venv_check.py — and nothing else; it is the lowest version that code works on (3.11, for tomllib)
+#   - the threshold is not the marketplace's Python floor (3.12): the venv's python is the project's own,
+#     chosen by `uv venv` from its requires-python, and raising the threshold to that floor only rejects
+#     projects the code can serve
+#   - the threshold moves only together with that code: an edit that makes venv_spec.py or venv_check.py
+#     need a newer python raises it in the same change
 _venv_python() {
   local venv="$1" python
   python="$(_venv_exe "${venv}" python)" || {

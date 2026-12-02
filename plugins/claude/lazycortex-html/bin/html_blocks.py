@@ -546,7 +546,8 @@ def main(argv: list[str]) -> int:
     - Reads all of stdin and prints the answer as one JSON line.
 
   Args:
-    argv: Command-line arguments, without the program name.
+    argv: Command-line arguments, without the program name: the optional `--cwd` directory, whose checkout root the
+      request's paths are relative to.
 
   Returns:
     The exit code of the answer.
@@ -562,12 +563,9 @@ def main(argv: list[str]) -> int:
   parser.add_argument("--cwd", default = None)
   args = parser.parse_args(argv)
 
-  # the request's paths are relative to the given directory exactly, not to the checkout it sits in; with
-  # none given the root of the repository the process stands in is taken
-  repo = Path(args.cwd).resolve() if args.cwd is not None else html_locator.query_repo_root(None)
-
-  # the request comes on stdin and the answer leaves as one JSON line of plain ASCII
-  code, answer = answer_request(sys.stdin.buffer.read(), repo)
+  # the request comes on stdin, its paths relative to the root of the checkout the given directory sits in, and
+  # the answer leaves as one JSON line of plain ASCII
+  code, answer = answer_request(sys.stdin.buffer.read(), html_locator.query_repo_root(args.cwd))
   print(json.dumps(answer))
   return code
 

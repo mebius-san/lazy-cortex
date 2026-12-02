@@ -8,8 +8,8 @@ source_skills:
   - lazy-js.install
   - lazy-js.audit
 last_regen: 2026-12-02
-source_sha: ac13f4604a9e7363bd3c5120df42fe38ec9cf1b9
-surface_sha: e2b8b5e125cdaee8fe378b97a9e385b7de0fbafe1f6c56f266b866bd3e549632
+source_sha: 6714710b355cb631b3a2a10d6f4750624bb8b33c
+surface_sha: 24bad28bbb1d47b9588fae0a378ff8a15131453574a4741117556ac7e8790ee3
 ---
 # Install and audit the JavaScript tooling
 
@@ -36,10 +36,10 @@ Nothing you set is overwritten. Files that are copies of plugin sources (rules, 
 
 The check-style hook is not part of the install. It registers itself from the plugin's own hook manifest as soon as the plugin is enabled.
 
-**`/lazy-js.audit`** is the read-only counterpart. It runs nineteen numbered checks (1 to 11 and 13 to 20; number 12 is retired) over what the plugin ships and what the install put in place. Each check reports `PASS`, `INFO`, `WARN` or `FAIL`, and every finding carries its own repair route. The checks fall into a few groups:
+**`/lazy-js.audit`** is the read-only counterpart. It runs nineteen numbered checks (1 to 11, 14 and 16 to 22) over what the plugin ships and what the install put in place. The numbers 12, 13 and 15 are not used: the audit refuses them as an unknown check rather than running anything. Each check reports `PASS`, `INFO`, `WARN` or `FAIL`, and every finding carries its own repair route. The checks fall into a few groups:
 
 - **The plugin itself.** The shipped artifacts are all present, the references your mirrored rules cite resolve, and the hook manifest is valid.
-- **What the install put in your repo.** The rule mirrors match the plugin byte for byte. The `cli/` wrappers and base-config mirrors exist and are current. `package.json` carries the `lazy-js` settings, the checker tools, a stated Node requirement and every seeded checker setting. `eslint.config.mjs` and `tsconfig.json` point at the mirrored bases. The four overlay files exist and open with the expected header. The scaffold templates are registered. `node_modules` is gitignored.
+- **What the install put in your repo.** The rule mirrors match the plugin byte for byte. The `cli/` wrappers and base-config mirrors exist and are current. `package.json` carries the `lazy-js` settings, the checker tools, a stated Node requirement and every seeded checker setting. `eslint.config.mjs` and `tsconfig.json` point at the mirrored bases. The four overlay files exist and open with the expected header. The scaffold templates are registered. `node_modules` is gitignored by a line of its own, spelled `node_modules` or `/node_modules`; a directory-only spelling (`node_modules/` or `/node_modules/`) does not pass, because it leaves the symbolic link a job worktree receives untracked, and the install rewrites it to the slash-less form.
 - **Whether the runners can run.** Node 24 or newer is on `PATH`, and `node_modules` is usable. An absent `node_modules` is fine while `package.json` and npm exist, because the first run creates it. A stale install stamp is only `INFO`, since the runners use any `node_modules` that meets the declared requirements. If `js.env_source` names a script that is not a file, that is a `FAIL`: the runners abort before any check when that happens.
 - **Optional extras.** The JetBrains `inspect.sh` is `WARN` when missing, because only `chk-js pch` depends on it. A `lazy-js` mention in your `CLAUDE.md` is `INFO` either way. The per-user wrappers in `~/.local/bin` never report above `INFO`.
 - **Dispatch readiness.** The `js.code-reviewer` expert is registered with current managed fields, every dispatchable agent of the plugin has a model tier, and job worktrees can reach `node_modules`.
@@ -54,7 +54,7 @@ After a plugin update, run `/lazy-js.install` again. Rule mirrors, wrappers, bas
 
 When something seems off, run `/lazy-js.audit`. Its report has one line per check in a fixed order and ends with a summary of the form `audit: <verdict> (<n> findings)`, the verdict being the highest severity found. Read the repair route at the end of each line:
 
-- Most routes say to run `/lazy-js.install`. A missing rule, a stale mirror, an absent wrapper, a missing `.gitignore` line, an unregistered expert, a missing agent tier and an incomplete `package.json` all go this way.
+- Most routes say to run `/lazy-js.install`. A missing rule, a stale mirror, an absent wrapper, a missing or directory-only `node_modules` `.gitignore` line, an unregistered expert, a missing agent tier and an incomplete `package.json` all go this way.
 - Where a file of yours cannot be read as expected, for example a `package.json` that is not a JSON object, the route is to fix that file by hand and then re-run the install.
 - Where the plugin tree itself is incomplete, the route is `/plugin update lazycortex-js@lazycortex`, then the install.
 - Where Node or npm is missing, install them, then run `cfg-js` from an interactive session. In protected mode (`LAZYCORTEX_PROTECTED=1`) nothing installs, so the runners fail on a missing or unusable `node_modules` until you do.

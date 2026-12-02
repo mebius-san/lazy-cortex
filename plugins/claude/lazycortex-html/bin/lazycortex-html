@@ -19,12 +19,14 @@ sys.path.insert(0, str(Path(__file__).parent))
 
 # Usage text printed with no arguments or a help flag
 USAGE = ("usage: lazycortex-html <subcommand> [args...]\n"
-         "Subcommands: knowledge-blocks, changed-files")
+         "Subcommands: knowledge-blocks, changed-files, drop-settings-section, rewrite-overlay-stubs")
 
 # Verbs and the module that serves each
 _ROUTES = {
   "knowledge-blocks": "html_blocks",
   "changed-files": "html_changed_files",
+  "drop-settings-section": "html_settings_drop",
+  "rewrite-overlay-stubs": "html_overlay_stubs",
 }
 
 # Exit code of an unknown subcommand

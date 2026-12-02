@@ -2,8 +2,12 @@
 chapter_type: block
 summary: The chk-js, tst-js and cfg-js runners that gate every JavaScript change, and how they find and install node_modules.
 diagram_spec:
-  anchor: "How a check run flows"
-  request: "The chk-js all pipeline: jscf, then cmp, then tsc, then eslint, aborting at the first failing phase; tsc and eslint first verify node_modules and install it through cfg-js unless protected mode or bootstrap-fallback false forbids it; review and pch sit outside the pipeline as standalone phases; tst-js is a separate runner that needs only node."
+  - anchor: "The phase chain"
+    request: "The chk-js all phase chain: jscf, then cmp, then tsc, then eslint, aborting at the first failing phase."
+  - anchor: "The node_modules gate"
+    request: "The node_modules gate shared by tsc and eslint: verify node_modules first; when it is missing or stale, install it through cfg-js, or stop when protected mode is on or bootstrap-fallback is false."
+  - anchor: "Standalone runners outside the pipeline"
+    request: "The runners outside the chk-js all pipeline: review and pch run as standalone phases; tst-js is a separate runner that needs node and Python (to find the nearest tests directory), never node_modules."
 source_skills:
   - cfg
   - chk
@@ -14,8 +18,8 @@ source_skills:
   - modules_check.py
   - modules_spec.py
 last_regen: 2026-12-02
-source_sha: ac13f4604a9e7363bd3c5120df42fe38ec9cf1b9
-surface_sha: 85bed42f29cb8ff475437c5d00aabb3a243c5a1fcc39f85308129182dd78c30a
+source_sha: 6714710b355cb631b3a2a10d6f4750624bb8b33c
+surface_sha: 3ee603054c3103da7b75effd3053712ca44a34bf4caf36da967e2b9a4d3694ee
 ---
 # Checkers: one gate for format, syntax, types, lint and tests
 
@@ -25,7 +29,7 @@ JavaScript without a build step has no compiler to say a change is wrong, so the
 
 **`chk-js`** is the checker. `chk-js all` runs the gate in a fixed order and stops at the first phase that fails:
 
-- `jscf` is the plugin's own JavaScript code-format checker. It covers blank lines and separators, comments and knowledge markers, naming, magic literals and line length. It needs only Node, not `node_modules`.
+- `jscf` is the plugin's own JavaScript code-format checker. It covers blank lines and separators, comments and knowledge markers, documentation blocks, naming, magic literals and line length. It needs only Node, not `node_modules`.
 - `cmp` is a `node --check` syntax pass over every `.js`, `.mjs` and `.cjs` file. It also needs only Node.
 - `tsc` type-checks the plain JavaScript through its documentation blocks, using your project's `tsconfig.json`. Path arguments are not passed on: the tsconfig decides what is checked.
 - `eslint` applies the shipped rule set through your project's `eslint.config.mjs`.
@@ -37,7 +41,7 @@ Two phases are standalone. They are deliberately not part of `all`:
 - `chk-js review` is the guideline review. It resolves its scope: the current diff plus untracked files, explicit paths, or `--base <ref>` to cover everything since a work-start ref. It writes a manifest and names the `lazy-js.code-reviewer` agent to run against it. It never calls an LLM itself, and it exits 2 while the review is pending. You dispatch the agent, then render its findings with `chk-js review --render <findings.json>`. A FAIL finding blocks the commit like any checker failure; a WARN does not. A scope identical to an earlier review is not manifested again, and its stored findings are rendered. Setting `CHK_REVIEW=headless` makes the command run the agent itself, which suits CI.
 - `chk-js pch <file>` runs JetBrains offline inspections through WebStorm or PyCharm. It starts a headless IDE, so it is slow. It is skipped with exit 0 unless the project enables it with a `pch` entry in its `lazy-js` settings, which `/lazy-js.install` sets when it finds a JetBrains IDE.
 
-**`tst-js`** runs the `node:test` suites. `tst-js` and `tst-js all` run every `*.test.js`, `*.test.mjs` and `*.test.cjs` file under `tests/`. `tst-js <module>` runs only `tests/<module>/`. It needs Node and nothing else: it never reads `package.json` or `node_modules`, and it never installs anything. Output is quiet. Passing tests print nothing, each failure prints in full, and one summary line follows, such as `1 failed, 14 passed in 0.42s`. Tests slower than half a second are listed as `SLOW` lines after it, for information only. A scope with no test file, or test files that define no test, exits 5 instead of passing silently. An unknown module is refused, and the message lists the modules that exist. The run lowers its own priority and leaves two CPUs free, so several concurrent runs do not freeze the machine. Calling it from a subdirectory runs the same suite as from the repo root.
+**`tst-js`** runs the `node:test` suites. `tst-js` and `tst-js all` run every `*.test.js`, `*.test.mjs` and `*.test.cjs` file under `tests/`. `tst-js <module>` runs only `tests/<module>/`. It needs Node and Python, and nothing else: Python (`LAZYCORTEX_PYTHON`, default `python3`) only finds the directory that holds your tests, and `tst-js` never reads `package.json` or `node_modules` and never installs anything. The suite it runs is the one in the nearest directory, from where you start upward, that holds a `tests/` folder, never above the root of the checkout. Started from a subdirectory of a project it runs that project's suite, and started inside a nested subproject that has its own `tests/` it runs the subproject's suite, not the root's. With no `tests/` folder in reach it refuses and names where it looked. Output is quiet. Passing tests print nothing, each failure prints in full, and one summary line follows, such as `1 failed, 14 passed in 0.42s`. Tests slower than half a second are listed as `SLOW` lines after it, for information only. A scope with no test file, or test files that define no test, exits 5 instead of passing silently. An unknown module is refused, and the message lists the modules that exist. The run lowers its own priority and leaves two CPUs free, so several concurrent runs do not freeze the machine.
 
 **`cfg-js`** installs `node_modules` from your `package.json`. It runs `npm ci` when `package-lock.json` agrees with `package.json`, otherwise `npm install`. It then verifies the checker tools are present: `eslint`, `@stylistic/eslint-plugin`, `globals`, `typescript` and `@types/node`. `cfg-js --if-stale` leaves fresh modules alone and prints `fresh`, or reinstalls and prints `configured`. Whether modules are fresh depends on a stamp over the inputs that decide what they must carry: dependencies, engines, module type, lockfile, Node pin files and the tool list. Editing an unrelated key such as `scripts` keeps them fresh.
 
@@ -72,53 +76,113 @@ If your repo has its own check and test aggregator, you can declare it once as `
 
 ## How a check run flows
 
+### The chk-js all pipeline
+
+#### The phase chain
+
 ```mermaid
 %%{init: {'themeVariables':{'background':'transparent','lineColor':'#000','textColor':'#000','edgeLabelBackground':'#fff'},'themeCSS':'.edgeLabel{background-color:transparent!important}.edgeLabel p{background-color:transparent!important}','flowchart':{'diagramPadding':5,'useMaxWidth':true}}}%%
 flowchart LR
-  startChkJsAll["chk-js all"]
-  runJscf["Run jscf"]
-  runCmp["Run cmp"]
-  verifyNodeModules{"node_modules present for tsc and eslint?"}
-  installAllowed{"Install allowed?"}
-  installViaCfgJs["Install node_modules through cfg-js"]
-  runTsc["Run tsc"]
-  runEslint["Run eslint"]
-  pipelineDone["Pipeline done"]
-  abortPipeline["Abort at failing phase"]
-  standalonePhases["review and pch: standalone phases outside the pipeline"]
-  tstJsRunner["tst-js: separate runner, needs only node"]
+  chkJsAllStart["chk-js all starts"]
+  jscfPhase{"jscf passes?"}
+  cmpPhase{"cmp passes?"}
+  tscPhase{"tsc passes?"}
+  eslintPhase{"eslint passes?"}
+  allPhasesPassed["Done: all phases passed"]
+  chainAborted["Fail: chain aborted at the failing phase"]
 
-  startChkJsAll -->|start| runJscf
-  runJscf -->|jscf passes| runCmp
-  runJscf -->|jscf fails| abortPipeline
-  runCmp -->|cmp passes| verifyNodeModules
-  runCmp -->|cmp fails| abortPipeline
-  verifyNodeModules -->|present| runTsc
-  verifyNodeModules -->|missing| installAllowed
-  installAllowed -->|allowed| installViaCfgJs
-  installAllowed -->|protected mode or bootstrap-fallback false| abortPipeline
-  installViaCfgJs -->|installed| runTsc
-  runTsc -->|tsc passes| runEslint
-  runTsc -->|tsc fails| abortPipeline
-  runEslint -->|eslint passes| pipelineDone
-  runEslint -->|eslint fails| abortPipeline
+  chkJsAllStart -->|run first phase| jscfPhase
+  jscfPhase -->|pass| cmpPhase
+  jscfPhase -->|fail| chainAborted
+  cmpPhase -->|pass| tscPhase
+  cmpPhase -->|fail| chainAborted
+  tscPhase -->|pass| eslintPhase
+  tscPhase -->|fail| chainAborted
+  eslintPhase -->|pass| allPhasesPassed
+  eslintPhase -->|fail| chainAborted
+
+  classDef entry fill:#1e3a5f,stroke:#4a90e2,color:#fff
+  classDef guard fill:#5f4a1e,stroke:#e2a14a,color:#fff
+  classDef success fill:#0d4d2a,stroke:#4ae290,color:#fff,stroke-width:2px
+  classDef error fill:#5f1e1e,stroke:#e24a4a,color:#fff,stroke-width:2px
+  class chkJsAllStart entry
+  class jscfPhase guard
+  class cmpPhase guard
+  class tscPhase guard
+  class eslintPhase guard
+  class allPhasesPassed success
+  class chainAborted error
+```
+
+#### The node_modules gate
+
+```mermaid
+%%{init: {'themeVariables':{'background':'transparent','lineColor':'#000','textColor':'#000','edgeLabelBackground':'#fff'},'themeCSS':'.edgeLabel{background-color:transparent!important}.edgeLabel p{background-color:transparent!important}','flowchart':{'diagramPadding':5,'useMaxWidth':true}}}%%
+flowchart LR
+  tscOrEslintRuns["tsc or eslint starts"]
+  verifyNodeModules{"node_modules present and fresh?"}
+  checkProtectedMode{"Protected mode on?"}
+  checkBootstrapFallback{"bootstrap-fallback true?"}
+  installViaCfgJs["Install node_modules through cfg-js"]
+  gatePasses["Gate passes, tsc or eslint proceeds"]
+  gateStops["Gate stops, node_modules not installed"]
+
+  tscOrEslintRuns -->|verify node_modules| verifyNodeModules
+  verifyNodeModules -->|present and fresh| gatePasses
+  verifyNodeModules -->|missing or stale| checkProtectedMode
+  checkProtectedMode -->|yes| gateStops
+  checkProtectedMode -->|no| checkBootstrapFallback
+  checkBootstrapFallback -->|false| gateStops
+  checkBootstrapFallback -->|true| installViaCfgJs
+  installViaCfgJs -->|installed| gatePasses
 
   classDef entry fill:#1e3a5f,stroke:#4a90e2,color:#fff
   classDef guard fill:#5f4a1e,stroke:#e2a14a,color:#fff
   classDef action fill:#1e5f3a,stroke:#4ae290,color:#fff
   classDef success fill:#0d4d2a,stroke:#4ae290,color:#fff,stroke-width:2px
   classDef error fill:#5f1e1e,stroke:#e24a4a,color:#fff,stroke-width:2px
-  classDef sub fill:#2e2240,stroke:#7e63a8,color:#fff
-  class startChkJsAll entry
-  class runJscf action
-  class runCmp action
+  class tscOrEslintRuns entry
   class verifyNodeModules guard
-  class installAllowed guard
+  class checkProtectedMode guard
+  class checkBootstrapFallback guard
   class installViaCfgJs action
-  class runTsc action
-  class runEslint action
-  class pipelineDone success
-  class abortPipeline error
-  class standalonePhases sub
-  class tstJsRunner sub
+  class gatePasses success
+  class gateStops error
+```
+
+### Standalone runners outside the pipeline
+
+```mermaid
+%%{init: {'themeVariables':{'background':'transparent','lineColor':'#000','textColor':'#000','edgeLabelBackground':'#fff'},'themeCSS':'.edgeLabel{background-color:transparent!important}.edgeLabel p{background-color:transparent!important}','flowchart':{'diagramPadding':5,'useMaxWidth':true}}}%%
+flowchart LR
+  chkJsAll["chk-js all pipeline"]
+  reviewPhase["review (standalone phase)"]
+  pchPhase["pch (standalone phase)"]
+  tstJs["tst-js (separate runner)"]
+  nodeRuntime["node"]
+  pythonRuntime["Python"]
+  nearestTestsDir["nearest tests directory"]
+  nodeModules["node_modules"]
+
+  chkJsAll -->|excludes| reviewPhase
+  chkJsAll -->|excludes| pchPhase
+  chkJsAll -->|excludes| tstJs
+  tstJs -->|needs| nodeRuntime
+  tstJs -->|needs| pythonRuntime
+  pythonRuntime -->|finds| nearestTestsDir
+  tstJs -->|never needs| nodeModules
+
+  classDef entry fill:#1e3a5f,stroke:#4a90e2,color:#fff
+  classDef action fill:#1e5f3a,stroke:#4ae290,color:#fff
+  classDef service fill:#1e4a5f,stroke:#4abce2,color:#fff
+  classDef store fill:#5f3a1e,stroke:#e2904a,color:#fff
+  classDef error fill:#5f1e1e,stroke:#e24a4a,color:#fff,stroke-width:2px
+  class chkJsAll entry
+  class reviewPhase action
+  class pchPhase action
+  class tstJs action
+  class nodeRuntime service
+  class pythonRuntime service
+  class nearestTestsDir store
+  class nodeModules error
 ```

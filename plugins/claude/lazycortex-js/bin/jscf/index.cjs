@@ -17,7 +17,6 @@ module.exports = {
   ...require("./magic-literals.cjs"),
   ...require("./messages.cjs"),
   ...require("./source.cjs"),
-  ...require("./source-tree.cjs"),
   ...require("./structure.cjs"),
   ...require("./syntax-shapes.cjs"),
   ...require("./test-file-check.cjs"),

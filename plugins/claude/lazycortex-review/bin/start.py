@@ -61,10 +61,8 @@ import frontmatter as _fm  # noqa: E402  # pylint: disable=import-error,wrong-im
 import job_markers as _job_markers  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
-import note_ops as _note_ops  # type: ignore # noqa: E402  # pylint: disable=import-error,wrong-import-position
-# waiver: `plugins/claude/lazycortex-specs/bin/note_ops.py` shares this basename; in a whole-project mypy run the
-# bare `import note_ops` above resolves to that unrelated module instead (this dir's `__init__.py` makes review's
-# own copy package-qualified as `bin.note_ops`), so mypy checks the attribute against the wrong file's shape
+# pylint: disable-next=import-error,wrong-import-position
+import review_note_ops as _note_ops  # noqa: E402
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
 import finalize as _finalize  # noqa: E402  # pylint: disable=import-error,wrong-import-position
@@ -101,11 +99,9 @@ def _history_explainer(file_path: Path) -> str:
     lockit file.
   """
   # the resolver lives beside the banner writer, so start, submit, and the paint-banner verb read one chain
-  # waiver: type: ignore — in a whole-project run mypy binds this bare `note_ops` to the specs
-  # plugin's same-named module, which has no such attribute; at runtime it is review's own
   text = Lockit.text(
       LockitKey.HISTORY_EXPLAINER,
-      _note_ops.resolve_language(file_path),  # type: ignore[attr-defined]
+      _note_ops.resolve_language(file_path),
   )
   return f"<!-- {text} -->"
 
@@ -322,17 +318,13 @@ def open_review(file_path: Path, *, expert: str | None = None) -> bool:
     # seeded, or a stale non-main phase surviving a re-open — never the hardcoded writer
     # label, so a re-open with e.g. review_phase: validators paints the same context the
     # coordinator's own entry wake would derive, instead of repainting it right after.
-    # waiver: type: ignore — a whole-project mypy run binds `note_ops` to
-    # `lazycortex-specs/bin/note_ops.py`, so this review module's attributes are unknown to it
-    context_label = _note_ops.waiting_context_for_phase(  # type: ignore[attr-defined]
+    context_label = _note_ops.waiting_context_for_phase(
         meta.get(ReviewKey.PHASE, Phase.MAIN),
     )
     body = _banner.replace_banner(
         body, _banner.State.IN_PROCESS,
         waiting_context = context_label,
-        # waiver: type: ignore — in a whole-project run mypy binds this bare `note_ops` to the specs
-        # plugin's same-named module, which has no such attribute; at runtime it is review's own
-        lang = _note_ops.resolve_language(file_path),  # type: ignore[attr-defined]
+        lang = _note_ops.resolve_language(file_path),
     )
 
   # Contract:

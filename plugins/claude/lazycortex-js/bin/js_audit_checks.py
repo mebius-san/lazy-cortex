@@ -4,8 +4,8 @@ Audit check implementations for /lazy-js.audit.
 CLI: `python3 js_audit_checks.py check<N> <consumer_repo_dir>` runs the named check;
 emits a JSON `{"severity": "PASS"|"INFO"|"WARN"|"FAIL", "message": "..."}` line to stdout
 and returns 0 (the skill aggregates severities; a non-zero return would mean the
-check itself crashed, not a finding). Every finding other than a PASS ends with its
-repair route, per the audit-skill contract.
+check itself crashed, not a finding). Every finding that asks for an action ends with its
+repair route; an INFO that reports a state needing no action carries none.
 """
 from __future__ import annotations
 
@@ -104,7 +104,7 @@ CHECKER_ENTRY = "bin/jscf.cjs"
 CHECKER_MODULES_DIR = "bin/jscf"
 CHECKER_MODULES: tuple[str, ...] = (
   "index.cjs", "cli.cjs", "config.cjs", "messages.cjs", "types.cjs", "base-check.cjs", "file-analyzer.cjs",
-  "source.cjs", "source-tree.cjs", "waiver-index.cjs", "code-format.cjs", "doc-blocks.cjs", "imports.cjs", "layout.cjs",
+  "source.cjs", "waiver-index.cjs", "code-format.cjs", "doc-blocks.cjs", "imports.cjs", "layout.cjs",
   "magic-literals.cjs", "type-bans.cjs", "comment-forms.cjs", "identifiers.cjs", "structure.cjs",
   "syntax-shapes.cjs", "test-file-check.cjs", "brace-style-check.cjs",
 )
@@ -137,7 +137,7 @@ def make_finding(severity: Severity, message: str) -> Finding:
 
   Args:
     severity: The finding's severity word.
-    message: What the check found, ending with the repair route unless the check passed.
+    message: What the check found, ending with the repair route when it asks for an action.
 
   Returns:
     The finding as the command line prints it.
@@ -500,8 +500,8 @@ class Check3ArtifactsPresent:
     "bin/chk", "bin/tst", "bin/cfg", "bin/package.json", CHECKER_ENTRY,
     *( f"{CHECKER_MODULES_DIR}/{name}" for name in CHECKER_MODULES ),
     "bin/js_review.py", "bin/js_install_phases.py", "bin/js_audit_checks.py", "bin/js_check_style_hook.py",
-    "bin/js_blocks.py", "bin/js-blocks-parse.cjs", "bin/js_locator.py",
-    "bin/js_pch.py", "bin/lazycortex-js", "bin/modules_spec.py", "bin/modules_check.py",
+    "bin/js_blocks.py", "bin/js-blocks-parse.cjs", "bin/js_locator.py", "bin/source-tree.cjs",
+    "bin/js_pch.py", "bin/lazycortex-js", "bin/js_changed_files.py", "bin/modules_spec.py", "bin/modules_check.py",
     "bin/_cfg_modules.sh", "bin/_ensure_modules.sh", "bin/_ensure_env.sh",
     "bin/tst-reporter.mjs", "bin/tst-cpu-yield.mjs", "bin/vendor/acorn/acorn.js", "bin/vendor/acorn/LICENSE",
     "bin/vendor/acorn/AUTHORS", "bin/vendor/acorn/VENDOR.md", "bin/vendor/acorn/acorn.d.ts",
@@ -1196,7 +1196,7 @@ class Check11Modules:
     return make_finding(Severity.PASS, f"no {modules} yet; cfg-js or the first chk-js creates it")
 
 # ----------------------------------------------------------------------------------------
-class Check13WorktreeModules:
+class Check14WorktreeModules:
   """
   Verify the isolated job worktrees of a `workspace: branch` expert can reach the project's `node_modules`.
 
@@ -1331,7 +1331,7 @@ class Check13WorktreeModules:
 
 
 # ----------------------------------------------------------------------------------------
-class Check14Expert:
+class Check16Expert:
   """
   Verify the settings register the code-reviewer expert the install writes, with its install-managed fields current.
 
@@ -1374,7 +1374,7 @@ class Check14Expert:
 
 
 # ----------------------------------------------------------------------------------------
-class Check15AgentModels:
+class Check17AgentModels:
   """
   Verify every agent of this plugin the repository can dispatch has a model tier.
 
@@ -1477,7 +1477,7 @@ class Check15AgentModels:
 
 
 # ----------------------------------------------------------------------------------------
-class Check16Gitignore:
+class Check18Gitignore:
   """
   Verify the consumer's `.gitignore` carries a line of its own that ignores the installed modules.
 
@@ -1519,7 +1519,7 @@ class Check16Gitignore:
 
 
 # ----------------------------------------------------------------------------------------
-class Check17EnvSource:
+class Check19EnvSource:
   """
   Verify the bootstrap script `js.env_source` names exists, since the runners abort when it does not.
 
@@ -1568,7 +1568,7 @@ class Check17EnvSource:
 
 
 # ----------------------------------------------------------------------------------------
-class Check18Engines:
+class Check20Engines:
   """
   Verify the project states the Node it needs in `engines.node` of its `package.json`.
 
@@ -1611,7 +1611,7 @@ class Check18Engines:
 
 
 # ----------------------------------------------------------------------------------------
-class Check19JscfKeys:
+class Check21JscfKeys:
   """
   Verify the project's format-checker settings carry every key the install seeds.
 
@@ -1681,7 +1681,7 @@ class Check19JscfKeys:
 
 
 # ----------------------------------------------------------------------------------------
-class Check20HomeWrappers:
+class Check22HomeWrappers:
   """
   Observe whether the invoking user's home directory carries the command wrappers the install deploys.
 
@@ -1764,14 +1764,14 @@ CHECKS: dict[str, type[_AuditCheck]] = {
   "check9": Check9ClaudeMd,
   "check10": Check10Hook,
   "check11": Check11Modules,
-  "check13": Check13WorktreeModules,
-  "check14": Check14Expert,
-  "check15": Check15AgentModels,
-  "check16": Check16Gitignore,
-  "check17": Check17EnvSource,
-  "check18": Check18Engines,
-  "check19": Check19JscfKeys,
-  "check20": Check20HomeWrappers,
+  "check14": Check14WorktreeModules,
+  "check16": Check16Expert,
+  "check17": Check17AgentModels,
+  "check18": Check18Gitignore,
+  "check19": Check19EnvSource,
+  "check20": Check20Engines,
+  "check21": Check21JscfKeys,
+  "check22": Check22HomeWrappers,
 }
 
 # Number of command-line words a call carries: the script, the check name, the consumer directory

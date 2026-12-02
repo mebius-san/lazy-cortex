@@ -21,8 +21,8 @@ source_skills:
   - review.py
   - lazy-python.coding-guidelines
   - lazy-python.checking-guidelines
-source_sha: fa621e7f582bcd9f28e0d750dcd52a92df159c53
-surface_sha: 26151e833f7a51cf7f8b318d5ddd63696126a0f891dc1c8ffdd3ea39b62319e4
+source_sha: dfb7f885ebc4d433b5705f96b96fdd32d0331e92
+surface_sha: 1e0931be0a42b467fa3d0ee18680ae3575391afeba710c66cc992e398ba4bb68
 ---
 # Frequently asked questions
 
@@ -426,7 +426,7 @@ Check that each overlay file still opens with its canonical `# Project additions
 
 ## The `chk-py` wrapper is missing after install, or the bare `chk-py` command isn't found.
 
-Re-run `/lazy-python.install`. Step 2 deploys `cli/cfg-py`, `cli/chk-py` and `cli/tst-py` into your project root, together with the plugin locator copy `cli/lazy_python_locator.py` they use to find the active plugin install — deliberately with no executable bit, since a mode-blind git client (obsidian-git on Android, some Windows checkouts) can strip the bit on pull and used to break the wrapper outright. Run it explicitly instead: `bash ./cli/chk-py all -q`. Step 2 (`wrappers-deployed-4`: three wrappers plus the shim) also deploys the protected-access mypy shim to `cli/mypy/protected_access.py`, which `pyproject.toml` references by that path, and makes sure your `.gitignore` carries a `.venv/` line for the project venv `cfg-py` builds. If the phase reports `wrappers-deployed-4` but the files are still absent, check that `cli/` exists in your project root; the phase creates it if missing.
+Re-run `/lazy-python.install`. Step 2 deploys `cli/cfg-py`, `cli/chk-py` and `cli/tst-py` into your project root, together with the plugin locator copy `cli/lazy_python_locator.py` they use to find the active plugin install — deliberately with no executable bit, since a mode-blind git client (obsidian-git on Android, some Windows checkouts) can strip the bit on pull and used to break the wrapper outright. Run it explicitly instead: `bash ./cli/chk-py all -q`. Step 2 (`wrappers-deployed-4`: three wrappers plus the shim) also deploys the protected-access mypy shim to `cli/mypy/protected_access.py`, which `pyproject.toml` references by that path, and makes sure your `.gitignore` carries a `.venv` line for the project venv `cfg-py` builds. The line has no trailing slash on purpose: a pattern ending in a slash matches directories only, and in a daemon job worktree the venv arrives as a symbolic link, which `.venv/` would leave untracked. An existing `.venv/` or `/.venv/` line loses its trailing slash in place; the rest of the file is left as it was. If the phase reports `wrappers-deployed-4` but the files are still absent, check that `cli/` exists in your project root; the phase creates it if missing.
 
 Step 2b is the separate step that gives you the bare `chk-py` / `tst-py` command from any directory: it deploys `~/.local/bin/cfg-py`, `~/.local/bin/chk-py` and `~/.local/bin/tst-py`, the only files this plugin ever marks executable, since they live outside every repo and no mode-blind client can reach them. Each walks up from your current directory to the nearest `<repo>/cli/chk-py` (or `cfg-py` / `tst-py`) and runs it through `bash`. If `command -v chk-py` fails after Step 2b runs, `~/.local/bin` is not on your `$PATH` — the install reports this as `path-warning` and never edits your shell rc files itself; add the directory to your `$PATH` by hand, or keep using `bash ./cli/chk-py`.
 

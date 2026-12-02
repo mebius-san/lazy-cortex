@@ -6,23 +6,28 @@
 # project-neutral and needs no virtual environment.
 #
 # Subcommands:
-#   all        run both phases, hcf then djl; both always run
-#   hcf        layout, comments, naming and CSS rules (shipped: bin/hcf.py)
-#   djl        structure and attribute rules through the pinned djLint (shipped: bin/djl.py)
+#   all        run both phases in sequence, hcf then djl; the first phase that exits non-zero
+#              ends the run with its status and names itself and the phases not run on stderr
+#   hcf        layout, comments, naming and CSS rules (shipped: bin/hcf.py); run once per path, each
+#              under the project.toml nearest to it; the first path that fails ends the run
+#   djl        structure and attribute rules through the pinned djLint (shipped: bin/djl.py); one run
+#              over every path, each path judged under the project.toml nearest to it
 #   review     guideline review phase (shipped: bin/html_review.py) — standalone, NOT in `all`;
 #              builds the manifest for the lazy-html.code-reviewer agent; renders its findings
 #              with --render; --base <ref> widens the scope from the last commit to a
-#              work-start ref; paths are reviewed as given, so `review .` is the whole project;
-#              --render with a path or --base is a usage error (exit 2)
+#              work-start ref; a bare `.` is no path, so `review` and `review .` review the
+#              diff; --render with a path or --base is a usage error (exit 2)
 #
 # Usage:
 #   chk <subcommand> [-q] [path ...]
 #   chk review [-q] [--base <ref>] [path ...]
 #   chk review --render <findings.json>
 #
-# Exit status: 0 when no finding is left, 1 when a phase left findings, 2 on a usage or
-# environment error. `review` exits 0 when the review is decided with no FAIL finding (or has
+# Exit status: the status of the phase run, or of the first phase of `all` that exits non-zero;
+# findings never change the status of `hcf` (its summary line is the signal), `djl` exits 1 when
+# findings are left; 1 on a usage error of this script; 2 when a phase could not start. `review` exits 0 when the review is decided with no FAIL finding (or has
 # nothing in scope), 1 on a FAIL finding or a run it refuses, 2 while the review is pending.
+set -e
 set -u
 set -o pipefail
 
@@ -44,9 +49,9 @@ function print_help()
   echo "             exits 2 while the review is pending"
   echo
   echo "options:"
-  echo "  path...    files or directories to check (default: the whole project;"
+  echo "  path...    files or directories to check (default: .;"
   echo "             for review: the files changed against HEAD plus untracked ones)."
-  echo "             review takes paths as given: 'review .' reviews the whole project."
+  echo "             a bare '.' given to review counts as no path."
   echo "             --render takes the findings document alone: no path, no --base"
   echo "  -q         accepted for automated runs; the output is the same"
   echo
@@ -77,50 +82,74 @@ while [ $# -gt 0 ]; do
   shift
 done
 
-# no subcommand → usage + usage-error exit
+# no subcommand → usage + non-zero exit
 if [ -z "$cmd" ]; then
   print_help
-  exit 2
+  exit 1
 fi
 
-# run one phase over the parsed paths; bash 3.2 cannot expand an empty array under `set -u`
-run_phase() {
-  if [ ${#paths[@]} -eq 0 ]; then
-    "${LAZYCORTEX_PYTHON:-python3}" "$script_dir/$1.py"
-  else
-    "${LAZYCORTEX_PYTHON:-python3}" "$script_dir/$1.py" "${paths[@]}"
-  fi
+# no path means `.`; the review phase reads a bare `.` as no path
+if [ ${#paths[@]} -eq 0 ]; then
+  paths=(".")
+fi
+
+# run the review phase over the paths
+run_review() {
+  "${LAZYCORTEX_PYTHON:-python3}" "$script_dir/html_review.py" "${paths[@]}"
 }
 
-# run both phases in sequence; the second runs whatever the first found
-if [ "$cmd" = "all" ]; then
-  status=0
+# run the hcf phase once per path; under `set -e` the first path that fails ends the run with its exit status
+run_hcf() {
+  local path
+  for path in "${paths[@]}"; do
+    "${LAZYCORTEX_PYTHON:-python3}" "$script_dir/hcf.py" "$path"
+  done
+}
 
+# run the djl phase once over every path
+run_djl() {
+  "${LAZYCORTEX_PYTHON:-python3}" "$script_dir/djl.py" "${paths[@]}"
+}
+
+# end a run of `all` at the phase that failed, naming it and the phases that did not run
+fail_all() {
+  if [ -n "$3" ]; then
+    echo "chk all: FAILED at $2 — not run: $3" >&2
+  else
+    echo "chk all: FAILED at $2" >&2
+  fi
+  exit "$1"
+}
+
+# run both phases in sequence; the first that exits non-zero ends the run
+if [ "$cmd" = "all" ]; then
   echo ">>> [1/2] hcf - markup format check"
-  run_phase hcf || status=$(( $? > status ? $? : status ))
+  bash "$script_dir/chk" hcf "${paths[@]}" || fail_all $? hcf "djl"
   echo
 
   echo ">>> [2/2] djl - djLint check"
-  run_phase djl || status=$(( $? > status ? $? : status ))
+  bash "$script_dir/chk" djl "${paths[@]}" || fail_all $? djl ""
   echo
 
-  exit "$status"
-
 # one phase
-elif [ "$cmd" = "hcf" ] || [ "$cmd" = "djl" ]; then
-  run_phase "$cmd"
+elif [ "$cmd" = "hcf" ]; then
+  run_hcf
+  exit $?
+
+elif [ "$cmd" = "djl" ]; then
+  run_djl
   exit $?
 
 # guideline review: builds the manifest and names the agent to dispatch; never part of `all`,
 # because one dispatch carries the whole canon and runs once per unit of work. A pending
 # review exits 2.
 elif [ "$cmd" = "review" ]; then
-  run_phase html_review
+  run_review
   exit $?
 
 # unknown subcommand
 else
   echo "Unknown subcommand: '$cmd'" >&2
   print_help
-  exit 2
+  exit 1
 fi

@@ -119,7 +119,7 @@ Outcome: `<N>-blocks-written` (refile mode: `<N>-headers-rewritten`).
 ## Step 5 — Verify
 
 1. Re-read each written block against the canon's format, separation and content rules.
-2. Run `bash ./cli/chk-html hcf <file> -q` on each changed file. A `marker-clause` finding that names a block you wrote or changed is fixed. The finding for a `Domain(unfiled):` block you parked stays and goes into the report. A finding in markup or in a comment that is not yours is reported, never fixed.
+2. Run `chk-html all <file> -q` on each changed file (path: `<repo>/cli/chk-html`, installed by `/lazy-html.install`). A `marker-clause` finding that names a block you wrote or changed is fixed. The finding for a `Domain(unfiled):` block you parked stays and goes into the report. A finding in markup or in a comment that is not yours is reported, never fixed.
 3. Confirm the plugin's own reader finds each block. Run `"${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-html" knowledge-blocks --cwd <repo root>` with one JSON object on stdin: `files` — the list of changed files as repo-relative paths; `markers` — the map `{ "domain": "Domain\\(" }`. In the answer each file has `readable` and `parsed` true, and `blocks` holds one entry per block you wrote, at the line of its header, whose `lines` are the header, the title and the text and nothing else. A block that is missing, or whose `lines` swallowed a neighbouring comment, is not separated as the canon requires: fix it and repeat from item 2.
 
 The guideline-review phase is not this agent's to run — the dispatching session owns it. Outcome: `clean`, `<N>-violations-fixed`, or `<N>-unfiled-reported`.

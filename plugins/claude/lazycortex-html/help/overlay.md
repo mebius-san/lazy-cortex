@@ -8,8 +8,8 @@ source_skills:
   - lazy-html.css-guidelines
   - lazy-html.guidelines-index
 last_regen: 2026-12-02
-source_sha: 56db5207d6853233715997d17008016c5aac1d0e
-surface_sha: f19556c14c623637888ef46a8cbbb0e135dff4574f578da057b369feb7fda241
+source_sha: 1f9dc51178154ac9b64448a170469e242a97e3e2
+surface_sha: 1bf1431194ccf17e1643a27c886c1a55df1857fea1ac3d13d9c529f24699cd36
 ---
 # Overlay: your project's own additions to the markup canon
 
@@ -23,7 +23,7 @@ Nothing in this block is shipped as an executable. The only plugin action involv
 
 **`docs/guidelines/html/css_guidelines.md`.** Your additions to `lazy-html.css-guidelines`: the canon for stylesheets, whether they sit in a `.css` file or in a `<style>` element. Use it for conventions about custom-property names, selector style or file organisation.
 
-Both files start as stubs. Each opens with a heading, `Project additions to markup guidelines` or `Project additions to CSS guidelines`, and one sentence saying that the file refines the matching canon reference and is read after it. Everything below that sentence is yours to write.
+Both files start as stubs. Each opens with a heading that names its topic in lower case, `# Project additions to markup guidelines` or `# Project additions to css guidelines`, followed by three comment lines: the file is read by the `lazy-html.*` agents and skills after the canon, the canon it refines lives in the plugin's `references/` folder, and project-specific deltas go below and override the canon on conflict. Everything below those comments is yours to write.
 
 ## How they work together
 
@@ -31,11 +31,13 @@ Both files start as stubs. Each opens with a heading, `Project additions to mark
 
 **Precedence.** The canon's index states the order: an overlay is read after the canon file it refines and overrides it on conflict. When the canon asks for one thing and your overlay another, the overlay is what Claude follows while writing markup and what the reviewer judges against. The markup overlay refines the markup canon and the CSS overlay refines the CSS canon, so a change to a template draws on the markup pair and a change to a stylesheet draws on the CSS pair.
 
-**The limit.** An overlay refines the canon; it never switches a check off. Turning a check off, or loosening it with an `exclude` entry, an extra allowed language or a higher line limit, is a configuration change that needs your explicit approval for that exact change, and an overlay is not the place for it. When the markup is right and a check is wrong, the route is a narrow waiver comment on the construct, not a sentence in the overlay.
+**The limit.** An overlay refines the canon; it never switches a check off. Turning a check off, or loosening it with an `exclude` entry, an extra allowed language or a higher line limit, is a configuration change that needs your explicit approval for that exact change, and an overlay is not the place for it. When the markup is right and a check is wrong, the route is a narrow waiver comment on the construct, proposed to you and added only with your approval, not a sentence in the overlay. The same holds for the project's runner: if you want a different command to run the checks, declare it through the checker settings rather than in the overlay, and keep any runner the overlay names identical to the one configured.
 
 **What to put in it.** Write a convention the project actually holds and a reader can apply without asking: a naming scheme, a required structure, a preference between two forms the canon allows. Keep each entry short and state the rule, not the history. Because the overlay is read after the canon, there is no need to repeat canon rules in it.
 
-**Keeping it healthy.** `/lazy-html.audit` includes the overlays in its read-only checks, so a deleted or missing overlay shows up as a finding. Its repair route is `/lazy-html.install`, which writes the missing stub and leaves every existing file alone.
+**Keeping it healthy.** `/lazy-html.audit` includes the overlays in its read-only checks (the overlay stub headers check). It verifies that each overlay opens with its `# Project additions to <topic> guidelines` header, so a reader can tell it from the canon. A missing overlay is a finding whose repair route is `/lazy-html.install`, which writes the missing stub and leaves every existing file alone. An overlay that opens with another header is reported too; restore the header and keep your body. A stub left by an earlier plugin version, with the old header, is rewritten by `/lazy-core.migrate`, which touches only an overlay that still holds that old stub byte for byte and never one you have edited. An overlay that cannot be read as UTF-8 text is a failure to fix by hand, since it holds your own additions.
+
+**Where Claude reads it.** `/lazy-html.check-style` loads the canon from the plugin and then whichever overlays exist, on every run, and treats an overlay as overriding the canon on conflict. The `lazy-html.style` rule points at the same two files, so the overlay applies when you write markup outside a check run too.
 
 ## Where this fits
 

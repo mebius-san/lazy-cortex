@@ -45,6 +45,8 @@ _WORKTREE_PREFIX = "worktree "
 _VERB_ROOT, _VERB_INSTALLED, _VERB_CHECKOUT, _VERB_TOPLEVEL = "root", "installed", "checkout", "toplevel"
 # waiver: argparse sub-command name, a surface string rather than a domain key
 _VERB_SETTINGS = "settings-root"
+# waiver: argparse sub-command name, a surface string rather than a domain key
+_VERB_NEAREST = "nearest"
 _ENCODING = "utf-8"
 # waiver: stdlib decode-error mode that keeps every byte of a path name, not a domain constant
 _DECODE_ERRORS = "surrogateescape"
@@ -659,12 +661,12 @@ def main(argv: list[str] | None = None) -> int:
     argv: Arguments without the program name; defaults to `sys.argv[1:]`.
 
   Returns:
-    Process exit code: 0 on success, 1 when the plugin is not found.
+    Process exit code: 0 on success, 1 when the plugin or the directory looked for is not found.
 
   Raises:
     SystemExit: With exit status 2 on a usage error.
   """
-  # the five verbs, each taking the directory the lookup starts from; the program name is the invoked file's own
+  # the six verbs, each taking the directory the lookup starts from; the program name is the invoked file's own
   parser = argparse.ArgumentParser()
   # waiver: argparse surface strings, not reusable domain keys
   sub = parser.add_subparsers(dest = "verb", required = True)
@@ -693,10 +695,26 @@ def main(argv: list[str] | None = None) -> int:
   # waiver: argparse surface strings, not reusable domain keys
   settings.add_argument("--start", default = None,
                         help = "directory inside the checkout (default: $LAZY_REPO_ROOT, then the cwd)")
+  # waiver: argparse surface strings, not reusable domain keys
+  nearest = sub.add_parser(_VERB_NEAREST, help = "print the nearest directory upward that holds a relative path")
+  # waiver: argparse surface strings, not reusable domain keys
+  nearest.add_argument("rel", help = "path, relative to each candidate directory, that marks the one looked for")
+  # waiver: argparse surface strings, not reusable domain keys
+  nearest.add_argument("--start", default = None, help = "directory the search begins at (default: the cwd)")
 
   # the parsed verb and the start directory, the cwd unless one is named
   args = parser.parse_args(argv)
   start = Path(args.start) if args.start else Path.cwd()
+
+  # the nearest directory that holds a path is a walk up the checkout, not a plugin lookup; none found is an error
+  # naming the path and the place the walk began
+  if args.verb == _VERB_NEAREST:
+    found_dir = find_nearest_dir(start, args.rel)
+    if found_dir is None:
+      print(f"error: no directory at or above {start.resolve()} holds {args.rel}", file = sys.stderr)
+      return 1
+    print(found_dir)
+    return 0
 
   # the settings root is a walk up the checkout, not a plugin lookup; its start falls back to the dispatcher's
   # environment first

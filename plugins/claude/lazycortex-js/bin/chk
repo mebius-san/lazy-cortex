@@ -81,6 +81,40 @@ ensure_modules() {
   source "$script_dir/_ensure_env.sh"
 }
 
+# expand every target into the JavaScript files a check of it covers, through the shared source
+# lister (bin/source-tree.cjs, the one the jscf phase and tst use): a directory stands for the
+# source files under it, a file named explicitly for itself. Fills `targets` with each file and
+# `target_rels` with its path below the named directory (for a named file, its own name). A
+# listing that fails stops the phase rather than checking a wrong set of files. Needs node settled.
+expand_sources() {
+  targets=()
+  target_rels=()
+  local listed status
+  for m in "$@"; do
+    # the lister's exit code follows its listing as one more NUL-ended record
+    listed=()
+    while IFS= read -r -d $'\0' f; do
+      listed+=("$f")
+    done < <("$_lazy_js_node_bin" "$script_dir/source-tree.cjs" "$m"; printf '%s\0' "$?")
+    status="${listed[${#listed[@]}-1]:-}"
+    if [ "$status" != "0" ]; then
+      echo "chk: cannot list the JavaScript files under '$m'" >&2
+      exit 1
+    fi
+    unset "listed[${#listed[@]}-1]"
+
+    # each file with its path below the named directory
+    for f in ${listed[@]+"${listed[@]}"}; do
+      targets+=("$f")
+      if [ -d "$m" ]; then
+        target_rels+=("${f#"${m%/}/"}")
+      else
+        target_rels+=("$(basename "$f")")
+      fi
+    done
+  done
+}
+
 # end `all` at a failed phase: one line on stderr naming the phase and every phase that did not
 # run after it, then the phase's own exit code
 #   $1 exit code of the failed phase   $2 its name   $3 the phases after it, comma-separated
@@ -192,55 +226,18 @@ elif [ "$cmd" = "jscf" ]; then
 # node --check syntax check — needs only node, no node_modules
 elif [ "$cmd" = "cmp" ]; then
   ensure_node
+  # the JavaScript files of every target, listed the way the jscf phase lists them (the files git
+  # knows under a directory, every file of a tree outside a checkout, node_modules never). On top
+  # of that this phase skips .venv, ~archive, ~sandbox and .obsidian — the vault's settings and
+  # third-party plugin builds — as folders below the named path: a path inside one of them, or
+  # that folder itself, is checked when the command line names it.
+  expand_sources "${mods[@]}"
   files=()
-  for mod in "${mods[@]}"; do
-    # .obsidian holds the settings and the third-party plugin builds of an Obsidian vault, never
-    # the project's own code, so the walk does not enter it — unless that folder itself is the
-    # path named on the command line; a path below it is named too and is walked as given
-    obsidian_prune=(-name ".obsidian" -prune -o)
-    if [ "$(basename "$mod")" = ".obsidian" ]; then
-      obsidian_prune=()
-    fi
-
-    # inside a git checkout a directory stands for the files git knows below it — tracked ones
-    # and untracked ones no ignore rule covers — as in the jscf and eslint phases: what the
-    # project ignores is not its own code. The folders this phase never enters are skipped on
-    # top of that. A file named on the command line is checked as given, and so is a directory
-    # outside a checkout or on a machine without git, which is walked.
-    if [ -d "$mod" ] && git -C "$mod" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-      known_prev=""
-      while IFS= read -r -d $'\0' jsf; do
-        # git names a file left unmerged by a conflict once per side, one after the other
-        if [ "$jsf" = "$known_prev" ]; then
-          continue
-        fi
-        known_prev="$jsf"
-
-        # the same folders the walk below prunes, as segments of the path below the target
-        case "/$jsf" in
-          */node_modules/*|*/.venv/*|*/~archive/*|*/~sandbox/*) continue ;;
-          */.obsidian/*)
-            if [ "${#obsidian_prune[@]}" -gt 0 ]; then
-              continue
-            fi
-            ;;
-        esac
-        # git also names a file the working tree no longer holds, and a link
-        if [ -f "$mod/$jsf" ] && [ ! -L "$mod/$jsf" ]; then
-          files+=("${mod%/}/$jsf")
-        fi
-      done < <(git -C "$mod" ls-files -z --cached --others --exclude-standard -- '*.js' '*.mjs' '*.cjs')
-    else
-      while IFS= read -r -d $'\0' jsf; do
-        files+=("$jsf")
-      done < <(find "$mod" \
-        ${obsidian_prune[@]+"${obsidian_prune[@]}"} \
-        -name "node_modules" -prune -o \
-        -name ".venv" -prune -o \
-        -path "*/~archive/*" -prune -o \
-        -path "*/~sandbox/*" -prune -o \
-        -type f \( -name "*.js" -o -name "*.mjs" -o -name "*.cjs" \) -print0)
-    fi
+  for index in ${targets[@]+"${!targets[@]}"}; do
+    case "/${target_rels[$index]}" in
+      */.venv/*|*/~archive/*|*/~sandbox/*|*/.obsidian/*) continue ;;
+    esac
+    files+=("${targets[$index]}")
   done
 
   if [ "${#files[@]}" -eq 0 ]; then
@@ -276,41 +273,30 @@ elif [ "$cmd" = "eslint" ]; then
     exit 1
   fi
 
-  # inside a git checkout a directory stands for the files git knows below it — tracked ones and
-  # untracked ones no ignore rule covers — exactly what the jscf phase scans there: what the
-  # project ignores is not its own code, and ESLint's flat config does not read .gitignore.
-  # A file named on the command line is passed as given, and so is a directory outside a
-  # checkout or on a machine without git, where ESLint walks it itself.
-  targets=()
+  # inside a git checkout a directory stands for the files the shared source lister lists under
+  # it — the files git knows there, exactly what the jscf phase scans: what the project ignores
+  # is not its own code, and ESLint's flat config does not read .gitignore. A file named on the
+  # command line is passed as given, and so is a directory outside a checkout or on a machine
+  # without git, where ESLint walks it itself.
+  lint_targets=()
   expanded=0
   for mod in "${mods[@]}"; do
     if [ -d "$mod" ] && git -C "$mod" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
       expanded=1
-      known_prev=""
-      while IFS= read -r -d $'\0' jsf; do
-        # git names a file left unmerged by a conflict once per side, one after the other
-        if [ "$jsf" = "$known_prev" ]; then
-          continue
-        fi
-        known_prev="$jsf"
-
-        # git also names a file the working tree no longer holds, and a link
-        if [ -f "$mod/$jsf" ] && [ ! -L "$mod/$jsf" ]; then
-          targets+=("${mod%/}/$jsf")
-        fi
-      done < <(git -C "$mod" ls-files -z --cached --others --exclude-standard -- '*.js' '*.mjs' '*.cjs')
+      expand_sources "$mod"
+      lint_targets+=(${targets[@]+"${targets[@]}"})
     else
-      targets+=("$mod")
+      lint_targets+=("$mod")
     fi
   done
 
-  if [ "${#targets[@]}" -eq 0 ]; then
+  if [ "${#lint_targets[@]}" -eq 0 ]; then
     echo "no JavaScript files found in '${mods[*]}'"
   elif [ "$expanded" -eq 1 ]; then
     # a file the project's own config ignores is on the list too; ESLint passes it over in silence
-    eslint --no-warn-ignored "${targets[@]}"
+    eslint --no-warn-ignored "${lint_targets[@]}"
   else
-    eslint "${targets[@]}"
+    eslint "${lint_targets[@]}"
   fi
 
 # guideline review — builds the manifest and prints the agent dispatch directive.

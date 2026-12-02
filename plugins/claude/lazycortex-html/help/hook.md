@@ -10,8 +10,8 @@ diagram_spec:
   anchor: "How one edit is handled"
   request: "Flow of the PostToolUse hook for one Edit or Write call: daemon gate, file kind and exclude filters, hcf run, then either silence or findings returned as context"
 last_regen: 2026-12-02
-source_sha: 56db5207d6853233715997d17008016c5aac1d0e
-surface_sha: 96af2dfc6c323c221a0df9b3c9a72221028a413d481d859a198b004a9693f9cf
+source_sha: 1f9dc51178154ac9b64448a170469e242a97e3e2
+surface_sha: b9aa2be21676369aab04154ff3dcd391ed175002916287846c182d8e9f118b7b
 ---
 
 # Hook
@@ -20,7 +20,7 @@ Markup drifts quietly, so the plugin checks every file the moment Claude writes 
 
 ## What's in this block
 
-**The hook registration.** The plugin ships a hook manifest that registers a `PostToolUse` hook for the `Edit` and `Write` tools. It takes effect as soon as the plugin is enabled. There is no install step and nothing is written to your project settings. The hook has a 15-second budget.
+**The hook registration.** The plugin ships a hook manifest that registers a `PostToolUse` hook for the `Edit` and `Write` tools. It takes effect as soon as the plugin is enabled. There is no install step and nothing is written to your project settings. The hook has a 30-second budget, and the checker run inside it is cut off after 10 seconds, so the hook ends on its own terms before the harness would stop it.
 
 **The launcher.** A small shell script receives the hook call and hands it to a Python script run with your project's interpreter (`LAZYCORTEX_PYTHON`, or `python3` when that is unset). The checker needs only the standard library, so the hook needs no virtual environment and no JSON tool.
 
@@ -39,7 +39,12 @@ When Claude edits a file, the hook goes through these steps in order:
 5. The `hcf` phase runs on the file, with up to 10 seconds to finish.
 6. A clean file produces no output at all. A file with findings produces one message, headed "Style violations in" followed by the file's path, then one line per finding. Claude reads it as context for its next turn.
 
-If the settings cannot be read, the checker cannot start, or it runs out of time, the hook does nothing. A broken check never gets in the way of an edit.
+Two situations are reported instead of passed over in silence, each as a single line of context saying that the style check of the file did not run:
+
+- The plugin no longer carries its `hcf` checker. The line tells you to update or reinstall the plugin.
+- `hcf` cannot start on the project's settings. The line names the reason, and the fix is whatever it names.
+
+Every other trouble leaves the hook silent: a file that cannot be read or parsed (usually an edit still in progress), a checker process that fails to start, or a checker that runs out of time. A broken check never gets in the way of an edit.
 
 The hook runs only the `hcf` phase, not djLint and not the guideline review. A clean hook therefore does not mean the file passes everything. Before committing, run `/lazy-html.check-style`, or `bash ./cli/chk-html all -q` for the whole project.
 

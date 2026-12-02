@@ -3,7 +3,7 @@
 Install phases of the lazycortex-html plugin.
 
 CLI: `html_install_phases.py <phase> <repo-root>` runs one named phase against a consumer repository and prints
-one JSON receipt line. Every phase is idempotent and safe to re-run.
+its receipt. Every phase is idempotent and safe to re-run.
 """
 
 from __future__ import annotations
@@ -15,6 +15,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 
 from typing import TYPE_CHECKING
@@ -33,13 +34,34 @@ from djl import (  # noqa: E402
   DJLINT_VERSION,
   DjlintLocator,
 )
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
+# pylint: disable-next=import-error,wrong-import-position
+from html_files import (  # noqa: E402
+  PROJECT_FILE,
+  TABLE_LANGUAGE,
+  TABLE_TOOL,
+)
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
+# pylint: disable-next=import-error,wrong-import-position
+from html_project_file import (  # noqa: E402
+  STATE_APPENDED as TABLE_APPENDED,
+  STATE_CREATED as TABLE_CREATED,
+  STATE_EXTENDED as TABLE_EXTENDED,
+  STATE_UNCHANGED as TABLE_UNCHANGED,
+  ProjectFileError,
+  ProjectTable,
+)
 
 
 # A value of a settings file.
 _Json: TypeAlias = dict | list | str | float | bool | None
 
-# The plugin tree this file ships in: the parent of its `bin/`.
-PLUGIN_ROOT = _BIN.parent
+# The plugin tree: `CLAUDE_PLUGIN_ROOT` when Claude Code sets it (a consumer install runs from the cache), else the
+# parent of this file's `bin/`.
+_env_root = os.environ.get("CLAUDE_PLUGIN_ROOT")
+PLUGIN_ROOT = Path(_env_root).resolve() if _env_root else _BIN.parent
 
 # Where the plugin keeps its rules, and where a consumer keeps the mirrors of them.
 RULES_REL = Path("rules")
@@ -64,12 +86,11 @@ _HOME_WRAPPER_MODE = 0o755
 # The environment variable that names the home directory.
 _HOME_ENV = "HOME"
 
-# Where a consumer keeps its overlay guidelines, and each overlay: its file, its topic and the canon it refines.
+# Where a consumer keeps its overlay guidelines, the topics they refine, and each overlay: its file, its topic and
+# the canon it refines, all named after the topic.
 OVERLAYS_REL = Path("docs") / "guidelines" / "html"
-OVERLAYS = (
-  ( "markup_guidelines.md", "markup guidelines", "lazy-html.markup-guidelines.md" ),
-  ( "css_guidelines.md", "CSS guidelines", "lazy-html.css-guidelines.md" ),
-)
+OVERLAY_TOPICS = ( "markup", "css" )
+OVERLAYS = tuple(( f"{topic}_guidelines.md", topic, f"lazy-html.{topic}-guidelines.md" ) for topic in OVERLAY_TOPICS)
 
 # The header every overlay opens with, before its topic.
 OVERLAY_HEADER = "# Project additions to "
@@ -83,8 +104,17 @@ STATE_UNCHANGED = "unchanged"
 STATE_REFRESHED = "refreshed"
 STATE_FAILED = "failed"
 
-# The state of an expert entry the phase added.
-STATE_REGISTERED = "registered"
+# The outcome lines of the expert phase: an entry added, one corrected, one already current, a settings file the
+# phase cannot extend.
+_EXPERT_REGISTERED = "expert-registered: {key}"
+_EXPERT_REFRESHED = "expert-refreshed: {key}"
+_EXPERT_ALREADY = "expert-already-registered"
+_EXPERT_FAILED = "expert-failed"
+
+# The states of the settings table in the project file: added whole, completed, already complete, left to the
+# operator.
+STATE_EXTENDED = "extended"
+STATE_MANUAL_EDIT = "manual-edit"
 
 # The states of the djLint probe, and the state of a djLint the phase installed.
 DJLINT_ON_PATH = "path"
@@ -122,21 +152,25 @@ _EXPERT_FIELD_AUTHOR = "git_author"
 
 # The fields of the entry the plugin owns, with their shipped values: the reviewer takes a file list and gives
 # findings, so it runs with no aspect.
-_EXPERT_MANAGED: dict[str, _Json] = { EXPERT_FIELD_AGENT: EXPERT_AGENT, _EXPERT_FIELD_ASPECTS: [] }
+EXPERT_MANAGED: dict[str, _Json] = { EXPERT_FIELD_AGENT: EXPERT_AGENT, _EXPERT_FIELD_ASPECTS: [] }
 
 # The identity the reviewer commits under, seeded when the entry is first registered and the operator's afterwards.
 _EXPERT_AUTHOR: dict[str, _Json] = { "name": "HTML Code Reviewer", "email": "html.code-reviewer@bot.invalid" }
 
+# The shipped defaults of the project settings file, relative to the plugin root.
+PROJECT_DEFAULTS_REL = Path("templates") / "project-defaults.toml"
+
 # Indentation of the settings file as the phase writes it.
 _SETTINGS_INDENT = 2
 
-# Names of the phases.
-_PHASE_RULES = "rules"
-_PHASE_WRAPPERS = "wrappers"
-_PHASE_HOME_WRAPPER = "home-wrapper"
-_PHASE_OVERLAYS = "overlays"
-_PHASE_DJLINT = "djlint"
-_PHASE_EXPERT = "expert"
+# Names of the phases, numbered as the Python plugin numbers the phase that does the same job.
+_PHASE_RULES = "phase1"
+_PHASE_WRAPPERS = "phase2"
+_PHASE_HOME_WRAPPER = "phase2b"
+_PHASE_PROJECT = "phase3"
+_PHASE_OVERLAYS = "phase5"
+_PHASE_EXPERT = "phase7"
+_PHASE_DJLINT = "phase8"
 
 # Keys of a receipt.
 _KEY_PHASE = "phase"
@@ -145,14 +179,33 @@ _KEY_WRAPPERS = "wrappers"
 _KEY_OVERLAYS = "overlays"
 _KEY_STATE = "state"
 _KEY_VERSION = "version"
-_KEY_EXPERT = "expert"
+_KEY_SECTIONS = "sections"
+_KEY_MANUAL = "manual_edits"
+
+# The settings table as the receipt of the project phase names it.
+_SECTION_NAME = f"{TABLE_LANGUAGE}.{TABLE_TOOL}"
+
+# What the table writer reports, as the receipt of the project phase words it: a table added, whether the file was
+# created for it or not, is installed.
+_TABLE_STATES = {
+  TABLE_CREATED: STATE_INSTALLED,
+  TABLE_APPENDED: STATE_INSTALLED,
+  TABLE_EXTENDED: STATE_EXTENDED,
+  TABLE_UNCHANGED: STATE_UNCHANGED,
+}
+
+# Indentation of a printed receipt.
+_RECEIPT_INDENT = 2
 
 # Exit codes: a phase that did its work, one whose write did not verify, and a wrong command line.
 _EXIT_OK = 0
 _EXIT_FAILED = 1
 _EXIT_USAGE = 2
 
-# How many arguments the command line takes: the phase and the repository root.
+# The usage line of a command line that names no phase or no repository root.
+_MSG_USAGE = "usage: html_install_phases.py phase<N> <consumer_repo_dir>\n"
+
+# How many arguments the command line takes at least: the phase and the repository root.
 _ARG_COUNT = 2
 
 
@@ -230,7 +283,7 @@ class FileMirror:
     Print the receipt of a phase that handles files and tell its exit code.
 
     Notes:
-      - Writes one JSON line to standard output.
+      - Writes one indented JSON receipt to standard output.
 
     Args:
       phase: Name of the phase.
@@ -242,7 +295,7 @@ class FileMirror:
     """
 
     # one line names the outcome of every file; an unverified write decides the exit code
-    print(json.dumps({ _KEY_PHASE: phase, key: states }))
+    print(json.dumps({ _KEY_PHASE: phase, key: states }, indent = _RECEIPT_INDENT))
     return _EXIT_FAILED if STATE_FAILED in states.values() else _EXIT_OK
 
 
@@ -275,7 +328,7 @@ class RulesPhase:
         untouched.
 
     Notes:
-      - Writes rule files and prints one JSON receipt line to standard output.
+      - Writes rule files and prints one JSON receipt to standard output.
 
     Returns:
       0 when every rule is in place, 1 when a write did not verify.
@@ -323,7 +376,7 @@ class WrappersPhase:
     Deploy the wrapper and the locator, each a verbatim copy of its shipped source.
 
     Notes:
-      - Writes the two files and prints one JSON receipt line to standard output.
+      - Writes the two files and prints one JSON receipt to standard output.
 
     Returns:
       0 when both copies are in place, 1 when a write did not verify.
@@ -377,7 +430,7 @@ class HomeWrapperPhase:
       - A launcher whose mode cannot be set is reported as `failed`.
 
     Notes:
-      - Writes the launcher, changes its mode and prints one JSON receipt line to standard output.
+      - Writes the launcher, changes its mode and prints one JSON receipt to standard output.
 
     Returns:
       0 when the launcher is in place and executable, 1 when the write did not verify or the mode could not be set.
@@ -432,7 +485,7 @@ class OverlaysPhase:
       - An overlay file that already exists is never written, whatever it holds.
 
     Notes:
-      - Writes the absent stubs and prints one JSON receipt line to standard output.
+      - Writes the absent stubs and prints one JSON receipt to standard output.
 
     Returns:
       0 when every overlay is in place, 1 when a stub could not be written.
@@ -447,30 +500,40 @@ class OverlaysPhase:
 
     # each overlay gets its stub unless the consumer already has the file
     states: dict[str, str] = {}
-    for name, topic, canon in OVERLAYS:
+    for name, topic, _canon in OVERLAYS:
       target = self.consumer_dir / OVERLAYS_REL / name
       states[name] = STATE_UNCHANGED
       if not target.exists():
-        states[name] = FileMirror.sync_bytes(self.build_stub(topic, canon).encode(_ENCODING), target)
+        states[name] = FileMirror.sync_bytes(self.build_stub_content(topic).encode(_ENCODING), target)
     return FileMirror.print_receipt(_PHASE_OVERLAYS, _KEY_OVERLAYS, states)
 
   @staticmethod
-  def build_stub(topic: str, canon: str) -> str:
+  def build_stub_content(topic: str) -> str:
     """
-    Compose the stub of an overlay.
+    Compose the stub of a topic's overlay.
+
+    Guarantees:
+      - The text is byte-stable: a stub an earlier install wrote is recognised only by equality with it.
 
     Args:
-      topic: Topic of the overlay, as its header names it.
-      canon: File name of the canon reference the overlay refines.
+      topic: The guideline topic, in lower case, as the overlay's file name starts with it.
 
     Returns:
-      The text of the stub: the header and one sentence that says what the file is.
+      The text of the stub: the header naming the topic and the comment lines that name the canon it refines.
     """
 
+    # Contract:
+    # The returned text stays byte-stable. Stubs written by earlier installs are recognised only by equality with
+    # it, so a change to the text makes every old stub read as consumer-authored content and owes a migration
+    # step.
+
+    # the header names the topic, the comments point at the canon
     return (
-      f"{OVERLAY_HEADER}{topic}\n"
+      f"{OVERLAY_HEADER}{topic} guidelines\n"
       "\n"
-      f"This file refines `{canon}`, the canon the lazycortex-html plugin ships, and is read after it.\n"
+      "<!-- This file is read by lazy-html.* agents/skills after the canon. -->\n"
+      f"<!-- Canon lives at ${{CLAUDE_PLUGIN_ROOT}}/references/lazy-html.{topic}-guidelines.md. -->\n"
+      "<!-- Add project-specific deltas below; on conflict they override the canon. -->\n"
     )
 
 
@@ -504,7 +567,7 @@ class DjlintPhase:
 
     Notes:
       - Runs the probe of the `djl` phase, may run `uv tool install` for the pinned version,
-        writes the failure of an install to standard error, and prints one JSON receipt line to standard output.
+        writes the failure of an install to standard error, and prints one JSON receipt to standard output.
 
     Returns:
       0 in every state: a djLint that is missing or could not be installed is reported, not a failed install.
@@ -530,7 +593,8 @@ class DjlintPhase:
       state = DJLINT_INSTALLED
 
     # one line names the outcome and the pin
-    print(json.dumps({ _KEY_PHASE: _PHASE_DJLINT, _KEY_STATE: state, _KEY_VERSION: DJLINT_VERSION }))
+    print(json.dumps({ _KEY_PHASE: _PHASE_DJLINT, _KEY_STATE: state, _KEY_VERSION: DJLINT_VERSION },
+                     indent = _RECEIPT_INDENT))
     return _EXIT_OK
 
   @staticmethod
@@ -643,7 +707,8 @@ class ExpertPhase:
     Notes:
       - Writes the settings file only when the entry changes, and then rewrites it whole as JSON indented by two
         spaces, so its own layout is not kept.
-      - Prints one JSON receipt line to standard output.
+      - Prints one outcome line to standard output: `expert-registered: <key>`, `expert-refreshed: <key>`,
+        `expert-already-registered` or `expert-failed`.
 
     Returns:
       0 when the entry is in place, 1 when the settings file could not be read or written.
@@ -656,10 +721,10 @@ class ExpertPhase:
     # file that cannot be read as a JSON object, or whose experts section is not an object, is NEVER
     # written.
 
-    # one line names the expert and what happened to its entry
-    state = self._register()
-    print(json.dumps({ _KEY_PHASE: _PHASE_EXPERT, _KEY_EXPERT: EXPERT_KEY, _KEY_STATE: state }))
-    return _EXIT_FAILED if state == STATE_FAILED else _EXIT_OK
+    # one line names what happened to the entry
+    line = self._register()
+    print(line)
+    return _EXIT_FAILED if line == _EXPERT_FAILED else _EXIT_OK
 
   def _register(self) -> str:
     """
@@ -669,9 +734,10 @@ class ExpertPhase:
       - Reads the settings file and writes it when the entry changes.
 
     Returns:
-      `registered` for an entry that was absent, `unchanged` for one whose plugin-owned fields are current,
-      `refreshed` for one that had them completed or corrected or was replaced, `failed` when the settings file
-      cannot be read as a JSON object, holds an experts section that is not an object, or could not be written.
+      The outcome line: `expert-registered: <key>` for an entry that was absent, `expert-already-registered` for
+      one whose plugin-owned fields are current, `expert-refreshed: <key>` for one that had them completed or
+      corrected or was replaced, `expert-failed` when the settings file cannot be read as a JSON object, holds an
+      experts section that is not an object, or could not be written.
     """
 
     # a repository with no settings file starts from an empty one
@@ -680,35 +746,106 @@ class ExpertPhase:
         if self.settings_path.exists() else {}
     # settings that cannot be read are the operator's to repair
     except (OSError, ValueError):
-      return STATE_FAILED
+      return _EXPERT_FAILED
 
     # guard: the settings file is one object
     if not isinstance(data, dict):
-      return STATE_FAILED
+      return _EXPERT_FAILED
 
     # guard: an experts section of another shape is the operator's to repair
     if not isinstance(experts := data.get(SETTINGS_EXPERTS, {}), dict):
-      return STATE_FAILED
+      return _EXPERT_FAILED
 
     # an absent entry is registered whole; one on record has only the plugin-owned fields brought up to date
     if EXPERT_KEY not in experts:
-      experts[EXPERT_KEY] = { **_EXPERT_MANAGED, _EXPERT_FIELD_AUTHOR: dict(_EXPERT_AUTHOR) }
-      state = STATE_REGISTERED
+      experts[EXPERT_KEY] = { **EXPERT_MANAGED, _EXPERT_FIELD_AUTHOR: dict(_EXPERT_AUTHOR) }
+      line = _EXPERT_REGISTERED.format(key = EXPERT_KEY)
     else:
       # an entry of another shape carries no field of the operator to keep
       entry = experts[EXPERT_KEY] if isinstance(experts[EXPERT_KEY], dict) else {}
 
       # guard: every plugin-owned field is current, so nothing is written
-      if all(name in entry and entry[name] == value for name, value in _EXPERT_MANAGED.items()):
-        return STATE_UNCHANGED
-      experts[EXPERT_KEY] = { **entry, **_EXPERT_MANAGED }
-      state = STATE_REFRESHED
+      if all(name in entry and entry[name] == value for name, value in EXPERT_MANAGED.items()):
+        return _EXPERT_ALREADY
+      experts[EXPERT_KEY] = { **entry, **EXPERT_MANAGED }
+      line = _EXPERT_REFRESHED.format(key = EXPERT_KEY)
 
     # the write is an outcome only once the file holds the new settings
     data[SETTINGS_EXPERTS] = experts
     text = json.dumps(data, indent = _SETTINGS_INDENT, ensure_ascii = False) + "\n"
     written = FileMirror.sync_bytes(text.encode(_ENCODING), self.settings_path)
-    return STATE_FAILED if written == STATE_FAILED else state
+    return _EXPERT_FAILED if written == STATE_FAILED else line
+
+
+# ----------------------------------------------------------------------------------------
+class ProjectPhase:
+  """
+  Install phase that creates the consumer's project settings file or completes the markup runner's table in it.
+
+  Attributes:
+    consumer_dir: Root of the consumer repository.
+    project_path: The project settings file of that repository.
+  """
+
+  def __init__(self, *, consumer_dir: Path) -> None:
+    """
+    Prepare the phase for a consumer repository.
+
+    Args:
+      consumer_dir: Root of the consumer repository.
+    """
+
+    # the repository whose project settings file is completed
+    self.consumer_dir: Path = consumer_dir
+
+    # the project settings file at its root
+    self.project_path: Path = consumer_dir / PROJECT_FILE
+
+  def run(self) -> int:
+    """
+    Add to the runner's table of the project settings file every shipped key it lacks.
+
+    Guarantees:
+      - A value the file already holds is never changed, and every other table and comment of the file stays
+        byte-for-byte.
+      - A file that cannot be completed without guessing at its layout is never written; the receipt names the edit
+        left to the operator.
+
+    Notes:
+      - Reads the shipped defaults, writes the project settings file when a key is missing, and prints one JSON
+        receipt to standard output: the state of the settings table (`installed`, `extended`, `unchanged`,
+        `manual-edit` or `failed`) and the edits left to the operator.
+
+    Returns:
+      0 when the table is complete or the edit is left to the operator, 1 when the write did not land.
+
+    Raises:
+      OSError: If the shipped defaults cannot be read.
+    """
+
+    # Contract:
+    # A value the project settings file already holds is never changed, and every other table and comment of the
+    # file stays byte-for-byte: the file is the consumer's and other tools share it. A file that cannot be
+    # completed without guessing at its layout is NEVER written; the receipt names the edit left to the operator.
+
+    # the shipped table, key by key in the order the template gives
+    defaults = tomllib.loads((PLUGIN_ROOT / PROJECT_DEFAULTS_REL).read_text(encoding = _ENCODING))
+    values = defaults[TABLE_LANGUAGE][TABLE_TOOL]
+
+    # the table gains what it lacks; a file the writer cannot judge is the operator's, one it cannot write failed
+    notes: list[str] = []
+    try:
+      state = _TABLE_STATES[ProjectTable(self.project_path).complete(values)[0]]
+    except ProjectFileError as error:
+      state = STATE_MANUAL_EDIT
+      notes.append(f"{error}; add the keys {', '.join(values)} of `[{_SECTION_NAME}]` by hand")
+    except OSError:
+      state = STATE_FAILED
+
+    # the receipt names the table's outcome and the edits left to the operator
+    print(json.dumps({ _KEY_PHASE: _PHASE_PROJECT, _KEY_SECTIONS: { _SECTION_NAME: state }, _KEY_MANUAL: notes },
+                     indent = _RECEIPT_INDENT))
+    return _EXIT_FAILED if state == STATE_FAILED else _EXIT_OK
 
 
 def main(argv: list[str]) -> int:
@@ -720,7 +857,8 @@ def main(argv: list[str]) -> int:
       line.
 
   Args:
-    argv: Command-line arguments, without the program name: the phase and the repository root.
+    argv: Command-line arguments, without the program name: the phase and the repository root; later arguments
+      are ignored.
 
   Returns:
     The exit code of the phase, 1 when a shipped file or the consumer's tree cannot be read, or 2 on a wrong
@@ -735,11 +873,17 @@ def main(argv: list[str]) -> int:
     _PHASE_OVERLAYS: OverlaysPhase,
     _PHASE_DJLINT: DjlintPhase,
     _PHASE_EXPERT: ExpertPhase,
+    _PHASE_PROJECT: ProjectPhase,
   }
 
-  # guard: the command line names a known phase and a repository root
-  if len(argv) != _ARG_COUNT or argv[0] not in phases:
-    sys.stderr.write(f"usage: html_install_phases.py <{'|'.join(phases)}> <repo-root>\n")
+  # guard: the command line names a phase and a repository root
+  if len(argv) < _ARG_COUNT:
+    sys.stderr.write(_MSG_USAGE)
+    return _EXIT_USAGE
+
+  # guard: an unknown phase name is a usage error, not a phase to run
+  if argv[0] not in phases:
+    sys.stderr.write(f"unknown phase: {argv[0]!r}; supported: {sorted(phases)}\n")
     return _EXIT_USAGE
 
   # the phase runs against the repository; a shipped file that cannot be read means an incomplete plugin tree

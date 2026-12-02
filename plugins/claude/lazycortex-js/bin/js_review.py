@@ -42,7 +42,12 @@ if str(_BIN) not in sys.path:
 import js_locator  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
-from js_install_phases import Phase2Wrappers  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# pylint: disable-next=import-error,wrong-import-position
+from js_changed_files import (  # noqa: E402
+  JS_SUFFIXES,
+  ChangedFileLister,
+  ChangedFilesError,
+)
 
 
 # One finding as written by the reviewer agent: file, line, severity, rule, message
@@ -57,17 +62,9 @@ REVIEW_DIR = Path('.runtime') / 'lazy-js' / 'review'
 # Exit code of a review that is manifested but not yet decided, distinct from a FAIL finding
 PENDING_EXIT = 2
 
-# File suffixes of the JavaScript sources a review covers
-JS_SUFFIXES = ('.js', '.mjs', '.cjs')
-
 # Directory never descended into when an explicit directory is expanded: installed packages are not the project's
 # code
 PRUNED_DIR = 'node_modules'
-
-# Repo-relative JavaScript files the install run deploys and replaces on every run, read from the install phase's
-# own list of what it deploys; never part of the default scope
-MANAGED_MIRRORS = tuple(f'{Phase2Wrappers.TARGET_REL}/{name}' for _source, name in Phase2Wrappers.WRAPPERS
-                        if name.endswith(JS_SUFFIXES))
 
 # Guideline layers as (directory, filename pattern), outermost (canon) first
 CANON_LAYER = ('references', 'lazy-js.*-guidelines.md')
@@ -93,13 +90,10 @@ FINDINGS_PATTERN = '*.findings.json'
 STAMP_FORMAT = '%Y-%m-%d_%H-%M-%S'
 GENERATED_FORMAT = '%Y-%m-%d %H:%M:%S UTC'
 
-# The git executable and the queries the scope is built from
+# The git executable and the query that resolves a base ref
 GIT = 'git'
 GIT_IN_DIR = '-C'
-GIT_CHANGED = ('diff', '--name-only')
-GIT_UNTRACKED = ('ls-files', '--others', '--exclude-standard')
 GIT_VERIFY = ('rev-parse', '--verify', '--quiet')
-GIT_HEAD = 'HEAD'
 
 # The Claude CLI call of a headless dispatch, and the environment switch that asks for one
 CLAUDE_PROMPT = ('claude', '-p')
@@ -260,7 +254,7 @@ def run_git(repo: Path, *args: str) -> list[str]:
   Returns:
     Non-empty stdout lines, or an empty list when git fails or is absent.
   """
-  # git may be missing or the directory may not be a repo — treat both as "no scope"
+  # git may be missing or the directory may not be a repo — treat both as no answer, which the caller reports
   try:
     out = subprocess.run([GIT, GIT_IN_DIR, str(repo), *args],
                          capture_output = True, text = True, check = False, encoding = "utf-8")
@@ -302,6 +296,8 @@ def resolve_scope(repo: Path, paths: list[str], base: str | None = None, *, star
   Raises:
     ValueError: An explicit path, once its links are followed, lies outside the repository; the message names the
       path as it was given.
+    ChangedFilesError: No explicit path is given and git cannot list what changed: it is missing, the repository
+      is not a git repository, or a listing fails.
   """
 
   # Domain(pytool.pipeline-idempotency):
@@ -342,19 +338,15 @@ def resolve_scope(repo: Path, paths: list[str], base: str | None = None, *, star
         found.append(str(target.relative_to(repo)))
     return sorted(set(found))
 
-  # default scope — everything the working tree changed against the base ref, plus untracked
-  changed = run_git(repo, *GIT_CHANGED, base or GIT_HEAD)
-  changed += run_git(repo, *GIT_UNTRACKED)
-
   # Domain(pytool.pipeline-idempotency):
   # # Install-managed files stay out of a default JavaScript review
   # A file the install run deploys into the project and replaces on every run is the plugin's text, not the
   # project's: a finding in it could only be fixed in the plugin. So the default scope, built from what changed,
   # leaves such a file out even when it shows up as new or changed. Naming it explicitly still reviews it.
 
-  # a path can appear in both git queries, and a deleted file still shows up in the diff
-  return sorted({ name for name in changed
-                  if name.endswith(JS_SUFFIXES) and name not in MANAGED_MIRRORS and (repo / name).is_file() })
+  # default scope — the files the working tree changed against the base ref plus the untracked ones, listed by the
+  # same lister the `changed-files` verb prints from
+  return ChangedFileLister(repo).find_all_changed(base)
 
 
 def is_rule_for_js(text: str) -> bool:
@@ -539,9 +531,11 @@ def compute_scope_key(repo: Path, files: list[str], guidelines: dict[str, list[s
   # the change against its base, so a verdict reached on another change is never reused. A scope reviewed without
   # a base keeps the digest it had before the base entered the key.
 
+  # every reviewed file by its name and content; a name enters as the bytes it has on disk, so a name that is not
+  # valid text is hashed as it is
   digest = hashlib.sha256()
   for name in files:
-    digest.update(name.encode('utf-8'))
+    digest.update(os.fsencode(name))
     digest.update((repo / name).read_bytes().replace(CRLF, LF))
 
   # every guideline the verdict was judged against is part of the scope; canon paths are absolute,
@@ -549,7 +543,7 @@ def compute_scope_key(repo: Path, files: list[str], guidelines: dict[str, list[s
   for layer, paths in guidelines.items():
     digest.update(NUL + layer.encode('utf-8'))
     for path in paths:
-      digest.update(NUL + Path(path).name.encode('utf-8') + NUL)
+      digest.update(NUL + os.fsencode(Path(path).name) + NUL)
       digest.update((repo / path).read_bytes().replace(CRLF, LF))
 
   # the change is judged against its base, so the same files against another base are another review; a scope
@@ -831,9 +825,9 @@ def cmd_review(repo: Path, plugin_root: Path, paths: list[str], base: str | None
 
   Returns:
     Process exit code — PENDING_EXIT while the review is undecided, 1 on a FAIL finding,
-    1 on an unresolvable base ref, 1 on an explicit path outside the repository, 1 on a reviewed file or a
-    guideline that cannot be read, else 0. Each refusal prints one line on stderr naming its cause and writes
-    no manifest.
+    1 on an unresolvable base ref, 1 on an explicit path outside the repository, 1 when git cannot list the
+    change of a default scope, 1 on a reviewed file or a guideline that cannot be read, else 0. Each refusal
+    prints one line on stderr naming its cause and writes no manifest.
 
   Raises:
     SystemExit: The findings document stored for an unchanged scope is not a readable findings document.
@@ -853,10 +847,11 @@ def cmd_review(repo: Path, plugin_root: Path, paths: list[str], base: str | None
   # a ref may move on, so the commit it names now is what the key and the manifest carry
   base_commit = resolved[0] if resolved else None
 
-  # guard: a path outside the repository is refused by name, since the phase reviews this repository's files only
+  # guard: a path outside the repository is refused by name, since the phase reviews this repository's files only,
+  # and a change git cannot list fails loudly instead of reading as an empty scope
   try:
     files = resolve_scope(repo, paths, base, start = start)
-  except ValueError as error:
+  except (ValueError, ChangedFilesError) as error:
     print(f'review: {error}', file = sys.stderr)
     return 1
 

@@ -70,7 +70,7 @@ import job_markers as _job_markers  # noqa: E402  # pylint: disable=import-error
 import frontmatter as _fm  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
-import note_ops as _note_ops  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+import review_note_ops as _note_ops  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
 # waiver: `import parser` is the local sibling parser.py, not the removed stdlib `parser` module
@@ -255,9 +255,7 @@ def open_submit(
   # document is never opened already approved, whatever a stopped cycle left behind.
 
   # entering a new cycle is never entering it approved, whatever a stopped cycle left behind
-  # waiver: type: ignore — a whole-project mypy run binds `note_ops` to
-  # `lazycortex-specs/bin/note_ops.py`, so this review module's attributes are unknown to it
-  new_text = _note_ops.set_key(bootstrapped, ReviewKey.APPROVED, False)  # type: ignore[attr-defined]
+  new_text = _note_ops.set_key(bootstrapped, ReviewKey.APPROVED, False)
 
   # Idempotency: detect already-settled state. A document stopped in `review_phase: awaiting-operator`
   # with every requested main writer already present in `review_main_done` has its writers' round done;
@@ -279,15 +277,9 @@ def open_submit(
 
   # a pending operator command is the opening round's input, and a report's implementer owes its verdict first,
   # so the writer round runs instead of the leapfrog
-  # waiver: type: ignore — a whole-project mypy run binds `note_ops` to
-  # `lazycortex-specs/bin/note_ops.py`, so this review module's attributes are unknown to it
-  if report or _note_ops.has_open_command(bootstrapped):  # type: ignore[attr-defined]
-    # waiver: type: ignore — a whole-project mypy run binds `note_ops` to
-    # `lazycortex-specs/bin/note_ops.py`, so this review module's attributes are unknown to it
-    new_text = _note_ops.set_key(new_text, ReviewKey.PHASE, Phase.MAIN)  # type: ignore[attr-defined]
-    # waiver: type: ignore — a whole-project mypy run binds `note_ops` to
-    # `lazycortex-specs/bin/note_ops.py`, so this review module's attributes are unknown to it
-    new_text = _note_ops.set_key(  # type: ignore[attr-defined]
+  if report or _note_ops.has_open_command(bootstrapped):
+    new_text = _note_ops.set_key(new_text, ReviewKey.PHASE, Phase.MAIN)
+    new_text = _note_ops.set_key(
         new_text, ReviewKey.MAIN_DONE, _serialize_main_done([]))
   elif not already_settled:
     # submit always seeds the FULL main-writer set in one shot, so the done-set
@@ -295,23 +287,15 @@ def open_submit(
     # awaiting-operator (unlike the coordinator's own per-writer cleanup, which
     # can leave the phase at `main` when writers remain).
     flat_writers = [_parser.flatten_expert_name(n) for n in main_writers]
-    # waiver: type: ignore — a whole-project mypy run binds `note_ops` to
-    # `lazycortex-specs/bin/note_ops.py`, so this review module's attributes are unknown to it
-    new_text = _note_ops.set_key(  # type: ignore[attr-defined]
+    new_text = _note_ops.set_key(
         new_text, ReviewKey.MAIN_DONE, _serialize_main_done(flat_writers))
     new_round = int(meta.get(ReviewKey.ROUND, 1)) + max(1, len(main_writers))
-    # waiver: type: ignore — a whole-project mypy run binds `note_ops` to
-    # `lazycortex-specs/bin/note_ops.py`, so this review module's attributes are unknown to it
-    new_text = _note_ops.set_key(new_text, ReviewKey.ROUND, new_round)  # type: ignore[attr-defined]
-    # waiver: type: ignore — a whole-project mypy run binds `note_ops` to
-    # `lazycortex-specs/bin/note_ops.py`, so this review module's attributes are unknown to it
-    new_text = _note_ops.set_key(new_text, ReviewKey.PHASE, Bucket.AWAITING_OPERATOR)  # type: ignore[attr-defined]
+    new_text = _note_ops.set_key(new_text, ReviewKey.ROUND, new_round)
+    new_text = _note_ops.set_key(new_text, ReviewKey.PHASE, Bucket.AWAITING_OPERATOR)
 
   # the banner follows the state just seated, and the file is rewritten only when the entry moved it
-  # waiver: type: ignore — a whole-project mypy run binds `note_ops` to
-  # `lazycortex-specs/bin/note_ops.py`, so this review module's attributes are unknown to it
-  new_text = _note_ops.repaint_banner(  # type: ignore[attr-defined]
-      new_text, lang = _note_ops.resolve_language(file_path), report = report)  # type: ignore[attr-defined]
+  new_text = _note_ops.repaint_banner(
+      new_text, lang = _note_ops.resolve_language(file_path), report = report)
   if new_text != bootstrapped:
     _atomic_io.write_text_atomic(file_path, _atomic_io.restore_ending(new_text, ending))
   return _atomic_io.read_text(file_path) != text

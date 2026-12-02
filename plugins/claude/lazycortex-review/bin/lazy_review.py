@@ -4,11 +4,11 @@ Main CLI for lazy-review (dispatched by the `lazycortex-review` shim).
 Subcommands:
 
 - `status`   — delegate to :mod:`status`.
-- `parse-note` — delegate to :mod:`note_ops` (read-only structural report).
-- `set-key`  — delegate to :mod:`note_ops` (write one reserved frontmatter key).
+- `parse-note` — delegate to :mod:`review_note_ops` (read-only structural report).
+- `set-key`  — delegate to :mod:`review_note_ops` (write one reserved frontmatter key).
 - `mark-job` — delegate to :mod:`job_markers` (write one runtime job marker; the only door
                into the sidecar the coordinator and the watch worker share).
-- `paint-banner` — delegate to :mod:`note_ops` (repaint the top banner from frontmatter state).
+- `paint-banner` — delegate to :mod:`review_note_ops` (repaint the top banner from frontmatter state).
 - `collect-job` — delegate to :mod:`collect_ops` (land DONE job payloads into the working
                  tree for the coordinator's own `commit-doc`; no commit, no wake).
 - `collect-tick` — delegate to :mod:`collect_ops` (sweep the job queue, raise `job-done`
@@ -17,7 +17,7 @@ Subcommands:
                  states: lost writer wakes, orphaned reviews, markers on vanished documents).
 - `commit-doc` — delegate to :mod:`commit_doc` (the coordinator's single wake commit:
                  working-tree state + icon repaint, coordinator identity, mechanical trailer).
-- `coordinator-dispatch` — delegate to :mod:`coordinator_dispatch` (detect a coordinator
+- `coordinator-dispatch` — delegate to :mod:`review_coordinator_dispatch` (detect a coordinator
                  wake trigger on every changed document of one git-watch tick and dispatch a
                  job per firing document; a failing path is reported back as a trailing
                  `failed_paths` line). The `lazy-review.coordinator-watch` git-watch routine's
@@ -173,27 +173,23 @@ def cmd_status(args: argparse.Namespace) -> int:
 
 def cmd_parse_note(args: argparse.Namespace) -> int:
   """
-  Delegate the `parse-note` subcommand to the note_ops module.
+  Delegate the `parse-note` subcommand to the review_note_ops module.
 
   Args:
     args: Parsed namespace with `file` and `repo` attributes.
 
   Returns:
-    Exit code from the note_ops module.
+    Exit code from the review_note_ops module.
   """
   # waiver: deferred local import — each verb loads its flat `bin/` sibling module only when that verb runs
   # waiver: sibling module resolved at runtime via the sys.path.insert above; mypy cannot see that path
-  import note_ops  # type: ignore  # pylint: disable=import-error
-  # waiver: `plugins/claude/lazycortex-specs/bin/note_ops.py` shares this basename; in a whole-project mypy
-  # run the bare `import note_ops` above resolves to that unrelated module instead (this dir's
-  # `__init__.py` makes review's own copy package-qualified as `bin.note_ops`), so mypy checks the
-  # attribute against the wrong file's shape rather than skipping it as unresolved
-  return note_ops.main([ args.file, "--repo", args.repo ])  # type: ignore[attr-defined]
+  import review_note_ops as note_ops  # type: ignore  # pylint: disable=import-error
+  return note_ops.main([ args.file, "--repo", args.repo ])
 
 
 def cmd_set_key(args: argparse.Namespace) -> int:
   """
-  Delegate the `set-key` subcommand to the note_ops module.
+  Delegate the `set-key` subcommand to the review_note_ops module.
 
   Guarantees:
     - An unknown `key` is rejected without writing anything; the file is left completely
@@ -216,7 +212,7 @@ def cmd_set_key(args: argparse.Namespace) -> int:
 
   # waiver: deferred local import — each verb loads its flat `bin/` sibling module only when that verb runs
   # waiver: sibling module resolved at runtime via the sys.path.insert above; mypy cannot see that path
-  import note_ops  # type: ignore  # pylint: disable=import-error
+  import review_note_ops as note_ops  # type: ignore  # pylint: disable=import-error
 
   # parse the value as a JSON scalar: true→True, false→False, null→None, integer, otherwise string
   # waiver: 'true'/'false' are JSON literal keywords, not magic strings; the parsing is domain logic
@@ -245,9 +241,7 @@ def cmd_set_key(args: argparse.Namespace) -> int:
   # read the document and attempt to set the key
   lf_text, ending = _atomic_io.to_lf(_atomic_io.read_text(file_path))
   try:
-    # waiver: type: ignore — a whole-project mypy run binds `note_ops` to
-    # `lazycortex-specs/bin/note_ops.py`, so this review module's attributes are unknown to it
-    updated_text = note_ops.set_key(lf_text, args.key, parsed_value)  # type: ignore[attr-defined]
+    updated_text = note_ops.set_key(lf_text, args.key, parsed_value)
   except ValueError as error:
     sys.stderr.write(f"{error}\n")
     return 2
@@ -285,7 +279,7 @@ def cmd_mark_job(args: argparse.Namespace) -> int:
 
 def cmd_paint_banner(args: argparse.Namespace) -> int:
   """
-  Delegate the `paint-banner` subcommand to the note_ops module.
+  Delegate the `paint-banner` subcommand to the review_note_ops module.
 
   The banner painted is the report banner when the document's review class is configured with `report: true`, and
   the plain banner otherwise; a report banner carries the plan-verdict line when the document has a stored verdict.
@@ -316,7 +310,7 @@ def cmd_paint_banner(args: argparse.Namespace) -> int:
   import job_markers  # type: ignore  # pylint: disable=import-error
   # waiver: deferred local import — each verb loads its flat `bin/` sibling module only when that verb runs
   # waiver: sibling module resolved at runtime via the sys.path.insert above; mypy cannot see that path
-  import note_ops  # type: ignore  # pylint: disable=import-error
+  import review_note_ops as note_ops  # type: ignore  # pylint: disable=import-error
   # waiver: deferred local import — each verb loads its flat `bin/` sibling module only when that verb runs
   # waiver: sibling module resolved at runtime via the sys.path.insert above; mypy cannot see that path
   import core_settings  # type: ignore  # pylint: disable=import-error
@@ -370,11 +364,9 @@ def cmd_paint_banner(args: argparse.Namespace) -> int:
 
   # the banner is repainted from the frontmatter state and the sidecar's job state and plan verdict, then written
   # back with no commit
-  # waiver: type: ignore — a whole-project mypy run binds `note_ops` to
-  # `lazycortex-specs/bin/note_ops.py`, so this review module's attributes are unknown to it
-  updated_text = note_ops.repaint_banner(  # type: ignore[attr-defined]
+  updated_text = note_ops.repaint_banner(
       lf_text, job_in_flight = bool(markers[JobMarker.ACTIVE_JOB]),
-      lang = note_ops.resolve_language(file_path),  # type: ignore[attr-defined]
+      lang = note_ops.resolve_language(file_path),
       report = report, verdict = verdict)
   _atomic_io.write_text_atomic(file_path, _atomic_io.restore_ending(updated_text, ending))
   return 0
@@ -430,17 +422,17 @@ def cmd_sanitize(args: argparse.Namespace) -> int:
 
 def cmd_coordinator_dispatch(args: argparse.Namespace) -> int:
   """
-  Delegate the `coordinator-dispatch` subcommand to the coordinator_dispatch module.
+  Delegate the `coordinator-dispatch` subcommand to the review_coordinator_dispatch module.
 
   Args:
     args: Parsed namespace with `item_json` and `repo` attributes.
 
   Returns:
-    Exit code from the coordinator_dispatch module.
+    Exit code from the review_coordinator_dispatch module.
   """
   # waiver: deferred local import — each verb loads its flat `bin/` sibling module only when that verb runs
   # waiver: sibling module resolved at runtime via the sys.path.insert above; mypy cannot see that path
-  import coordinator_dispatch  # type: ignore  # pylint: disable=import-error
+  import review_coordinator_dispatch as coordinator_dispatch  # type: ignore  # pylint: disable=import-error
   return coordinator_dispatch.main([ args.item_json, "--repo", args.repo ])
 
 
@@ -575,7 +567,7 @@ def cmd_raise_wake(args: argparse.Namespace) -> int:
 
   # waiver: deferred local import — each verb loads its flat `bin/` sibling module only when that verb runs
   # waiver: sibling module resolved at runtime via the sys.path.insert above; mypy cannot see that path
-  import coordinator_dispatch  # type: ignore  # pylint: disable=import-error
+  import review_coordinator_dispatch as coordinator_dispatch  # type: ignore  # pylint: disable=import-error
   # waiver: deferred local import — each verb loads its flat `bin/` sibling module only when that verb runs
   # waiver: sibling module resolved at runtime via the sys.path.insert above; mypy cannot see that path
   import job_markers  # type: ignore  # pylint: disable=import-error
@@ -592,9 +584,7 @@ def cmd_raise_wake(args: argparse.Namespace) -> int:
   # the flag goes up first, so a failed dispatch still leaves the wake for a later tick
   job_markers.update(repo, file_path, { JobMarker.PENDING_WAKE: JobMarker.JOB_DONE })
   try:
-    # waiver: the whole-project mypy run resolves the bare name to lazycortex-specs' same-named module, which has no
-    # `dispatch_job_done`; at runtime the sys.path.insert above loads this bin's own sibling
-    coordinator_dispatch.dispatch_job_done(repo, file_path, args.hint)  # type: ignore[attr-defined]
+    coordinator_dispatch.dispatch_job_done(repo, file_path, args.hint)
   except (RuntimeError, OSError, subprocess.CalledProcessError) as error:
     sys.stderr.write(f"raise-wake: {error}\n")
     return 1
@@ -920,7 +910,7 @@ def cmd_clear_multi_ticks(args: argparse.Namespace) -> int:
 
   # waiver: deferred local import — each verb loads its flat `bin/` sibling module only when that verb runs
   # waiver: sibling module resolved at runtime via the sys.path.insert above; mypy cannot see that path
-  import note_ops  # type: ignore  # pylint: disable=import-error
+  import review_note_ops as note_ops  # type: ignore  # pylint: disable=import-error
 
   # resolve the file against --repo; an absolute file argument wins over the repo root
   file_path = (Path(args.repo).resolve() / args.file).resolve()
@@ -932,22 +922,17 @@ def cmd_clear_multi_ticks(args: argparse.Namespace) -> int:
 
   # the questions are counted and cleared on the LF view of the document, its line ending kept for the write back
   lf_text, ending = _atomic_io.to_lf(_atomic_io.read_text(file_path))
-  # waiver: type: ignore — a whole-project mypy run binds `note_ops` to
-  # `lazycortex-specs/bin/note_ops.py`, so this review module's attributes are unknown to it
-  report = note_ops.build_report(lf_text)  # type: ignore[attr-defined]
-  # waiver: 'multi_ticked_questions'/'both_ticked_candidates' are parse-note's own wire-shape keys (note_ops
+  report = note_ops.build_report(lf_text)
+  # waiver: 'multi_ticked_questions'/'both_ticked_candidates' are parse-note's own wire-shape keys (review_note_ops
   # docstring)
   cleared = len(report["multi_ticked_questions"]) + len(report["both_ticked_candidates"])
 
   # write only when a question or a candidate was cleared, so a repeat call is a no-op on disk
   if cleared:
-    # waiver: type: ignore — the same whole-project mypy binding of `note_ops` as above
-    lang = note_ops.resolve_language(file_path)  # type: ignore[attr-defined]
-    # waiver: type: ignore — the same whole-project mypy binding of `note_ops` as above
-    updated = note_ops.clear_multi_ticked_questions(  # type: ignore[attr-defined]
+    lang = note_ops.resolve_language(file_path)
+    updated = note_ops.clear_multi_ticked_questions(
         lf_text, Lockit.text(LockitKey.QUESTION_MULTI_TICKED, lang))
-    # waiver: type: ignore — the same whole-project mypy binding of `note_ops` as above
-    updated = note_ops.clear_both_ticked_candidates(  # type: ignore[attr-defined]
+    updated = note_ops.clear_both_ticked_candidates(
         updated, Lockit.text(LockitKey.CANDIDATE_BOTH_TICKED, lang))
     _atomic_io.write_text_atomic(file_path, _atomic_io.restore_ending(updated, ending))
   print(json.dumps({ "cleared": cleared }))
@@ -980,7 +965,7 @@ def cmd_strip_command(args: argparse.Namespace) -> int:
 
   # waiver: deferred local import — each verb loads its flat `bin/` sibling module only when that verb runs
   # waiver: sibling module resolved at runtime via the sys.path.insert above; mypy cannot see that path
-  import note_ops  # type: ignore  # pylint: disable=import-error
+  import review_note_ops as note_ops  # type: ignore  # pylint: disable=import-error
 
   # resolve the file against --repo; an absolute file argument wins over the repo root
   file_path = (Path(args.repo).resolve() / args.file).resolve()
@@ -992,9 +977,7 @@ def cmd_strip_command(args: argparse.Namespace) -> int:
 
   # the command comes off the LF view of the document, its line ending kept for the write back
   lf_text, ending = _atomic_io.to_lf(_atomic_io.read_text(file_path))
-  # waiver: type: ignore — a whole-project mypy run binds `note_ops` to
-  # `lazycortex-specs/bin/note_ops.py`, so this review module's attributes are unknown to it
-  stripped = note_ops.strip_open_command(lf_text)  # type: ignore[attr-defined]
+  stripped = note_ops.strip_open_command(lf_text)
 
   # write only when a callout came off, so a repeat call is a no-op on disk
   changed = stripped != lf_text

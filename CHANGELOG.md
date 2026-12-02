@@ -4,6 +4,11 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 
 ## lazycortex-core
 
+### 12.4.1 — 2026-12-02 UTC
+
+- Plugin migration steps can now write `project.toml` and the `lazy.settings.json` of a nested subproject, so an update can repair those files too.
+- The plugin locator now resolves to the nearest directory upward that holds the requested path, and every plugin's copy of the locator picks up the change.
+
 ### 12.4.0 — 2026-12-02 UTC
 
 - Runaway session guards: expert sessions now die with their pump, carry per-session spend and time limits, and halt on a budget stop or a provider refusal. The provider is fixed at claim time, `claude` is a reserved provider name, and a switch controls protocol inheritance.
@@ -909,6 +914,10 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 
 ## lazycortex-specs
 
+### 17.0.4 — 2026-12-02 UTC
+
+- Fixed an import cycle between the status-note module and the gate tick, so the status-note module now writes list keys through the frontmatter module.
+
 ### 17.0.3 — 2026-12-02 UTC
 
 - Coherence checks now run with only their own protocols, including the signals protocol, instead of inheriting the coordinator's playbooks. `lazy-spec.coverage` and `lazy-spec.install` read their settings through the core CLI, so they get the merged `structure`, `wiki` and `products` sections.
@@ -1456,6 +1465,10 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 
 ## lazycortex-obsidian
 
+### 7.0.6 — 2026-12-02 UTC
+
+- The iconize protocol now documents that `stage_colors` is read only through a matcher's lookup spec (`{"from": "stage_colors", "key": "{{frontmatter.stage}}"}`). A table that no matcher names paints nothing, and a stage missing from the table gets no colour.
+
 ### 7.0.5 — 2026-12-02 UTC
 
 - The iconize reloader no longer misbehaves on a shared debounce timer, an unguarded file watcher, folder notes with CRLF line endings, `$` in folder names, or icons stripped while you type.
@@ -1886,6 +1899,10 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 
 ## lazycortex-review
 
+### 6.17.3 — 2026-12-02 UTC
+
+- _no user-visible changes_
+
 ### 6.17.2 — 2026-12-02 UTC
 
 - A writer job now receives only its own protocols, and the doc-review protocol documents the target-file and section-writer fields, so writers get a leaner, accurate brief.
@@ -2207,6 +2224,10 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 
 ## lazycortex-observe
 
+### 2.3.2 — 2026-12-02 UTC
+
+- The plugin's bundled locator can now report the nearest directory upward that holds a given path, via a new `nearest` verb. It exits with an error that names the path and the start directory when nothing matches.
+
 ### 2.3.1 — 2026-12-02 UTC
 
 - `lazy-observe.audit` no longer requests write or directory-creation tools, so the read-only metrics-shipping check runs strictly read-only.
@@ -2390,6 +2411,10 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 - Initial scaffold. Ship lazycortex-core runtime metrics to a Prometheus-compatible observer (Grafana Alloy or OpenTelemetry Collector) — vendor-neutral, observer-server-blind, headless-portable.
 
 ## lazycortex-experts
+
+### 3.1.1 — 2026-12-02 UTC
+
+- The plugin's locator gains a `nearest` verb that prints the nearest directory, searching upward from the current directory or a given start, that holds a given relative path. It exits with an error naming the path and the start when none is found.
 
 ### 3.1.0 — 2026-12-02 UTC
 
@@ -2674,6 +2699,18 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 - `lazy-experts.install` skill and `lazy-experts.help` command are included: `install` registers the plugin's agents and aspects into the active project; `help` surfaces available experts and usage patterns.
 
 ## lazycortex-python
+
+### 7.2.0 — 2026-12-02 UTC
+
+- Format and type-only-import checker findings now name their check in brackets, and the summary line gives the number of findings. The guidelines list every check by that name and state the rules the checker already enforced, including the ban on parent-package imports.
+- A full check run reports which phase it stopped on and which phases did not run. The test runner now runs the suite of the nearest `tests/` folder upward.
+- The review records the commit the reviewed work starts from, skips files that install deploys, and refuses a path outside the repository with one line instead of a traceback. A new `changed-files` command lists changed and new files for the check-style skill.
+- Install no longer asks when a project value differs from the shipped one. It reports a failed write as a failure, names a new `pyproject.toml` after the project folder, and writes the `.venv` ignore line without a trailing slash so a linked folder is ignored too.
+- Every install phase writes through a scratch file swapped into place, and the phases that edit the settings file answer an unreadable file with one line instead of a traceback.
+- The edit hook finds the project without the environment variable, tells the session when the check could not run, and runs the checker under a time limit.
+- The audit gained checks for the reviewer expert, the agent model tiers, the ignore line, the environment script, the seeded checker settings and the per-user command wrappers. The older checks report an unreadable file as a finding instead of crashing, and every finding that asks for an action ends with its repair route. The audit skill description now says so.
+- The JetBrains inspection phase reads the nearest `pyproject.toml` and reports an unreadable file in one line. The knowledge-blocks command answers a bad command line with the contract's error object.
+- The domain writer and check-style skill name the `max_line_length` setting instead of a fixed number.
 
 ### 7.1.0 — 2026-12-02 UTC
 
@@ -3031,6 +3068,10 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 
 ## lazycortex-wiki
 
+### 5.2.1 — 2026-12-02 UTC
+
+- The plugin's locator tool gains a `nearest` command that prints the closest directory, at or above the starting point, that holds a given path. It exits with an error naming the path and the starting point when none is found.
+
 ### 5.2.0 — 2026-12-02 UTC
 
 - The knowledge sweep (`/lazy-wiki.knowledge-sweep`) moved here from lazycortex-python and is language-neutral: one sweep serves every language plugin.
@@ -3373,6 +3414,15 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 
 ## lazycortex-js
 
+### 0.3.0 — 2026-12-02 UTC
+
+- Every format-checker finding now names its check in brackets (`<path>:<line>: note: [<check>] <message>`), and the summary line gives the number of findings. The guidelines list each check beside the rule it enforces.
+- The test runner now runs the suite of the nearest `tests/` folder going upward, not always the repository root's. It never runs a test file that git ignores.
+- New `changed-files` command lists changed and new JavaScript files (`.js`, `.mjs`, `.cjs`). The check-style skill uses it to find what to review. The review shares its code and now fails loudly when git cannot list files. Both skip the files install deploys.
+- The audit's checks are renumbered to match the Python audit, so the same check carries the same number in both. They now run as 1–11, 14 and 16–22. Findings that need no action no longer carry a repair route.
+- The JavaScript tests rule and its description now also cover `tests/**/*.test.cjs`, so `.cjs` test files get the placement and naming discipline.
+- The style rule, coding and documenting guidelines, domain writer and check-style skill now name the checker's `max_line_length` setting in `package.json` instead of a fixed number. A project that changes the limit is told the right one.
+
 ### 0.2.0 — 2026-12-02 UTC
 
 - JavaScript now gets the same coding discipline as Python: path-scoped style, documentation-block, comment, and test rules, backed by reference guidelines, constrain how Claude writes `.js`, `.mjs`, and `.cjs` files, with a per-repo overlay under `docs/guidelines/js/` for project-specific additions.
@@ -3386,6 +3436,12 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 - Initial scaffold. JavaScript coding discipline as a plugin: rules, reference guidelines, check and test runners, and the JavaScript language provider for other lazycortex plugins.
 
 ## lazycortex-html
+
+### 1.0.0 — 2026-12-02 UTC
+
+- **Breaking:** The update removes the `html` section from every `.claude/lazy.settings.json` in the checkout, because the checker no longer reads it. Every other byte of those files stays as it was. `/lazy-core.setup` applies this.
+- **Breaking:** The update rewrites each overlay under `docs/guidelines/html/` that still holds the stub an earlier install wrote, replacing it with the new stub, which has a lower-case header and three comment lines pointing at the canon. Overlays you have edited are left untouched. `/lazy-core.setup` applies this.
+- Checker settings now live in the `[html.hcf]` table of `project.toml`, which `/lazy-html.install` creates and completes. The checker runner, review, check-style hook, install and audit now behave the way the Python plugin does.
 
 ### 0.2.0 — 2026-12-02 UTC
 

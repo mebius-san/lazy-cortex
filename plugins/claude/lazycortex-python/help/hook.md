@@ -8,8 +8,8 @@ source_skills:
   - lazy-python.check-style.sh
   - hooks.json
   - pcf.py
-source_sha: f1ea4dd6efef5a4c9cc350df545cf9fa4dac3784
-surface_sha: c18701745b56cf7f736b16f2c28efdaaa8ef36a8b86d2c48f8153795aef26745
+source_sha: 4e3ce2b842b05f7a713eaff9b56e8d654d8cffc2
+surface_sha: d4208ec05fd68709dbb5a89580a669bc862aac6496113e10cdd5a1ce2b4dba39
 ---
 # Inline style feedback on every Python edit
 
@@ -24,7 +24,7 @@ Every time you save a `.py` file — via `Edit` or `Write` — the plugin's Post
 
 ## How it fits together
 
-**`hooks.json`** is the plugin manifest that tells Claude Code's hook engine to fire `lazy-python.check-style.sh` on every `Edit` or `Write` call. It declares a single `PostToolUse` entry with `matcher: "Edit|Write"`, a 15-second timeout, and a command that runs the script explicitly through `bash` rather than relying on the script's own executable bit — so the hook keeps firing even after a sync path that resets file permissions (a mobile git client, a fresh clone that lands the file as non-executable). When the plugin is enabled, Claude Code reads this manifest and wires the hook automatically — nothing in your project's `settings.json` is touched.
+**`hooks.json`** is the plugin manifest that tells Claude Code's hook engine to fire `lazy-python.check-style.sh` on every `Edit` or `Write` call. It declares a single `PostToolUse` entry with `matcher: "Edit|Write"`, a 30-second timeout, and a command that runs the script explicitly through `bash` rather than relying on the script's own executable bit — so the hook keeps firing even after a sync path that resets file permissions (a mobile git client, a fresh clone that lands the file as non-executable). When the plugin is enabled, Claude Code reads this manifest and wires the hook automatically — nothing in your project's `settings.json` is touched.
 
 **`lazy-python.check-style.sh`** is the script the hook engine invokes after each `Edit` or `Write`. Before anything else it checks the `LAZYCORTEX_HOOKS_ALLOW_LIST` environment variable: when the variable is set and does not name `lazy-python.check-style`, the shim exits immediately — no git call, no checker call, no output. This is how a runtime-daemon job that runs only a chosen set of hooks keeps this one quiet; in an ordinary interactive session the variable is unset and the hook runs as described below. It is a thin shim that hands the tool call's JSON payload on stdin to `bin/check_style_hook.py`, run under the plugin's Python interpreter, so the hook needs no separate JSON tool such as `jq`. That script exits immediately if the payload doesn't parse or the tool name isn't `Edit`/`Write`, then pulls out the file path and exits if the file is not a `.py` file — so the hook is truly silent on every non-Python edit. For `.py` files it resolves both the project directory and the edited file to their real (symlink-resolved) absolute paths, then compiles the just-written file: if the file is syntactically incomplete (an in-progress multi-step edit), it exits cleanly rather than reporting spurious violations. When the file parses, it runs `pcf.py --honor-excludes` from your project root — `pcf.py` ships beside the hook script and the shim finds itself through the `$CLAUDE_PLUGIN_ROOT` variable the plugin engine exports, so no path configuration is needed — and captures the output. A session with no valid project directory is a silent no-op too. If `pcf.py` emits any `: note:` lines it writes a `hookSpecificOutput` JSON payload to stdout with an `additionalContext` block containing the violation list; if the file is clean (or excluded by `pcf.py`'s own exclude logic) it exits without producing any output.
 
@@ -32,7 +32,7 @@ Every time you save a `.py` file — via `Edit` or `Write` — the plugin's Post
 
 The hook always names the edited file explicitly, so a file that git ignores is still checked when you edit it. The "skip what git ignores" behaviour of the checkers applies to directory runs (`chk-py pcf src/`, `chk-py all`), where installed third-party packages and build output inside the tree are left out; see [checkers](checkers.md).
 
-The violation format the hook surfaces is the same `file:line: note: message` format that `chk-py pcf` emits, so findings look identical whether they come from the hook or from a manual checker run.
+The violation format the hook surfaces is the same `file:line: note: [check] message` format that `chk-py pcf` emits, where `[check]` is a tag naming the check that fired (for example the import-order or line-length check), so you can tell at a glance which rule a finding belongs to. Findings look identical whether they come from the hook or from a manual checker run.
 
 `/lazy-python.install` never writes to the hook registration itself — it stays out of the hook's own path entirely, since the manifest-based registration needs no consumer-side setup. Install's job is the checker stack the hook depends on: it bootstraps `[tool.pcf]` (and the rest of the checker sections) in `pyproject.toml`, so the hook has exclude rules and check flags to read from the moment it first fires.
 

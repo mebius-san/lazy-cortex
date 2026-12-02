@@ -296,27 +296,27 @@ assert.throws(() => vector.toScaled(invalidFactor),
 - Keep it to one short sentence; detail that will not fit belongs in the purpose comments of the test body's blocks.
 
 ## Checker Mapping
-A test file passes every phase of `chk-js` like production code; the table lists what the checkers prove of the rules of this file. The `jscf` checks of test files ride `check_code_format`, run on `*.test.js`, `*.test.mjs` and `*.test.cjs`, and no waiver lifts them — but for the two placement findings, which a `// waiver: <reason>` on the first line of the file lifts for a test file that legitimately lies outside a test tree. The seeded `jscf` settings exclude `tests` from a whole-project run, so they fire when the test path is named (see Test Organization).
+A test file passes every phase of `chk-js` like production code; the table lists what the checkers prove of the rules of this file. The check is the name a `jscf` finding line carries in square brackets. The `jscf` checks of test files ride `check_code_format`, run on `*.test.js`, `*.test.mjs` and `*.test.cjs`, and no waiver lifts them — but for the two placement findings, which a `// waiver: <reason>` on the first line of the file lifts for a test file that legitimately lies outside a test tree. The seeded `jscf` settings exclude `tests` from a whole-project run, so they fire when the test path is named (see Test Organization).
 
-| Rule | Who proves it | Finding or rule |
-|---|---|---|
-| A test file is under `tests/<module>/`, never directly in the test root | `jscf` | `TEST_OUTSIDE_TESTS`, `TEST_IN_ROOT` |
-| `describe` is never nested | `jscf` | `TEST_NESTED_DESCRIBE` |
-| `ctx.test` subtests are not used | `eslint` | `no-restricted-syntax` |
-| A test is declared with `test`, never `it` | `jscf` | `TEST_ALIAS_IT` |
-| A title is at most 37 characters, has one `: ` at most, is unique in its `describe` and does not repeat the `describe` title | `jscf` | `TEST_TITLE_LONG`, `TEST_TITLE_SEPARATOR`, `TEST_TITLE_DUPLICATE`, `TEST_TITLE_REPEATS` |
-| No `beforeEach` / `afterEach` | `jscf` | `TEST_HOOK` |
-| The `mock` object imported from `node:test` is not used in a test body | `jscf` | `TEST_MOCK_GLOBAL` |
-| `// Test unit for ….` above every `describe`, `// Test that ….` above every `test` | `jscf` | `TEST_NO_UNIT_COMMENT`, `TEST_NO_TEST_COMMENT` |
-| Every assertion carries a message | `jscf` | `TEST_ASSERT_NO_MESSAGE` |
-| `assert.throws` / `assert.rejects` take a validator object with `name` and `message` | `jscf` | `TEST_THROWS_VALIDATOR` |
-| `assert.rejects` is awaited | `eslint` | `no-restricted-syntax` |
-| The strict assertion module only; no `…Strict…` spellings | `eslint` | `no-restricted-imports`, `no-restricted-properties` |
-| No assertion module and no `console.assert` in production code | `eslint` | `no-restricted-imports`, `no-restricted-syntax`, `no-restricted-properties` |
-| `!items.length` and a `length` / `size` used as a condition | `eslint` | `no-restricted-syntax`, `no-implicit-coercion` |
-| A test file is type-checked like production code, so a deliberately wrong argument needs its one-line suppression | `tsc` | the compiler's own errors |
-| A suppression in a test has its waiver and names its rule | `jscf` | `SUPPRESSION`, `SUPPRESSION_NO_RULE`, `SUPPRESSION_BANNED` |
-| A test slower than 0.5 s is named | `tst-js` | the `SLOW` lines |
+| Rule | Who proves it | Check | Finding or rule |
+|---|---|---|---|
+| A test file is under `tests/<module>/`, never directly in the test root | `jscf` | `test-location` | `TEST_OUTSIDE_TESTS`, `TEST_IN_ROOT` |
+| `describe` is never nested | `jscf` | `test-nested-describe` | `TEST_NESTED_DESCRIBE` |
+| `ctx.test` subtests are not used | `eslint` | — | `no-restricted-syntax` |
+| A test is declared with `test`, never `it` | `jscf` | `test-alias-it` | `TEST_ALIAS_IT` |
+| A title is at most 37 characters, has one `: ` at most, is unique in its `describe` and does not repeat the `describe` title | `jscf` | `test-title` | `TEST_TITLE_LONG`, `TEST_TITLE_SEPARATOR`, `TEST_TITLE_DUPLICATE`, `TEST_TITLE_REPEATS` |
+| No `beforeEach` / `afterEach` | `jscf` | `test-hook` | `TEST_HOOK` |
+| The `mock` object imported from `node:test` is not used in a test body | `jscf` | `test-mock-global` | `TEST_MOCK_GLOBAL` |
+| `// Test unit for ….` above every `describe`, `// Test that ….` above every `test` | `jscf` | `test-comment` | `TEST_NO_UNIT_COMMENT`, `TEST_NO_TEST_COMMENT` |
+| Every assertion carries a message | `jscf` | `assert-message` | `TEST_ASSERT_NO_MESSAGE` |
+| `assert.throws` / `assert.rejects` take a validator object with `name` and `message` | `jscf` | `throws-validator` | `TEST_THROWS_VALIDATOR` |
+| `assert.rejects` is awaited | `eslint` | — | `no-restricted-syntax` |
+| The strict assertion module only; no `…Strict…` spellings | `eslint` | — | `no-restricted-imports`, `no-restricted-properties` |
+| No assertion module and no `console.assert` in production code | `eslint` | — | `no-restricted-imports`, `no-restricted-syntax`, `no-restricted-properties` |
+| `!items.length` and a `length` / `size` used as a condition | `eslint` | — | `no-restricted-syntax`, `no-implicit-coercion` |
+| A test file is type-checked like production code, so a deliberately wrong argument needs its one-line suppression | `tsc` | — | the compiler's own errors |
+| A suppression in a test has its waiver and names its rule | `jscf` | `suppression` | `SUPPRESSION`, `SUPPRESSION_NO_RULE`, `SUPPRESSION_BANNED` |
+| A test slower than 0.5 s is named | `tst-js` | — | the `SLOW` lines |
 
 What only the review phase judges (`chk-js review`, the checklist of `lazy-js.code-reviewer`):
 

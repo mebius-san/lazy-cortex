@@ -58,7 +58,7 @@ Requires these plugins from the same marketplace:
 
 | Skill | Description |
 |---|---|
-| `lazy-js.audit` | Run when the operator asks whether the JavaScript tooling is wired up correctly, or when it silently isn't working — `chk-js` / `tst-js` missing or failing to launch, the check-style hook never firing, the JavaScript rules absent from `.claude/rules/`, a checker tool not in `node_modules`. Read-only; every finding names its own repair route — most of them a re-run of `/lazy-js.install`. |
+| `lazy-js.audit` | Run when the operator asks whether the JavaScript tooling is wired up correctly, or when it silently isn't working — `chk-js` / `tst-js` missing or failing to launch, the check-style hook never firing, the JavaScript rules absent from `.claude/rules/`, a checker tool not in `node_modules`. Read-only; every finding that asks for an action names its own repair route — most of them a re-run of `/lazy-js.install`. |
 | `lazy-js.check-style` | Use when the user asks to review, check, or clean up JavaScript code they just changed — 'check my style', 'review these files against our guidelines', 'is this ready to commit'. Run it after a batch of edits and before committing: it pairs guideline inspection with the full `chk-js` + `tst-js` gate. |
 | `lazy-js.install` | Run when the operator asks to set up JavaScript tooling in a repo, after a lazycortex-js update, when `chk-js` / `tst-js` aren't on hand in a repo that should have them, or when `/lazy-js.audit` reports missing rules, wrappers, project config, or overlay guidelines. |
 
@@ -97,7 +97,7 @@ Step-by-step walkthroughs, troubleshooting decision-tree, and FAQ for the scenar
 | `lazy-js.docblocks.md` | JavaScript documentation-block discipline — use the lazy-js.docblock-writer agent. Triggers on **/*.js, **/*.mjs, **/*.cjs. |
 | `lazy-js.failing-tests.md` | What to do when a JavaScript test fails — judge which side is wrong before touching either, never bend correct code to an outdated test, never edit what a test asserts or exclude it from the run without the user's explicit yes, except to follow a behaviour change the user approved. |
 | `lazy-js.style.md` | JavaScript style critical reminders + Verification Order. Triggers on **/*.js, **/*.mjs, **/*.cjs. |
-| `lazy-js.tests.md` | JavaScript test placement, naming, and writing discipline — use the lazy-js.test-writer agent. Triggers on tests/**/*.test.js and tests/**/*.test.mjs. |
+| `lazy-js.tests.md` | JavaScript test placement, naming, and writing discipline — use the lazy-js.test-writer agent. Triggers on tests/**/*.test.js, tests/**/*.test.mjs and tests/**/*.test.cjs. |
 
 ## Hooks
 

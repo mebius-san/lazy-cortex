@@ -817,10 +817,10 @@ def write_fm_list(fm_text: str, key: str, values: list[str]) -> str:
   """
   Set or insert a `key:` YAML list value in a frontmatter block.
 
-  Reused by `note_ops.note_set_key` (its `_Kind.LIST` writer). Members are written as YAML
-  scalars, quoted only when YAML would otherwise read them differently. An existing inline
-  (empty or populated) or block list — indented or not — is replaced in place, a missing key is
-  inserted before the closing fence, and an empty list is written as `key: []`.
+  Members are written as YAML scalars, quoted only when YAML would otherwise read them
+  differently. An existing inline (empty or populated) or block list — indented or not — is
+  replaced in place, a missing key is inserted before the closing fence, and an empty list is
+  written as `key: []`.
 
   Args:
     fm_text: The frontmatter block text (including its opening/closing `---` fences).
@@ -862,8 +862,8 @@ def _run_note_check(asset_note: Path) -> list[dict]:
     itself could not be resolved, run, or parsed, or answered with something other than a JSON object.
   """
 
-  # Decision: subprocess the sibling CLI, not an in-process import — `note_ops.py` already imports
-  # this module (for `set_fm_json` / `write_fm_list`), so importing it here would be circular
+  # Decision: subprocess the sibling CLI, not an in-process import — the structural check is advisory, so a
+  # missing or broken CLI degrades to reporting no violations rather than failing the tick
 
   # the sibling CLI that hosts the `note-check` verb
   cli = _BIN / _SPEC_CLI_NAME

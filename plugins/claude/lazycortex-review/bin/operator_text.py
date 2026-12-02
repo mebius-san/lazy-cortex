@@ -25,7 +25,7 @@ import body as _body  # noqa: E402  # pylint: disable=import-error,wrong-import-
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
 # pylint: disable-next=import-error,wrong-import-position
-import coordinator_dispatch as _coordinator_dispatch  # noqa: E402
+import review_coordinator_dispatch as _coordinator_dispatch  # noqa: E402
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
 import doc_history as _doc_history  # noqa: E402  # pylint: disable=import-error,wrong-import-position
@@ -41,7 +41,7 @@ import frontmatter as _fm  # noqa: E402  # pylint: disable=import-error,wrong-im
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
 # pylint: disable-next=import-error,wrong-import-position
-import note_ops as _note_ops  # noqa: E402
+import review_note_ops as _note_ops  # noqa: E402
 # waiver: `import parser` is the local sibling parser.py, not the removed stdlib `parser` module
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
@@ -239,9 +239,7 @@ def _find_open_command(text: str) -> str | None:
   """
   # the coordinator's own reading of an open command: never one inside a code fence or a foreign protected section;
   # a revision read from git keeps its CRLF endings, and the reading takes LF text
-  # waiver: `plugins/claude/lazycortex-specs/bin/note_ops.py` shares this basename; in a whole-project mypy run the
-  # bare import resolves to that unrelated module, so mypy checks the attribute against the wrong file's shape
-  return _note_ops.find_open_command_body(text.replace("\r\n", "\n"))  # type: ignore[attr-defined]
+  return _note_ops.find_open_command_body(text.replace("\r\n", "\n"))
 
 
 def _is_under_review(text: str) -> bool:
@@ -287,13 +285,10 @@ def _classify(
   """
   # a system commit makes the operator's text only by landing it under an open command, or by a submit — the review
   # bot opening the review — which carries the operator's draft into history; any other system opening is a seed
-  # waiver: `plugins/claude/lazycortex-specs/bin/coordinator_dispatch.py` shares this basename; a whole-project mypy
-  # run resolves the bare import to that unrelated module and checks the attribute against the wrong file
-  if _coordinator_dispatch.is_bot_email(record.author_email, bot_emails):  # type: ignore[attr-defined]
+  if _coordinator_dispatch.is_bot_email(record.author_email, bot_emails):
     if (command := _find_open_command(parent) if parent else None) is not None:
       return _OriginRecord(source = PassageKind.COMMAND, commit = record.sha, command = command)
-    # waiver: same basename shadowing as the call above
-    is_submit = _coordinator_dispatch.is_bot_email(  # type: ignore[attr-defined]
+    is_submit = _coordinator_dispatch.is_bot_email(
         record.author_email, { BotIdentity.EMAIL },
     )
     if is_submit and _is_under_review(child) and not _is_under_review(parent):
@@ -518,10 +513,8 @@ def main(argv: list[str]) -> int:
 
   # the system identities and the history are read together; either failing leaves the answer unknown
   try:
-    # waiver: `plugins/claude/lazycortex-specs/bin/coordinator_dispatch.py` shares this basename; a whole-project
-    # mypy run resolves the bare import to that unrelated module and checks the attributes against the wrong file
-    bot_emails = _coordinator_dispatch.collect_bot_emails(  # type: ignore[attr-defined]
-        _coordinator_dispatch.load_settings(  # type: ignore[attr-defined]
+    bot_emails = _coordinator_dispatch.collect_bot_emails(
+        _coordinator_dispatch.load_settings(
             _review_locator.query_settings_root(file_path.parent)),
     )
     passages = read_operator_passages(repo, file_path, bot_emails = bot_emails)

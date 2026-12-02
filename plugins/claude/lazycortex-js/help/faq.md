@@ -13,8 +13,8 @@ source_skills:
   - lazy-js.install
   - lazy-js.test-writer
 last_regen: 2026-12-02
-source_sha: ac13f4604a9e7363bd3c5120df42fe38ec9cf1b9
-surface_sha: 3c0fd90151ee696005bc0e739f0d3ca7c2e92d39c8cf4718c4790eba5c773789
+source_sha: 6714710b355cb631b3a2a10d6f4750624bb8b33c
+surface_sha: c1f21a873c3db1a72a304ab87ef309a656ec457c64c41047ccaeb3b5021bb966
 ---
 
 # lazycortex-js FAQ
@@ -97,7 +97,7 @@ Node 24 or newer with npm for the runners, the format checker and the tests, and
 
 ## Why do daemon jobs fail on `node_modules`?
 
-A job that runs in an isolated git worktree holds only tracked files, so the gitignored `node_modules` is missing there. The install lists `node_modules` in the core worktree-links setting so job worktrees carry it, and `/lazy-js.audit` check 13 warns when an expert with `workspace: branch` exists and nothing makes the modules reach it. Re-run `/lazy-js.install` to fix it. A job never repairs its own environment, so `node_modules` must be current beforehand; the install does that for your checkout and for the checkout the daemon on this host runs in.
+A job that runs in an isolated git worktree holds only tracked files, so the gitignored `node_modules` is missing there. The install lists `node_modules` in the core worktree-links setting so job worktrees carry it, and `/lazy-js.audit` check 14 warns when an expert with `workspace: branch` exists and nothing makes the modules reach it. Re-run `/lazy-js.install` to fix it. A job never repairs its own environment, so `node_modules` must be current beforehand; the install does that for your checkout and for the checkout the daemon on this host runs in.
 
 ## Where do I get a quick reminder of what the plugin does?
 

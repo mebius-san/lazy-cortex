@@ -347,26 +347,26 @@ A block marker is **not a comment to the code** — it is a standalone block, se
 ```
 
 ## Checker Mapping
-The `jscf` phase of `chk-js` proves the form and the position of a comment; whether its words say anything true is the review phase's call. The ids are those of the checker's findings.
+The `jscf` phase of `chk-js` proves the form and the position of a comment; whether its words say anything true is the review phase's call. The check is the name a finding line carries in square brackets; the ids are those of the checker's findings.
 
-| Rule | What `jscf` proves | Finding |
-|---|---|---|
-| Comment form | No plain `/* … */` block comment. | `PLAIN_BLOCK_COMMENT` |
-| Purpose comment | Every block after a blank line inside a function or method body opens with a `//` comment that is no waiver and no tooling directive (`check_block_comments`). The first statement under a `Contract:`, `Domain(…):` or `Decision:` block that opens the body is not asked for one. | `NO_PURPOSE_COMMENT` |
-| Clause comments | A `catch {` without a binding has a purpose comment on the line above the clause; a `catch` with an empty body is reported. | `CATCH_NO_COMMENT`, `SILENT_CATCH` |
-| Constructor blocks | In a constructor with more than one statement, `super(…)` has a purpose comment above it and a blank line below it. | `SUPER_CALL_BLOCK` |
-| Capitalization by position | The comment glued above a class field, a module-level binding or a member of a constant literal starts with a capital and ends with a period; the first line of a comment run in a body, and a `guard:` / `opt:` / `limit:` / `waiver:` clause there, does not open with a capitalized plain word; the `// #` title and the first text line of a knowledge block open with a capital. | `COMMENT_DECLARATION_CAPITAL`, `COMMENT_DECLARATION_PERIOD`, `COMMENT_BODY_CAPITAL`, `KNOWLEDGE_TEXT_CAPITAL` |
-| Grounding | None of the fixed grounding phrases (“following the same pattern”, “the same pattern as”, “as is done in”, “for the model”, “modelled on”, “by analogy with”) in a comment or a documentation block. | `GROUNDING_PHRASE` |
-| Markup | No LaTeX or math markup, and no double backticks, in any comment. | `LATEX_MARKUP`, `DOUBLE_BACKTICK` |
-| Language | Every letter of a comment belongs to a script of `allowed_languages` (`check_language`). | `LANGUAGE_COMMENT` |
-| Imports | No comment inside the import block. | `IMPORT_COMMENT` |
-| Marker clauses | `guard:`, `opt:`, `limit:`, `Decision:` and `waiver:` carry text after the colon; a `Decision:` clause that opens with `D-NNN` carries the path in front of it. | `MARKER_NO_CLAUSE`, `DECISION_BARE_LINK` |
-| Caches | A field or module-level binding with a cache word in its name, and a `memoize` / `memo` call, have an `opt:` in the comment run above. | `CACHE_NO_OPT` |
-| Block markers | A `Contract:`, `Domain(…):` or `Decision:` block has an empty line (or the line that opens the body) above it and an empty line below it. | `BLOCK_MARKER_GLUED_ABOVE`, `BLOCK_MARKER_TOUCHES_BELOW` |
-| Contract blocks | Nothing after the colon of the marker line; at least one text line under it; the block stands inside a function or class body. | `CONTRACT_MARKER_TEXT`, `CONTRACT_NO_BODY`, `CONTRACT_PLACEMENT` |
-| Domain blocks | The group is lowercase with at least two dot-separated segments; the `// #` title is the first line under the header; the block stands inside a function body, a class body or an object literal; the text holds no “this method” wording, no `this.<member>` and no UPPER_SNAKE name; `Domain(unfiled)` is reported until it is refiled. | `DOMAIN_GROUP_FORMAT`, `DOMAIN_NO_TITLE`, `DOMAIN_PLACEMENT`, `DOMAIN_CODE_REFERENCE`, `UNFILED_DOMAIN` |
-| Markers in documentation blocks | No marker inside a `/** … */` block. | `D7_MARKER` |
-| Suppression directives | A directive has a waiver beside it and names its rule; `@ts-ignore`, `@ts-nocheck` and a block `eslint-disable` without a rule are reported whatever waiver stands beside them; `// noinspection` stands alone with its explanation on the next line. | `SUPPRESSION`, `SUPPRESSION_NO_RULE`, `SUPPRESSION_BANNED`, `NOINSPECTION_NOT_STANDALONE`, `NOINSPECTION_NO_REASON` |
+| Rule | What `jscf` proves | Check | Finding |
+|---|---|---|---|
+| Comment form | No plain `/* … */` block comment. | `comment-form` | `PLAIN_BLOCK_COMMENT` |
+| Purpose comment | Every block after a blank line inside a function or method body opens with a `//` comment that is no waiver and no tooling directive (`check_block_comments`). The first statement under a `Contract:`, `Domain(…):` or `Decision:` block that opens the body is not asked for one. | `block-comment` | `NO_PURPOSE_COMMENT` |
+| Clause comments | A `catch {` without a binding has a purpose comment on the line above the clause; a `catch` with an empty body is reported. | `clause-comment`, `silent-catch` | `CATCH_NO_COMMENT`, `SILENT_CATCH` |
+| Constructor blocks | In a constructor with more than one statement, `super(…)` has a purpose comment above it and a blank line below it. | `super-call-block` | `SUPER_CALL_BLOCK` |
+| Capitalization by position | The comment glued above a class field, a module-level binding or a member of a constant literal starts with a capital and ends with a period; the first line of a comment run in a body, and a `guard:` / `opt:` / `limit:` / `waiver:` clause there, does not open with a capitalized plain word; the `// #` title and the first text line of a knowledge block open with a capital. | `comment-capitalization` | `COMMENT_DECLARATION_CAPITAL`, `COMMENT_DECLARATION_PERIOD`, `COMMENT_BODY_CAPITAL`, `KNOWLEDGE_TEXT_CAPITAL` |
+| Grounding | None of the fixed grounding phrases (“following the same pattern”, “the same pattern as”, “as is done in”, “for the model”, “modelled on”, “by analogy with”) in a comment or a documentation block. | `grounding-phrase` | `GROUNDING_PHRASE` |
+| Markup | No LaTeX or math markup, and no double backticks, in any comment. | `comment-markup` | `LATEX_MARKUP`, `DOUBLE_BACKTICK` |
+| Language | Every letter of a comment belongs to a script of `allowed_languages` (`check_language`). | `language` | `LANGUAGE_COMMENT` |
+| Imports | No comment inside the import block. | `import-comment` | `IMPORT_COMMENT` |
+| Marker clauses | `guard:`, `opt:`, `limit:`, `Decision:` and `waiver:` carry text after the colon; a `Decision:` clause that opens with `D-NNN` carries the path in front of it. | `marker-clause` | `MARKER_NO_CLAUSE`, `DECISION_BARE_LINK` |
+| Caches | A field or module-level binding with a cache word in its name, and a `memoize` / `memo` call, have an `opt:` in the comment run above. | `cache-marker` | `CACHE_NO_OPT` |
+| Block markers | A `Contract:`, `Domain(…):` or `Decision:` block has an empty line (or the line that opens the body) above it and an empty line below it. | `marker-clause` | `BLOCK_MARKER_GLUED_ABOVE`, `BLOCK_MARKER_TOUCHES_BELOW` |
+| Contract blocks | Nothing after the colon of the marker line; at least one text line under it; the block stands inside a function or class body. | `marker-clause` | `CONTRACT_MARKER_TEXT`, `CONTRACT_NO_BODY`, `CONTRACT_PLACEMENT` |
+| Domain blocks | The group is lowercase with at least two dot-separated segments; the `// #` title is the first line under the header; the block stands inside a function body, a class body or an object literal; the text holds no “this method” wording, no `this.<member>` and no UPPER_SNAKE name; `Domain(unfiled)` is reported until it is refiled. | `marker-clause` | `DOMAIN_GROUP_FORMAT`, `DOMAIN_NO_TITLE`, `DOMAIN_PLACEMENT`, `DOMAIN_CODE_REFERENCE`, `UNFILED_DOMAIN` |
+| Markers in documentation blocks | No marker inside a `/** … */` block. | `doc-marker` | `D7_MARKER` |
+| Suppression directives | A directive has a waiver beside it and names its rule; `@ts-ignore`, `@ts-nocheck` and a block `eslint-disable` without a rule are reported whatever waiver stands beside them; `// noinspection` stands alone with its explanation on the next line. | `suppression` | `SUPPRESSION`, `SUPPRESSION_NO_RULE`, `SUPPRESSION_BANNED`, `NOINSPECTION_NOT_STANDALONE`, `NOINSPECTION_NO_REASON` |
 
 A waiver lifts `PLAIN_BLOCK_COMMENT`, `COMMENT_BODY_CAPITAL`, `GROUNDING_PHRASE`, `LANGUAGE_COMMENT`, `SILENT_CATCH` and `SUPPRESSION`; no waiver lifts the others.
 

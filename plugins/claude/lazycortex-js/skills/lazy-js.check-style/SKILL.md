@@ -45,18 +45,17 @@ Outcome: `guidelines-loaded`.
 
 ## Step 2 — Identify modified files
 
-Enumerate JavaScript files in the current change set:
+- The user passed explicit file paths: use those and run no listing.
+- Otherwise run the plugin's own listing — the default scope of `chk-js review` — which prints the `.js`, `.mjs` and `.cjs` files changed against `HEAD`, staged or not, and the untracked ones git does not ignore, leaving out the files install deploys, one path per line, relative to the repository root:
 
-```bash
-git diff --name-only HEAD
-git diff --name-only HEAD --cached
+```
+Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-js" changed-files)
 ```
 
-Union the two lists, filter to `*.js`, `*.mjs` and `*.cjs`, deduplicate. If the user passed explicit file paths to the skill, use those instead and skip the `git diff` enumeration.
+- The listing exits non-zero: relay its one-line message, emit outcome `listing-failed`, mark Steps 3 through 6 skipped with that same outcome, and go to the Report.
+- The set is empty: emit outcome `no-files-changed`, mark Steps 3 through 6 skipped with that same outcome, and go to the Report — there is nothing to review.
 
-If the set is empty, emit outcome `no-files-changed`, mark Steps 3 through 6 skipped with that same outcome, and go to the Report — there is nothing to review.
-
-Outcome: `<N>-files-identified` or `no-files-changed`.
+Outcome: `<N>-files-identified`, `no-files-changed` or `listing-failed`.
 
 ## Step 3 — Manual review
 
@@ -68,7 +67,7 @@ For each modified file, walk every category below. The categories cover rules th
 - **Purpose comments** — every block that follows a blank line inside a body opens with a comment that states a purpose rather than restating the code.
 - **Method organization** — class-level constants and field declarations first, then the constructor, private and protected helpers, accessors, public methods, and interface implementations last, per the canon ordering.
 - **Naming** — camelCase for functions, methods, variables and fields; PascalCase for classes, type definitions and enums; UPPER_SNAKE_CASE for constants and enum members; `#name` for private members and `_name` only for protected ones; the canon's verb prefixes, the `Async` suffix, and sibling members that differ by one word.
-- **Structural rules** — 2-space indentation; 117-char line limit; padded brackets and braces; no type cast without a waiver; no `any`, bare `object` or bare `Function` in a type (waiver required to exempt); defaulted parameters passed through the options object; named exports only; no module-level mutable state and no import-time side effects.
+- **Structural rules** — 2-space indentation; line length within `max_line_length` (`package.json` → `"lazy-js"` → `"jscf"`); padded brackets and braces; no type cast without a waiver; no `any`, bare `object` or bare `Function` in a type (waiver required to exempt); defaulted parameters passed through the options object; named exports only; no module-level mutable state and no import-time side effects.
 - **Marker clauses** — every `// opt:` names the assumption outside the marked lines that keeps the optimization correct (a cache, memo, or precomputed table without one is an issue); every `// limit:` names the ceiling and the upgrade path past it, and sits on code that is finished as written (unfinished work is `TODO:`); every `// Decision:` records a real fork per the canon's three tests; every `Contract:`, `Domain(…):`, and `opt:` block in changed code has a test derived from it, and every `opt:` in a file whose contracts, domain blocks, or function bodies changed still holds against the change. `jscf` proves the clause is non-empty; judging what it says is this pass. A `Domain(unfiled):` block is a parked marker rather than a violation — route it to `/lazy-wiki.knowledge-sweep`, which grows the domain-groups dictionary and refiles what accumulated.
 - **Comment preservation** — the special markers (`TODO:`, `TMP:`, `DBG:`, `ref:`, `opt:`, `guard:`, `limit:`, `Decision:`, `Domain(...)`) are untouched anywhere they appeared before the edit. Removing or rewording any of them is an issue regardless of whether the surrounding code looks cleaner without them.
 
@@ -86,7 +85,7 @@ Run the canonical aggregator. Path: `<repo>/cli/chk-js` (wrapper installed by `/
 
 `-q` is accepted and changes nothing: `chk-js` prints the same output with and without it.
 
-Aggregate every violation reported by `jscf` / `cmp` / `tsc` / `eslint`. `jscf` prints its findings as `note:` lines and still exits 0, so read the output, not only the exit code. Group the violations by file for the fix pass.
+Aggregate every violation reported by `jscf` / `cmp` / `tsc` / `eslint`. `jscf` prints each finding as a `<path>:<line>: note: [<check>] <message>` line and still exits 0, so read the output, not only the exit code. Group the violations by file for the fix pass.
 
 Outcome: `<N>-violations-from-chk` or `chk-clean`.
 
@@ -128,6 +127,7 @@ One line per task in the canonical list above, each with its outcome word. A mis
 ## Failure modes
 
 - **Step 3 manual review finds issues but Step 4 `chk-js` reports clean** — the checkers do not enforce every canon rule (documentation-block quality, contract consistency, comment preservation are out of their scope). The manual pass is mandatory; do not interpret a clean `chk-js` as evidence the file is review-complete.
+- **Step 2 ends with `listing-failed` and a `changed-files:` message** — `git` is not on `PATH`, the directory is not a git repository, or a git listing failed → fix what the message names, or pass the files to review explicitly.
 - **Step 4 cannot run: `cli/chk-js` is missing** — the repo never ran the install, or the wrappers were removed → run `/lazy-js.install`, then re-run this skill.
 - **Step 5 fix would modify a file under `tests/**`** — STOP and ask the user via `AskUserQuestion` naming the specific test file. Never silently retune a test to keep the suite green, and never bend correct code to satisfy a test that encodes an outdated contract; which side is wrong is the user's call.
 - **Step 6 re-verify still reports violations after Step 5 fixes landed** — the run ends with `<N>-issues-remain` and the remaining issue list in the Report, rather than looping silently. A persistent violation after a targeted fix usually means the issue spans more than one file or the canon rule was misread; surfacing it is correct behaviour.

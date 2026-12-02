@@ -14,8 +14,8 @@ verb `scaffold sync-plugin` for the templates, and the hook registers itself fro
 """
 from __future__ import annotations
 
-from typing import Protocol
-
+import abc
+import contextlib
 import json
 import os
 import re
@@ -53,32 +53,93 @@ from venv_spec import VenvSpec  # noqa: E402  # pylint: disable=import-error,wro
 _env_root = os.environ.get("CLAUDE_PLUGIN_ROOT")
 PLUGIN_ROOT = Path(_env_root).resolve() if _env_root else _BIN.parent
 
+# The consumer's tracked settings file, relative to the repository root
+SETTINGS_REL = ".claude/lazy.settings.json"
+
 
 # ----------------------------------------------------------------------------------------
-class _InstallPhase(Protocol):
+class BaseInstallPhase(abc.ABC):
   """
-  Protocol for a single install-phase handler.
-
-  Each concrete phase accepts the consumer repository directory at construction time and performs
-  one idempotent installation step when `run` is called.
+  Base of the install phases: one idempotent installation step against a consumer repository.
 
   Responsibilities:
-    - Accept the consumer directory at construction.
-    - Execute a single install step and return a POSIX exit code.
+    - Hold the consumer repository the phase works on.
+    - Land a file's bytes whole or not at all, and tell whether they landed.
+
+  Subclassing:
+    - Implement `run` to perform the phase and return its exit code.
+    - Pass `consumer_dir` to the base initializer so the phase knows the repository it works on.
+
+  Attributes:
+    consumer_dir: Root directory of the consumer repository being installed into.
   """
 
-  # waiver: Protocol type-stubs (`...` body) need no docstring; adding one re-trips pcf D1.
-  # pylint: disable=missing-function-docstring  # Protocol type-stubs carry no docstrings
+  def __init__(self, *, consumer_dir: Path) -> None:
+    """
+    Bind the phase to the consumer repository it installs into.
+
+    Args:
+      consumer_dir: Root directory of the consumer repository being installed into.
+    """
+    self.consumer_dir: Path = consumer_dir
 
 
-  def __init__(self, *, consumer_dir: Path) -> None: ...
+  @abc.abstractmethod
+  def run(self) -> int:
+    """
+    Run the phase and print its receipt.
+
+    Returns:
+      0 on success, 1 when the phase reports a failure.
+    """
 
 
-  def run(self) -> int: ...
+  @staticmethod
+  def _write_verified(target: Path, body: bytes) -> bool:
+    """
+    Write bytes to a file and confirm the file holds them.
+
+    Guarantees:
+      - The target either ends up holding exactly the given bytes or stays as it was, never a part of them.
+      - The answer is True only after the target was read back and found to hold the bytes.
+
+    Notes:
+      - A target that is a symbolic link is written through: the file it names is replaced, the link stays.
+      - An existing file keeps its permission bits.
+
+    Args:
+      target: File to create or replace; its parent directories are created when missing.
+      body: The bytes the file must hold afterwards.
+
+    Returns:
+      True when the file was read back and holds exactly `body`, False when any step failed.
+    """
+
+    # Contract:
+    # The target either ends up holding exactly the given bytes or stays as it was, never a part of them. The
+    # answer is True only after the target was read back and found to hold the bytes.
+
+    # the file a link names is the one replaced, so the consumer's link survives
+    real = target.resolve()
+    scratch = real.with_name(f".{real.name}.{os.getpid()}.tmp")
+
+    # the bytes land in a scratch file beside the target and replace it in one step; a step that fails leaves
+    # the target as it was and removes the scratch file
+    try:
+      real.parent.mkdir(parents = True, exist_ok = True)
+      scratch.write_bytes(body)
+      if real.exists():
+        shutil.copymode(real, scratch)
+      os.replace(scratch, real)
+      return real.read_bytes() == body
+    except OSError:
+      with contextlib.suppress(OSError):
+        scratch.unlink(missing_ok = True)
+      return False
 
 
 # ----------------------------------------------------------------------------------------
-class Phase1MirrorRules:
+class Phase1MirrorRules(BaseInstallPhase):
   """
   Install phase that mirrors the plugin's shipped rule files into the consumer's `.claude/rules/`
   directory.
@@ -90,15 +151,18 @@ class Phase1MirrorRules:
   Guarantees:
     - Leaves any consumer rule file not shipped by the plugin untouched.
     - Verifies each write by re-reading the target before reporting a successful outcome.
+    - Treats a plugin tree that carries no rule as a failed install, never an empty one.
 
   Attributes:
-    consumer_dir: Root directory of the consumer repository being installed into.
     source_dir: Directory holding the plugin's shipped rule files.
     target_dir: Consumer's rules directory that receives the mirrored files.
   """
 
   def __init__(self, *, consumer_dir: Path) -> None:
-    self.consumer_dir: Path = consumer_dir
+    # the base keeps the consumer repository
+    super().__init__(consumer_dir = consumer_dir)
+
+    # the shipped rules and where their mirrors go
     self.source_dir: Path = PLUGIN_ROOT / "rules"
     self.target_dir: Path = consumer_dir / ".claude/rules"
 
@@ -110,13 +174,17 @@ class Phase1MirrorRules:
     Guarantees:
       - Reports a rule as installed or refreshed only after its target has been read back and found to hold
         the shipped bytes; a write that does not verify is reported as failed and the run returns 1.
+      - A plugin tree that carries no rule is a broken install, never an empty one: nothing is written, the
+        receipt gains an `error` naming the directory searched, and the run returns 1.
 
     Notes:
       - Prints a JSON receipt to stdout mapping each rule filename to `installed`, `unchanged`,
-        `refreshed`, or `failed`.
+        `refreshed`, or `failed`; when the plugin tree carries no rule, the receipt maps nothing and names the
+        directory searched under `error`.
 
     Returns:
-      0 when every rule verified successfully, 1 when at least one write failed verification.
+      0 when every rule verified successfully, 1 when at least one write failed verification or the plugin
+      tree carries no rule.
     """
 
     # Contract:
@@ -128,8 +196,24 @@ class Phase1MirrorRules:
     # found to hold the shipped bytes; a write that does not verify is reported as failed, and
     # the run then returns 1.
 
+    # Contract:
+    # A plugin tree that carries no rule is a broken install, NEVER an empty one: nothing is written, the
+    # receipt gains an `error` naming the directory searched, and the run returns 1. The install skill stops
+    # on that exit code.
+
+    # the rules the plugin tree carries; a tree without the directory carries none
+    shipped: list[str] = []
+    if self.source_dir.is_dir():
+      shipped = sorted(name for name in os.listdir(self.source_dir) if name.endswith(".md"))
+
+    # guard: no rule to mirror means the plugin itself is incomplete, and the run must not read as a success
+    if not shipped:
+      error = f"the plugin carries no rule file under {self.source_dir}; update or reinstall the plugin"
+      print(json.dumps({ "phase": "phase1", "rules": {}, "error": error }, indent = 2))
+      return 1
+
+    # every shipped rule is reconciled with its mirror
     self.target_dir.mkdir(parents = True, exist_ok = True)
-    shipped = sorted(name for name in os.listdir(self.source_dir) if name.endswith(".md"))
     states = { name: self._mirror(name) for name in shipped }
     print(json.dumps({ "phase": "phase1", "rules": states }, indent = 2))
 
@@ -174,33 +258,39 @@ class Phase1MirrorRules:
       return "unchanged"
     else:
       state = "refreshed"
-    shutil.copyfile(source, target)
 
     # the write is only an outcome once the target actually holds the shipped bytes
-    if target.read_bytes() != shipped:
-      return "failed"
-    return state
+    return state if self._write_verified(target, shipped) else "failed"
 
 
 # ----------------------------------------------------------------------------------------
-class Phase2Wrappers:
+class Phase2Wrappers(BaseInstallPhase):
   """
   Install phase that writes byte-for-byte copies of the `cfg-py`, `chk-py` and `tst-py` wrapper scripts, the
   `lazy_python_locator.py` they and the shim locate the plugin through, and the `mypy/protected_access.py` plugin
-  shim into the consumer's `cli/` directory and ensures `.venv/` is listed in the consumer's `.gitignore`.
+  shim into the consumer's `cli/` directory and ensures `.venv` is listed in the consumer's `.gitignore`.
 
   Guarantees:
-    - Leaves a `.gitignore` that already ignores `.venv` byte-for-byte untouched.
+    - Leaves a `.gitignore` with a `.venv` or `/.venv` line byte-for-byte untouched; a directory-only `.venv/` or
+      `/.venv/` line loses its trailing slash in place and nothing else in the file changes.
     - Leaves a copy that already equals its shipped source unwritten.
     - Reports each file's outcome (`installed`, `unchanged`, `refreshed` or `failed`) in one JSON receipt.
     - Verifies each write by re-reading the target before reporting a successful outcome.
 
   Attributes:
-    consumer_dir: Root directory of the consumer repository.
+    TARGET_REL: Consumer directory the copies land in, relative to the repository root.
+    WRAPPERS: Each shipped source paired with the name its copy takes under the consumer directory.
+    IGNORE_LINE: Line install appends to the ignore file.
+    IGNORE_SPELLINGS: Every spelling of the line that already ignores the venv, a linked directory included.
+    IGNORE_DIR_ONLY: Every spelling that ignores the venv as a directory only.
+    DIR_ONLY_SLASH: Pattern of the trailing slash that makes a line directory-only, with what follows it.
+    DIR_ONLY_KEPT: Replacement that drops the slash `DIR_ONLY_SLASH` matched and keeps what follows it.
     target_dir: Directory receiving the wrapper scripts, the plugin locator and the shim.
     gitignore: The consumer's `.gitignore` file.
   """
 
+  # The consumer directory the copies land in, and every shipped source with the name its copy takes there
+  TARGET_REL = "cli"
   WRAPPERS = (
     ("templates/cfg-wrapper.sh", "cfg-py"),
     ("templates/chk-wrapper.sh", "chk-py"),
@@ -209,10 +299,25 @@ class Phase2Wrappers:
     ("bin/python_locator.py", "lazy_python_locator.py"),
   )
 
+  # The line install appends, and every spelling of it that already ignores the venv. The line has no trailing
+  # slash: a pattern that ends in one names directories only, and the venv of a job worktree arrives as a symbolic
+  # link, which git would then report as untracked
+  IGNORE_LINE = ".venv"
+  IGNORE_SPELLINGS = ( ".venv", "/.venv" )
+
+  # The spellings an earlier install wrote or a consumer chose that ignore a directory only, and the trailing slash
+  # that makes them so, with the white space and the line ending after it
+  IGNORE_DIR_ONLY = ( ".venv/", "/.venv/" )
+  DIR_ONLY_SLASH = re.compile(r"/(\s*)\Z")
+  DIR_ONLY_KEPT = r"\1"
+
 
   def __init__(self, *, consumer_dir: Path) -> None:
-    self.consumer_dir: Path = consumer_dir
-    self.target_dir: Path = consumer_dir / "cli"
+    # the base keeps the consumer repository
+    super().__init__(consumer_dir = consumer_dir)
+
+    # where the copies land, and the ignore file kept listing the venv
+    self.target_dir: Path = consumer_dir / self.TARGET_REL
     self.gitignore: Path = consumer_dir / ".gitignore"
 
 
@@ -222,21 +327,24 @@ class Phase2Wrappers:
     to the consumer's `cli/` directory and update `.gitignore`.
 
     Guarantees:
-      - Leaves a `.gitignore` that already ignores `.venv` byte-for-byte untouched.
+      - Leaves a `.gitignore` with a `.venv` or `/.venv` line byte-for-byte untouched; a `.venv/` or `/.venv/` line
+        loses its trailing slash in place and nothing else in the file changes; otherwise `.venv` is appended.
       - Writes each shipped file only when it is absent or differs from its shipped source; a copy already
         byte-identical to its source is never rewritten.
       - Prints one JSON receipt reporting each file as `installed`, `unchanged`, `refreshed` or `failed`, and
-        the `.gitignore` outcome as `ensured` or `already-present`.
+        the `.gitignore` outcome as `ensured`, `already-present` or `failed`.
       - Reports a file as installed or refreshed only after its target has been read back and found to hold
-        the shipped bytes; a write that does not verify is reported as failed and the run returns 1.
+        the shipped bytes; a write that does not verify is reported as failed and the run returns 1, as does a
+        `.gitignore` write that does not land.
 
     Returns:
-      0 when every copy verified, 1 when at least one write failed verification.
+      0 when every write verified, 1 when at least one write failed verification.
     """
 
     # Contract:
-    # A `.gitignore` that already ignores `.venv` is left byte-for-byte untouched; the
-    # ignore line is appended only when genuinely absent.
+    # A `.gitignore` with a line `.venv` or `/.venv` is left byte-for-byte untouched. A line `.venv/` or
+    # `/.venv/` is rewritten to drop its trailing slash where it stands, and nothing else in the file changes.
+    # Otherwise the line `.venv` is appended.
 
     # Contract:
     # Each shipped file is written only when it is absent or its bytes differ from the
@@ -247,13 +355,14 @@ class Phase2Wrappers:
     # The single printed JSON receipt has the keys `phase` (`phase2`), `wrappers` and
     # `gitignore`. `wrappers` maps each target file name to `installed` when the file was
     # absent, `refreshed` when its bytes differed, `unchanged`, or `failed` when the written
-    # copy does not hold the shipped bytes; `gitignore` is `ensured` or `already-present`.
+    # copy does not hold the shipped bytes; `gitignore` is `ensured`, `already-present` or `failed`.
     # Callers parse this structure.
 
     # Contract:
     # A file is reported as installed or refreshed only after its target has been read back and
     # found to hold the shipped bytes; a write that does not verify is reported as failed, and
-    # the run then returns 1.
+    # the run then returns 1. A `.gitignore` write that does not land is reported as `failed` and
+    # makes the run return 1 as well.
 
     self.target_dir.mkdir(parents = True, exist_ok = True)
     receipt: dict[str, str] = {}
@@ -271,13 +380,10 @@ class Phase2Wrappers:
         state = "installed"
       elif target.read_bytes() != body:
         state = "refreshed"
-      if state != "unchanged":
-        target.parent.mkdir(parents = True, exist_ok = True)
-        target.write_bytes(body)
 
-        # the write is only an outcome once the target actually holds the shipped bytes
-        if target.read_bytes() != body:
-          state = "failed"
+      # the write is only an outcome once the target actually holds the shipped bytes
+      if state != "unchanged" and not self._write_verified(target, body):
+        state = "failed"
       receipt[target_name] = state
 
     # one JSON receipt covers every copy and the ignore line
@@ -285,42 +391,61 @@ class Phase2Wrappers:
     print(json.dumps({ "phase": "phase2", "wrappers": receipt, "gitignore": gitignore }, indent = 2))
 
     # an unverified write must not read as a successful deploy, so it decides the exit code
-    if "failed" in receipt.values():
+    if "failed" in ( *receipt.values(), gitignore ):
       return 1
     return 0
 
 
   def _ensure_venv_gitignored(self) -> str:
     """
-    Append `.venv/` to the consumer's `.gitignore` when absent.
+    Make the consumer's `.gitignore` ignore `.venv`, a symbolic link of that name included.
+
+    Notes:
+      - Appends `.venv` when no line ignores the venv.
+      - A line that ignores it as a directory only (`.venv/`, `/.venv/`) loses its trailing slash where it
+        stands; every other byte of the file stays as it was.
 
     Returns:
-      `ensured` when the line was appended, `already-present` when the file already ignored `.venv`.
+      `ensured` when the line was appended or a directory-only line was rewritten, `already-present` when the
+      file already ignored the venv without a trailing slash, `failed` when the write did not land.
     """
 
     # Domain(install.reconciliation):
     # # Gitignore line reconciliation
-    # Once a line is present anywhere in the consumer's ignore file, install leaves that file
-    # byte-for-byte untouched — presence is an exact trimmed-line match, not a content search,
-    # so a broader pattern that happens to also ignore the same path still triggers a fresh
-    # append. When the line is genuinely absent, it is appended after a trailing newline is
-    # guaranteed on any prior content, never inserted elsewhere and never used to justify
-    # rewriting a line the consumer already wrote.
+    # The line install writes ignores the virtual environment whatever its kind, so it carries no trailing slash: a
+    # pattern ending in a slash matches directories only, and the environment of an isolated working copy of a job
+    # arrives as a link. Once a line without that slash that names the environment, anchored or not, is present
+    # anywhere in the consumer's ignore file, install leaves that file byte-for-byte untouched — presence is an
+    # exact trimmed-line match, not a content search, so a broader pattern that happens to also ignore the same path
+    # still triggers a fresh append. When the line is genuinely absent, it is appended after a trailing newline is
+    # guaranteed on any prior content, never inserted elsewhere. One older spelling is repaired instead of kept: a
+    # line that ignores the environment as a directory only does not cover it when it arrives as a link, so that
+    # line loses its trailing slash where it stands and nothing else in the file changes. No second line is ever
+    # added beside one that names the environment.
 
-    existing = self.gitignore.read_text(encoding = "utf-8") if self.gitignore.exists() else ""
+    # the line endings are kept as they are, so the file is read and written as bytes
+    existing = self.gitignore.read_bytes().decode("utf-8") if self.gitignore.exists() else ""
+    lines = existing.splitlines(keepends = True)
 
-    # guard: already ignored → leave the file byte-for-byte
-    if any(line.strip() in (".venv", ".venv/") for line in existing.splitlines()):
+    # guard: an ignore file that already lists the venv without a trailing slash stays byte-for-byte
+    if any(line.strip() in self.IGNORE_SPELLINGS for line in lines):
       return "already-present"
+
+    # a directory-only line is repaired in place, the first one when there are several
+    dir_only = next(( index for index, line in enumerate(lines) if line.strip() in self.IGNORE_DIR_ONLY ), None)
+    if dir_only is not None:
+      lines[dir_only] = self.DIR_ONLY_SLASH.sub(self.DIR_ONLY_KEPT, lines[dir_only], count = 1)
+      landed = self._write_verified(self.gitignore, "".join(lines).encode("utf-8"))
+      return "ensured" if landed else "failed"
 
     # append the line after a guaranteed trailing newline
     prefix = existing if existing == "" or existing.endswith("\n") else existing + "\n"
-    self.gitignore.write_text(prefix + ".venv/\n", encoding = "utf-8")
-    return "ensured"
+    landed = self._write_verified(self.gitignore, ( prefix + self.IGNORE_LINE + "\n" ).encode("utf-8"))
+    return "ensured" if landed else "failed"
 
 
 # ----------------------------------------------------------------------------------------
-class HomeWrappersPhase:
+class HomeWrappersPhase(BaseInstallPhase):
   """
   Install phase that writes `cfg-py`, `chk-py` and `tst-py` into `$HOME/.local/bin`.
 
@@ -329,11 +454,15 @@ class HomeWrappersPhase:
   `cli/` wrapper from the caller's directory.
 
   Guarantees:
-    - Reasserts the executable bit on every wrapper every run, even when its content
-      is already current.
+    - Reasserts the executable bit on every wrapper that is in place every run, even when its
+      content is already current.
+
+  Notes:
+    - A wrapper whose write does not land, or whose executable bit cannot be set, fails the phase with exit 1.
 
   Attributes:
-    consumer_dir: Root directory of the consumer repository.
+    TEMPLATES: Pairs of a shipped wrapper's file name under the plugin's templates and its installed command name.
+
     plugin_root: Root directory of the plugin shipping the wrapper templates.
     target_dir: Directory receiving the wrappers.
   """
@@ -347,7 +476,9 @@ class HomeWrappersPhase:
 
   def __init__(self, *, consumer_dir: Path) -> None:
     # consumer_dir is unused — the home wrappers install to a fixed, repo-independent target
-    self.consumer_dir: Path = consumer_dir
+    super().__init__(consumer_dir = consumer_dir)
+
+    # the plugin whose wrapper templates are deployed
     self.plugin_root: Path = PLUGIN_ROOT
 
     # `HOME` outranks the platform home directory, so the wrappers land in the `~/.local/bin` the invoking shell
@@ -357,12 +488,19 @@ class HomeWrappersPhase:
 
   def run(self) -> int:
     """
-    Write every wrapper, byte-verified, and set the exec bit on the written copies.
+    Deploy every wrapper and mark each one executable.
+
+    Guarantees:
+      - The executable bit is reasserted on every wrapper that is in place every run, even when its content is
+        already current, so a git client that stripped it is corrected without a content change.
+
+    Notes:
+      - Prints one JSON receipt to stdout, with `phase` set to `phase2b` and `wrappers` mapping each command name
+        to `installed`, `unchanged`, `refreshed` or `failed`.
 
     Returns:
-      0 on success.
+      0 when every wrapper is in place and executable, 1 when a write or the mode change failed.
     """
-    self.target_dir.mkdir(parents = True, exist_ok = True)
     receipt: dict = {}
     for template, name in self.TEMPLATES:
       # the shipped wrapper and where its copy goes
@@ -370,34 +508,43 @@ class HomeWrappersPhase:
       dst = self.target_dir / name
       body = src.read_bytes()
 
-      # an absent copy is installed, a differing one refreshed, an identical one left as it is
+      # an absent copy is installed, a differing one refreshed, an identical one left as it is; a write that does
+      # not land is failed
       state = "unchanged"
       if not dst.exists():
         state = "installed"
       elif dst.read_bytes() != body:
         state = "refreshed"
-      if state != "unchanged":
-        dst.write_bytes(body)
+      if state != "unchanged" and not self._write_verified(dst, body):
+        state = "failed"
 
       # Contract:
-      # The executable bit is reasserted on every wrapper every run, even when its
-      # content is already current, so a git client that stripped it is corrected without
-      # requiring a content change.
+      # The executable bit is reasserted on every wrapper that is in place every run, even
+      # when its content is already current, so a git client that stripped it is corrected
+      # without requiring a content change.
 
-      # apply the exec bit unconditionally, restoring it if a git client stripped it
-      dst.chmod(dst.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+      # a copy in place gets the exec bit back unconditionally; one whose mode cannot be changed is not a usable
+      # command
+      if state != "failed":
+        try:
+          dst.chmod(dst.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+        except OSError:
+          state = "failed"
       receipt[name] = state
+
+    # one receipt, and a failure anywhere fails the phase
     print(json.dumps({ "phase": "phase2b", "wrappers": receipt }, indent = 2))
-    return 0
+    return 1 if "failed" in receipt.values() else 0
 
 
 # ----------------------------------------------------------------------------------------
-class Phase3Pyproject:
+class Phase3Pyproject(BaseInstallPhase):
   """
   Install phase that bootstraps the consumer's `pyproject.toml` with checker-stack sections
   from the template.
 
-  Adds the checker-stack sections (with their nested sub-tables) that the consumer's file is missing,
+  A repository without a `pyproject.toml` gets one whose `[project]` name derives from the repository directory's
+  name. Adds the checker-stack sections (with their nested sub-tables) that the consumer's file is missing,
   and completes the missing sub-keys of any such section the consumer already has. A `[tool.mypy]`
   `plugins` list the consumer already has gains the template's plugin entries it lacks, after the
   consumer's own.
@@ -406,6 +553,8 @@ class Phase3Pyproject:
     - Never overwrites a sub-key the consumer has already set; a `plugins` list keeps every
       consumer entry, in order.
     - Never writes a file that does not parse as TOML.
+    - A `pyproject.toml` write that does not land leaves the file as it was, reports every item it would have
+      installed or extended as `failed`, and makes the run return 1.
     - Idempotent: re-running leaves the file byte-identical once every checker section
       carries every template sub-key and the `plugins` value lists every template entry or
       cannot be edited in place.
@@ -417,7 +566,14 @@ class Phase3Pyproject:
       hand.
 
   Attributes:
-    consumer_dir: Root directory of the consumer repository being installed into.
+    CHECKER_SECTIONS: Checker-stack sections every install merges into the consumer's file.
+    OPTIONAL_SECTIONS: Checker-stack sections merged only when their environment flag is set, keyed to the flag name.
+    PLUGINS_SECTION: Checker section whose `plugins` list install extends instead of leaving alone.
+    PLUGINS_KEY: Key of the list that install extends in that section.
+    NAME_INVALID: Pattern of a run of characters that cannot appear in a derived project name.
+    NAME_SEPARATOR: Hyphen that replaces each such run.
+    NAME_FALLBACK: Project name used when nothing is left of the directory name.
+    WRITTEN_STATES: Item states that a write which did not land takes back and reports as failed.
     target: Path to the consumer's `pyproject.toml` file.
     template: Path to the plugin's template file supplying the checker-stack sections.
     manual_edits: Notes naming each skipped edit the operator must make by hand.
@@ -433,13 +589,25 @@ class Phase3Pyproject:
   PLUGINS_SECTION = "mypy"
   PLUGINS_KEY = "plugins"
 
+  # A project name: lowercase ASCII letters and digits, every other run of characters one hyphen, never led or
+  # trailed by one; the fallback when nothing is left
+  NAME_INVALID = re.compile(r"[^a-z0-9]+")
+  NAME_SEPARATOR = "-"
+  NAME_FALLBACK = "project"
+
+  # The states of the items a write that did not land takes back
+  WRITTEN_STATES = ( "installed", "extended" )
+
   # Matches a top-level `key = ...` line (no leading indent) starting a new key's block;
   # an indented continuation line (array/table element) is not a new key.
   _KEY_LINE = re.compile(r"^([A-Za-z0-9_-]+)\s*=")
 
 
   def __init__(self, *, consumer_dir: Path) -> None:
-    self.consumer_dir: Path = consumer_dir
+    # the base keeps the consumer repository
+    super().__init__(consumer_dir = consumer_dir)
+
+    # the consumer's project file, the shipped defaults, and the edits left to the operator
     self.target: Path = consumer_dir / "pyproject.toml"
     self.template: Path = PLUGIN_ROOT / "templates/pyproject-defaults.toml"
     self.manual_edits: list[str] = []
@@ -453,9 +621,11 @@ class Phase3Pyproject:
     Guarantees:
       - Every run prints exactly one JSON receipt to stdout, whether the file was written or nothing changed.
       - The receipt carries `phase` set to `phase3`; `sections`, mapping each checker section to `installed`,
-        `extended`, `unchanged` or `manual-edit`; `plugins`, the outcome of extending the `[tool.mypy]`
-        `plugins` list as `extended`, `unchanged` or `manual-edit`; and `manual_edits`, one note per edit left
-        to the operator, empty when none is owed.
+        `extended`, `unchanged`, `manual-edit` or `failed`; `plugins`, the outcome of extending the
+        `[tool.mypy]` `plugins` list as `extended`, `unchanged`, `manual-edit` or `failed`; and `manual_edits`,
+        one note per edit left to the operator, empty when none is owed.
+      - When the `pyproject.toml` write does not land, the file stays as it was, every item this run would have
+        reported `installed` or `extended` is reported `failed`, and the run returns 1.
 
     Notes:
       - An existing file that is not valid TOML, or whose `tool` key is not a table, is never written: every
@@ -463,16 +633,18 @@ class Phase3Pyproject:
         error, or the non-table `tool` key).
 
     Returns:
-      0 in every case, including when edits are left to the operator.
+      0 when no write failed, 1 when the `pyproject.toml` write did not land; an edit left to the operator does
+      not fail the phase.
     """
 
     # Contract:
     # Every run ends by printing exactly one JSON receipt to stdout, whether the file was written or
     # nothing changed. The receipt carries `phase` set to `phase3`; `sections`, mapping each checker
-    # section the phase handles to `installed`, `extended`, `unchanged` or `manual-edit`; `plugins`,
-    # the outcome of extending the `[tool.mypy]` `plugins` list as `extended`, `unchanged` or
-    # `manual-edit`; and `manual_edits`, a list of notes, one per edit left to the operator, empty when
-    # none is owed. The install skill parses it to pick its outcome and relays each note as written.
+    # section the phase handles to `installed`, `extended`, `unchanged`, `manual-edit` or `failed`;
+    # `plugins`, the outcome of extending the `[tool.mypy]` `plugins` list as `extended`, `unchanged`,
+    # `manual-edit` or `failed`; and `manual_edits`, a list of notes, one per edit left to the operator,
+    # empty when none is owed. The install skill parses it to pick its outcome and relays each note as
+    # written.
 
     # Domain(install.reconciliation):
     # # Checker-configuration section completion
@@ -491,8 +663,8 @@ class Phase3Pyproject:
     # the shipped defaults every merge below draws from
     template_text = self.template.read_text(encoding = "utf-8")
 
-    # a repo with no pyproject yet gets a minimal [project] stanza to merge onto
-    existing_text = '[project]\nname = "consumer"\nversion = "0.1.0"\n'
+    # a repo with no pyproject yet gets a minimal [project] stanza, named after its directory, to merge onto
+    existing_text = f'[project]\nname = "{self.build_project_name(self.consumer_dir.name)}"\nversion = "0.1.0"\n'
     if self.target.exists():
       existing_text = self.target.read_text(encoding = "utf-8")
     original_text = existing_text
@@ -584,13 +756,41 @@ class Phase3Pyproject:
     # Contract:
     # The `pyproject.toml` written here always parses as TOML.
 
+    # Contract:
+    # When the `pyproject.toml` write does not land, the file stays as it was, every item this run would have
+    # reported `installed` or `extended` is reported `failed`, and the run returns 1. Otherwise the run returns
+    # 0, also when edits are left to the operator.
+
     # write the merged document unless nothing changed in a file that already exists
+    landed = True
     if existing_text != original_text or not self.target.exists():
-      self.target.write_text(existing_text, encoding = "utf-8")
+      landed = self._write_verified(self.target, existing_text.encode("utf-8"))
+
+    # guard: an item this run changed did not reach the file when the write did not land, and the run fails
+    if not landed:
+      states = { name: "failed" if state in self.WRITTEN_STATES else state for name, state in states.items() }
+      self._print_receipt(states, "failed" if plugins_state in self.WRITTEN_STATES else plugins_state)
+      return 1
 
     # the receipt names every item's outcome, including the edits left to the operator
     self._print_receipt(states, plugins_state)
     return 0
+
+
+  @classmethod
+  def build_project_name(cls, directory_name: str) -> str:
+    """
+    Turn a directory name into a project name.
+
+    Args:
+      directory_name: Name of the project's directory.
+
+    Returns:
+      The name in lowercase with every run of characters other than ASCII letters and digits replaced by one
+      hyphen, without a leading or trailing hyphen; `project` when nothing is left.
+    """
+    name = cls.NAME_INVALID.sub(cls.NAME_SEPARATOR, directory_name.lower()).strip(cls.NAME_SEPARATOR)
+    return name or cls.NAME_FALLBACK
 
 
   def _print_receipt(self, sections: dict[str, str], plugins: str) -> None:
@@ -803,14 +1003,10 @@ class Phase3Pyproject:
 
 
 # ----------------------------------------------------------------------------------------
-class Phase4Pch:
+class Phase4Pch(BaseInstallPhase):
   """
   Install phase that probes for the PyCharm `inspect.sh` CLI tool and reports its availability.
   """
-
-  def __init__(self, *, consumer_dir: Path) -> None:
-    self.consumer_dir: Path = consumer_dir
-
 
   def run(self) -> int:
     """
@@ -827,7 +1023,7 @@ class Phase4Pch:
 
 
 # ----------------------------------------------------------------------------------------
-class Phase5Overlay:
+class Phase5Overlay(BaseInstallPhase):
   """
   Install phase that creates per-topic guideline overlay stub files under the
   consumer's `docs/guidelines/python/` directory.
@@ -836,7 +1032,8 @@ class Phase5Overlay:
     - Never overwrites an overlay file the consumer has already created for a topic.
 
   Attributes:
-    consumer_dir: Root directory of the consumer repository being installed into.
+    TOPICS: Guideline topics that each get an overlay stub.
+
     target_dir: Consumer's overlay directory that receives the stub files.
   """
 
@@ -844,7 +1041,10 @@ class Phase5Overlay:
 
 
   def __init__(self, *, consumer_dir: Path) -> None:
-    self.consumer_dir: Path = consumer_dir
+    # the base keeps the consumer repository
+    super().__init__(consumer_dir = consumer_dir)
+
+    # where the overlay stubs land
     self.target_dir: Path = consumer_dir / "docs/guidelines/python"
 
 
@@ -853,22 +1053,22 @@ class Phase5Overlay:
     Write a stub overlay file for each topic that does not already exist.
 
     Guarantees:
+      - An overlay file the consumer has already created for a topic is never overwritten, regardless of its
+        contents.
       - Every run prints exactly one JSON receipt to stdout.
       - The receipt carries `phase` set to `phase5` and `overlays`, mapping each topic overlay filename to
-        `installed` when this run wrote the stub or `unchanged` when the file already existed.
+        `installed` when this run wrote the stub, `unchanged` when the file already existed, or `failed` when
+        the write did not land.
 
     Returns:
-      0 on success.
+      0 when every missing stub was written, 1 when a write failed.
     """
 
     # Contract:
     # Every run ends by printing exactly one JSON receipt to stdout. The receipt carries `phase` set to
     # `phase5` and `overlays`, mapping the filename of each topic overlay the phase handles to
-    # `installed` when this run wrote the stub or `unchanged` when the file already existed. The
-    # install skill derives its outcome from it.
-
-    # the overlay directory must exist before any stub is written
-    self.target_dir.mkdir(parents = True, exist_ok = True)
+    # `installed` when this run wrote the stub, `unchanged` when the file already existed, or `failed` when
+    # the write did not land. The install skill derives its outcome from it.
 
     # every topic gets a stub unless the consumer already has one, and its state goes into the receipt
     states: dict[str, str] = {}
@@ -883,12 +1083,12 @@ class Phase5Overlay:
       if target.exists():
         states[target.name] = "unchanged"
         continue
-      target.write_text(self.build_stub_content(topic), encoding = "utf-8")
-      states[target.name] = "installed"
+      landed = self._write_verified(target, self.build_stub_content(topic).encode("utf-8"))
+      states[target.name] = "installed" if landed else "failed"
 
-    # the receipt names every overlay's outcome
+    # the receipt names every overlay's outcome, and a failed write fails the phase
     print(json.dumps({ "phase": "phase5", "overlays": states }, indent = 2))
-    return 0
+    return 1 if "failed" in states.values() else 0
 
 
   @classmethod
@@ -923,7 +1123,7 @@ class Phase5Overlay:
 
 
 # ----------------------------------------------------------------------------------------
-class Phase6EnvSource:
+class Phase6EnvSource(BaseInstallPhase):
   """
   Install phase that records `python.env_source` in the consumer's `lazy.settings.json`
   when the repo ships a recognised environment-bootstrap script.
@@ -938,12 +1138,16 @@ class Phase6EnvSource:
       candidates are reported without being recorded.
 
   Notes:
-    - The outcome is reported on stdout as a status word, followed by the recorded path or the candidate list
-      when one applies; an explicit choice passed through
-      `LAZY_PYTHON_ENV_SOURCE` is recorded in place of detection.
+    - The outcome is reported on stdout as a status word, followed by the recorded path, the candidate list or the
+      failure reason when one applies; an explicit choice passed through `LAZY_PYTHON_ENV_SOURCE` is recorded in
+      place of detection.
+    - A settings file that cannot be read, or a settings write that does not land, is reported as
+      `env-source-failed: <reason>` and fails the phase with exit 1.
 
   Attributes:
-    consumer_dir: Root directory of the consumer repository being installed into.
+    CANDIDATES: Paths, relative to the repository root, of the scripts detection recognises.
+    OVERRIDE_ENV: Environment variable that carries an explicit choice of script.
+
     settings: Path to the consumer's `.claude/lazy.settings.json` file.
   """
 
@@ -952,16 +1156,30 @@ class Phase6EnvSource:
 
 
   def __init__(self, *, consumer_dir: Path) -> None:
-    self.consumer_dir: Path = consumer_dir
-    self.settings: Path = consumer_dir / ".claude/lazy.settings.json"
+    # the base keeps the consumer repository
+    super().__init__(consumer_dir = consumer_dir)
+
+    # the consumer's tracked settings file
+    self.settings: Path = consumer_dir / SETTINGS_REL
 
 
   def run(self) -> int:
     """
-    Record `python.env_source` per the phase's decision rule and emit an outcome word.
+    Record the environment-source script in the consumer's settings and print an outcome word.
+
+    Guarantees:
+      - Once `python.env_source` is recorded, a later install run never overwrites it.
+      - `python.env_source` is auto-recorded only when detection finds exactly one candidate script; multiple
+        candidates are reported and never auto-recorded.
+
+    Notes:
+      - Prints one status word to stdout: `env-source-already-set`, `env-source-no-candidate`,
+        `env-source-multiple: <candidates>`, `env-source-recorded: <path>` or `env-source-failed: <reason>`.
+      - Writes the consumer's settings file only when a value is recorded.
 
     Returns:
-      0 always; a missing or unwritten value is a benign no-op, not a failure.
+      0 when the value was recorded or nothing had to be written; 1 when the settings file cannot be read or the
+      write did not land.
     """
 
     # Contract:
@@ -977,8 +1195,15 @@ class Phase6EnvSource:
     # exactly one recognised candidate exists; finding several is reported without picking one,
     # leaving the ambiguity for a human to resolve rather than silently guessing.
 
+    # guard: settings that cannot be read are never written over
+    try:
+      data = self._load()
+    except (OSError, ValueError) as error:
+      print(f"env-source-failed: {SETTINGS_REL} cannot be read ({error})")
+      return 1
+
     # guard: a recorded value is authoritative — never overwrite it
-    if self._has_env_source():
+    if self._has_env_source(data):
       print("env-source-already-set")
       return 0
 
@@ -987,9 +1212,7 @@ class Phase6EnvSource:
 
     # the skill passes an explicit choice back when it disambiguated multiple candidates; it is recorded as given
     if override:
-      self._record(override)
-      print(f"env-source-recorded: {override}")
-      return 0
+      return self._record(data, override)
 
     # auto-detection: probe the conventional bootstrap-script locations
     found = [ candidate for candidate in self.CANDIDATES if (self.consumer_dir / candidate).is_file() ]
@@ -1001,9 +1224,7 @@ class Phase6EnvSource:
 
     # a single candidate is unambiguous and is recorded as found
     if len(found) == 1:
-      self._record(found[0])
-      print(f"env-source-recorded: {found[0]}")
-      return 0
+      return self._record(data, found[0])
 
     # Contract:
     # `python.env_source` is auto-recorded only when detection finds exactly one candidate
@@ -1014,14 +1235,18 @@ class Phase6EnvSource:
     return 0
 
 
-  def _has_env_source(self) -> bool:
+  @staticmethod
+  def _has_env_source(data: dict) -> bool:
     """
     Report whether an `env_source` key is present under the `python` section.
+
+    Args:
+      data: The parsed settings mapping.
 
     Returns:
       True when the section carries an `env_source` key (any value), otherwise False.
     """
-    section = self._load().get("python")
+    section = data.get("python")
     return isinstance(section, dict) and "env_source" in section
 
 
@@ -1031,21 +1256,36 @@ class Phase6EnvSource:
 
     Returns:
       The parsed settings mapping, or an empty mapping when the file is missing or blank.
+
+    Raises:
+      OSError: The settings file cannot be read.
+      ValueError: The settings file is not valid UTF-8 JSON, or its top level is not an object.
     """
     # guard: absent settings file → empty mapping (first-write path)
     if not self.settings.exists():
       return {}
-    return json.loads(self.settings.read_text(encoding = "utf-8") or "{}")
+    data = json.loads(self.settings.read_text(encoding = "utf-8") or "{}")
+
+    # guard: settings of another shape have no section to record into
+    if not isinstance(data, dict):
+      raise ValueError("the top level is not an object")
+    return data
 
 
-  def _record(self, path: str) -> None:
+  def _record(self, data: dict, path: str) -> int:
     """
-    Persist `path` as `python.env_source`, preserving every other section verbatim.
+    Persist `path` as `python.env_source`, leaving every other section as it is.
+
+    Notes:
+      - Prints `env-source-recorded: <path>` when the write landed, `env-source-failed: <reason>` when it did not.
 
     Args:
+      data: The already-loaded settings mapping; the value is recorded into it and the whole mapping is written.
       path: Repo-relative (or absolute) path to the environment-bootstrap script to record.
+
+    Returns:
+      0 when the value was recorded, 1 when the write did not land.
     """
-    data = self._load()
     section = data.get("python")
 
     # guard: a missing or non-mapping python section starts from an empty one
@@ -1053,12 +1293,17 @@ class Phase6EnvSource:
       section = {}
     section["env_source"] = path
     data["python"] = section
-    self.settings.parent.mkdir(parents = True, exist_ok = True)
-    self.settings.write_text(json.dumps(data, indent = 2) + "\n", encoding = "utf-8")
+
+    # guard: a write that did not land is reported failed and fails the phase
+    if not self._write_verified(self.settings, ( json.dumps(data, indent = 2) + "\n" ).encode("utf-8")):
+      print(f"env-source-failed: {SETTINGS_REL} could not be written")
+      return 1
+    print(f"env-source-recorded: {path}")
+    return 0
 
 
 # ----------------------------------------------------------------------------------------
-class Phase7Expert:
+class Phase7Expert(BaseInstallPhase):
   """
   Install phase that registers the code-reviewer agent as an expert in the consumer's
   `lazy.settings.json`, so the review phase is dispatchable from the expert runtime as well
@@ -1070,8 +1315,16 @@ class Phase7Expert:
     - Registering or refreshing the entry never alters any other expert or top-level
       section of the settings file.
 
+  Notes:
+    - The outcome is reported on stdout as a status word: `expert-registered`, `expert-refreshed`,
+      `expert-already-registered` or `expert-failed`. A settings file that cannot be read, or a settings write
+      that does not land, is reported as `expert-failed: <reason>` and fails the phase with exit 1.
+
   Attributes:
-    consumer_dir: Root directory of the consumer repository being installed into.
+    EXPERT_KEY: Key of the reviewer's entry inside the experts section.
+    EXPERT_ENTRY: Shipped form of the reviewer's entry.
+    MANAGED_FIELDS: Entry fields the install owns and corrects whenever they drift.
+
     settings: Path to the consumer's `.claude/lazy.settings.json` file.
   """
 
@@ -1104,16 +1357,31 @@ class Phase7Expert:
 
 
   def __init__(self, *, consumer_dir: Path) -> None:
-    self.consumer_dir: Path = consumer_dir
-    self.settings: Path = consumer_dir / ".claude/lazy.settings.json"
+    # the base keeps the consumer repository
+    super().__init__(consumer_dir = consumer_dir)
+
+    # the consumer's tracked settings file
+    self.settings: Path = consumer_dir / SETTINGS_REL
 
 
   def run(self) -> int:
     """
     Ensure the reviewer expert entry exists and its install-managed fields are current.
 
+    Guarantees:
+      - Registering or refreshing the entry never alters any other expert entry or any other top-level section
+        of the settings file; both are carried through unchanged.
+      - Refreshing an existing entry rewrites only its install-managed fields (`agent`, `aspects`); every other
+        field on the entry, including operator-set ones, is left exactly as recorded.
+
+    Notes:
+      - Prints one status word to stdout: `expert-registered: <key>`, `expert-refreshed: <key>`,
+        `expert-already-registered` or `expert-failed: <reason>`.
+      - Writes the consumer's settings file only when the entry is registered or refreshed.
+
     Returns:
-      0 always; the registration or refresh is additive and cannot fail the install.
+      0 when the entry is registered, refreshed or already whole; 1 when the settings file cannot be read or the
+      write did not land.
     """
 
     # Contract:
@@ -1121,7 +1389,12 @@ class Phase7Expert:
     # entry or any other top-level section of the settings file; both are carried through
     # unchanged.
 
-    data = self._load()
+    # guard: settings that cannot be read are never written over
+    try:
+      data = self._load()
+    except (OSError, ValueError) as error:
+      print(f"expert-failed: {SETTINGS_REL} cannot be read ({error})")
+      return 1
     experts = data.get("experts")
 
     # guard: a settings file with no experts section yet starts from an empty mapping
@@ -1132,9 +1405,7 @@ class Phase7Expert:
     if self.EXPERT_KEY not in experts:
       experts[self.EXPERT_KEY] = dict(self.EXPERT_ENTRY)
       data["experts"] = experts
-      self._write(data)
-      print(f"expert-registered: {self.EXPERT_KEY}")
-      return 0
+      return self._write(data, f"expert-registered: {self.EXPERT_KEY}")
 
     # an entry on record is compared field-by-field against the shipped form, not accepted whole
     entry = experts[self.EXPERT_KEY]
@@ -1158,9 +1429,7 @@ class Phase7Expert:
       entry[field] = self.EXPERT_ENTRY[field]
     experts[self.EXPERT_KEY] = entry
     data["experts"] = experts
-    self._write(data)
-    print(f"expert-refreshed: {self.EXPERT_KEY}")
-    return 0
+    return self._write(data, f"expert-refreshed: {self.EXPERT_KEY}")
 
 
   def _load(self) -> dict:
@@ -1169,26 +1438,47 @@ class Phase7Expert:
 
     Returns:
       The parsed settings mapping, or an empty mapping when the file is missing or blank.
+
+    Raises:
+      OSError: The settings file cannot be read.
+      ValueError: The settings file is not valid UTF-8 JSON, or its top level is not an object.
     """
     # guard: absent settings file → empty mapping (first-write path)
     if not self.settings.exists():
       return {}
-    return json.loads(self.settings.read_text(encoding = "utf-8") or "{}")
+    data = json.loads(self.settings.read_text(encoding = "utf-8") or "{}")
+
+    # guard: settings of another shape have no section to record into
+    if not isinstance(data, dict):
+      raise ValueError("the top level is not an object")
+    return data
 
 
-  def _write(self, data: dict) -> None:
+  def _write(self, data: dict, outcome: str) -> int:
     """
-    Persist `data` as the consumer's tracked settings file.
+    Persist `data` as the consumer's tracked settings file and print the outcome word.
+
+    Notes:
+      - Prints `outcome` when the write landed, `expert-failed: <reason>` when it did not.
 
     Args:
       data: The full settings mapping to write.
+      outcome: The outcome word printed when the write landed.
+
+    Returns:
+      0 when the write landed, 1 when it did not.
     """
-    self.settings.parent.mkdir(parents = True, exist_ok = True)
-    self.settings.write_text(json.dumps(data, indent = 2) + "\n", encoding = "utf-8")
+
+    # guard: a write that did not land is reported failed and fails the phase
+    if not self._write_verified(self.settings, ( json.dumps(data, indent = 2) + "\n" ).encode("utf-8")):
+      print(f"expert-failed: {SETTINGS_REL} could not be written")
+      return 1
+    print(outcome)
+    return 0
 
 
 # ----------------------------------------------------------------------------------------
-class Phase8VenvRefresh:
+class Phase8VenvRefresh(BaseInstallPhase):
   """
   Install phase that brings the project venv, and the venv of this host's daemon checkout, up to date.
 
@@ -1230,8 +1520,6 @@ class Phase8VenvRefresh:
     GATE_PATH: Field name of the checkout path in the gate verb's JSON answer.
     ENV_REPO_ROOT: Name of the environment variable that names the repository a refresh works in.
     ENV_PROJECT_DIR: Name of the environment variable a refresh clears.
-
-    consumer_dir: Root directory of the consumer repository being installed into.
   """
 
   # Receipt keys: the two sections and their fields
@@ -1252,16 +1540,6 @@ class Phase8VenvRefresh:
   GATE_STATE, GATE_PATH = "state", "path"
   # The environment names a refresh sets or clears, so cfg resolves the intended project
   ENV_REPO_ROOT, ENV_PROJECT_DIR = "LAZY_REPO_ROOT", "CLAUDE_PROJECT_DIR"
-
-
-  def __init__(self, *, consumer_dir: Path) -> None:
-    """
-    Bind the phase to the consumer repository it refreshes.
-
-    Args:
-      consumer_dir: Root directory of the consumer repository being installed into.
-    """
-    self.consumer_dir: Path = consumer_dir
 
 
   @staticmethod
@@ -1455,7 +1733,7 @@ def main() -> int:
   phase = sys.argv[1]
 
   # every phase name the install skill may dispatch, mapped to its runner
-  phases: dict[str, type[_InstallPhase]] = {
+  phases: dict[str, type[BaseInstallPhase]] = {
     "phase1": Phase1MirrorRules,
     "phase2": Phase2Wrappers,
     "phase2b": HomeWrappersPhase,

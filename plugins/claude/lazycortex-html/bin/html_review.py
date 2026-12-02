@@ -30,8 +30,14 @@ import html_locator  # noqa: E402  # pylint: disable=import-error,wrong-import-p
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
 # pylint: disable-next=import-error,wrong-import-position
+from html_changed_files import (  # noqa: E402
+  ChangedFileLister,
+  ChangedFilesError,
+)
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
+# pylint: disable-next=import-error,wrong-import-position
 from html_files import (  # noqa: E402
-  CheckSettings,
   CheckSetupError,
   FileLister,
 )
@@ -45,6 +51,7 @@ PLUGIN_ROOT = _BIN.parent
 
 # The plugin manifest, relative to the plugin root, and the keys that declare the languages it provides.
 _MANIFEST_REL = Path(".claude-plugin") / "plugin.json"
+
 _KEY_PROVIDES = "provides_languages"
 _KEY_EXTENSIONS = "extensions"
 
@@ -84,14 +91,10 @@ _MANIFEST_SUFFIX = ".json"
 _STAMP_FORMAT = "%Y-%m-%d_%H-%M-%S"
 _GENERATED_FORMAT = "%Y-%m-%d %H:%M:%S UTC"
 
-# The git program and the queries the scope is built from; names come back separated by NUL, as they are on disk.
+# The git program, and the query that resolves a base ref.
 _GIT = "git"
 _GIT_IN_DIR = "-C"
-_GIT_CHANGED = ( "diff", "--name-only", "-z" )
-_GIT_UNTRACKED = ( "ls-files", "--others", "--exclude-standard", "-z" )
-_GIT_INDEXED = ( "ls-files", "--cached", "-z" )
 _GIT_VERIFY = ( "rev-parse", "--verify", "--quiet" )
-_GIT_HEAD = "HEAD"
 
 # The Claude CLI call of a headless dispatch, and the environment switch that asks for one.
 _CLAUDE = "claude"
@@ -111,14 +114,13 @@ _RULE_ENCODING = "utf-8-sig"
 # Line endings: content is hashed with LF endings.
 _CRLF = b"\r\n"
 _LF = b"\n"
-_NUL = "\0"
 
 # Width and byte order of the length every hashed field is prefixed with.
 _LENGTH_BYTES = 8
 _LENGTH_ORDER: Literal["big"] = "big"
 
-# How many leading characters of the scope key a manifest name carries beside its time stamp.
-_KEY_SLICE = 12
+# The paths that stand for the aggregator's default target rather than for a named path.
+_DOT_PATHS = ( ".", "./" )
 
 # The rule name printed for a finding that cites none, and the placeholders of a finding with no file or line.
 _DEFAULT_RULE = "guideline"
@@ -168,6 +170,7 @@ class ManifestKey(enum.StrEnum):
     FILES: The repo-relative paths under review.
     GUIDELINES: The guideline layers mapped to their files.
     FINDINGS_PATH: Where the reviewer writes its findings document.
+    BASE: The commit the reviewed change is diffed against; left out when it is the last commit.
     FINDINGS: The list of findings inside a findings document.
   """
 
@@ -177,6 +180,7 @@ class ManifestKey(enum.StrEnum):
   FILES = "files"
   GUIDELINES = "guidelines"
   FINDINGS_PATH = "findings_path"
+  BASE = "base"
   FINDINGS = "findings"
 
 
@@ -234,8 +238,8 @@ class GitQuery:
   """
   Questions put to git about one repository.
 
-  Answers which files a working tree changed and whether a ref names a commit. A machine without git, or a git
-  that fails, gives no answer instead of an error.
+  Answers whether a ref names a commit, and which commit. A machine without git, or a git that fails, gives no
+  answer instead of an error.
   """
 
   def __init__(self, repo: Path) -> None:
@@ -292,34 +296,25 @@ class GitQuery:
       True when the ref resolves to a commit; False when it does not, or when git cannot answer.
     """
 
-    return bool(self.run(*_GIT_VERIFY, f"{ref}^{{commit}}"))
+    return self.find_commit(ref) is not None
 
-  def list_changed(self, base: str | None = None) -> list[str]:
+  def find_commit(self, ref: str) -> str | None:
     """
-    List the files the working tree changed against a base, together with the files git does not track yet.
+    Find the commit a ref names now.
 
     Notes:
       - Starts the `git` program.
 
     Args:
-      base: Ref the working tree is compared with; None means the last commit.
+      ref: Ref to resolve.
 
     Returns:
-      The names of the changed files, those git tracks first, then the untracked ones; empty when git cannot answer.
-      A file the change deleted is named too. In a repository with no commit yet, every file the index holds stands
-      for a tracked change.
+      The full hash of the commit; None when the ref names no commit, or when git cannot answer.
     """
 
-    # what the working tree changed against the base, or everything the index holds when no base is named and
-    # there is no commit to compare with yet
-    if base or self.is_commit(_GIT_HEAD):
-      tracked = self.run(*_GIT_CHANGED, base or _GIT_HEAD)
-    else:
-      tracked = self.run(*_GIT_INDEXED)
-
-    # then the files git does not track yet
-    outputs = ( tracked, self.run(*_GIT_UNTRACKED) )
-    return [ name for output in outputs if output for name in output.split(_NUL) if name ]
+    # git prints the hash of the commit on one line; no output is no commit
+    found = ( self.run(*_GIT_VERIFY, f"{ref}^{{commit}}") or "" ).strip()
+    return found or None
 
 
 # ----------------------------------------------------------------------------------------
@@ -331,7 +326,7 @@ class ScopeResolver:
   markup and style files a review judges.
   """
 
-  def __init__(self, repo: Path, *, exclude: tuple[str, ...] = ()) -> None:
+  def __init__(self, repo: Path) -> None:
     """
     Prepare to resolve the scope of reviews in one repository.
 
@@ -340,20 +335,18 @@ class ScopeResolver:
 
     Args:
       repo: Root of the repository, which reviewed paths are relative to.
-      exclude: Path globs, relative to the repository root, of files the project leaves out of checking.
 
     Raises:
       CheckSetupError: If the plugin manifest that declares the file extensions cannot be read or declares no
         language.
     """
 
-    # the root reviewed paths are relative to, and the globs of the files the project leaves out
+    # the root reviewed paths are relative to
     self._repo: Path = repo.resolve()
-    self._exclude: tuple[str, ...] = exclude
 
-    # the lister that knows the plugin's extensions, and the queries that name what changed
-    self._lister: FileLister = FileLister(self._repo, exclude = exclude)
-    self._git: GitQuery = GitQuery(self._repo)
+    # the lister that knows the plugin's extensions, and the one that names what changed
+    self._lister: FileLister = FileLister(self._repo)
+    self._changed: ChangedFileLister = ChangedFileLister(self._repo)
 
   def resolve(self, paths: list[str], base: str | None = None, *, start: Path | None = None) -> list[str]:
     """
@@ -368,8 +361,8 @@ class ScopeResolver:
       - Reads the file system, and runs `git` to find the changed files and to list a named directory.
 
     Args:
-      paths: Files and directories the caller names, reviewed as given, so the repository root named as a path is
-        the whole project; empty means the files the working tree changed.
+      paths: Files and directories the caller names; empty, or only a bare `.` or `./`, means the files the working
+        tree changed.
       base: Ref the changes are taken against; None means the last commit. Used only when no path is named.
       start: Directory a relative named path is read against; None means the repository root.
 
@@ -377,7 +370,8 @@ class ScopeResolver:
       The repo-relative paths of the files to review.
 
     Raises:
-      ReviewError: If a named path lies outside the repository, whether or not it exists.
+      ReviewError: If a named path lies outside the repository, whether or not it exists, or the changed files
+        cannot be listed.
       CheckSetupError: If a named path inside the repository does not exist.
     """
 
@@ -388,19 +382,22 @@ class ScopeResolver:
     # caller moves it back to where a unit of work started, so work that landed several commits is reviewed
     # whole; before the first commit every staged file counts as changed. Only files carrying one of the
     # extensions the plugin declares for its languages are reviewed, and the files a markup check never
-    # reads are never reviewed either. A file the project excludes from checking
-    # stays out of the changed set and out of a named directory, and is reviewed only when named itself. Named
-    # paths are reviewed as given: the root of the project named as a path is the whole project, unchanged
-    # files included. A path outside the repository is refused whether or not it exists, because a review
-    # belongs to one repository.
+    # reads are never reviewed either, and neither are the templates install deploys into the project and replaces
+    # on every run, unless named. What the checker settings exclude from checking is still reviewed. A bare
+    # current-directory marker handed down by an outer pipeline counts as no path named, not as a request to
+    # review the entire tree. A path outside the repository is refused whether or not it exists, because a
+    # review belongs to one repository.
 
     # Contract:
     # The returned paths are relative to the repository root, deduplicated and sorted, whichever source
     # produced them. When paths are given they alone decide the scope: the changed set is never added to them.
 
+    # a bare '.' is the aggregator's default target, not a request to review the whole tree
+    explicit = [ raw for raw in paths if raw not in _DOT_PATHS ]
+
     # named paths decide the scope alone
-    if paths:
-      named = [ ( start or self._repo ) / raw for raw in paths ]
+    if explicit:
+      named = [ ( start or self._repo ) / raw for raw in explicit ]
 
       # guard: a review covers this repository's files only, so a path that leaves it is refused before any listing
       if (outside := [ str(path) for path in named if not path.resolve().is_relative_to(self._repo) ]):
@@ -408,27 +405,12 @@ class ScopeResolver:
       return [ target.rel for target in self._lister.find_all_targets(named)
                if target.path.is_relative_to(self._repo) ]
 
-    # a file deleted by the change still shows in the diff and cannot be read
-    changed = [ self._repo / name for name in self._git.list_changed(base) if ( self._repo / name ).is_file() ]
-
-    # guard: nothing changed; an empty list would ask the lister for the whole project
-    if not changed:
-      return []
-    return [ target.rel for target in self._lister.find_all_targets(changed)
-             if target.path.is_relative_to(self._repo) and not self._is_excluded(target.rel) ]
-
-  def _is_excluded(self, rel: str) -> bool:
-    """
-    Tell whether an exclude glob of the project matches a reported path.
-
-    Args:
-      rel: Repo-relative path of a file.
-
-    Returns:
-      True when at least one glob matches.
-    """
-
-    return any(fnmatch.fnmatch(rel, pattern) for pattern in self._exclude)
+    # the changed set is the one the changed-files verb lists; a git that cannot answer is an error, never an empty
+    # scope that reads as nothing to review
+    try:
+      return self._changed.find_all_changed(base)
+    except ChangedFilesError as error:
+      raise ReviewError(str(error)) from error
 
 
 # ----------------------------------------------------------------------------------------
@@ -690,7 +672,7 @@ class ReviewStore:
     self._repo: Path = repo
     self._review_dir: Path = repo / REVIEW_DIR
 
-  def compute_scope_key(self, files: list[str], guidelines: dict[str, list[str]]) -> str:
+  def compute_scope_key(self, files: list[str], guidelines: dict[str, list[str]], *, base: str | None = None) -> str:
     """
     Compute the key that identifies one review scope by its content.
 
@@ -700,6 +682,8 @@ class ReviewStore:
       - Contents that differ only in CRLF versus LF line endings count as the same.
       - A change in the content of any reviewed file or any guideline file gives a different key.
       - Two scopes that differ in where a path ends and its content begins never share a key.
+      - A different base commit, or a base where there was none, gives a different key; a scope without a base
+        keeps the key it had before the base entered the key.
 
     Notes:
       - Reads every reviewed file and every guideline file.
@@ -707,6 +691,7 @@ class ReviewStore:
     Args:
       files: Repo-relative paths under review.
       guidelines: Guideline layers mapped to the paths of their files, as handed to the reviewer.
+      base: Commit the reviewed change is diffed against; None means the last commit.
 
     Returns:
       The hex digest of the scope.
@@ -730,6 +715,11 @@ class ReviewStore:
     # as the same. A change in the content of any reviewed file or any guideline file gives a different key.
     # Two scopes that differ in where a path ends and its content begins never share a key.
 
+    # Contract:
+    # A different base commit, or a base where there was none, gives a different key: part of the review judges
+    # the change against its base, so a verdict reached on another change is never reused. A scope reviewed
+    # without a base keeps the key it had before the base entered the key.
+
     # every reviewed file enters by its path and its content, after the count of the files
     fields: list[bytes] = [ str(len(files)).encode(_ENCODING) ]
     for name in files:
@@ -742,6 +732,11 @@ class ReviewStore:
       fields.extend(( layer.encode(_ENCODING), str(len(paths)).encode(_ENCODING) ))
       for path in paths:
         fields.extend(( Path(path).name.encode(_ENCODING), ( self._repo / path ).read_bytes().replace(_CRLF, _LF) ))
+
+    # the change is judged against its base, so the same files against another base are another review; a scope
+    # without a base adds nothing here
+    if base is not None:
+      fields.extend(( ManifestKey.BASE.encode(_ENCODING), base.encode(_ENCODING) ))
 
     # each field is prefixed by its length, so no content can pass for the end of one field and the start of the
     # next
@@ -794,15 +789,17 @@ class ReviewStore:
         return self._review_dir / name
     return None
 
-  def write_manifest(self, files: list[str], key: str, guidelines: dict[str, list[str]]) -> tuple[Path, Path]:
+  def write_manifest(self, files: list[str], key: str, guidelines: dict[str, list[str]], *,
+                     base: str | None = None) -> tuple[Path, Path]:
     """
     Write the review manifest of a scope for the reviewer agent.
 
     Guarantees:
       - The `findings_path` the manifest records is the exact path, relative to the repository root, the reviewer
-        writes its verdict to; it sits in the review directory beside the manifest and shares its name stem, made of
-        the time stamp and the start of the scope key.
-      - Two scopes asked in the same second never share a manifest or a findings document name.
+        writes its verdict to; it sits in the review directory beside the manifest and shares its name stem, the
+        time stamp.
+      - The manifest carries a `base` key exactly when the review is taken against a base commit, holding the
+        hash of that commit.
 
     Notes:
       - Creates the review directory when it is absent, and writes the manifest file into it.
@@ -811,6 +808,7 @@ class ReviewStore:
       files: Repo-relative paths under review.
       key: Scope key of the review.
       guidelines: Guideline layers mapped to the paths of their files, recorded in the manifest as given.
+      base: Commit the reviewed change is diffed against; None means the last commit.
 
     Returns:
       The path of the manifest and the path the reviewer is to write its findings document to.
@@ -821,27 +819,34 @@ class ReviewStore:
 
     # Contract:
     # The `findings_path` the manifest records is the exact path, relative to the repository root, the reviewer
-    # writes its verdict to; it sits in the review directory beside the manifest and shares its name stem, made
-    # of the time stamp and the start of the scope key. Two scopes asked in the same second never share a
-    # manifest or a findings document name.
+    # writes its verdict to; it sits in the review directory beside the manifest and shares its name stem, the
+    # time stamp.
 
-    # the shared stem pairs a manifest with the findings document written back for it: the time stamp keeps the
-    # names in the order they were asked for, the start of the scope key keeps two scopes asked in one second apart
+    # Contract:
+    # The manifest carries a `base` key exactly when the review is taken against a base commit, and the key holds
+    # the hash of that commit, so the reviewer reads the change from the same base the scope was built from.
+
+    # the shared time stamp is what pairs a manifest with the findings document written back for it
     now = datetime.now(UTC)
-    stem = f"{now.strftime(_STAMP_FORMAT)}_{key[:_KEY_SLICE]}"
+    stem = now.strftime(_STAMP_FORMAT)
     manifest_path = self._review_dir / f"{stem}{_MANIFEST_SUFFIX}"
     findings_path = self._review_dir / f"{stem}{_FINDINGS_SUFFIX}"
 
     # the manifest carries everything the reviewer needs, so it discovers nothing on its own
-    self._review_dir.mkdir(parents = True, exist_ok = True)
-    manifest_path.write_text(json.dumps({
+    manifest: dict[str, object] = {
       ManifestKey.GENERATED: now.strftime(_GENERATED_FORMAT),
       ManifestKey.REPO: str(self._repo),
       ManifestKey.SCOPE_KEY: key,
       ManifestKey.FILES: files,
       ManifestKey.GUIDELINES: guidelines,
       ManifestKey.FINDINGS_PATH: findings_path.relative_to(self._repo).as_posix(),
-    }, indent = _JSON_INDENT) + "\n", encoding = _ENCODING)
+    }
+
+    # the reviewer reads the change from the same base the scope was built from
+    if base is not None:
+      manifest[ManifestKey.BASE] = base
+    self._review_dir.mkdir(parents = True, exist_ok = True)
+    manifest_path.write_text(json.dumps(manifest, indent = _JSON_INDENT) + "\n", encoding = _ENCODING)
     return manifest_path, findings_path
 
 
@@ -960,24 +965,22 @@ class ReviewPhase:
     - Report every refusal as one line on standard error and the failure code.
   """
 
-  def __init__(self, repo: Path, plugin_root: Path, *, settings_root: Path | None = None,
-               start: Path | None = None) -> None:
+  def __init__(self, repo: Path, plugin_root: Path, *, start: Path | None = None) -> None:
     """
     Prepare the review phase of one repository.
 
     Args:
       repo: Root of the repository under review.
       plugin_root: Absolute root of the plugin tree that holds the canon.
-      settings_root: Directory whose settings configure the run; None means the repository root.
-      start: Directory a relative named path is read against; None means the repository root.
+      start: Directory a relative named path is read against, and the printed manifest and findings paths are
+        relative to; None means the repository root.
     """
 
     # the repository under review, and the plugin tree that holds the canon
     self._repo: Path = repo.resolve()
     self._plugin_root: Path = plugin_root
 
-    # the directory whose settings configure the run, and the one a relative path is read against
-    self._settings_root: Path = settings_root or self._repo
+    # the directory a relative path is read against and the printed paths lead from
     self._start: Path = start or self._repo
 
     # where the manifests and the verdicts of this repository are kept
@@ -989,8 +992,8 @@ class ReviewPhase:
 
     Guarantees:
       - A run that cannot be carried out — a base ref that resolves to no commit, a named path that does not exist
-        or lies outside the repository, settings, the plugin manifest, a reviewed file, a guideline or a stored
-        findings document that cannot be read — returns 1 with one line on standard error naming the cause, and
+        or lies outside the repository, the plugin manifest, a reviewed file, a guideline or a stored findings
+        document that cannot be read — returns 1 with one line on standard error naming the cause, and
         writes no manifest.
       - A headless dispatch that fails returns 1 with one line on standard error naming the cause; the manifest
         written for it stays.
@@ -1004,7 +1007,8 @@ class ReviewPhase:
         Claude CLI when headless mode is requested through `CHK_REVIEW`.
 
     Args:
-      paths: Files and directories to review; empty means the files the working tree changed.
+      paths: Files and directories to review; empty, or only a bare `.` or `./`, means the files the working tree
+        changed.
       base: Ref the changes are taken against; None means the last commit.
 
     Returns:
@@ -1014,8 +1018,8 @@ class ReviewPhase:
 
     # Contract:
     # A run that cannot be carried out — a base ref that resolves to no commit, a named path that does not
-    # exist or lies outside the repository, settings, the plugin manifest, a reviewed file, a guideline or a
-    # stored findings document that cannot be read — returns 1 with one line on standard error naming the
+    # exist or lies outside the repository, the plugin manifest, a reviewed file, a guideline or a stored
+    # findings document that cannot be read — returns 1 with one line on standard error naming the
     # cause, and writes no manifest. A headless dispatch that fails returns 1 with one line on standard error
     # naming the cause; the manifest written for it stays.
 
@@ -1043,7 +1047,8 @@ class ReviewPhase:
         Claude CLI when headless mode is requested through `CHK_REVIEW`.
 
     Args:
-      paths: Files and directories to review; empty means the files the working tree changed.
+      paths: Files and directories to review; empty, or only a bare `.` or `./`, means the files the working tree
+        changed.
       base: Ref the changes are taken against; None means the last commit.
 
     Returns:
@@ -1053,19 +1058,19 @@ class ReviewPhase:
       ReviewError: If the base ref resolves to no commit, a named path lies outside the repository, the plugin
         manifest cannot be read or declares no language or extension, a findings document cannot be read or carries
         no list of findings, or a headless dispatch fails.
-      CheckSetupError: If the settings cannot be read or have the wrong shape, the plugin manifest cannot be read
-        or declares no language, or a named path inside the repository does not exist.
+      CheckSetupError: If the plugin manifest cannot be read or declares no language, or a named path inside the
+        repository does not exist.
       OSError: If a reviewed file, a guideline, a directory to list or the manifest cannot be read or written, or
         the Claude CLI cannot be started.
     """
 
     # guard: an unknown ref would diff against nothing and read as "nothing to review"
-    if base and not GitQuery(self._repo).is_commit(base):
+    base_commit = GitQuery(self._repo).find_commit(base) if base else None
+    if base and base_commit is None:
       raise ReviewError(f"base ref {base!r} does not resolve to a commit")
 
     # the scope decides everything below: the key, the manifest and whether an earlier verdict applies
-    exclude = CheckSettings.load(self._settings_root).exclude
-    files = ScopeResolver(self._repo, exclude = exclude).resolve(paths, base, start = self._start)
+    files = ScopeResolver(self._repo).resolve(paths, base, start = self._start)
 
     # guard: nothing to review, the phase has no work
     if not files:
@@ -1074,7 +1079,8 @@ class ReviewPhase:
 
     # the layers are collected once, so the key covers exactly what the manifest hands the reviewer
     guidelines = GuidelineLayers(self._repo, self._plugin_root).collect()
-    key = self._store.compute_scope_key(files, guidelines)
+    # a ref may move on, so the commit it names now is what the key and the manifest carry
+    key = self._store.compute_scope_key(files, guidelines, base = base_commit)
 
     # opt: the scope key covers the content of every reviewed file and of every guideline layer, so a change to any
     # of them yields another key and never reuses a stale verdict
@@ -1084,7 +1090,7 @@ class ReviewPhase:
       return FindingsDocument.print_all(FindingsDocument.load(cached))
 
     # a scope nobody reviewed yet gets a manifest for the agent to pick up
-    manifest_path, findings_path = self._store.write_manifest(files, key, guidelines)
+    manifest_path, findings_path = self._store.write_manifest(files, key, guidelines, base = base_commit)
 
     # the headless switch is the only way this phase starts an agent itself
     if os.environ.get(_HEADLESS_ENV) == _HEADLESS_VALUE:
@@ -1092,9 +1098,9 @@ class ReviewPhase:
 
     # the caller gets the dispatch and the render directives word for word
     print(f"review: PENDING — {len(files)} file(s) in scope")
-    print(f"review: manifest {manifest_path.relative_to(self._repo).as_posix()}")
+    print(f"review: manifest {Path(os.path.relpath(manifest_path, self._start)).as_posix()}")
     print(f"review: dispatch agent {REVIEWER_AGENT} with that manifest, then render its findings:")
-    print(f"review:   {RENDER_COMMAND} {findings_path.relative_to(self._repo).as_posix()}")
+    print(f"review:   {RENDER_COMMAND} {Path(os.path.relpath(findings_path, self._start)).as_posix()}")
     print(_MSG_UNFINISHED)
 
     # Domain(htmltool.lint-pipeline):
@@ -1158,7 +1164,7 @@ def main(argv: list[str] | None = None) -> int:
   Returns:
     The exit code of the phase: 0 for a review or a rendered document with no FAIL finding and for a scope with no
     file, 1 for a FAIL finding or a refused run, 2 for a pending review, for a findings document given together
-    with a scope, and for a repository or settings directory that cannot be resolved.
+    with a scope, and for a repository that cannot be resolved.
 
   Raises:
     SystemExit: If the command line cannot be parsed or asks for its help text.
@@ -1192,10 +1198,9 @@ def main(argv: list[str] | None = None) -> int:
       print(f"review: {error}", file = sys.stderr)
       return EXIT_FAILED
 
-  # guard: without a repository and its settings directory there is no place to run the phase in
+  # guard: without a repository there is no place to run the phase in
   try:
-    phase = ReviewPhase(html_locator.query_repo_root(), Path(args.plugin_root).resolve(),
-                        settings_root = html_locator.query_settings_root(), start = Path.cwd())
+    phase = ReviewPhase(html_locator.query_repo_root(), Path(args.plugin_root).resolve(), start = Path.cwd())
   except OSError as error:
     print(f"review: cannot resolve the repository: {error}", file = sys.stderr)
     return EXIT_USAGE

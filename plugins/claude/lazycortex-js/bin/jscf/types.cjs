@@ -63,9 +63,9 @@
  */
 
 /**
- * One problem the checker reports for a source line.
+ * One problem the checker reports for a source line, under the name of the check that found it.
  *
- * @typedef {{ line: number, message: string }} Finding
+ * @typedef {{ line: number, check: string, message: string }} Finding
  */
 
 /**

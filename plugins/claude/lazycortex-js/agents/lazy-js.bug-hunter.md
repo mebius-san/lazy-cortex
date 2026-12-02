@@ -85,7 +85,7 @@ Outcome: `<N>-bugs-fixed`, `<M>-unresolved`, or `no-bugs`.
 
 ## Step 7 — Verify with toolchain
 
-1. `chk-js all <file> -q` for each file this run changed or created; fix every violation it reports in those files. `jscf` findings are `note:` lines that leave the exit code at 0 — read the output.
+1. `chk-js all <file> -q` for each file this run changed or created; fix every violation it reports in those files. `jscf` findings are `<path>:<line>: note: [<check>] <message>` lines that leave the exit code at 0 — read the output.
 2. `tst-js <module> -q` for each module this run touched.
 
 Outcome: `clean` or `<N>-left-red`, where `<N>` counts the tests of unresolved bugs.

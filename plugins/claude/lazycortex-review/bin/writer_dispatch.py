@@ -38,7 +38,7 @@ import collect_ops as _collect_ops  # noqa: E402  # pylint: disable=import-error
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
 # pylint: disable-next=import-error,wrong-import-position
-import coordinator_dispatch as _coordinator_dispatch  # noqa: E402
+import review_coordinator_dispatch as _coordinator_dispatch  # noqa: E402
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
 import core_settings as _core_settings  # noqa: E402  # pylint: disable=import-error,wrong-import-position
@@ -1176,11 +1176,9 @@ def _ask_core(repo: Path, bundle: dict) -> dict:
     RuntimeError: When core cannot be found or refuses the call.
     OSError: When core cannot be launched.
   """
-  # the plugin's one core `dispatch-job` call lives in `coordinator_dispatch`, looked up at call time
+  # the plugin's one core `dispatch-job` call lives in `review_coordinator_dispatch`, looked up at call time
   try:
-    # waiver: the whole-project mypy run resolves the bare name to lazycortex-specs' same-named module, which has
-    # no `core_dispatch_job`; at runtime the sys.path.insert above loads this bin's own sibling
-    answer = _coordinator_dispatch.core_dispatch_job(repo, bundle)  # type: ignore[attr-defined]
+    answer = _coordinator_dispatch.core_dispatch_job(repo, bundle)
   # core ran and reported success, and what it printed cannot be read: the job may stand in the queue
   except ValueError as error:
     raise QueueAnswerError(f"core answered the queue call with output that cannot be read: {error}") from error

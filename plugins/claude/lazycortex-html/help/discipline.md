@@ -13,8 +13,8 @@ source_skills:
   - lazy-html.markup-guidelines
   - lazy-html.style
 last_regen: 2026-12-02
-source_sha: 56db5207d6853233715997d17008016c5aac1d0e
-surface_sha: c7c454e17d88e57050c062a22f984ba04d7ac8f1c70b982c3598b4245e6eb600
+source_sha: 1f9dc51178154ac9b64448a170469e242a97e3e2
+surface_sha: 5dfac07db36a891794ba27b3751cfdb8882d0e41fa378b4a677a52d10c26b9f8
 ---
 # Markup discipline: one canon for pages, templates and CSS
 
@@ -24,13 +24,16 @@ The block has two layers. Two short rules carry the reminders Claude breaks most
 
 ## What's in this block
 
-**`lazy-html.style` (rule).** Loads on every `.html`, `.htm`, `.html.j2`, `.html.jinja`, `.html.jinja2` and `.css` file. It lists the most-violated markup and CSS rules, the order in which to verify work, and the hard prohibitions. The reminders include:
+**`lazy-html.style` (rule).** Loads on every `.html`, `.htm`, `.html.j2`, `.html.jinja`, `.html.jinja2` and `.css` file. It lists the most-violated markup and CSS rules, the order in which to verify work, the cadence of the guideline review, and the hard prohibitions. The reminders include:
 
-- two-space indentation and lines of at most 117 characters;
+- two-space indentation and lines within the configured length limit (117 characters by default);
 - one root per fragment, and a fixed order inside `<head>`;
 - no inline `style` unless its value is a template expression;
+- characters or named references such as `&mdash;`, never numeric ones;
 - kebab-case class and id names, and snake_case template names, each at least three characters;
-- one declaration per line in CSS, ordered from outside in;
+- template order: `extends`, then imports, then `set`, macros and blocks, with one space on each side of `=` in `{% set %}` and keyword arguments;
+- a wrapped opening tag aligned under its first attribute, every element closed, every `{% endblock %}` named, every `<button>` carrying a `type`;
+- in CSS, one declaration and one selector per line, declarations ordered from outside in, selectors chaining at most three compounds;
 - colour literals only inside custom-property declarations;
 - a waiver for `!important`, a duplicated property or a vendor prefix.
 
@@ -46,26 +49,27 @@ The block has two layers. Two short rules carry the reminders Claude breaks most
 
 - layout, wrapped opening tags and blank lines;
 - the structure of a complete page and of a template (`extends`, imports, `set`, macros, blocks);
-- naming for classes, ids and template names;
-- inline styles, character references and the accessibility floor;
+- naming for classes, ids and template names, with macro names starting with a verb and loop variables named after their item;
+- inline styles, character references, behaviour hooks and the accessibility floor;
 - spacing and quoting inside template tags.
 
 Each rule is marked with the check that enforces it, or flagged as judged in review.
 
 **`lazy-html.css-guidelines` (reference).** The same treatment for CSS:
 
-- one thing per line;
-- the top-to-bottom structure of a stylesheet, and the outside-in declaration order in a table;
+- one thing per line, including a long comma-separated value split over lines;
+- the top-to-bottom structure of a stylesheet, and the outside-in declaration order in a table of five groups: position and layout, box model, typography, visual, motion;
 - named values: colours, and sizes, durations and layers that more than one rule uses;
-- custom-property naming by category (`--color-…`, `--space-…`, and so on);
-- the rules of use for `!important`, duplicate properties, selector depth and vendor prefixes.
+- custom-property naming by category (`--color-…`, `--space-…`, `--font-…`, `--radius-…`, `--shadow-…`, `--layer-…`, `--duration-…`);
+- the rules of use for `!important`, duplicate properties, selector depth (also inside `:is()`, `:not()`, `:where()` and `:has()`) and vendor prefixes.
 
 **`lazy-html.comment-guidelines` (reference).** The long form of the comments rule: every marker with its meaning, the waiver mechanism, and the exact format of `Domain(…):` and `Contract:` blocks with examples in each comment syntax.
 
 **`lazy-html.checking-guidelines` (reference).** How the markup checker behaves:
 
-- the two phases, `hcf` and `djl`, and every check of `hcf`;
-- the verification order and the guideline review phase;
+- the two phases, `hcf` and `djl`, and every check of `hcf`, with a note on which ones accept a waiver;
+- how the output reads: one line per finding, a summary line per phase, and the exit status of each phase;
+- the verification order and the guideline review phase, including what the review judges;
 - the djLint rule set the canon uses, waivers, and the optional `html` configuration section.
 
 **`lazy-html.guidelines-index` (reference).** The entry point. It says which file to read for which job: markup and comment guidelines for pages and templates, CSS and comment guidelines for stylesheets, the checking guidelines for running checks. It also states the boundaries below.
@@ -81,12 +85,37 @@ Which file to reach for:
 - **Running or interpreting checks:** the checking guidelines.
 - **Reviewing markup:** the first three files.
 
+### The order work is verified in
+
+The style rule fixes when each check runs, so that scope matches the moment of the work:
+
+1. **After every task or fix:** `bash ./cli/chk-html all <file> -q`, both phases on the files just edited. When more than three files in one directory changed, point it at the directory instead. Every finding is fixed before moving on, including ones that were there before the edit.
+2. **When the implementation is complete, after each cycle of review and fixes, and before any commit:** `bash ./cli/chk-html all -q` from the project root, with no path.
+3. **The guideline review:** `bash ./cli/chk-html review`, covered below.
+4. **The final gate:** once, when all work is finished and nothing is left open, the whole-project run again. Claude reads its full output rather than a filtered view. Green means exit 0 and a `Success` summary line from every phase, because the `hcf` phase reports its findings in the summary line, not in its exit status.
+
+A project that ships its own check aggregator can declare it through the `html.check_cmd` setting. That command then replaces `chk-html` at every step above, the review included; the order stays the same.
+
+### The guideline review
+
+The checkers prove form. They cannot tell whether a purpose comment states a purpose, whether a name says what the element is, whether repeated markup should be one macro, whether a waiver's reason holds, or whether the change moved a marker comment. The review phase covers those.
+
+- `chk-html review` collects the files in scope, every guideline layer that applies and the project overlays, then names the `lazy-html.code-reviewer` agent to dispatch. It never calls a model itself, and it exits with status 2 while the review is pending.
+- Claude dispatches that agent, which only reports findings and never edits. The findings are rendered with `chk-html review --render <findings.json>`, with severity `FAIL`, `WARN` or `INFO`. A `FAIL` blocks the commit exactly as a checker finding does.
+- One review carries the whole canon, so it runs per unit of work, not per edit. It is recommended at the end of a logical piece of work and after a subagent cycle that produced substantial markup. It is mandatory at the end of a full cycle of planned work: a plan whose last step skipped the review is not finished.
+- By default the review looks at the working tree against `HEAD`. For work with intermediate commits Claude passes `--base <ref>` naming the commit the work started from, so the whole unit is reviewed together.
+- A pending review is never left undecided. Either the agent is dispatched, or, when it cannot be dispatched in the current context, Claude asks you what to do with that scope. Mentioning the pending review in a summary does not count.
+- While the review reports even one finding, in old code or new, only you close it. Claude reports the findings and waits; it does not declare them pre-existing or acceptable on its own.
+
+### Rules that bind Claude's behaviour
+
 A few rules in the canon bind Claude's behaviour, and no tool run can see them:
 
 - A touched file is brought fully clean, including findings that were there before your edit.
-- `chk-html` is always run with `-q`, on the changed file after each task and on the whole project before a commit: `bash ./cli/chk-html all -q`.
+- `chk-html` is always run with `-q`: `bash ./cli/chk-html all -q`.
+- When Claude tells you how to run the checks, it names only the project's runner: no alternatives, no optional variants.
 - djLint is never run by hand, because its own defaults are a different rule set and ignore waivers.
-- No check is disabled or relaxed without your explicit approval for that exact change. That covers an `exclude` entry, an extra allowed language and a raised line limit. When the markup is right and the check is wrong, Claude proposes a narrow waiver and asks.
+- No check is disabled or relaxed without your explicit approval for that exact change. That covers an `exclude` entry, an extra allowed language, a raised line limit, a djLint config file in the project and a tool directive. When the markup is right and the check is wrong, Claude proposes a narrow waiver and asks.
 - A waiver comment is the only exemption mechanism. Tool directives such as `djlint:off` are not used.
 - Marker comments already in a file are never removed, reworded or moved without your approval.
 - Claude never writes a `Domain(…):` block by hand. It dispatches `lazy-html.domain-writer`, and for a `Contract:` block `lazy-html.contract-writer`.

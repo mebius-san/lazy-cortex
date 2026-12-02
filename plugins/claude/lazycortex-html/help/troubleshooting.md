@@ -3,17 +3,17 @@ chapter_type: troubleshooting
 summary: Common failures when installing lazycortex-html and checking markup with chk-html and check-style — symptoms, likely causes, fixes.
 diagram_spec:
   - anchor: "Symptoms during install"
-    request: "Decision tree routing by observed symptom during /lazy-html.install: split on the symptom (missing rules file, failed copy, PATH warning, write-protected template, djLint via uvx or missing, no tier entries, expert failed). Each leaf names the troubleshooting entry that solves it."
+    request: "Decision tree routing by observed symptom during /lazy-html.install: split on the symptom (missing rules file, failed copy, PATH warning, write-protected template, djLint via uvx or missing, no tier entries, expert failed, project.toml manual edit). Each leaf names the troubleshooting entry that solves it."
     kind_hint: decision-tree
   - anchor: "Symptoms during check-style"
-    request: "Decision tree routing by observed symptom during /lazy-html.check-style: split on the symptom (chk-html missing, djl phase stops, listing failed, manual findings with clean checker, review pending). Each leaf names the troubleshooting entry that solves it."
+    request: "Decision tree routing by observed symptom during /lazy-html.check-style: split on the symptom (chk-html missing, djl phase stops, phases not run, listing failed, manual findings with clean checker, review pending). Each leaf names the troubleshooting entry that solves it."
     kind_hint: decision-tree
 source_skills:
   - lazy-html.check-style
   - lazy-html.install
 last_regen: 2026-12-02
-source_sha: 56db5207d6853233715997d17008016c5aac1d0e
-surface_sha: 4d7c9a0bab1d74b11cba724c41bec9a25b3cb1d2aabb7932ee68441bbd40e570
+source_sha: 1f9dc51178154ac9b64448a170469e242a97e3e2
+surface_sha: 8cf4d0026df6f275352195ea6f767787ce05edf498f192b716adc416f1f3be1d
 ---
 # Troubleshooting
 
@@ -97,6 +97,16 @@ surface_sha: 4d7c9a0bab1d74b11cba724c41bec9a25b3cb1d2aabb7932ee68441bbd40e570
 
 ---
 
+## Step 9 reports `project-manual-edit`
+
+**Symptom**: The last step of `/lazy-html.install` ends with `project-manual-edit` and prints a note naming an edit to make. Nothing was written to `project.toml`.
+
+**Likely cause**: `project.toml` is not valid TOML, or it defines `html` or `html.hcf` as an inline table or a plain value, so the install cannot add the missing keys without guessing at your layout.
+
+**Fix**: Make the edit the note names in `project.toml`, then re-run `/lazy-html.install`. Every other table and comment in the file is left as you wrote it.
+
+---
+
 ## `bash ./cli/chk-html` says the file does not exist
 
 **Symptom**: Running the checker, or `/lazy-html.check-style` at its automated-checks step, fails because `cli/chk-html` cannot be found.
@@ -114,6 +124,16 @@ surface_sha: 4d7c9a0bab1d74b11cba724c41bec9a25b3cb1d2aabb7932ee68441bbd40e570
 **Likely cause**: No `djlint` at that version is on `PATH`, and `uvx` is not available to fetch it.
 
 **Fix**: Run `/lazy-html.install`. It installs the pinned djLint when `uv` is present; see the `djlint-missing` entry above if `uv` is not.
+
+---
+
+## A `chk all: FAILED at <phase>` line names phases that did not run
+
+**Symptom**: The automated-checks step prints `chk all: FAILED at <phase> — not run: <phases>` on standard error.
+
+**Likely cause**: One phase stopped the run, so the phases it lists never executed and their findings are still unknown.
+
+**Fix**: Fix what stopped the run and run `chk-html all` again. Do not treat the file as clean until a run completes every phase.
 
 ---
 
@@ -154,41 +174,41 @@ surface_sha: 4d7c9a0bab1d74b11cba724c41bec9a25b3cb1d2aabb7932ee68441bbd40e570
 ```mermaid
 %%{init: {'themeVariables':{'lineColor':'#000','textColor':'#000','edgeLabelBackground':'#fff'},'themeCSS':'.edgeLabel{background-color:transparent!important}.edgeLabel p{background-color:transparent!important}','flowchart':{'diagramPadding':5,'useMaxWidth':true}}}%%
 flowchart TD
-  installSymptom{"Which symptom appears during /lazy-html.install?"}
-  djlintStatus{"Which status does the djLint step report?"}
+  observedSymptom{"Which symptom appeared during /lazy-html.install?"}
 
-  missingRulesEntry["Entry: Install stops in Step 1 with a missing file under rules/"]
-  failedCopyEntry["Entry: Step 2 reports failed when deploying chk-html"]
-  pathWarningEntry["Entry: Step 3 reports path-warning"]
-  writeProtectedEntry["Entry: Step 5 exits with code 3"]
-  djlintViaUvxEntry["Entry: Step 6 reports djlint-via-uvx"]
-  djlintMissingEntry["Entry: Step 6 reports djlint-missing"]
-  noEntriesEntry["Entry: Step 7 answers no-entries"]
-  expertFailedEntry["Entry: Step 8 reports expert-failed"]
+  missingRulesFile["Entry: Install stops in Step 1 with a missing file under rules/"]
+  chkHtmlCopyFailed["Entry: Step 2 reports failed when deploying chk-html"]
+  pathWarning["Entry: Step 3 reports path-warning"]
+  writeProtectedTemplate["Entry: Step 5 exits with code 3"]
+  djlintViaUvx["Entry: Step 6 reports djlint-via-uvx"]
+  djlintMissing["Entry: Step 6 reports djlint-missing"]
+  noTierEntries["Entry: Step 7 answers no-entries"]
+  expertFailed["Entry: Step 8 reports expert-failed"]
+  projectManualEdit["Entry: Step 9 reports project-manual-edit"]
 
-  installSymptom -->|missing rules file| missingRulesEntry
-  installSymptom -->|failed copy| failedCopyEntry
-  installSymptom -->|PATH warning| pathWarningEntry
-  installSymptom -->|write-protected template| writeProtectedEntry
-  installSymptom -->|djLint step| djlintStatus
-  installSymptom -->|no tier entries| noEntriesEntry
-  installSymptom -->|expert failed| expertFailedEntry
-  djlintStatus -->|djLint via uvx| djlintViaUvxEntry
-  djlintStatus -->|djLint missing| djlintMissingEntry
+  observedSymptom -->|"missing rules file"| missingRulesFile
+  observedSymptom -->|"failed copy"| chkHtmlCopyFailed
+  observedSymptom -->|"PATH warning"| pathWarning
+  observedSymptom -->|"write-protected template"| writeProtectedTemplate
+  observedSymptom -->|"djLint via uvx"| djlintViaUvx
+  observedSymptom -->|"djLint missing"| djlintMissing
+  observedSymptom -->|"no tier entries"| noTierEntries
+  observedSymptom -->|"expert failed"| expertFailed
+  observedSymptom -->|"project.toml manual edit"| projectManualEdit
 
   classDef guard fill:#5f4a1e,stroke:#e2a14a,color:#fff
   classDef success fill:#0d4d2a,stroke:#4ae290,color:#fff,stroke-width:2px
 
-  class installSymptom guard
-  class djlintStatus guard
-  class missingRulesEntry success
-  class failedCopyEntry success
-  class pathWarningEntry success
-  class writeProtectedEntry success
-  class djlintViaUvxEntry success
-  class djlintMissingEntry success
-  class noEntriesEntry success
-  class expertFailedEntry success
+  class observedSymptom guard
+  class missingRulesFile success
+  class chkHtmlCopyFailed success
+  class pathWarning success
+  class writeProtectedTemplate success
+  class djlintViaUvx success
+  class djlintMissing success
+  class noTierEntries success
+  class expertFailed success
+  class projectManualEdit success
 ```
 
 ### Symptoms during check-style
@@ -196,19 +216,21 @@ flowchart TD
 ```mermaid
 %%{init: {'themeVariables':{'lineColor':'#000','textColor':'#000','edgeLabelBackground':'#fff'},'themeCSS':'.edgeLabel{background-color:transparent!important}.edgeLabel p{background-color:transparent!important}','flowchart':{'diagramPadding':5,'useMaxWidth':true}}}%%
 flowchart TD
-  observedSymptom{"Which symptom appears during /lazy-html.check-style?"}
+  observedSymptom{"Which symptom is observed during /lazy-html.check-style?"}
 
-  chkHtmlMissingEntry["Troubleshooting entry: chk-html missing"]
-  djlPhaseStopsEntry["Troubleshooting entry: djl phase stops"]
-  listingFailedEntry["Troubleshooting entry: listing failed"]
-  manualFindingsEntry["Troubleshooting entry: manual findings with clean checker"]
-  reviewPendingEntry["Troubleshooting entry: review pending"]
+  chkHtmlMissingEntry["Troubleshooting entry: bash ./cli/chk-html says the file does not exist"]
+  djlPhaseStopsEntry["Troubleshooting entry: the djl phase stops and names a djLint version"]
+  phasesNotRunEntry["Troubleshooting entry: chk all FAILED at a phase names phases that did not run"]
+  listingFailedEntry["Troubleshooting entry: /lazy-html.check-style reports listing-failed"]
+  manualFindingsCleanEntry["Troubleshooting entry: the manual review finds issues but chk-html is clean"]
+  reviewPendingEntry["Troubleshooting entry: the guideline review ends review-pending"]
 
-  observedSymptom -->|chk-html missing| chkHtmlMissingEntry
-  observedSymptom -->|djl phase stops| djlPhaseStopsEntry
-  observedSymptom -->|listing failed| listingFailedEntry
-  observedSymptom -->|manual findings, clean checker| manualFindingsEntry
-  observedSymptom -->|review pending| reviewPendingEntry
+  observedSymptom -->|"chk-html missing"| chkHtmlMissingEntry
+  observedSymptom -->|"djl phase stops"| djlPhaseStopsEntry
+  observedSymptom -->|"phases not run"| phasesNotRunEntry
+  observedSymptom -->|"listing failed"| listingFailedEntry
+  observedSymptom -->|"manual findings, clean checker"| manualFindingsCleanEntry
+  observedSymptom -->|"review pending"| reviewPendingEntry
 
   classDef guard fill:#5f4a1e,stroke:#e2a14a,color:#fff
   classDef success fill:#0d4d2a,stroke:#4ae290,color:#fff,stroke-width:2px
@@ -216,7 +238,8 @@ flowchart TD
   class observedSymptom guard
   class chkHtmlMissingEntry success
   class djlPhaseStopsEntry success
+  class phasesNotRunEntry success
   class listingFailedEntry success
-  class manualFindingsEntry success
+  class manualFindingsCleanEntry success
   class reviewPendingEntry success
 ```

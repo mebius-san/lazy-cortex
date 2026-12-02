@@ -8,7 +8,7 @@
           {
             "type": "command",
             "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/lazy-python.check-style.sh\"",
-            "timeout": 15
+            "timeout": 30
           }
         ]
       }

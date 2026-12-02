@@ -14,7 +14,7 @@ Critical JavaScript-discipline reminders for any `.js` / `.mjs` / `.cjs` file. R
 
 ## Top-violated style rules
 
-- **2-space indentation**, **117-char line limit**, **double quotes**, **a semicolon after every statement**.
+- **2-space indentation**, **line length within `max_line_length`** (`package.json` → `"lazy-js"` → `"jscf"`), **double quotes**, **a semicolon after every statement**.
 - **Spaces inside brackets and braces**: `[ 1, 2 ]`, `{ key: val }`, `import { readFile } from "node:fs/promises"`; an empty literal has none. Call parentheses are not padded.
 - **Braces on every body; `else` / `catch` / `finally` start a line of their own**, never `} else {`. A class's `{` stands on its own line under `class`; every other brace ends its line.
 - **Modern forms only** — `const` by default, never `var`; `===`; `??` / `?.`, never a defaulting `||`; `for … of`, never `for … in` or `forEach`; ES modules with full specifiers (`"./types.js"`).

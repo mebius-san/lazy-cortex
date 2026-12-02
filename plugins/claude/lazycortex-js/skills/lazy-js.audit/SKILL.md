@@ -1,12 +1,12 @@
 ---
 name: lazy-js.audit
-description: "Run when the operator asks whether the JavaScript tooling is wired up correctly, or when it silently isn't working — `chk-js` / `tst-js` missing or failing to launch, the check-style hook never firing, the JavaScript rules absent from `.claude/rules/`, a checker tool not in `node_modules`. Read-only; every finding names its own repair route — most of them a re-run of `/lazy-js.install`."
+description: "Run when the operator asks whether the JavaScript tooling is wired up correctly, or when it silently isn't working — `chk-js` / `tst-js` missing or failing to launch, the check-style hook never firing, the JavaScript rules absent from `.claude/rules/`, a checker tool not in `node_modules`. Read-only; every finding that asks for an action names its own repair route — most of them a re-run of `/lazy-js.install`."
 allowed-tools: Bash, Read, Glob, Grep, Agent
 user-invocable: true
 ---
 # Audit lazycortex-js
 
-Read-only health check that walks the 19 invariants the JavaScript surface promises to hold: what the plugin ships, and everything `/lazy-js.install` puts in place. The checks keep their numbers, 1–11 and 13–20: check 12 is retired and its number is not reused. What it verified — a domain-groups dictionary once sources carry `Domain(…)` blocks — is checked for every language by the wiki plugin's `/lazy-wiki.audit`. Each check is a separate sub-process call against `bin/js_audit_checks.py`; the skill aggregates the `{severity, message}` payloads into a single report. Findings are surfaced; nothing is mutated, nothing is written and nothing is asked, and every finding carries its own repair route.
+Read-only health check that walks the 19 invariants the JavaScript surface promises to hold: what the plugin ships, and everything `/lazy-js.install` puts in place. The checks are numbered 1–11, 14 and 16–22: a check that does the same job as a `/lazy-python.audit` check carries that check's number, and a check the Python audit has no counterpart for takes a number the Python audit does not use. Numbers 13 and 15 belong to Python checks with no JavaScript counterpart. Check 12 is retired and its number is not reused. What it verified — a domain-groups dictionary once sources carry `Domain(…)` blocks — is checked for every language by the wiki plugin's `/lazy-wiki.audit`. Each check is a separate sub-process call against `bin/js_audit_checks.py`; the skill aggregates the `{severity, message}` payloads into a single report. Findings are surfaced; nothing is mutated, nothing is written and nothing is asked. Every finding that asks for an action ends with its repair route; an INFO that reports a state needing no action carries none.
 
 The run follows the shared audit shape of the core plugin's reference `lazycortex-core:lazy-core.audit-contract` — the file `references/lazy-core.audit-contract.md` inside the installed `lazycortex-core` — severity vocabulary, finding shape, and the read-only boundary come from there.
 
@@ -16,7 +16,7 @@ Every check prints one JSON line, `{"severity": "<word>", "message": "<what is w
 
 ## Execution discipline (MANDATORY — read before any action)
 
-This skill has 19 ordered steps, one per check, numbered 1–11 and 13–20. The executing agent MUST NOT skip, merge, reorder, or silently omit any step. To make dropped steps structurally impossible:
+This skill has 19 ordered steps, one per check, numbered 1–11, 14 and 16–22. The executing agent MUST NOT skip, merge, reorder, or silently omit any step. To make dropped steps structurally impossible:
 
 1. **Before calling any other tool**, write out the step ledger — one line per step below, each marked `pending` — no merging, no abbreviation, no renaming. The canonical list (use these titles verbatim):
    - `Check 1 — Rules mirror integrity`
@@ -30,14 +30,14 @@ This skill has 19 ordered steps, one per check, numbered 1–11 and 13–20. The
    - `Check 9 — CLAUDE.md pointer`
    - `Check 10 — PostToolUse hook manifest`
    - `Check 11 — Modules state`
-   - `Check 13 — Job worktrees reach node_modules`
-   - `Check 14 — Code-reviewer expert registered`
-   - `Check 15 — Agent model tiers`
-   - `Check 16 — node_modules gitignored`
-   - `Check 17 — js.env_source script exists`
-   - `Check 18 — Node requirement stated`
-   - `Check 19 — Seeded checker settings present`
-   - `Check 20 — Per-user command wrappers`
+   - `Check 14 — Job worktrees reach node_modules`
+   - `Check 16 — Code-reviewer expert registered`
+   - `Check 17 — Agent model tiers`
+   - `Check 18 — node_modules gitignored`
+   - `Check 19 — js.env_source script exists`
+   - `Check 20 — Node requirement stated`
+   - `Check 21 — Seeded checker settings present`
+   - `Check 22 — Per-user command wrappers`
 2. **Re-emit the ledger line for each step — `in_progress` on enter, `completed` on exit.** "Completed" means "I executed the step's logic AND captured an outcome word for it" — `PASS` / `INFO` / `WARN` / `FAIL` for the check steps.
 3. **Do not reach the Report block until the ledger shows every prior task `completed`.** A still-`pending` task is a bug — stop and execute it first.
 4. **The Report block is a structural verifier.** Its output MUST contain one line per check above with its severity. A missing line is a bug; do not render the report with gaps.
@@ -174,21 +174,9 @@ Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/js_audit_checks.
 
 Outcome: `PASS` (`node_modules` usable with a current stamp, or creatable on the first run) / `INFO` (`node_modules` usable, its stamp missing or out of date — no action) / `WARN` (no usable `node` → install Node.js 24 or newer; `node_modules` lacks a tool, misses a declared requirement or runs under a Node the project does not accept, or is absent while `bootstrap-fallback` is `false` → run `cfg-js` as the message names, from an interactive session or console, since it refuses in protected mode; no `node_modules` and no `package.json` → run `/lazy-js.install`; no `npm` on `PATH` → install npm; `package.json` not a valid JSON object → fix the file by hand, then run `cfg-js`).
 
-## Check 13 — Job worktrees reach node_modules
+## Check 14 — Job worktrees reach node_modules
 
 A daemon job of an expert with `workspace: branch` (`lazy.settings.json[experts][<key>].workspace`) runs in a fresh git worktree that holds only tracked files. The project's `node_modules` reaches such a worktree only when its repo-relative path is listed in `daemon.git.worktree_links`, or when `daemon.git.worktree_bootstrap_cmd` builds it there — by naming the path as a shell word of its own, by calling `cfg-js`, or by calling `npm` with an install verb (`ci`, `install`, `i`). With neither, the runners must install the modules inside every such job, or fail where installing is forbidden. The tracked settings file is read with its local overlay merged on top, as the runtime merges them (objects key by key, lists appended, any other overlay value replaces the tracked one).
-
-Run:
-
-```
-Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/js_audit_checks.py" check13 <repo-root>)
-```
-
-Outcome: `PASS` (no `workspace: branch` expert, or `node_modules` reaches the worktrees) / `WARN` (a `workspace: branch` expert exists and `node_modules` is in neither `worktree_links` nor `worktree_bootstrap_cmd` → re-run `/lazy-js.install`, whose Step 7.7 lists it; a settings file or `package.json` that does not parse → fix the file by hand).
-
-## Check 14 — Code-reviewer expert registered
-
-Verify `.claude/lazy.settings.json` (its local overlay merged on top) registers the expert `js.code-reviewer` that install Step 7.6 writes, and that the two install-managed fields of the entry, `agent` and `aspects`, hold what the plugin ships. Every other field of the entry is the operator's and is not judged. Without a whole entry the review phase is not dispatchable from the expert runtime.
 
 Run:
 
@@ -196,23 +184,11 @@ Run:
 Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/js_audit_checks.py" check14 <repo-root>)
 ```
 
-Outcome: `PASS` (entry registered, managed fields current) / `WARN` (no entry, an entry that is no object, or a managed field holding another value → run `/lazy-js.install`; a settings file that cannot be read → fix the file by hand).
+Outcome: `PASS` (no `workspace: branch` expert, or `node_modules` reaches the worktrees) / `WARN` (a `workspace: branch` expert exists and `node_modules` is in neither `worktree_links` nor `worktree_bootstrap_cmd` → re-run `/lazy-js.install`, whose Step 7.7 lists it; a settings file or `package.json` that does not parse → fix the file by hand).
 
-## Check 15 — Agent model tiers
+## Check 16 — Code-reviewer expert registered
 
-Verify every agent of this plugin the repository can dispatch has a model tier in `agent_models`, which install Step 7.5 seeds. The check asks the core plugin's `agent-discover` verb, which knows which agents are dispatchable from this repository and which of them no settings layer gives a tier; only the `lazycortex-js:` agents among its `missing` list are this audit's finding.
-
-Run:
-
-```
-Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/js_audit_checks.py" check15 <repo-root>)
-```
-
-Outcome: `PASS` (every dispatchable agent of the plugin has a tier) / `INFO` (the repository can dispatch no agent of the plugin — it is not enabled here — so no tier is needed) / `WARN` (an agent of the plugin has no tier → run `/lazy-js.install`; the core verb cannot be reached or refuses, with its reason in the message → install or enable the lazycortex-core plugin, then run `/lazy-js.install`).
-
-## Check 16 — node_modules gitignored
-
-Verify `<repo-root>/.gitignore` carries a line of its own that ignores the installed modules — one of the spellings install Step 2 accepts before appending its own (`node_modules`, `node_modules/`, `/node_modules`, `/node_modules/`).
+Verify `.claude/lazy.settings.json` (its local overlay merged on top) registers the expert `js.code-reviewer` that install Step 7.6 writes, and that the two install-managed fields of the entry, `agent` and `aspects`, hold what the plugin ships. Every other field of the entry is the operator's and is not judged. Without a whole entry the review phase is not dispatchable from the expert runtime.
 
 Run:
 
@@ -220,11 +196,11 @@ Run:
 Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/js_audit_checks.py" check16 <repo-root>)
 ```
 
-Outcome: `PASS` (the line is there) / `WARN` (no `.gitignore`, or none of the spellings in it → run `/lazy-js.install`; a `.gitignore` that is not UTF-8 text → fix the file by hand).
+Outcome: `PASS` (entry registered, managed fields current) / `WARN` (no entry, an entry that is no object, or a managed field holding another value → run `/lazy-js.install`; a settings file that cannot be read → fix the file by hand).
 
-## Check 17 — js.env_source script exists
+## Check 17 — Agent model tiers
 
-Verify the bootstrap script `js.env_source` names in `<repo-root>/.claude/lazy.settings.json` is a file, resolved the way the runners resolve it (a relative path from the directory holding the settings). The runners abort before any checker or test when the key names no file, so this is the one check whose defect stops every run. A key that is absent, null or blank is fine: nothing is sourced.
+Verify every agent of this plugin the repository can dispatch has a model tier in `agent_models`, which install Step 7.5 seeds. The check asks the core plugin's `agent-discover` verb, which knows which agents are dispatchable from this repository and which of them no settings layer gives a tier; only the `lazycortex-js:` agents among its `missing` list are this audit's finding.
 
 Run:
 
@@ -232,11 +208,11 @@ Run:
 Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/js_audit_checks.py" check17 <repo-root>)
 ```
 
-Outcome: `PASS` (key not set, or the named script exists) / `WARN` (the settings file cannot be read → fix the file by hand) / `FAIL` (the key names a path that is no file → fix the path or remove the key).
+Outcome: `PASS` (every dispatchable agent of the plugin has a tier) / `INFO` (the repository can dispatch no agent of the plugin — it is not enabled here — so no tier is needed) / `WARN` (an agent of the plugin has no tier → run `/lazy-js.install`; the core verb cannot be reached or refuses, with its reason in the message → install or enable the lazycortex-core plugin, then run `/lazy-js.install`).
 
-## Check 18 — Node requirement stated
+## Check 18 — node_modules gitignored
 
-Verify `<repo-root>/package.json` states the Node it needs in `engines.node`, which install Step 4 adds when the project names none. The value is the project's own and is not judged.
+Verify `<repo-root>/.gitignore` carries a line of its own that ignores the installed modules, a linked directory included — `node_modules` or `/node_modules`, the spellings install Step 2 accepts before appending its own. A directory-only spelling (`node_modules/`, `/node_modules/`) does not count: it leaves the symbolic link a job worktree receives untracked, and install rewrites it to the slash-less form.
 
 Run:
 
@@ -244,11 +220,11 @@ Run:
 Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/js_audit_checks.py" check18 <repo-root>)
 ```
 
-Outcome: `PASS` (a requirement is stated) / `WARN` (no `package.json`, or no `engines.node` in it → run `/lazy-js.install`; a `package.json` that cannot be read as a JSON object → fix the file by hand).
+Outcome: `PASS` (the line is there) / `WARN` (no `.gitignore`, or none of the spellings in it → run `/lazy-js.install`; a `.gitignore` that is not UTF-8 text → fix the file by hand).
 
-## Check 19 — Seeded checker settings present
+## Check 19 — js.env_source script exists
 
-Verify `package.json["lazy-js"]["jscf"]` carries every key the install seeds from the plugin's `templates/package-defaults.json`. Only the presence of a key is checked: its value is the project's own, and install never changes one. A key that is absent means the format checker runs on its built-in default for it and a later change of the shipped default would reach this project unseen.
+Verify the bootstrap script `js.env_source` names in `<repo-root>/.claude/lazy.settings.json` is a file, resolved the way the runners resolve it (a relative path from the directory holding the settings). The runners abort before any checker or test when the key names no file, so this is the one check whose defect stops every run. A key that is absent, null or blank is fine: nothing is sourced.
 
 Run:
 
@@ -256,16 +232,40 @@ Run:
 Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/js_audit_checks.py" check19 <repo-root>)
 ```
 
+Outcome: `PASS` (key not set, or the named script exists) / `WARN` (the settings file cannot be read → fix the file by hand) / `FAIL` (the key names a path that is no file → fix the path or remove the key).
+
+## Check 20 — Node requirement stated
+
+Verify `<repo-root>/package.json` states the Node it needs in `engines.node`, which install Step 4 adds when the project names none. The value is the project's own and is not judged.
+
+Run:
+
+```
+Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/js_audit_checks.py" check20 <repo-root>)
+```
+
+Outcome: `PASS` (a requirement is stated) / `WARN` (no `package.json`, or no `engines.node` in it → run `/lazy-js.install`; a `package.json` that cannot be read as a JSON object → fix the file by hand).
+
+## Check 21 — Seeded checker settings present
+
+Verify `package.json["lazy-js"]["jscf"]` carries every key the install seeds from the plugin's `templates/package-defaults.json`. Only the presence of a key is checked: its value is the project's own, and install never changes one. A key that is absent means the format checker runs on its built-in default for it and a later change of the shipped default would reach this project unseen.
+
+Run:
+
+```
+Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/js_audit_checks.py" check21 <repo-root>)
+```
+
 Outcome: `PASS` (every seeded key present) / `WARN` (no `package.json`, no checker settings object, or a seeded key missing → run `/lazy-js.install`; a `package.json` that cannot be read as a JSON object → fix the file by hand) / `FAIL` (the plugin's own defaults file is unreadable or seeds no checker settings → update or reinstall the lazycortex-js plugin).
 
-## Check 20 — Per-user command wrappers
+## Check 22 — Per-user command wrappers
 
 Observe whether `~/.local/bin/cfg-js`, `chk-js` and `tst-js` — the wrappers install Step 2b deploys — are present, equal the shipped ones and are executable. They sit outside the repository and belong to one user, and the repository's own `cli/` wrappers work without them, so this check never reports above `INFO`.
 
 Run:
 
 ```
-Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/js_audit_checks.py" check20 <repo-root>)
+Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/js_audit_checks.py" check22 <repo-root>)
 ```
 
 Outcome: `PASS` (all three current and executable) / `INFO` (one is missing, differs from the shipped wrapper or is not executable — no action needed; `/lazy-js.install` deploys them).
@@ -290,5 +290,5 @@ audit: <PASS|WARN|FAIL> (<n> findings)
 
 ## Failure modes
 
-- **A check prints a usage line and exits 2** — the call lacked the `<repo-root>` argument or named a check outside `check1` … `check20`, or the retired `check12` → re-run that check in the form its step gives; the surface has not been judged yet.
+- **A check prints a usage line and exits 2** — the call lacked the `<repo-root>` argument or named a check outside `check1` … `check22`, or one of the unused `check12`, `check13` and `check15` → re-run that check in the form its step gives; the surface has not been judged yet.
 - **A check exits with any other non-zero code, or prints no JSON line** — the checks script itself crashed; its stderr carries the traceback → report that check as not run, quoting the stderr, instead of inventing a severity for it; update or reinstall the lazycortex-js plugin when the script is broken or missing.

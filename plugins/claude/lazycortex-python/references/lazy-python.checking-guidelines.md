@@ -72,6 +72,44 @@ This extends the per-line suppression rule (`# type: ignore`, `# noqa`, `# pylin
 
 When a checker complains: fix the root cause. If the code is right and the checker is wrong, propose a narrowly-scoped waiver and ask. Existing suppressions are not precedent and must not be replicated.
 
+## Checks of the `pcf` phase
+
+`pcf` prints every finding as `<path>:<line>: note: [<check>] <message>` and closes the run with one summary line: `Success: no issues found in <N> source files`, or `Found <M> issues in <K> of <N> source files`; each noun agrees with the number before it (`1 issue`, `1 source file`). The canon files tie a rule to its check by writing the check name (check `indent`). A check marked waivable accepts a `# waiver: <reason>` covering the finding's line; the others never do.
+
+| Check | Finding | Waivable |
+|---|---|---|
+| `line-length` | A code, comment or docstring line longer than `max_line_length`; outside docstrings, a line carrying a URL and a line that starts with a string literal's opening quote are exempt. | no |
+| `indent` | A tab in leading whitespace; a one-space indentation step. | no |
+| `language` | A letter in a comment or a docstring that belongs to no language of `allowed_languages`. | yes |
+| `block-comment` | A block after a blank line inside a function body whose first line is not a purpose comment; a directive such as `# waiver:` is not one. | no |
+| `marker-clause` | A marker (`opt:`, `limit:`, `Decision:` and the rest) with nothing after its colon; a `Contract:` line with no guarantee text below it; a `Domain(unfiled):` block; a `Contract:`, `Domain(…):` or `Decision:` block glued to code or to a foreign comment above it, or whose body touches the code below it. | no |
+| `cache-marker` | A function or property under a `functools` cache decorator with no `# opt:` clause in the comment block above the decorators. | yes |
+| `import-order` | An import block after a block ranked below it, at module level or inside the `if TYPE_CHECKING:` block; in an `__init__.py`, a wildcard import before the `__future__` import or after another import. | no |
+| `import-form` | A local (in-function) import; an unnamed relative import (`from . import X`); a wildcard import outside `__init__.py`; an import from an ancestor package, absolute or relative. | local and ancestor imports |
+| `import-gap` | A missing or extra blank line between import blocks, inside the `if TYPE_CHECKING:` block, before `from typing import TYPE_CHECKING` or between it and the block; not exactly one blank line between the copyright header and the imports; not exactly two blank lines after the imports. | no |
+| `import-layout` | A project or local import of several names not written in the multi-line parenthesised form. | no |
+| `import-header` | A file other than `__init__.py` without `from __future__ import annotations` or without an `if TYPE_CHECKING:` block; `TYPE_CHECKING` imported together with other typing names; `from typing import TYPE_CHECKING` not standing directly above its block. | no |
+| `magic-literal` | A magic numeric or string literal outside the exempt values and positions; a name-reference string that names nothing in the project; a `pcf-external-callers-may-inline-literals` callers-waiver that is misplaced or has no reason. | yes, except the callers-waiver findings |
+| `silent-catch` | A broad handler (`Exception`, `BaseException`, a tuple holding either, a bare `except:`) whose body is `pass` alone. | yes |
+| `suppression` | A `# type: ignore`, `noqa`, `# pylint: disable` or `# pylint: disable-next` comment without a waiver. | yes |
+| `separator-line` | A separator comment line with a dash count other than 88. | yes |
+| `comment-markup` | A run of exactly two backticks on any line. | no |
+| `type-cast` | A `typing.cast()` call. | yes |
+| `type-ban` | A bare `type`, `type[object]` or `type[Any]`; `Any` outside `*args` / `**kwargs` and dunder methods. | yes |
+| `assert` | A statement-leading `assert` in code the project checks for it (`check_assert`). | yes |
+| `doc-delimiters` | A one-line docstring; text on the line of the opening or of the closing triple quote. | no |
+| `doc-returns` | A function or method declaring a non-`None` return type with neither a Returns nor a Yields section. | no |
+| `doc-banned-phrase` | A phrase of `banned_docstring_phrases` anywhere in a docstring body. | no |
+| `doc-marker` | A comment marker (`TODO:`, `TMP:`, `DBG:`, `ref:`, `opt:`, `guard:`, `limit:`, `Decision:`, `Domain(…):`) inside a docstring. | no |
+| `doc-hidden-name` | A private name in the narrative of a caller-facing docstring; a private label in an `Attributes:` section the project does not exempt. | no |
+| `doc-section-order` | A docstring section before one its kind ranks earlier. | no |
+| `doc-section-format` | A non-bulleted line in a bulleted section; a bulleted label in a definition section. | no |
+| `doc-blank-lines` | A section header with no empty line before it. | no |
+| `doc-narration` | An implementation-detail phrase in the Summary, the Scope or any text above the first standard section. | no |
+| `doc-accessor` | A property docstring with an Args, Returns or Yields section. | no |
+
+The `toi` phase has one check, `type-only-import`: an import whose name is used only inside annotations, and, under `-v`, an empty-reason waiver on such an import. It prints its findings in the same line format and the same summary line as `pcf`.
+
 ## Guideline review phase
 
 `chk review` is the LLM-side counterpart to the deterministic checkers. `pcf` and `toi` validate what an AST walk can prove; the review phase validates what it cannot — whether a purpose comment actually states a purpose, logical-block separation, naming semantics by prefix, guideline conformance of new or changed code.
@@ -126,7 +164,7 @@ The source-language rule is checked the same way, and needs the same second half
 ## Type-only imports (toi)
 
 - Detects imports referenced **only** inside type annotations — candidates for a `if TYPE_CHECKING:` block. Invoked as `chk toi <path>` (project runner) and in the `all` sequence.
-- Scans directories (pass a directory, not a single file); reports one `note` per finding at the import statement's line.
+- Scans directories (pass a directory, not a single file); reports one `note` per finding at the import statement's line, tagged `[type-only-import]`, and closes the run with the summary line of `pcf` (§ Checks of the `pcf` phase). A file that uses `TYPE_CHECKING` without `from __future__ import annotations` gets a `warning:` line of its own, which the summary does not count.
 
 ### Waiver comments
 
@@ -151,7 +189,8 @@ from myapp.core import (
 
 ## PyTest
 
-- Run by `tst-py` from the project root; the runner activates the venv and sources the project environment itself.
+- Run by `tst-py`; the runner activates the venv and sources the project environment itself.
+- `tst-py` runs the suite of the nearest directory holding a `tests/` directory, searched from the current directory up to the checkout root, and starts pytest in that directory.
 - Configuration in `[tool.pytest.ini_options]` in `pyproject.toml`.
 - Invocations:
   - All tests under a module:        `tst-py <module> -q` (the `tests/<module>/` directory)

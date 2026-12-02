@@ -1,8 +1,9 @@
 ---
-description: JavaScript test placement, naming, and writing discipline — use the lazy-js.test-writer agent. Triggers on tests/**/*.test.js and tests/**/*.test.mjs.
+description: JavaScript test placement, naming, and writing discipline — use the lazy-js.test-writer agent. Triggers on tests/**/*.test.js, tests/**/*.test.mjs and tests/**/*.test.cjs.
 paths:
   - "tests/**/*.test.js"
   - "tests/**/*.test.mjs"
+  - "tests/**/*.test.cjs"
 ---
 # JavaScript tests (LLM-read)
 

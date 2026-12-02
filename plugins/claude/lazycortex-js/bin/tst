@@ -11,17 +11,24 @@
 # are the same run; a module with no tests/<module>/ directory is refused up front, naming
 # the modules that do exist.
 #
-# The tests/ tree is the one at the project root — the top level of the checkout the run
-# belongs to, a linked worktree's own root inside a worktree — and node runs from there, so a
-# call from a subdirectory runs the same suite as a call from the root.
+# The tests/ tree is the one of the nearest directory, from the directory the run starts in
+# upward, that holds a tests/ directory, never above the root of the checkout the start sits in
+# (a linked worktree's own root inside a worktree); node runs from that directory. A call from a
+# subdirectory of a project therefore runs that project's suite, and a call from inside a nested
+# subproject with its own tests/ runs the subproject's suite, not the root's. Outside a git
+# checkout nothing bounds the search, so a tests/ in any directory above the start is found.
+# With no tests/ in reach the run is refused, naming the start and, inside a checkout, the
+# checkout root the search stopped at.
 #
 # Test files are `*.test.js`, `*.test.mjs` and `*.test.cjs`, at any depth under the scope
-# (node_modules directories excepted). The tests/ tree is shared with other languages' tests
-# (`test_*.py`), so node is always handed explicit globs — `tests/**/*.test.js`,
-# `tests/<module>/**/*.test.mjs` — never a bare directory, in which `node --test` finds nothing.
+# (node_modules directories excepted). They are listed by the shared source lister
+# (bin/source-tree.cjs): inside a git checkout a test file under a path git ignores never runs,
+# unless the scope directory itself is ignored as a whole; outside a checkout nothing is ignored.
+# The tests/ tree is shared with other languages' tests (`test_*.py`), so node is always handed
+# the test files by name, never a bare directory, in which `node --test` finds nothing.
 #
 # A scope that holds no test file is NOT a green run: `node --test` itself exits 0 without a
-# word when its globs match nothing, so tst refuses before node runs, with one line on stderr
+# word when it is handed nothing, so tst refuses before node runs, with one line on stderr
 # and exit code 5 (the code pytest gives for "no tests collected"). This covers a module
 # directory that holds only another language's tests, and a tests/ tree with no JavaScript
 # test at all. Test files that define no test end the same way: a file without a test is not
@@ -46,9 +53,10 @@
 #
 # Exit codes:
 #   0   every test passed
-#   1   a test failed (node's own code); also a bad argument, an unknown module, a missing
-#       tests/ directory, no node on PATH or one older than Node 24, LAZYCORTEX_TOOL_NODE
-#       naming no file, and a failure of the env bootstrap (each with its cause on stderr)
+#   1   a test failed (node's own code); also a bad argument, an unknown module, no tests/
+#       directory in reach, no node on PATH or one older than Node 24, LAZYCORTEX_TOOL_NODE
+#       naming no file, a failure of the env bootstrap, and a test-file listing that fails
+#       (each with its cause on stderr)
 #   5   the scope holds no `*.test.js` / `*.test.mjs` / `*.test.cjs` file, or its test files
 #       define no test
 #
@@ -66,8 +74,9 @@
 #       goes first on PATH. A path that names no file is refused.
 #
 # Runs standalone from a bare terminal — CLAUDE_PLUGIN_ROOT / CLAUDE_PLUGIN_DATA are not
-# read: the shared helpers (_cfg_modules.sh) derive the project root themselves. Of those
-# helpers tst uses the node probe and the project root only, never the modules resolver.
+# read: the shared helpers (_cfg_modules.sh) derive the project root themselves, and the plugin
+# locator (js_locator.py) finds the directory holding tests/. Of those helpers tst uses the node
+# probe only, never the modules resolver.
 set -e
 set -u
 set -o pipefail
@@ -130,7 +139,7 @@ fi
 
 # the node to run: the one the caller names, else the one on PATH at the supported version;
 # each refusal is one line on stderr naming the cause. The helpers file is sourced for the
-# node probe and the project root alone — nothing here reads package.json or node_modules.
+# node probe alone — nothing here reads package.json or node_modules.
 source "$script_dir/_cfg_modules.sh"
 _require_node || exit 1
 node_bin="$_lazy_js_node_bin"
@@ -149,9 +158,32 @@ if [ "$passthrough" -eq 1 ]; then
   exec "$node_bin" --import "$script_dir/tst-cpu-yield.mjs" --test "--test-concurrency=${concurrency}" "$@"
 fi
 
-# the suite is the one of the project root, wherever below it the run was started
-if ! cd "$_project_dir" 2>/dev/null; then
-  echo "tst: cannot enter the project root $_project_dir" >&2
+# the suite is the one of the nearest directory, from the directory the run started in upward, that holds tests/, as
+# the locator answers it: never above the root of the checkout the start sits in, unbounded outside git
+start_dir="$(pwd -P)"
+if ! suite_dir="$("${LAZYCORTEX_PYTHON:-python3}" "$script_dir/js_locator.py" nearest tests --start "$start_dir" 2>&1)"
+then
+  case "$suite_dir" in
+    "error: no directory at or above "*)
+      # nothing holds tests/: the refusal names the start and, inside a checkout, the root the search stopped at
+      search_root="$("${LAZYCORTEX_PYTHON:-python3}" "$script_dir/js_locator.py" toplevel --start "$start_dir" \
+        2>/dev/null)" || search_root="$start_dir"
+      if [ "$search_root" = "$start_dir" ]; then
+        echo "tst: no tests/ directory at or above $start_dir" >&2
+      else
+        echo "tst: no tests/ directory in $start_dir or any directory above it up to the checkout root $search_root" >&2
+      fi
+      ;;
+    *)
+      echo "tst: cannot look for the tests/ directory from $start_dir: $suite_dir" >&2
+      ;;
+  esac
+  exit 1
+fi
+
+# node runs from the directory that holds the suite, wherever below it the run was started
+if ! cd "$suite_dir" 2>/dev/null; then
+  echo "tst: cannot enter the directory holding tests/: $suite_dir" >&2
   exit 1
 fi
 
@@ -179,10 +211,29 @@ if [ ! -d "$target" ]; then
   exit 1
 fi
 
-# refuse a scope without a single test file: node --test exits 0 in silence when its globs match nothing
-first_test="$(find "$target" -name node_modules -prune -o -type f \
-  \( -name '*.test.js' -o -name '*.test.mjs' -o -name '*.test.cjs' \) -print -quit 2>/dev/null || true)"
-if [ -z "$first_test" ]; then
+# the test files of the scope, from the shared source lister (bin/source-tree.cjs, the one chk
+# uses): inside a git checkout only the files git knows, so a test file under a path git ignores
+# never runs, unless the scope directory itself is ignored as a whole; outside a checkout every
+# file of the tree. node_modules is never entered. The lister's exit code follows its listing as
+# one more NUL-ended record, and a listing that fails stops the run rather than running a wrong set.
+listed=()
+while IFS= read -r -d $'\0' listed_file; do
+  listed+=("$listed_file")
+done < <("$node_bin" "$script_dir/source-tree.cjs" "$target"; printf '%s\0' "$?")
+if [ "${listed[${#listed[@]}-1]:-}" != "0" ]; then
+  echo "tst: cannot list the test files under ${target}" >&2
+  exit 1
+fi
+unset "listed[${#listed[@]}-1]"
+test_files=()
+for listed_file in ${listed[@]+"${listed[@]}"}; do
+  case "$listed_file" in
+    *.test.js|*.test.mjs|*.test.cjs) test_files+=("$listed_file") ;;
+  esac
+done
+
+# refuse a scope without a single test file: node --test exits 0 in silence when it is handed nothing
+if [ "${#test_files[@]}" -eq 0 ]; then
   echo "tst: no test files (*.test.js, *.test.mjs, *.test.cjs) under ${target}" >&2
   exit "$no_tests_exit"
 fi
@@ -190,4 +241,4 @@ fi
 exec "$node_bin" --import "$script_dir/tst-cpu-yield.mjs" --test \
   "--test-reporter=$script_dir/tst-reporter.mjs" "--test-reporter-destination=stdout" \
   "--test-concurrency=${concurrency}" \
-  "${target}**/*.test.js" "${target}**/*.test.mjs" "${target}**/*.test.cjs"
+  "${test_files[@]}"

@@ -8,8 +8,8 @@ source_skills:
   - lazy-js.test-writer
   - lazy-js.testing-guidelines
 last_regen: 2026-12-02
-source_sha: ac13f4604a9e7363bd3c5120df42fe38ec9cf1b9
-surface_sha: 52ac76eb4f7412a490c2214e50390a86ab86a7e0b09cd7531b1019c74488cbe7
+source_sha: 6714710b355cb631b3a2a10d6f4750624bb8b33c
+surface_sha: d58bb99b182bb823e06bb2bf67da9e0b6c7430ccaa3f87f5fd5b06f845d666f3
 ---
 # Write tests for a new class
 

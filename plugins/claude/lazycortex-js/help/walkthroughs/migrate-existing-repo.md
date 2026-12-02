@@ -11,8 +11,8 @@ source_skills:
   - lazy-js.domain-writer
   - lazy-js.contract-writer
 last_regen: 2026-12-02
-source_sha: ac13f4604a9e7363bd3c5120df42fe38ec9cf1b9
-surface_sha: 1e4f58d3014fdacf1bd50c4ea1a2c9f640f99d98c44f728be2197516d4a4e82d
+source_sha: 6714710b355cb631b3a2a10d6f4750624bb8b33c
+surface_sha: 8a2036ef7f5b7875ad2c4d9f811ecbbf8c10d64673f8655fb0e9b0affef873f6
 ---
 # Migrate an existing repo to the JavaScript discipline
 

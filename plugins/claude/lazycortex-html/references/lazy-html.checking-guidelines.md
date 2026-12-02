@@ -21,22 +21,44 @@ Both phases run through `chk-html`, which applies the canon's rule set and one w
 Run from the project root.
 
 - `bash ./cli/chk-html all <path> -q` — both phases over a file or a directory.
-- `bash ./cli/chk-html all -q` — both phases over the whole project.
+- `bash ./cli/chk-html all -q` — both phases over the directory the runner is started in; from the project root, the whole project.
 - `bash ./cli/chk-html hcf <path> -q` and `bash ./cli/chk-html djl <path> -q` — one phase.
 
-Without a path the runner checks every file of the project that carries one of the plugin's extensions and is not ignored by git. `-q` is mandatory in every automated run.
+Without a path the runner checks `.`, the directory it is started in: every file under it that carries one of the plugin's extensions and is not ignored by git. With several paths, `hcf` runs once per path and the first path that fails ends the run with its exit code; `djl` runs once over all of them. `-q` is mandatory in every automated run.
 
-A finding prints as `<path>:<line>: note: [<check>] <message>`. The run ends with a summary line and exits 0 when no finding is left, 1 otherwise.
+A finding prints as `<path>:<line>: note: [<check>] <message>`, the path relative to the directory the runner is started in. Each phase ends with a summary line: `Success: no issues found in <N> source files`, or `Found <M> issues in <K> of <N> source files`, each noun in the singular when its number is 1 (`Found 1 issue in 1 of 1 source file`). For `hcf` the summary line is the only signal of findings: their presence or count never changes its exit status, because a non-zero status from the first phase would stop the run and hide the results of the phases after it. `hcf` exits 1 only when the single file it is named cannot be read or parsed. `djl` exits 1 when findings are left. `chk-html all` runs `hcf`, then `djl`; the first phase that exits non-zero ends the run with its status and says so on standard error: `chk all: FAILED at <phase> — not run: <phases after it>`, or `chk all: FAILED at <phase>` for the last one. A setup error of a phase exits 2, a usage error of the runner 1.
 
 ## Verification order (MANDATORY)
 
-| Moment | Run |
-|---|---|
-| After every task or fix | `chk-html all <changed file> -q`; the directory instead when more than three files in it changed. |
-| Implementation complete; before any commit | `chk-html all -q` |
+After changing markup, **always** verify in this order, with the scope the moment of the work calls for:
 
-- A changed file leaves the loop clean as a whole: findings that were there before the edit are fixed in the same pass.
-- A green run says the form is right. Whether a purpose comment states a purpose, whether a name says what the element is and whether a block is the simplest that works are judged by reading the file against the canon.
+| Moment | Check |
+|---|---|
+| After every task or fix | local (step 1) |
+| Implementation complete; after a cycle of review and fixes | whole project (step 2) |
+| Before any commit | whole project (step 2) |
+| Final gate (step 4) | whole project |
+
+Every step goes through the runner — `chk-html` runs both phases with the canon's rule set and one waiver mechanism; running djLint directly reports a different set. `-q` is mandatory on every invocation. A project that declares `html.check_cmd` runs that command instead at every step (§ Project runner).
+
+1. **Local check — both phases on each changed file**, after every task and every fix:
+   ```bash
+   bash ./cli/chk-html all <file> -q
+   ```
+   If more than three files in the same directory changed, target the directory instead of one-by-one — `bash ./cli/chk-html all <dir>/ -q`. A changed file leaves the loop clean as a whole: findings that were there before the edit are fixed in the same pass.
+2. **Whole-project check**, from the project root, when the implementation is complete, after each cycle of review and fixes, and before any commit — not after a single task or fix:
+   ```bash
+   bash ./cli/chk-html all -q
+   ```
+3. **Guideline review**: run the reviewer phase once the checks are clean — it covers what no checker can (whether a purpose comment states a purpose, whether a name says what the element is, whether a block is the simplest that works, guideline conformance):
+   ```bash
+   bash ./cli/chk-html review
+   ```
+   Unlike steps 1-2, this one does not belong in the edit loop: it runs at the end of a logical piece of work, and is mandatory at the end of a full cycle of planned work. See `## Guideline review phase` below.
+4. **Final gate** — once, when the whole work is finished: `chk-html all -q` with no path, from the project root. It starts only when nothing is left open: the implementation is complete, the last review left no open finding, and every fix is done. Never after a single task, a single fix, or one review round, and never as a pre-commit step. Read the full output; a filtered view (`head`, `grep`, `tail`) hides findings. Green means exit 0 and a `Success` summary line from every phase — `hcf` reports its findings in the summary line, never in the exit status; anything red keeps the work open and is reported with the failing names, never presented as passing or dismissed as pre-existing.
+   ```bash
+   bash ./cli/chk-html all -q
+   ```
 
 ## Checks of the `hcf` phase
 
@@ -98,7 +120,7 @@ What the review judges:
 - whether a `Contract:` records a promise something builds on and states what the other side may rely on rather than how the markup delivers it, and whether a `Domain(…):` block describes the product without naming markup;
 - whether a `Domain(…):` group is listed in the project's domain-groups dictionary, and whether a knowledge block sits above the construct it describes;
 - whether two files that do the same job are written the same way;
-- whether the change removed, reworded or moved a marker comment that was there before it, switched off or narrowed a check (an `html.exclude` entry, an extra allowed language, a raised line limit), or added a waiver where the markup could be fixed instead.
+- whether the change removed, reworded or moved a marker comment that was there before it, switched off or narrowed a check (an `exclude` entry, an extra allowed language, a raised line limit), or added a waiver where the markup could be fixed instead.
 
 The process obligations of the canon — run `chk-html` after every task and before every commit, pass `-q`, bring a touched file fully clean, never run djLint by hand, dispatch the writer agents for knowledge blocks, finish a unit of work with the review — bind whoever does the work. No run of a tool can see them; `/lazy-html.check-style` walks them step by step, and the reviewer reports a diff that shows one broken.
 
@@ -125,21 +147,35 @@ A finding of either phase is silenced by a `waiver: <reason>` comment on the lin
 
 ## Configuration
 
-The runner reads the optional `html` section of `.claude/lazy.settings.json`. Every key is optional, and an absent key means the default.
+The runner reads the optional `[html.hcf]` table of the `project.toml` nearest to each path it is given, at or above that path and never above the repository root, so every path is checked under its own settings. The edit hook looks it up from the edited file. The review phase reads no settings. Every key is optional, and an absent key means the default.
+
+```toml
+[html.hcf]
+exclude = ["vendor/**", "docs/export/**"]
+allowed_languages = ["english"]
+max_line_length = 117
+```
+
+- `exclude` — path globs, relative to the project root, of files neither phase reads. Default: none. Files git ignores, `node_modules/`, `.venv/`, `vendor/`, `.obsidian/` and `*.min.css` are always left out.
+- `allowed_languages` — languages whose letters the `language` check accepts, by name (`english`, `russian`, `greek`, …). Default: `["english"]`.
+- `max_line_length` — the limit of `line-length`. Default: 117.
+
+## Project runner (`html.check_cmd`)
+
+A repo that ships its own check aggregator declares it once, so every agent and skill invokes the project's runner instead of the plugin wrapper:
 
 ```json
 {
   "html": {
-    "exclude": [ "vendor/**", "docs/export/**" ],
-    "allowed_languages": [ "english" ],
-    "max_line_length": 117
+    "check_cmd": "./cli/chk"
   }
 }
 ```
 
-- `exclude` — path globs, relative to the project root, of files neither phase reads. Default: none. Files git ignores, `node_modules/`, `.venv/`, `vendor/`, `.obsidian/` and `*.min.css` are always left out.
-- `allowed_languages` — languages whose letters the `language` check accepts, by name (`english`, `russian`, `greek`, …). Default: `[ "english" ]`.
-- `max_line_length` — the limit of `line-length`. Default: 117.
+- **The key is optional.** Absent → `chk-html` is used, which is the default for a repo with no aggregator of its own.
+- **A declared runner is authoritative.** It replaces the wrapper at every step of the Verification order, including the `review` phase (`<check_cmd> review`). A local aggregator carries project configuration the plugin wrapper does not see; falling back to `chk-html` when `check_cmd` is set produces misleading results.
+- **The subcommand vocabulary is unchanged** — a project runner is expected to accept the same verbs (`all`, `hcf`, `djl`, `review`), delegating to the plugin where it has no implementation of its own.
+- This key supersedes a runner declaration written in prose in a project rule or a `docs/guidelines/html/*.md` overlay; when both exist, they must name the same command.
 
 ## Never disable or relax a check without explicit approval (MANDATORY)
 

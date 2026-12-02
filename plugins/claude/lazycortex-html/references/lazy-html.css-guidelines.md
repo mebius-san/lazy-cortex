@@ -35,7 +35,7 @@ Wrong — packed declarations, packed selectors, no space after the colon:
 The markup rules apply unchanged (`indent`, `line-length`, `blank-lines`, `whitespace`):
 
 - Two spaces per level: a declaration is two spaces deeper than its rule, a rule inside `@media` two spaces deeper than the at-rule, the content of a `<style>` element two spaces deeper than the element.
-- 117 characters at most; a line whose overflow is one unbreakable token is accepted.
+- At most `max_line_length` characters (`[html.hcf]` of `project.toml`); a line whose overflow is one unbreakable token is accepted.
 - A value with several comma-separated parts that does not fit — a transition list, a gradient, a grid template — puts each part on its own line, two spaces deeper than the property (`css-layout`, `indent`). The second and later selectors of a selector list start in the column of the first.
 - Exactly one blank line between two rules and between two groups of rules (`blank-lines`). A rule is a block, so each one opens with its purpose comment (`block-comment`). No blank line between the declarations of one rule.
 

@@ -9,8 +9,9 @@ import os
 import shutil
 import subprocess
 import sys
+import tomllib
 import unicodedata
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from typing import TYPE_CHECKING
@@ -49,19 +50,28 @@ _WIDTH_FORMS = frozenset({ "HALFWIDTH", "FULLWIDTH" })
 _SCRIPT_JOINER = "-"
 _SCRIPT_ALIASES = { "IDEOGRAPHIC": "CJK" }
 
+# The path a run checks when it is given none: the directory it works in.
+_DEFAULT_PATH = "."
+
 # Encoding of the settings file and of the plugin manifest.
 _ENCODING = "utf-8"
 
-# The settings file of a project, relative to its settings root, and the section the runner reads.
-_SETTINGS_REL = Path(".claude") / "lazy.settings.json"
-_SECTION = "html"
+# The settings file of a project, at the root of the project, and the tables the runner reads its settings from:
+# the table of the language, and inside it the table of the tool.
+PROJECT_FILE = "project.toml"
+TABLE_LANGUAGE = "html"
+TABLE_TOOL = "hcf"
 
-# Keys of the section.
+# The settings table as an error names it.
+_TABLE = f"{TABLE_LANGUAGE}.{TABLE_TOOL}"
+
+# Keys of the table.
 _KEY_EXCLUDE = "exclude"
 _KEY_LANGUAGES = "allowed_languages"
 _KEY_LINE_LENGTH = "max_line_length"
+SETTING_KEYS = ( _KEY_EXCLUDE, _KEY_LANGUAGES, _KEY_LINE_LENGTH )
 
-# Defaults of the section: no excluded path, English only, and the line limit of the canon.
+# Defaults of the table: no excluded path, English only, and the line limit of the canon.
 _DEFAULT_LANGUAGES = ( "english", )
 _DEFAULT_LINE_LENGTH = 117
 
@@ -146,60 +156,59 @@ class CheckSettings:
   max_line_length: int = _DEFAULT_LINE_LENGTH
 
   @classmethod
-  def load(cls, settings_root: Path) -> CheckSettings:
+  def load(cls, start: Path) -> CheckSettings:
     """
-    Load the settings of the project a settings root belongs to.
+    Load the settings of the project a place belongs to.
 
     Guarantees:
-      - A missing settings file, a missing section and a missing key each mean the default of that key.
-      - A settings file that is not JSON or not one JSON object, a section that is present but not an object (`null`
-        included), or a key of the wrong shape, raises instead of falling back to a default, so a setting that cannot
-        be read never silently widens or narrows what is checked.
+      - A missing settings file, a missing table and a missing key each mean the default of that key.
+      - A settings file that is not valid TOML, a table that is present but not a table, or a key of the wrong
+        shape, raises instead of falling back to a default, so a setting that cannot be read never silently widens
+        or narrows what is checked.
 
     Notes:
-      - Reads the settings file from disk.
+      - Reads the nearest `project.toml` at or above the place, never above the root of its checkout.
 
     Args:
-      settings_root: Directory whose settings file configures the run.
+      start: Directory, or file, the settings are looked up from.
 
     Returns:
       The settings, with a default for every key the project does not set.
 
     Raises:
-      CheckSetupError: If the settings file cannot be read as one JSON object, naming the file, the section is not
-        an object, a key has the wrong shape, or a language name is unknown.
+      CheckSetupError: If the settings file cannot be read as TOML, naming the file, a table is not a table, a key
+        has the wrong shape, or a language name is unknown.
     """
 
     # Contract:
-    # A missing settings file, a missing section and a missing key each mean the default of that key.
-    # A settings file that is not JSON or not one JSON object, a section that is present but not an object
-    # (`null` included), or a key of the wrong shape, raises instead of falling back to a default: a setting
-    # that cannot be read never silently widens or narrows what is checked.
+    # A missing settings file, a missing table and a missing key each mean the default of that key.
+    # A settings file that is not valid TOML, a table that is present but not a table, or a key of the wrong
+    # shape, raises instead of falling back to a default: a setting that cannot be read never silently widens
+    # or narrows what is checked.
 
-    # the settings file of the project
-    path = settings_root / _SETTINGS_REL
+    # the nearest settings file at or above the place, within its checkout
+    root = html_locator.find_nearest_dir(start, PROJECT_FILE)
 
     # guard: a project with no settings file runs on the defaults
-    if not path.is_file():
+    if root is None or not (path := root / PROJECT_FILE).is_file():
       return cls()
 
-    # the settings file is one JSON object
+    # the settings file is one TOML document
     try:
-      data = json.loads(path.read_text(encoding = _ENCODING))
+      section: dict[str, object] = tomllib.loads(path.read_text(encoding = _ENCODING))
     except (OSError, ValueError) as error:
       raise CheckSetupError(f"cannot read {path}: {error}") from error
 
-    # guard: the file is one object
-    if not isinstance(data, dict):
-      raise CheckSetupError(f"{path} must hold one JSON object")
+    # the table of the tool sits inside the table of the language; an absent table keeps every default
+    for name, title in ( ( TABLE_LANGUAGE, TABLE_LANGUAGE ), ( TABLE_TOOL, _TABLE ) ):
+      # guard: a file with no table for the runner runs on the defaults
+      if name not in section:
+        return cls()
 
-    # guard: a file with no section for the runner runs on the defaults
-    if _SECTION not in data:
-      return cls()
-
-    # guard: the section is an object
-    if not isinstance(section := data[_SECTION], dict):
-      raise CheckSetupError(f"`{_SECTION}` in {path} must be an object")
+      # guard: the table is a table
+      if not isinstance(table := section[name], dict):
+        raise CheckSetupError(f"`[{title}]` in {path} must be a table")
+      section = table
 
     # each key is read in its own shape; an absent key keeps its default
     exclude = cls._read_names(section, _KEY_EXCLUDE, (), path)
@@ -209,20 +218,20 @@ class CheckSettings:
 
     # guard: every language is one the runner knows the script of
     if (unknown := [ name for name in languages if name not in LANGUAGE_SCRIPTS ]):
-      raise CheckSetupError(f"`{_SECTION}.{_KEY_LANGUAGES}` in {path} names unknown languages: {', '.join(unknown)}")
+      raise CheckSetupError(f"`{_TABLE}.{_KEY_LANGUAGES}` in {path} names unknown languages: {', '.join(unknown)}")
 
     # guard: the line limit is a positive whole number
     if not isinstance(limit, int) or isinstance(limit, bool) or limit <= 0:
-      raise CheckSetupError(f"`{_SECTION}.{_KEY_LINE_LENGTH}` in {path} must be a positive integer")
+      raise CheckSetupError(f"`{_TABLE}.{_KEY_LINE_LENGTH}` in {path} must be a positive integer")
     return cls(exclude = exclude, allowed_languages = languages, max_line_length = limit)
 
   @staticmethod
   def _read_names(section: dict[str, object], key: str, default: tuple[str, ...], path: Path) -> tuple[str, ...]:
     """
-    Read a key of the section that holds a list of strings.
+    Read a key of the settings table that holds a list of strings.
 
     Args:
-      section: The section of the settings file.
+      section: The settings table of the runner.
       key: Key to read.
       default: Value of an absent key.
       path: Path of the settings file, named in the error.
@@ -240,7 +249,7 @@ class CheckSettings:
 
     # guard: the key is a list of strings
     if not isinstance(names := section[key], list) or not all(isinstance(name, str) for name in names):
-      raise CheckSetupError(f"`{_SECTION}.{key}` in {path} must be a list of strings")
+      raise CheckSetupError(f"`{_TABLE}.{key}` in {path} must be a list of strings")
     return tuple(names)
 
   def find_foreign_letter(self, text: str) -> tuple[str, str] | None:
@@ -321,7 +330,8 @@ class TargetFile:
 
   Attributes:
     path: Absolute path of the file.
-    rel: Path the file is reported under: relative to the repository root, absolute for a file outside it.
+    rel: Path the file is reported under: relative to the repository root, absolute for a file outside it, as the
+      lister makes it; relative to the directory the run works in once a run has built it.
     is_css: Whether the file is a standalone style sheet rather than markup.
   """
 
@@ -402,12 +412,13 @@ class FileLister:
       else:
         self._markup_exts += endings
 
-  def find_all_targets(self, paths: list[Path]) -> list[TargetFile]:
+  def find_all_targets(self, paths: list[Path], *, honor_excludes: bool = False) -> list[TargetFile]:
     """
     List the files to check for the paths of one run.
 
     Guarantees:
-      - A file named explicitly is checked even when an exclude glob of the project matches it.
+      - A file named explicitly is checked even when an exclude glob of the project matches it, unless the
+        excludes are to be honoured for named files too.
       - A path that does not exist raises instead of being skipped.
       - Each file is listed once, in the order of its reported path.
       - A link is reported by its own name and its own place, with its directory resolved, never by the name and
@@ -418,6 +429,7 @@ class FileLister:
 
     Args:
       paths: Absolute paths of the files and directories named on the command line; empty for the whole project.
+      honor_excludes: Whether a file named explicitly is left out when an exclude glob matches it.
 
     Returns:
       The files to check, sorted by reported path.
@@ -427,7 +439,8 @@ class FileLister:
     """
 
     # Contract:
-    # A file named explicitly is checked even when an exclude glob of the project matches it. A path that
+    # A file named explicitly is checked even when an exclude glob of the project matches it, unless the
+    # excludes are to be honoured for named files too. A path that
     # does not exist raises instead of being skipped. Each file is listed once, in the order of its
     # reported path. A link is reported by its own name and its own place, with its directory resolved, never
     # by the name and place of the file it points at.
@@ -443,7 +456,8 @@ class FileLister:
     # sheets are never checked, wherever they sit inside the project and however they were named; a project
     # that itself lies inside such a folder keeps its files. The project may leave out more paths with its
     # exclude globs, matched against the path relative to the repository root. Those globs apply to what a
-    # directory holds; a file the run names explicitly is checked even when a glob matches it. A link to a
+    # directory holds; a file the run names explicitly is checked even when a glob matches it, unless the run
+    # is asked to honour the globs for named files too, as the edit hook does. A link to a
     # file counts by its own name and its own place, never by those of the file it points at.
 
     # every named path gives its files; no path at all means the whole project
@@ -458,7 +472,7 @@ class FileLister:
       explicit = path.is_file()
       for candidate in ( [ path ] if explicit else self._list_dir(path) ):
         target = self._make_target(candidate.parent.resolve() / candidate.name)
-        if target is not None and (explicit or not self._is_excluded(target.rel)):
+        if target is not None and ( ( explicit and not honor_excludes ) or not self._is_excluded(target.rel) ):
           found[target.rel] = target
     return [ found[rel] for rel in sorted(found) ]
 
@@ -562,6 +576,7 @@ class CheckRun:
     repo: Root of the repository the run works in.
     settings: Settings of the project.
     files: Files to check, sorted by reported path.
+    single_file: Whether the run names one file rather than a directory; false when none is named or several are.
   """
 
   # Root of the repository the run works in
@@ -573,20 +588,76 @@ class CheckRun:
   # Files to check, sorted by reported path
   files: list[TargetFile]
 
+  # Whether the run names one file rather than a directory
+  single_file: bool = False
+
   @classmethod
   def parse(cls, argv: list[str], *, prog: str) -> CheckRun:
     """
-    Build the run a command line asks for.
+    Build the run of one path a command line asks for.
+
+    Guarantees:
+      - The settings are those of the `project.toml` nearest to the path, so a path in a subproject is checked
+        under the subproject's own settings.
 
     Notes:
       - Reads the settings file, the plugin manifest and the file system.
 
     Args:
-      argv: Command-line arguments, without the program name.
+      argv: Command-line arguments, without the program name: at most one path, the directory the run works in
+        when none is given; `--cwd` names that directory, and `--honor-excludes` leaves out a named file an exclude
+        glob matches.
       prog: Name of the phase, shown in its usage text.
 
     Returns:
       The run, with its repository root, its settings and its files resolved.
+
+    Raises:
+      CheckSetupError: If the command line cannot be parsed or names more than one path, the path does not exist,
+        or the settings or the plugin manifest cannot be read.
+      SystemExit: If the command line asks for the usage text, after it is printed.
+    """
+
+    # Contract:
+    # The settings are those of the `project.toml` nearest to the path, so a path in a subproject is checked under
+    # the subproject's own settings.
+
+    # the directory the run works in, and the one file or directory to check
+    # waiver: argparse CLI signature, not a domain key
+    parser = _RunArgParser(prog = prog, description = "Check HTML pages, Jinja templates and CSS.")
+    # waiver: argparse CLI signature, not a domain key
+    parser.add_argument("--cwd", default = None, help = "directory the run works in (default: the current one)")
+    # waiver: argparse CLI signature, not a domain key
+    parser.add_argument("path", nargs = "?", default = _DEFAULT_PATH,
+                        help = "file or directory to check (default: the directory the run works in)")
+    # waiver: argparse CLI signature, not a domain key
+    parser.add_argument("--honor-excludes", action = "store_true",
+                        help = "skip a named file an exclude glob matches (the edit hook passes this)")
+    args = parser.parse_args(argv)
+
+    # the path is read against the directory the run works in, and its settings are the ones nearest to it
+    base = ( Path(args.cwd) if args.cwd else Path.cwd() ).resolve()
+    return cls.build(html_locator.query_repo_root(args.cwd), base / args.path, base,
+                     honor_excludes = args.honor_excludes)
+
+  @classmethod
+  def parse_all(cls, argv: list[str], *, prog: str) -> list[CheckRun]:
+    """
+    Build one run per path a command line asks for.
+
+    Guarantees:
+      - Each path is judged under the settings of the `project.toml` nearest to it, whatever the other paths are.
+
+    Notes:
+      - Reads the settings files, the plugin manifest and the file system.
+
+    Args:
+      argv: Command-line arguments, without the program name; no path means one run over the directory the run
+        works in.
+      prog: Name of the phase, shown in its usage text.
+
+    Returns:
+      The runs, one per path in the order given.
 
     Raises:
       CheckSetupError: If the command line cannot be parsed, a named path does not exist, or the settings or the
@@ -594,20 +665,57 @@ class CheckRun:
       SystemExit: If the command line asks for the usage text, after it is printed.
     """
 
+    # Contract:
+    # Each path is judged under the settings of the `project.toml` nearest to it, whatever the other paths are.
+
     # the directory the run works in, and the files and directories to check
     # waiver: argparse CLI signature, not a domain key
     parser = _RunArgParser(prog = prog, description = "Check HTML pages, Jinja templates and CSS.")
     # waiver: argparse CLI signature, not a domain key
     parser.add_argument("--cwd", default = None, help = "directory the run works in (default: the current one)")
     # waiver: argparse CLI signature, not a domain key
-    parser.add_argument("paths", nargs = "*", help = "files or directories to check (default: the whole project)")
+    parser.add_argument("paths", nargs = "*",
+                        help = "files or directories to check (default: the directory the run works in)")
     args = parser.parse_args(argv)
 
-    # the repository and the settings come from the directory the run works in
+    # every path, `.` when none is given, is read against the directory the run works in and judged under its own
+    # settings
+    base = ( Path(args.cwd) if args.cwd else Path.cwd() ).resolve()
     repo = html_locator.query_repo_root(args.cwd)
-    settings = CheckSettings.load(html_locator.query_settings_root(args.cwd))
+    return [ cls.build(repo, base / path, base) for path in args.paths or [ _DEFAULT_PATH ] ]
 
-    # a relative path is read against the directory the run works in
-    base = Path(args.cwd) if args.cwd else Path.cwd()
-    files = FileLister(repo, exclude = settings.exclude).find_all_targets([ base / path for path in args.paths ])
-    return cls(repo = repo, settings = settings, files = files)
+  @classmethod
+  def build(cls, repo: Path, path: Path, base: Path, *, honor_excludes: bool = False) -> CheckRun:
+    """
+    Build the run of one path under the settings nearest to it.
+
+    Guarantees:
+      - Every file is reported relative to the directory the run works in.
+
+    Notes:
+      - Reads the settings file, the plugin manifest and the file system.
+
+    Args:
+      repo: Root of the repository the run works in.
+      path: File or directory to check.
+      base: Directory the run works in, which the files are reported relative to.
+      honor_excludes: Whether a named file is left out when an exclude glob matches it.
+
+    Returns:
+      The run, with its settings and its files resolved, marked as a single-file run when the path is a file.
+
+    Raises:
+      CheckSetupError: If the path does not exist, or the settings or the plugin manifest cannot be read.
+    """
+
+    # Contract:
+    # Every file is reported relative to the directory the run works in, as a finding names it.
+
+    # the settings nearest the path, and the files it gives minus what those settings leave out
+    settings = CheckSettings.load(path)
+    files = FileLister(repo, exclude = settings.exclude).find_all_targets([ path ], honor_excludes = honor_excludes)
+
+    # each file is reported from the directory the run works in
+    return cls(repo = repo, settings = settings,
+               files = [ replace(target, rel = Path(os.path.relpath(target.path, base)).as_posix())
+                         for target in files ], single_file = path.is_file())

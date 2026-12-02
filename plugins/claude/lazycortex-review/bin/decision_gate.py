@@ -23,7 +23,7 @@ import banner as _banner  # noqa: E402  # pylint: disable=import-error,wrong-imp
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
 # pylint: disable-next=import-error,wrong-import-position
-import coordinator_dispatch as _coordinator_dispatch  # noqa: E402
+import review_coordinator_dispatch as _coordinator_dispatch  # noqa: E402
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
 import doc_history as _doc_history  # noqa: E402  # pylint: disable=import-error,wrong-import-position
@@ -156,14 +156,11 @@ def is_decision_clean(repo: Path, file_path: Path, *, bot_emails: set[str], boun
   rel = str(file_path.resolve().relative_to(repo.resolve()))
   for record in _doc_history.read_revisions(repo, rel):
     # the review's newest own commit closes the span: everything older the review has already answered
-    # waiver: `plugins/claude/lazycortex-specs/bin/coordinator_dispatch.py` shares this basename; a whole-project
-    # mypy run resolves the bare import to that unrelated module and checks the attribute against the wrong file
-    if _coordinator_dispatch.is_bot_email(record.author_email, boundary_emails):  # type: ignore[attr-defined]
+    if _coordinator_dispatch.is_bot_email(record.author_email, boundary_emails):
       return True
 
     # guard: another system identity's commit and a bookkeeping commit are nobody's decision
-    # waiver: same basename shadowing as the call above
-    if (_coordinator_dispatch.is_bot_email(record.author_email, bot_emails)  # type: ignore[attr-defined]
+    if (_coordinator_dispatch.is_bot_email(record.author_email, bot_emails)
         or _doc_history.is_watch_skip(record)):
       continue
 
@@ -216,16 +213,12 @@ def main(argv: list[str]) -> int:
 
   # the system identities and the history are read together; either failing leaves the answer unknown
   try:
-    # waiver: `plugins/claude/lazycortex-specs/bin/coordinator_dispatch.py` shares this basename; a whole-project
-    # mypy run resolves the bare import to that unrelated module and checks the attributes against the wrong file
-    settings = _coordinator_dispatch.load_settings(  # type: ignore[attr-defined]
+    settings = _coordinator_dispatch.load_settings(
         _review_locator.query_settings_root(file_path.parent))
     clean = is_decision_clean(
         repo, file_path,
-        # waiver: same basename shadowing as the call above
-        bot_emails = _coordinator_dispatch.collect_bot_emails(settings),  # type: ignore[attr-defined]
-        # waiver: same basename shadowing as the call above
-        boundary_emails = _coordinator_dispatch.collect_boundary_emails(settings),  # type: ignore[attr-defined]
+        bot_emails = _coordinator_dispatch.collect_bot_emails(settings),
+        boundary_emails = _coordinator_dispatch.collect_boundary_emails(settings),
     )
   except RuntimeError as error:
     sys.stdout.write(json.dumps({ _ERROR_KEY: str(error) }) + "\n")

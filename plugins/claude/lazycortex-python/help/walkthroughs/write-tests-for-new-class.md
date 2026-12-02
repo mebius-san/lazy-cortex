@@ -9,8 +9,8 @@ source_skills:
   - lazy-python.test-writer
   - lazy-python.testing-guidelines
   - tst
-source_sha: 6871d709c1617799ff8a3c90ac5b95638a6b1ce7
-surface_sha: 9acd12ec1b4bcc5ede9d0325abc0507062dea183329f00097ea7da39b7f67aba
+source_sha: 4e3ce2b842b05f7a713eaff9b56e8d654d8cffc2
+surface_sha: 4503e9d15372d6388e2699559ba2826816764ae73d3cffadc9e0214ef5cdae52
 ---
 # Generate tests that cover all nine Paranoid-Testing categories for a new class
 

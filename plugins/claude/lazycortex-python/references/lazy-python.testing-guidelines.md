@@ -6,6 +6,9 @@ description: Test structure, naming, assertions, coverage, and test patterns for
 Test structure, naming, assertions, coverage, and test patterns
 for Python projects that adopt these conventions.
 
+Where a rule names a check (check `doc-delimiters`), the `pcf` phase of `chk-py` enforces it; a rule with no
+check is judged in review. `lazy-python.checking-guidelines.md` lists every check.
+
 
 ## Fixing a Bug (regression-test-first policy)
 - **A bug fix starts with a failing test, not with the fix.** Write a test that exercises the defect and run it against the unchanged code first; it must fail for the cause the report describes. A test that passes before the fix, or fails for an unrelated reason, has not captured the bug and is not a regression test.
@@ -130,7 +133,7 @@ assert transform.n_dim == 2, f"expected n_dim=2, got {transform.n_dim}"
 - Group related tests in the same test class.
 - Use fixtures for a common test setup.
 - Import test generators from the project's `gen` package when it has one; the overlay declares the import path.
-- A test file passes the same `pcf` format checks as production code when its directory is checked: the import layout of the Python scaffold template (`from __future__ import annotations`, stdlib imports, the `if TYPE_CHECKING:` block, two blank lines before code), an annotation on every test method (`tmp_path: Path`, `-> None`), and a `Returns:` section on every helper.
+- A test file passes the same `pcf` format checks as production code when its directory is checked: the import layout of the Python scaffold template (`from __future__ import annotations`, stdlib imports, the `if TYPE_CHECKING:` block, two blank lines before code; checks `import-header` and `import-gap`), an annotation on every test method (`tmp_path: Path`, `-> None`), and a `Returns:` section on every helper (check `doc-returns`).
 - Test error conditions and edge cases with `pytest.raises`:
 ```python
 with pytest.raises(ValueError, match = "Matrix must be square"):
@@ -205,7 +208,7 @@ with pytest.raises(TypeError, match = "unsupported operand type.*@.*Matrix.*str"
 - Every test class should have a docstring describing what is being tested in that class.
 - Always start the summary line with `Test unit for ` word.
 - Omit any specific section, keep the Summary line only and make it short and simple.
-- Test class and test method docstrings use the multi-line quote form *Docstrings* (Style) of `lazy-python.documenting-guidelines.md` requires; a single-line `"""Test unit for X."""` is a D1 finding.
+- Test class and test method docstrings use the multi-line quote form *Docstrings* (Style) of `lazy-python.documenting-guidelines.md` requires; a single-line `"""Test unit for X."""` is a finding (check `doc-delimiters`).
 
 ## Test method docstrings
 - Every test method should have a short descriptive docstring like production code.

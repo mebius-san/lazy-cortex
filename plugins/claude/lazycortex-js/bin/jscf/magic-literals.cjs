@@ -1,10 +1,12 @@
 // waiver: the vendored parser is one file kept byte-identical to its release, so it has no index to go through
 const acorn = require("../vendor/acorn/acorn.js");
 
+// waiver: bin/ holds entry scripts, not a package; the shared source lister is one, so it has no index
+const { SourceTree } = require("../source-tree.cjs");
+
 const { BaseCheck } = require("./base-check.cjs");
 const { Messages } = require("./messages.cjs");
 const { SourceFile } = require("./source.cjs");
-const { SourceTree } = require("./source-tree.cjs");
 const { SyntaxShapes } = require("./syntax-shapes.cjs");
 const { NodeType } = require("./types.cjs");
 
@@ -196,6 +198,12 @@ class ProjectIndex
   /**
    * Collect every name token of the source files under a project root.
    *
+   * Notes:
+   *   - The first call for a root reads every source file under it and runs `git` as blocking subprocesses to
+   *     list them.
+   *   - The answer is kept per root for the life of the process: a later call for the same root returns the same
+   *     set without reading the files again, so a change to them in between is not seen.
+   *
    * @param {string} rootDir - Project root.
    * @returns {Set<string>} Identifiers, private names and keywords that occur in code, comments and strings
    *   left out.
@@ -237,6 +245,12 @@ class ProjectIndex
 
   /**
    * Collect the callee-side waivers of the source files under a project root.
+   *
+   * Notes:
+   *   - The first call for a root reads every source file under it and runs `git` as blocking subprocesses to
+   *     list them.
+   *   - The answer is kept per root for the life of the process: a later call for the same root returns the same
+   *     sets without reading the files again, so a change to them in between is not seen.
    *
    * @param {string} rootDir - Project root.
    * @returns {{ tails: Set<string>, classes: Set<string> }} Names of the functions and of the classes whose

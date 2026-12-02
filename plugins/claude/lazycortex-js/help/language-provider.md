@@ -9,8 +9,8 @@ source_skills:
   - js_blocks.py
   - lazycortex-js
 last_regen: 2026-12-02
-source_sha: ac13f4604a9e7363bd3c5120df42fe38ec9cf1b9
-surface_sha: 803f204136b7f68e9f305e319e9403a86d97667e7e7c0a7cbda62e1513680ec7
+source_sha: 6714710b355cb631b3a2a10d6f4750624bb8b33c
+surface_sha: dad485a3efba781ba6b53591f4dff78e189460a8d87fafccebdecdc8c2b5e76c
 ---
 # Language provider: JavaScript as a language other plugins can read
 

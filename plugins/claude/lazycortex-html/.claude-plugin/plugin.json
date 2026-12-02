@@ -1,6 +1,6 @@
 {
   "name": "lazycortex-html",
-  "version": "0.2.0",
+  "version": "1.0.0",
   "description": "HTML, Jinja template and CSS discipline as a plugin: one canon and one chk-html checker for pages, templates and stylesheets, plus the HTML and CSS language provider for other lazycortex plugins. Installs once per repo via /lazy-html.install.",
   "author": {
     "name": "Mebius-san"

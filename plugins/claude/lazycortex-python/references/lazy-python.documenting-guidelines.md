@@ -1,5 +1,6 @@
 ---
 description: Docstring rules (class, method, property) with their pattern galleries, for Python projects that adopt these conventions.
+size-waiver: "loaded whole by every consumer before writing docstrings — `lazy-python.docstring-writer` reads the full canon on every run, and it has no chapter a writer can skip"
 ---
 # Documentation Standards
 
@@ -7,6 +8,9 @@ Docstring rules (class, method, property) with their pattern galleries, for
 Python projects that adopt these conventions. Comments — purpose comments and
 guard clauses, marker comments, contract comments, and Domain comments — live
 in the sibling `lazy-python.comment-guidelines.md`.
+
+Where a rule names a check (check `doc-returns`), the `pcf` phase of `chk-py` enforces it; a rule with no
+check is judged in review. `lazy-python.checking-guidelines.md` lists every check.
 
 ## LLM Output Contract — Docstring Overrides
 - Zero-tolerance blockers (must never appear):
@@ -22,7 +26,7 @@ in the sibling `lazy-python.comment-guidelines.md`.
   - Adding docstring to methods that are defined inside other methods or functions.
   - Adding `TODO:`, `TMP:` or any other information about work in progress if the class or method is not finished yet.
   - Adding `DBG:`, `ref:`, `Domain(…):` or any other special comments or tags in the docstring or comments.
-  - Adding sections **Args**, **Returns**, or **Yields** to any property method created with `@property` decorator.
+  - Adding sections **Args**, **Returns**, or **Yields** to any property method created with `@property` decorator (check `doc-accessor`).
   - Adding implementation steps in Summary or Scope, e.g., “It validates…,” “It sets up…,” “It assigns…,” or “with the given X and Y…”, or a Summary that chains imperative steps (“Enter …, install …, and render …”) instead of stating one caller-visible outcome.
   - Mentioning private internal components or backing storage in Scope or Notes unless explicitly part of the public API — whether by a name with a leading underscore or by the component's role (filter, cache, handler, registry, buffer, dispatcher).
   - Rewriting Scope to include algorithms, loops, or call sequences instead of caller-visible guarantees. Narration phrases such as “interpolates X through Y”, “iterates over”, “by combining”, “under the hood”, “internally”, “sourced from”, “extended with” mark it.
@@ -63,12 +67,19 @@ in the sibling `lazy-python.comment-guidelines.md`.
   - Keep paragraphs short and task-oriented.
   - Avoid redundant sections when there is nothing meaningful to add.
   - Start section text with two spaces of indentation relative to the section title.
-  - Keep every text line within the line-length limit (`max_line_length` in `[tool.pcf]`).
+  - Keep every text line within the line-length limit (`max_line_length` in `[tool.pcf]`) (check `line-length`).
   - No LaTeX or math markup anywhere in Python source — docstrings and ALL comments alike: `Domain(...)` blocks, `Contract:` blocks, `Decision:` markers, and plain `#` comments. Forbidden in any docstring section and in any comment: `$...$` / `$$...$$` inline and block math, `\(...\)` / `\[...\]` delimiters, and backslash commands (`\frac`, `\sum`, `\in`, `\leq`, `\geq`, `\cdot`, `\times`, `\alpha`–`\omega`, `\sqrt`, `\mathbb`, etc.). Write formulas in plain prose with backticked identifiers and unicode operators where needed (e.g. "the effective factor is `1 - r`, with `r` in `[-1, 1]`"). Source is read in the editor by humans and by Python tooling, neither of which renders math; producing Obsidian-compatible LaTeX from these plain-text formulas belongs to the markdown-assembly tooling, at build time.
 
 ## Docstrings
 - Coverage: All classes, functions, methods, and properties must have docstrings.
 - Style: Use Google/Sphinx-style docstrings. Add a newline after the opening quotes.
+- Quotes: the opening and the closing triple quote each sit on a line of their own, with no docstring text on either line, so even a one-sentence docstring takes three lines. The compact one-line form, text after the opening quotes, and text before the closing quotes are each a finding (check `doc-delimiters`).
+- Sections: the sections of a docstring follow the order its kind lays down below (check `doc-section-order`); every section after the Summary has an empty line before it (check `doc-blank-lines`); a bulleted section (Responsibilities, Guarantees, Subclassing, Notes, Overriding) holds only `- ` items and their continuation lines, and a definition section (Attributes, Args, Raises, Type Parameters) never puts a bullet on a label (check `doc-section-format`).
+- Returns: a function or method whose signature declares a return type other than `None` documents the value in a Returns section, or a Yields section for a generator. An explicit `-> None`, a `NoReturn` / `Never` annotation, a property and a dunder method need neither; a function without a return annotation is not judged (check `doc-returns`).
+- What, not how: Summary and Scope, and everything above the first standard section, say what the class or method guarantees and why it exists, never the steps it takes; a mechanical verb chain ("It validates", "It iterates", "Internally, …", "Under the hood") narrates the algorithm. A section the project registers itself does not end that span (check `doc-narration`).
+- Private names: a docstring of a caller-facing host — a public name or a dunder method — names no leading-underscore internal in its narrative prose; Subclassing, Overriding, Notes, every definition section and a project's reference-exempt section are exempt, and so is a private token inside a string literal or a template placeholder. An `Attributes:` section lists no private label unless the project exempts it (check `doc-hidden-name`).
+- Markers: a docstring carries none of the comment markers — `TODO:`, `TMP:`, `DBG:`, `ref:`, `opt:`, `guard:`, `limit:`, `Decision:` at the start of a line, `Domain(…):`. A definition label that shares a marker's name, a project's reference-exempt section, and a marker token in backticks are not marker uses (check `doc-marker`).
+- Banned phrases: a project may list in `[tool.pcf] banned_docstring_phrases` substrings that never appear anywhere in a docstring body, the Summary included. The match is a plain case-sensitive substring test, so the list holds phrases with no other legitimate reading in that project's vocabulary; a section the project declared reference-exempt is exempt from it (check `doc-banned-phrase`).
 - Focus: Describe externally visible behavior and purpose. Omit internal algorithms and implementation details.
 - Sections (when applicable): `Attributes`, `Args`, `Returns`, `Raises`, `Yields`.
   - Attributes: `name: description`. Separate public and private with an empty line.
@@ -172,7 +183,7 @@ in the sibling `lazy-python.comment-guidelines.md`.
   - A project may register additional class-docstring sections in its `pyproject.toml` via `[tool.pcf] extra_docstring_sections` (section name, list style, order anchor, optional `ref_exempt` flag for sections whose body carries `# ref:` lines consumed by project tooling).
   - The content rules for such sections live in the project overlay (`docs/guidelines/python/documenting_guidelines.md`), not in this canon. The checker enforces only order, list style, and the `ref_exempt` shield.
   - Order anchors (`after` / `before`) must name a built-in section or a previously declared entry; an unresolved anchor appends the section at the end of the order.
-  - Registered sections with `style = "definition"` are skipped by the private-name narrative check (D9), like the built-in definition sections (`Attributes`, `Args`, `Raises`, `Type Parameters`).
+  - Registered sections with `style = "definition"` are skipped by the private-name narrative check (check `doc-hidden-name`), like the built-in definition sections (`Attributes`, `Args`, `Raises`, `Type Parameters`).
 - Notes:
   - Allow this section only and only if there is something meaningful to add based on the class code and behavior.
   - What to include: 

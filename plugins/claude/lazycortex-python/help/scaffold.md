@@ -10,8 +10,8 @@ source_skills:
   - python/init-template.py
   - python/scaffold.entries.json
   - lazy-python.install
-source_sha: 05ae022050741911f39f7fba7875656188d18763
-surface_sha: 2bd8f61113343846457f817954bf2460d4459dff8419a651b740c253dfcdad9b
+source_sha: dfb7f885ebc4d433b5705f96b96fdd32d0331e92
+surface_sha: 03a0c1ed3fb77cdf379244bec0d099b488508a564ac9697ba3ecf7766156b105
 ---
 # Python file scaffold
 

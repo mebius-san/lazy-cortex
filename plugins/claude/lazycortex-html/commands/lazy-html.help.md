@@ -22,7 +22,7 @@ Output the block below verbatim to the user. Do not summarize, rephrase, or add 
 
 **Checker** (run from the project root):
 
-- `bash ./cli/chk-html all <path> -q` — both phases over a file or a directory; without a path, the whole project.
+- `bash ./cli/chk-html all <path> -q` — both phases over a file or a directory; without a path, the directory it is started in.
 - `hcf` phase — layout, comments, naming and the CSS rules; shipped with the plugin.
 - `djl` phase — structure of HTML and template tags, attribute rules, the accessibility floor; djLint at the pinned version with the canon's rule set.
 - `bash ./cli/chk-html review [<path> ...]` — the guideline review phase, not part of `all`: collects the changed files and the guideline layers into a manifest, names the reviewer agent and exits 2 while the review is pending; `--base <ref>` diffs against that ref; `--render <findings.json>` prints the agent's findings and exits 1 on a `FAIL`.
@@ -30,7 +30,7 @@ Output the block below verbatim to the user. Do not summarize, rephrase, or add 
 
 **Hook** (registered automatically):
 
-- `lazy-html.check-style` — after every `Edit` or `Write` of a file with one of the plugin's extensions, runs the `hcf` phase on that file and hands its findings back as context. It never blocks the edit, says nothing about a clean file and skips a path under `html.exclude`.
+- `lazy-html.check-style` — after every `Edit` or `Write` of a file with one of the plugin's extensions, runs the `hcf` phase on that file and hands its findings back as context. It never blocks the edit, says nothing about a clean file and skips a path under `exclude` in `[html.hcf]` of `project.toml`.
 
 **Rules** (loaded automatically):
 

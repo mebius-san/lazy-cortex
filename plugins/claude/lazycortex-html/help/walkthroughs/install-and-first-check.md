@@ -6,11 +6,12 @@ diagram_spec:
   request: "Linear path of the first markup check: /lazy-html.install deploys the rules, the chk-html wrapper, the overlay stubs, the file templates and the pinned djLint; chk-html all -q checks the whole project and prints findings or exits 0; /lazy-html.check-style on one file runs the manual read, chk-html all, the guideline review by the lazy-html.code-reviewer agent, the fixes and a re-verify, ending with a clean file"
 source_skills:
   - lazy-html.install
+  - chk
   - lazy-html.check-style
   - lazy-html.check-style.sh
 last_regen: 2026-12-02
-source_sha: 56db5207d6853233715997d17008016c5aac1d0e
-surface_sha: dc837898dfae65563193652286612bd9426cfb925018eedf69c24793f502d180
+source_sha: 1f9dc51178154ac9b64448a170469e242a97e3e2
+surface_sha: 68bdab7536048ab9fff5efd21bbdb55b9d15150222b430089ff2be26c8136a6b
 ---
 # Install the markup checker and run your first check
 
@@ -20,6 +21,7 @@ You have a project with HTML pages, Jinja templates, template fragments or style
 
 - The canon's rules are loaded whenever Claude touches a page, template or stylesheet in the project.
 - `chk-html` runs from the project (`bash ./cli/chk-html`) and from any directory below it, if `~/.local/bin` is on your `PATH`.
+- The checker's settings table `[html.hcf]` exists in the project's `project.toml`.
 - You have seen every finding in the project's existing markup, grouped by file.
 - One file of your choice passes the mechanical checks and the guideline review.
 - Edits Claude makes from now on are checked as they happen.
@@ -35,7 +37,7 @@ You have a project with HTML pages, Jinja templates, template fragments or style
 
 ### 1. Run the install
 
-Run `/lazy-html.install` in the project. It asks you nothing and is safe to re-run. It works through eight steps and prints one outcome line for each:
+Run `/lazy-html.install` in the project. It asks you nothing and is safe to re-run. It works through nine steps and prints one outcome line for each:
 
 1. Mirrors the plugin's two rules (`lazy-html.style` and `lazy-html.comments`) into `.claude/rules/`.
 2. Deploys the `chk-html` wrapper into `cli/`, with the copy of the plugin locator it runs.
@@ -45,12 +47,14 @@ Run `/lazy-html.install` in the project. It asks you nothing and is safe to re-r
 6. Installs the pinned djLint with `uv tool install` when it is not on `PATH`. In protected mode it only reports.
 7. Seeds the model tiers of the plugin's agents.
 8. Registers the code reviewer as the expert `html.code-reviewer`.
+9. Creates `project.toml` when it is absent and adds the keys of the `[html.hcf]` table that are missing, with the shipped values. A value already there, every other table and every comment stay as they are.
 
-Check the report before you move on. Every step should carry an outcome word such as `installed`, `unchanged` or `refreshed`. Three outcomes are warnings, not failures:
+Check the report before you move on. Every step should carry an outcome word such as `installed`, `unchanged` or `refreshed`. Four outcomes are warnings, not failures:
 
 - `path-warning` on step 3 means `~/.local/bin` is not on your `PATH`. Add it to your shell profile when convenient. `bash ./cli/chk-html` works in the meantime.
 - `djlint-via-uvx` on step 6 means the directory `uv` installs tools into is not on `PATH`. Add the directory that `uv tool dir --bin` prints and re-run the install. The checker runs djLint through `uvx` in the meantime.
 - `djlint-missing` on step 6 means neither a pinned djLint nor `uv` is available. Install `uv` and re-run. The `hcf` phase works without djLint.
+- `project-manual-edit` on step 9 means `project.toml` does not parse, or defines `html` or `html.hcf` in a form a key cannot be added to. The install wrote nothing and names the edit to make; make it and re-run.
 
 If a step reports `failed`, fix the reason it names (usually a file that is not writable, or a settings file that is not valid JSON) and run `/lazy-html.install` again.
 
@@ -64,15 +68,15 @@ Run:
 bash ./cli/chk-html all -q
 ```
 
-With no path, it checks every file in the project that carries one of the plugin's extensions and that git does not ignore. Both phases always run, so one pass shows everything: the `hcf` phase (layout, comments, naming, template conventions, CSS rules) and the `djl` phase (djLint under the canon's rule set). Each finding prints as `<path>:<line>: note: [<check>] <message>`.
+With no path, it checks every file in the project that carries one of the plugin's extensions and that git does not ignore. It runs two phases in order: the `hcf` phase (layout, comments, naming, template conventions, CSS rules) and then the `djl` phase (djLint under the canon's rule set). Each finding prints as `<path>:<line>: note: [<check>] <message>`, and each phase ends with a summary line: `Success: no issues found in <N> files` when it is clean, or a count of findings and files when it is not.
 
-Read the result by its exit code:
+Read the result by the summary lines first and the exit code second:
 
-- Exit 0: nothing left to fix. Skip to step 4.
-- Exit 1: at least one phase left findings. They are the list you work through.
-- Exit 2: a usage or environment error, such as the pinned djLint being unreachable. The message names the cause; run `/lazy-html.install` again if it points at a missing tool.
+- The `hcf` phase never changes the exit code because of findings. Its summary line is the signal, so read it even when the run exits 0.
+- The `djl` phase exits 1 when findings are left.
+- If a phase cannot start or stops early, `chk all: FAILED at <phase> — not run: <phases>` appears on standard error. The phases it names did not run, so their findings are still unknown. Fix what stopped the run and run it again. A missing pinned djLint is the usual cause; run `/lazy-html.install` again if the message points at it.
 
-A long list on a project that never had a markup check is normal, and it is not a reason to fix everything at once. Pick one file, ideally one you are changing anyway.
+Both summary lines clean means nothing is left to fix; skip to step 4. A long list on a project that never had a markup check is normal, and it is not a reason to fix everything at once. Pick one file, ideally one you are changing anyway.
 
 ### 3. Bring one file clean
 

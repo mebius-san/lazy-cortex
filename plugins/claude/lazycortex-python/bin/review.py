@@ -40,6 +40,13 @@ if str(_BIN) not in sys.path:
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
 import python_locator  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
+# pylint: disable-next=import-error,wrong-import-position
+from python_changed_files import (  # noqa: E402
+  ChangedFileLister,
+  ChangedFilesError,
+)
 
 
 # One finding as written by the reviewer agent: file, line, severity, rule, message
@@ -53,6 +60,9 @@ REVIEW_DIR = Path('.runtime') / 'lazy-python' / 'review'
 
 # Exit code of a review that is manifested but not yet decided, distinct from a FAIL finding
 PENDING_EXIT = 2
+
+# Manifest key holding the commit the reviewed change is diffed against; left out when it is the last commit
+MANIFEST_BASE_KEY = 'base'
 
 # Guideline layers as (directory, filename pattern), outermost (canon) first
 CANON_LAYER = ('references', 'lazy-python.*-guidelines.md')
@@ -157,8 +167,8 @@ def resolve_scope(repo: Path, paths: list[str], base: str | None = None, *, star
   # Domain(pytool.pipeline-idempotency):
   # # Review scope for a unit of work
   # The set of files a review covers is either an explicit list the caller names, or — when none
-  # is given — every Python file changed since a base point plus every new untracked one. The
-  # base point defaults to the last commit, but a unit of work that landed several intermediate
+  # is given — the Python files of recent work, changed since a base point or new and untracked.
+  # The base point defaults to the last commit, but a unit of work that landed several intermediate
   # commits can move it back to where the work started, so the whole unit is reviewed together
   # instead of only the tail since the latest commit. A bare current-directory marker handed down
   # by an outer pipeline counts as "no explicit list", not as a request to review the entire tree.
@@ -179,19 +189,20 @@ def resolve_scope(repo: Path, paths: list[str], base: str | None = None, *, star
     found: list[str] = []
     for raw in explicit:
       target = ((start or repo) / raw).resolve()
+
+      # guard: the review covers this repository's files only, and a path that leaves it has no repo-relative name
+      if not target.is_relative_to(repo):
+        raise ValueError(f'path {raw!r} resolves outside the repository {repo}')
+
+      # a directory stands for the Python files below it, a file for itself
       if target.is_dir():
         found.extend(str(found_py.relative_to(repo)) for found_py in list_python_tree(target))
       elif target.suffix == '.py' and target.is_file():
         found.append(str(target.relative_to(repo)))
     return sorted(set(found))
 
-  # default scope — everything the working tree changed against the base ref, plus untracked
-  changed = run_git(repo, 'diff', '--name-only', base or 'HEAD')
-  changed += run_git(repo, 'ls-files', '--others', '--exclude-standard')
-
-  # a path can appear in both git queries, and a deleted file still shows up in the diff
-  return sorted({ name for name in changed
-                  if name.endswith('.py') and (repo / name).is_file() })
+  # default scope — the changed Python files against the base ref, plus untracked, from the shared listing
+  return ChangedFileLister(repo).find_all_changed(base)
 
 
 def rule_applies(text: str) -> bool:
@@ -314,7 +325,8 @@ def collect_guidelines(repo: Path, plugin_root: Path) -> dict[str, list[str]]:
   return layers
 
 
-def compute_scope_key(repo: Path, files: list[str], guidelines: dict[str, list[str]]) -> str:
+def compute_scope_key(repo: Path, files: list[str], guidelines: dict[str, list[str]], *,
+                      base: str | None = None) -> str:
   """
   Build a content key identifying this exact review scope.
 
@@ -325,15 +337,19 @@ def compute_scope_key(repo: Path, files: list[str], guidelines: dict[str, list[s
       or in guideline files, count as identical.
     - A change in the content of any guideline file produces a different digest, so the earlier verdict
       is not reused.
+    - A different base commit, or a base where there was none, produces a different digest: the reviewer judges
+      the change against the base, so a verdict on another change is not reused.
 
   Args:
     repo: Repository root.
     files: Repo-relative paths under review.
     guidelines: Guideline layers mapped to the paths of their guideline files, as handed to the reviewer.
+    base: Commit the reviewed change is diffed against; None means the last commit.
 
   Returns:
-    Hex digest over every reviewed file's path and content and every guideline file's layer, name and content —
-    stable across re-runs that changed nothing, so an already-reviewed scope is not re-dispatched.
+    Hex digest over every reviewed file's path and content, every guideline file's layer, name and content, and
+    the base commit when one is given — stable across re-runs that changed nothing, so an already-reviewed scope
+    is not re-dispatched.
   """
 
   # Domain(pytool.pipeline-idempotency):
@@ -359,6 +375,11 @@ def compute_scope_key(repo: Path, files: list[str], guidelines: dict[str, list[s
   # A change in the content of any guideline file yields a different digest, so a verdict reached under the
   # earlier guidelines is never reused.
 
+  # Contract:
+  # A different base commit, or a base where there was none, yields a different digest: part of the review judges
+  # the change against its base, so a verdict reached on another change is never reused. A scope reviewed without
+  # a base keeps the digest it had before the base entered the key.
+
   digest = hashlib.sha256()
   for name in files:
     digest.update(name.encode('utf-8'))
@@ -371,6 +392,11 @@ def compute_scope_key(repo: Path, files: list[str], guidelines: dict[str, list[s
     for path in paths:
       digest.update(b'\0' + Path(path).name.encode('utf-8') + b'\0')
       digest.update((repo / path).read_bytes().replace(b'\r\n', b'\n'))
+
+  # the change is judged against its base, so the same files against another base are another review; a scope
+  # without a base adds nothing here
+  if base is not None:
+    digest.update(b'\0' + MANIFEST_BASE_KEY.encode('utf-8') + b'\0' + base.encode('utf-8'))
 
   # the digest is the cache key — identical content means the scope is already reviewed
   return digest.hexdigest()
@@ -489,19 +515,22 @@ def print_findings(findings: list[Finding]) -> int:
 
 
 def write_manifest(repo: Path, files: list[str], key: str,
-                   guidelines: dict[str, list[str]]) -> tuple[Path, Path]:
+                   guidelines: dict[str, list[str]], *, base: str | None = None) -> tuple[Path, Path]:
   """
   Write the review manifest for the current scope.
 
   Guarantees:
     - The `findings_path` recorded in the manifest is exactly where the reviewer agent
       must write its verdict, and the headless dispatch reads the verdict from there.
+    - The manifest carries a `base` key exactly when the review is taken against a base commit, holding that
+      commit; a review against the last commit carries no `base` key.
 
   Args:
     repo: Repository root.
     files: Repo-relative paths under review.
     key: Scope key of the current review.
     guidelines: Guideline layers mapped to the paths of their guideline files, recorded in the manifest as given.
+    base: Commit the reviewed change is diffed against; None means the last commit.
 
   Returns:
     Manifest path and the findings path the agent is expected to write.
@@ -527,6 +556,14 @@ def write_manifest(repo: Path, files: list[str], key: str,
     'guidelines': guidelines,
     'findings_path': str(findings_path.relative_to(repo)),
   }
+
+  # Contract:
+  # The manifest carries a `base` key exactly when the review is taken against a base commit, and the key holds
+  # that commit; a review against the last commit carries no `base` key.
+
+  # the reviewer reads the change from the same base the scope was built from
+  if base is not None:
+    manifest[MANIFEST_BASE_KEY] = base
   manifest_path.write_text(json.dumps(manifest, indent = 2) + '\n', encoding = 'utf-8')
 
   # the caller needs both paths to print the dispatch directive and the render command
@@ -582,6 +619,8 @@ def cmd_review(repo: Path, plugin_root: Path, paths: list[str], base: str | None
       and writes no manifest, instead of reporting an empty scope.
     - A scope whose content exactly matches a previously reviewed scope reuses that
       review's findings instead of being dispatched again.
+    - A review taken against a base ref records the commit that ref names in the manifest, and a verdict
+      reached against another base, or against none, is not reused for it.
     - PENDING_EXIT is returned only for a scope that has just been manifested and not yet
       judged; it is never conflated with the success (0) or failure (1) codes.
 
@@ -603,23 +642,36 @@ def cmd_review(repo: Path, plugin_root: Path, paths: list[str], base: str | None
 
   # guard: an unknown ref would diff against nothing and report an empty scope, which reads
   # exactly like "nothing to review" — a typo must fail loudly instead of waiving the phase
-  if base and not run_git(repo, 'rev-parse', '--verify', '--quiet', f'{base}^{{commit}}'):
+  resolved = run_git(repo, 'rev-parse', '--verify', '--quiet', f'{base}^{{commit}}') if base else []
+  if base and not resolved:
     print(f'review: base ref {base!r} does not resolve to a commit', file = sys.stderr)
     return 1
 
+  # the ref is pinned to the commit it names now, so the manifest and the key keep the start of the work even
+  # after the ref moves
+  base_commit = resolved[0] if resolved else None
+
   # the scope decides everything downstream — the key, the manifest, and whether a cache hit applies
-  files = resolve_scope(repo, paths, base, start = start)
+  # guard: a path outside the repository is refused by name, since the phase reviews this repository's files only
+  try:
+    files = resolve_scope(repo, paths, base, start = start)
+  except (ValueError, ChangedFilesError) as error:
+    print(f'review: {error}', file = sys.stderr)
+    return 1
 
   # guard: nothing changed, the phase has no work
   if not files:
     print('review: SKIPPED — no changed Python files in scope')
     return 0
 
-  # the guidelines are collected once, so the key hashes exactly the layers the manifest hands the reviewer
-  guidelines = collect_guidelines(repo, plugin_root)
-
-  # content key identifies this exact scope for the cache lookup that follows
-  key = compute_scope_key(repo, files, guidelines)
+  # guard: a reviewed file or a guideline that cannot be read leaves no scope to identify; the guidelines are
+  # collected once, so the key hashes exactly the layers the manifest hands the reviewer
+  try:
+    guidelines = collect_guidelines(repo, plugin_root)
+    key = compute_scope_key(repo, files, guidelines, base = base_commit)
+  except OSError as error:
+    print(f'review: cannot read the review scope: {error}', file = sys.stderr)
+    return 1
 
   # Contract:
   # A scope whose content exactly matches a previously reviewed scope reuses that
@@ -632,7 +684,7 @@ def cmd_review(repo: Path, plugin_root: Path, paths: list[str], base: str | None
     return print_findings(load_findings(cached))
 
   # a scope nobody has reviewed yet needs a fresh manifest for the agent to pick up
-  manifest_path, findings_path = write_manifest(repo, files, key, guidelines)
+  manifest_path, findings_path = write_manifest(repo, files, key, guidelines, base = base_commit)
 
   # headless mode is the only path where this script talks to an agent itself
   if os.environ.get('CHK_REVIEW') == 'headless':

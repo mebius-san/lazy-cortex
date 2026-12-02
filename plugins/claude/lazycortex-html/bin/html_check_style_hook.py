@@ -12,29 +12,39 @@ Fires on:
 
 Behavior (every branch exits 0; the hook never blocks an edit and writes nothing to disk):
 - Not an Edit / Write, an unreadable payload (not text, not JSON, nested too deep), or no project directory: no-op.
+  The project is the directory `CLAUDE_PROJECT_DIR` names; without the variable it is the root of the checkout
+  the payload's `cwd` sits in (that directory itself outside git).
 - The edited file is gone, or is not a file: no-op.
 - The file is of no kind the plugin checks (another extension, a minified style sheet, a file inside a
-  dependency folder, vendored code, a virtual environment or the settings folder of an Obsidian vault): no-op.
-- A glob of `html.exclude` in the project's `.claude/lazy.settings.json` matches the file: no-op.
-- The settings or the plugin manifest cannot be read: no-op.
-- `hcf` fails to start or runs out of time: no-op.
+  dependency folder, vendored code, a virtual environment or the settings folder of an Obsidian vault), or the
+  plugin manifest that tells the kinds cannot be read: no-op.
+- `bin/hcf.py` is missing from the plugin: one `additionalContext` line saying the style check did not run.
+- `hcf` cannot start on the project's settings (it exits 2): one `additionalContext` line saying the style check
+  did not run and why.
+- `hcf` exits 1 (the file cannot be read or parsed — an edit in progress), fails to start as a process, or runs
+  out of time: no-op.
+- A glob of `exclude` in `[html.hcf]` of the nearest `project.toml` at or above the file matches it: `hcf` leaves
+  the file out, so nothing is printed.
 - `hcf` reports `: note:` lines: they are emitted as `additionalContext`; a byte of its output that is not UTF-8
   is replaced, never fatal.
 - `hcf` reports nothing (a clean file): no-op, nothing printed.
 
-`hcf` checks any file it is named, so the exclude decision is taken here, before it runs.
+The edited file is resolved through its links first. `hcf --honor-excludes` owns the exclude decision, and the
+findings and the header name the file relative to the project directory. The `hcf` call is bounded by
+`CHECK_TIMEOUT`; with `MANIFEST_MARGIN` it stays inside the limit `hooks/hooks.json` gives the hook, so the hook
+ends on its own terms before the harness cuts it off.
 
 Contract (lazy-core.hook-writing § 1-3, 8, 9): § 1 script discipline · § 2 trigger gating ·
 § 3 branch determinism · § 8 logging · § 9 the daemon gate. Sections 4-7 are vacuous here: this hook never
 writes to the working tree and never touches the git index. It does ask git, through the plugin locator, for
-the repository root and the settings root, so the shim checks `LAZYCORTEX_HOOKS_ALLOW_LIST` before it starts
-this script: when the variable is set and does not name `lazy-html.check-style`, the shim exits 0 and a hook
-the list leaves out never reaches the code below. Unset, the hook runs as before.
+the repository root and the checkout that bounds the settings lookup, so the shim checks
+`LAZYCORTEX_HOOKS_ALLOW_LIST` before it starts this script: when the variable is set and does not name
+`lazy-html.check-style`, the shim exits 0 and a hook the list leaves out never reaches the code below. Unset, the
+hook runs as before.
 """
 
 from __future__ import annotations
 
-import fnmatch
 import json
 import os
 import subprocess
@@ -57,7 +67,6 @@ import html_locator  # noqa: E402  # pylint: disable=import-error,wrong-import-p
 # sys.path
 # pylint: disable-next=import-error,wrong-import-position
 from html_files import (  # noqa: E402
-  CheckSettings,
   CheckSetupError,
   FileLister,
 )
@@ -77,21 +86,33 @@ _FILE_KEYS = ( "file_path", "path" )
 # the marker hcf puts on every finding line
 _NOTE_MARKER = ": note:"
 
-# the variable that names the project the edited file belongs to
+# the variable that names the project the edited file belongs to, and the payload field of the session's directory
 _PROJECT_ENV = "CLAUDE_PROJECT_DIR"
+_CWD_KEY = "cwd"
 
-# the flag that names the directory hcf works in
+# the flag that names the directory hcf works in, and the one that hands it the exclude decision
 _CWD_FLAG = "--cwd"
+_HONOR_EXCLUDES_FLAG = "--honor-excludes"
 
-# seconds the checker may take; the hook's own budget in hooks.json is larger
-_TIMEOUT = 10
+# seconds the checker run may take
+CHECK_TIMEOUT = 10
+
+# seconds of the limit hooks.json gives the hook that the call above leaves free, for the start of the interpreter,
+# the shim and the project lookup
+MANIFEST_MARGIN = 10
+
+# the exit status of a checker that could not start, as opposed to one that met a file it cannot read
+_EXIT_SETUP = 2
 
 # the encoding of the checker's output, and the handler that keeps an output line with a bad byte instead of
 # failing on it
 _ENCODING = "utf-8"
 _DECODE_REPLACED = "replace"
 
-# the text told to the session when the checker left findings
+# the lines told to the session when the style check could not run, and the text told when the checker left findings
+_MSG_NO_HCF = ("lazy-html.check-style: the plugin carries no bin/hcf.py, so the style check of {file} did not "
+               "run — update or reinstall the lazycortex-html plugin")
+_MSG_HCF_SETUP = "lazy-html.check-style: {error}, so the style check of {file} did not run — repair what it names"
 _MSG_VIOLATIONS = "Style violations in {file}:\n\n{notes}"
 
 
@@ -127,21 +148,55 @@ def parse_edited_file(payload: str) -> str | None:
 
 
 # ----------------------------------------------------------------------------------------
-def find_report_path(edited_file: str, project_dir: str) -> str | None:
+def find_project_dir(payload: str) -> str | None:
   """
-  Find the path under which an edited file is reported, when the file is one the hook checks.
+  Find the project the edited file is checked and reported against.
 
   Notes:
-    - Reads the settings file of the project and the plugin manifest, and runs `git` to find the repository root.
+    - Reads the `CLAUDE_PROJECT_DIR` environment variable, and runs `git` to find the root of the checkout the
+      payload's working directory sits in.
 
   Args:
-    edited_file: Absolute path of the edited file as the edit named it; a link is not resolved.
+    payload: Raw PostToolUse JSON payload read from the hook's stdin.
+
+  Returns:
+    The directory `CLAUDE_PROJECT_DIR` names when it is one; else the root of the checkout the payload's `cwd`
+    sits in, that directory itself outside git; None when neither names an existing directory.
+  """
+
+  # the variable the session sets decides whenever it names a directory
+  named = os.environ.get(_PROJECT_ENV, "")
+  if os.path.isdir(named):
+    return named
+
+  # guard: a payload that is not a JSON object carries no working directory
+  try:
+    data = json.loads(payload)
+  except (ValueError, RecursionError):
+    return None
+  cwd = data.get(_CWD_KEY) if isinstance(data, dict) else None
+
+  # guard: a working directory that is missing, empty, no text or no directory names no project
+  if not isinstance(cwd, str) or not os.path.isdir(cwd):
+    return None
+  return str(html_locator.query_repo_root(cwd))
+
+
+# ----------------------------------------------------------------------------------------
+def is_checked_kind(real_file: str, project_dir: str) -> bool:
+  """
+  Tell whether an edited file is of a kind the hook checks.
+
+  Notes:
+    - Reads the plugin manifest, and runs `git` to find the repository root.
+
+  Args:
+    real_file: Resolved absolute path of the edited file.
     project_dir: Absolute path of the project the file belongs to.
 
   Returns:
-    The path relative to the repository root, or the absolute path for a file outside it, when the file is one
-    the plugin checks and no `html.exclude` glob of the project matches it; None otherwise, including when the
-    settings or the plugin manifest cannot be read.
+    True when the file is one a markup check reads; False otherwise, including when the plugin manifest cannot be
+    read.
   """
 
   # Domain(htmltool.scan-scope):
@@ -149,52 +204,74 @@ def find_report_path(edited_file: str, project_dir: str) -> str | None:
   # A file is checked right after it is edited when it is one of the files a markup check reads: its name
   # ends with an extension the plugin declares for its languages, and it is neither a minified style sheet
   # nor inside a dependency folder, vendored code, a virtual environment or the settings folder of an
-  # Obsidian vault. Unlike a file named to the checker by hand, an
-  # edited file obeys the exclude globs of its project: an edit under an excluded path is checked by
-  # nothing, because the project has said those files are not its own to keep clean. A project whose
-  # settings cannot be read gets no check on edit at all, rather than a check of a guessed scope.
+  # Obsidian vault. Unlike a file named to the checker by hand, an edited file obeys the exclude globs of its
+  # project: an edit under an excluded path is checked by nothing, because the project has said those files are
+  # not its own to keep clean. The edited file is judged by the file its links resolve to.
 
-  # the globs the project leaves out, and the file as a markup check would take it; a file of another kind
-  # gives no target
+  # the file as a markup check would take it; a file of another kind gives no target
   try:
-    settings = CheckSettings.load(html_locator.query_settings_root(project_dir))
-    targets = FileLister(html_locator.query_repo_root(project_dir)).find_all_targets([ Path(edited_file) ])
+    return bool(FileLister(html_locator.query_repo_root(project_dir)).find_all_targets([ Path(real_file) ]))
   except CheckSetupError:
-    return None
-
-  # guard: a file of no checked kind, or one the project leaves out, is not checked
-  if not targets or any(fnmatch.fnmatch(targets[0].rel, pattern) for pattern in settings.exclude):
-    return None
-  return targets[0].rel
+    return False
 
 
 # ----------------------------------------------------------------------------------------
-def collect_violations(edited_file: str, *, project_dir: str) -> list[str]:
+def format_report_path(real_file: str, project_dir: str) -> str:
+  """
+  Render a file path for display, relative to the project directory when possible.
+
+  Args:
+    real_file: Resolved absolute path of the checked file.
+    project_dir: Absolute path of the project root to relativize against.
+
+  Returns:
+    The path relative to `project_dir` when `real_file` lies inside it, otherwise `real_file` unchanged.
+  """
+
+  # a file inside the project is reported project-relative, anything else as its absolute path
+  try:
+    return Path(real_file).relative_to(os.path.realpath(project_dir)).as_posix()
+  except ValueError:
+    return real_file
+
+
+# ----------------------------------------------------------------------------------------
+def collect_violations(real_file: str, *, project_dir: str) -> tuple[list[str], str | None]:
   """
   Collect the style-checker finding lines for one file.
 
   Notes:
-    - Runs the `hcf` phase on the file from the project directory.
+    - Runs the `hcf` phase on the file from the project directory, with the project's exclude globs honoured.
     - Output of the checker that is not UTF-8 is read with replacement characters and never raises.
 
   Args:
-    edited_file: Absolute path of the file to check as the edit named it.
-    project_dir: Project directory the checker runs from.
+    real_file: Resolved absolute path of the file to check.
+    project_dir: Project directory the checker runs from; the finding lines name the file relative to it.
 
   Returns:
-    Each `hcf` finding line for the file, or an empty list when the file is clean or when the checker could not
-    be run to its end.
+    A pair: the `hcf` finding lines for the file, and the error that kept the checker from starting, or None. The
+    lines are empty when the file is clean or excluded, cannot be read or parsed, or the checker could not be run
+    to its end.
   """
-  # hcf reads the settings of the directory it works in, so it works in the project
+  # hcf owns the exclude decision, and names the file relative to the project it works in
   try:
     result = subprocess.run(
-      [ sys.executable, str(_HCF), _CWD_FLAG, project_dir, edited_file ],
+      [ sys.executable, str(_HCF), _CWD_FLAG, project_dir, _HONOR_EXCLUDES_FLAG, real_file ],
       capture_output = True, text = True, check = False, encoding = _ENCODING, errors = _DECODE_REPLACED,
-      cwd = project_dir, timeout = _TIMEOUT,
+      cwd = project_dir, timeout = CHECK_TIMEOUT,
     )
   except (OSError, subprocess.SubprocessError):
-    return []
-  return [ line for line in result.stdout.splitlines() if _NOTE_MARKER in line ]
+    return [], None
+
+  # guard: a checker that could not start says why on its last line of standard error
+  if result.returncode == _EXIT_SETUP:
+    lines = result.stderr.strip().splitlines()
+    return [], lines[-1] if lines else f"{_HCF.name} could not start"
+
+  # guard: any other non-zero exit is a file that cannot be read or parsed — an edit in progress
+  if result.returncode != 0:
+    return [], None
+  return [ line for line in result.stdout.splitlines() if _NOTE_MARKER in line ], None
 
 
 # ----------------------------------------------------------------------------------------
@@ -219,6 +296,10 @@ def main() -> int:
 
   A payload that is not text is a no-op.
 
+  Notes:
+    - Reads the hook payload from standard input and prints at most one `additionalContext` message to standard
+      output.
+
   Returns:
     Process exit code; always 0, since a style problem is reported through `additionalContext` rather than
     through hook failure.
@@ -229,27 +310,44 @@ def main() -> int:
   except (OSError, UnicodeDecodeError):
     return 0
 
-  # the file the call wrote, and the project it belongs to
+  # the file the call wrote
   path = parse_edited_file(payload)
-  project_dir = os.environ.get(_PROJECT_ENV, "")
 
-  # guard: no Edit / Write of a file, or no project to report against — nothing to check
-  if path is None or not os.path.isdir(project_dir):
+  # guard: no Edit / Write of a file — nothing to check
+  if path is None:
     return 0
 
-  # the edited file by its own name and place; a link is judged as the link, as the checker lists it
-  edited_file = os.path.abspath(path)
+  # guard: no project to report against — nothing to check
+  if ( project_dir := find_project_dir(payload) ) is None:
+    return 0
+
+  # the edited file with its links resolved
+  real_file = os.path.realpath(path)
 
   # guard: a file that is gone by now has nothing to check
-  if not os.path.isfile(edited_file):
+  if not os.path.isfile(real_file):
     return 0
 
-  # guard: a file of another kind, or one the project excludes, is not this hook's to check
-  if ( report_path := find_report_path(edited_file, project_dir) ) is None:
+  # guard: a file of another kind is not this hook's to check
+  if not is_checked_kind(real_file, project_dir):
     return 0
 
-  # a clean file yields no finding line, and the hook stays silent
-  if not ( notes := collect_violations(edited_file, project_dir = project_dir) ):
+  # the file as the session reads it in every message below
+  report_path = format_report_path(real_file, project_dir)
+
+  # guard: a plugin without its checker cannot check anything, and the session is told
+  if not _HCF.is_file():
+    emit_context(_MSG_NO_HCF.format(file = report_path))
+    return 0
+
+  # guard: a checker that could not start is told to the session with its reason
+  notes, problem = collect_violations(real_file, project_dir = project_dir)
+  if problem is not None:
+    emit_context(_MSG_HCF_SETUP.format(error = problem, file = report_path))
+    return 0
+
+  # guard: a clean, excluded or unreadable file yields no finding line, and the hook stays silent
+  if not notes:
     return 0
 
   # the findings reach the session as PostToolUse additionalContext

@@ -26,6 +26,9 @@ import python_locator  # noqa: E402  # pylint: disable=import-error,wrong-import
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
 import py_sources  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
+import pcf  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 
 
 # Hardcoded exclusions that should never be scanned
@@ -36,6 +39,9 @@ WAIVER_RE = re.compile(r'#\s*waiver:\s*\S')
 
 # Regex matching a waiver marker regardless of whether a reason follows
 WAIVER_MARKER_RE = re.compile(r'#\s*waiver:')
+
+# Check name every finding of this checker carries
+TYPE_ONLY_CHECK = 'type-only-import'
 
 # Note printed for an import used only in type hints; `{name}` is the imported name, `{mod}` its module
 TYPE_ONLY_NOTE = 'import {name} from {mod} is only used in type hints'
@@ -683,7 +689,11 @@ def main() -> None:
   """
   The main entry point for the type-only import analyzer CLI tool.
 
-  Parse command line arguments, scan directories, and report findings.
+  Report the type-only imports found under a path.
+
+  Each finding prints as `<path>:<line>: note: [type-only-import] <message>`. A run that has findings, or
+  prints no file-level `warning:` line, closes with the same summary line as `pcf`; a `warning:` line alone
+  leaves the run without one.
 
   Guarantees:
     - The process exit code reflects only whether the scan itself completed; it is never
@@ -745,7 +755,10 @@ def main() -> None:
   for filepath, suggestions in results.items():
     relpath = os.path.relpath(filepath, start = os.getcwd())
     for lineno, mod, name in suggestions:
-      print(f'{relpath}:{lineno}: note: {TYPE_ONLY_NOTE.format(name = name, mod = mod)}')
+      print(pcf.FINDING_LINE.format(
+        path = relpath, line = lineno, check = TYPE_ONLY_CHECK,
+        message = TYPE_ONLY_NOTE.format(name = name, mod = mod),
+      ))
 
   # print all file-level warnings
   for warning in warnings:
@@ -756,12 +769,15 @@ def main() -> None:
     for filepath, findings in invalid_map.items():
       relpath = os.path.relpath(filepath, start = os.getcwd())
       for lineno, mod, name in findings:
-        print(f'{relpath}:{lineno}: note: {INVALID_WAIVER_NOTE.format(name = name, mod = mod)}')
+        print(pcf.FINDING_LINE.format(
+          path = relpath, line = lineno, check = TYPE_ONLY_CHECK,
+          message = INVALID_WAIVER_NOTE.format(name = name, mod = mod),
+        ))
     print(f'waived: {total_waived}')
 
-  # print success message if no issues found
-  if not results and not warnings:
-    print(f'Success: no issues found in {files_processed} source files')
+  # the summary counts each type-only finding once; a file-level warning alone leaves the run without one
+  if results or not warnings:
+    print(pcf.format_summary(sum(len(found) for found in results.values()), len(results), files_processed))
 
 
 # entry point when executed as a script rather than imported as a module

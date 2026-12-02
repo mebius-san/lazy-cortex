@@ -1,0 +1,15 @@
+# =============================================================================
+# Canonical lazycortex-html settings template.
+#
+# /lazy-html.install adds every key of this table that the consumer's
+# project.toml lacks. A value already in the consumer's file is never
+# changed, and every other table and comment of that file stays as it is.
+#
+# Tables shipped:
+#   [html.hcf] — settings of the hcf phase of chk-html
+# =============================================================================
+
+[html.hcf]
+exclude = []
+allowed_languages = ["english"]
+max_line_length = 117

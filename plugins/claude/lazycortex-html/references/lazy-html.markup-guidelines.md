@@ -45,7 +45,7 @@ Wrong — the loop body sits in the column of the loop:
 
 ### Line length (`line-length`)
 
-- 117 characters at most.
+- At most `max_line_length` characters (`[html.hcf]` of `project.toml`).
 - A line whose overflow is one unbreakable token — a URL, a data URI — is accepted as it is. Everything else is wrapped, a long attribute value included: an SVG path continues on the next lines inside its quotes.
 
 ### Wrapping an opening tag (`tag-wrap`)

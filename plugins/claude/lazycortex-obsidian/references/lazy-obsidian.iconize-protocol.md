@@ -97,7 +97,7 @@ Folders that have no folder-note at all → no folder icon. Use the Folder Notes
 
 ## Stage → iconColor table
 
-If you use a stage-colored schema, define the table in `obsidian-icon-map.json` under `stage_colors` as a `{stage: "#rrggbb"}` map. The worker looks up each frontmatter `stage` in this table at resolve time. No defaults are shipped — the table is vault-specific.
+If you use a stage-colored schema, define the table in `obsidian-icon-map.json` under `stage_colors` as a `{stage: "#rrggbb"}` map. The worker reads the table only through a matcher's lookup spec, like any other lookup table: `"iconColor": {"from": "stage_colors", "key": "{{frontmatter.stage}}"}`. It has no lookup step of its own for a note's `stage`, so a table no matcher names paints nothing. A key the table does not hold resolves to no colour. No defaults are shipped — the table is vault-specific.
 
 ## Entry format rules
 

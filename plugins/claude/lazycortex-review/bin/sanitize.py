@@ -54,7 +54,7 @@ import collect_ops as _collect_ops  # noqa: E402  # pylint: disable=import-error
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
 # pylint: disable-next=import-error,wrong-import-position
-import coordinator_dispatch as _coordinator_dispatch  # noqa: E402
+import review_coordinator_dispatch as _coordinator_dispatch  # noqa: E402
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
 from errors import ParseError  # noqa: E402  # pylint: disable=import-error,wrong-import-position
@@ -203,7 +203,8 @@ def _repair_lost_wake(repo: Path, doc: Path, entry: dict) -> bool:
   if status != JobStatus.DONE:
     changes[JobMarker.ACTIVE_JOB] = None
   _job_markers.update(repo, doc, changes)
-  # waiver: type: ignore — coordinator_dispatch is a deferred/late-bound sibling import; mypy cannot resolve it
+  # waiver: type: ignore — review_coordinator_dispatch is a deferred/late-bound sibling import; mypy cannot resolve
+  # it
   _coordinator_dispatch.dispatch_job_done(repo, doc, _DEDUP_HINT)  # type: ignore[attr-defined]
   return True
 
@@ -241,7 +242,8 @@ def _is_orphaned(repo: Path, doc: Path) -> bool:
 
   # a live coordinator job owns the turn — silence is it working
   coordinator_job = entry.get(JobMarker.COORDINATOR_JOB)
-  # waiver: type: ignore — coordinator_dispatch is a deferred/late-bound sibling import; mypy cannot resolve it
+  # waiver: type: ignore — review_coordinator_dispatch is a deferred/late-bound sibling import; mypy cannot resolve
+  # it
   if isinstance(coordinator_job, str) and coordinator_job \
       and _coordinator_dispatch.is_job_live(repo, coordinator_job):  # type: ignore[attr-defined]
     return False
@@ -357,7 +359,8 @@ def sanitize(repo: Path) -> dict:
   for doc in _find_all_review_active_docs(repo):
     try:
       if _is_orphaned(repo, doc):
-        # waiver: type: ignore — coordinator_dispatch is a deferred/late-bound sibling import; mypy cannot resolve it
+        # waiver: type: ignore — review_coordinator_dispatch is a deferred/late-bound sibling import; mypy cannot
+        # resolve it
         _coordinator_dispatch.dispatch_job_done(repo, doc, _DEDUP_HINT)  # type: ignore[attr-defined]
         orphaned += 1
     # waiver: per-document error boundary — one failed dispatch must not stop the sweep

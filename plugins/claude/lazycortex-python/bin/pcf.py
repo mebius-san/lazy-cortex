@@ -9,6 +9,8 @@ Check code formatting according to project guidelines:
 
 from __future__ import annotations
 
+from typing import NamedTuple
+
 import argparse
 import ast
 import io
@@ -19,6 +21,7 @@ import tokenize
 import tomllib
 import unicodedata
 from collections import defaultdict
+from enum import StrEnum
 from pathlib import Path
 
 from typing import TYPE_CHECKING
@@ -125,13 +128,13 @@ DEFAULT_CONFIG = {
   # consumer-registered docstring sections, each {name, style, after|before, ref_exempt}.
   # populated from pyproject.toml [tool.pcf] extra_docstring_sections.
   'extra_docstring_sections': [],
-  # class attribute names whose declaration exempts a class from D2 (private labels in Attributes:).
+  # class attribute names whose declaration exempts a class from `doc-hidden-name` (private labels in Attributes:).
   # populated from pyproject.toml [tool.pcf] d2_exempt_marker_attrs.
   'd2_exempt_marker_attrs': [],
-  # private labels allowed in any class's Attributes: section by D2.
+  # private labels allowed in any class's Attributes: section by `doc-hidden-name`.
   # populated from pyproject.toml [tool.pcf] d2_exempt_attr_names.
   'd2_exempt_attr_names': [],
-  # private identifiers tolerated in docstring narrative by D9.
+  # private identifiers tolerated in docstring narrative by `doc-hidden-name`.
   # populated from pyproject.toml [tool.pcf] private_name_allowlist.
   'private_name_allowlist': [],
   # extra numeric values never flagged as magic, merged onto the built-in trivial set.
@@ -149,8 +152,148 @@ DEFAULT_CONFIG = {
   'overrides': DEFAULT_OVERRIDES,
 }
 
+
+
+# ----------------------------------------------------------------------------------------
+class CheckId(StrEnum):
+  """
+  Names of the checks that raise findings.
+
+  Each finding carries the name of the check that raised it, and a report prints that name in brackets
+  before the message. The names live here and nowhere else.
+
+  Attributes:
+    LINE_LENGTH: Line longer than the configured limit, in code, comment or docstring.
+    INDENT: Leading whitespace that is not a two-space step.
+    LANGUAGE: Letter of no allowed language in a comment or a docstring.
+    BLOCK_COMMENT: Code block that does not open with a purpose comment.
+    MARKER_CLAUSE: Malformed marker clause, Contract or Domain block body, or block-marker boundary.
+    CACHE_MARKER: Cache decorator without its `opt:` clause.
+    IMPORT_ORDER: Import block out of its rank.
+    IMPORT_FORM: Import written in a banned form.
+    IMPORT_GAP: Wrong blank-line count around or inside the imports.
+    IMPORT_LAYOUT: Multi-name project import not in the parenthesised multi-line layout.
+    IMPORT_HEADER: Mandatory future import or type-checking block missing or misplaced.
+    MAGIC_LITERAL: Literal that belongs in a named constant, or a name reference that resolves to nothing.
+    SILENT_CATCH: Broad exception handler that only passes.
+    SUPPRESSION: Checker-suppression comment without a waiver.
+    SEPARATOR_LINE: Separator line of the wrong width.
+    COMMENT_MARKUP: Double backticks instead of single ones.
+    TYPE_CAST: `typing.cast()` call.
+    TYPE_BAN: Bare `type` or an `Any` that erodes the type check.
+    ASSERT: Production `assert` statement.
+    DOC_DELIMITERS: Docstring text sharing a line with its triple quotes.
+    DOC_RETURNS: Returned value with no Returns or Yields section.
+    DOC_BANNED_PHRASE: Project-banned phrase in a docstring.
+    DOC_MARKER: Comment marker inside a docstring.
+    DOC_HIDDEN_NAME: Private name in a docstring that a caller reads.
+    DOC_SECTION_ORDER: Docstring sections out of their rank.
+    DOC_SECTION_FORMAT: Docstring section in the wrong list style.
+    DOC_BLANK_LINES: Docstring section with no empty line before it.
+    DOC_NARRATION: Docstring narrating implementation steps.
+    DOC_ACCESSOR: Property docstring with a section a property never carries.
+    ARG_SPACING: Named-argument `=` spacing; the check exists but is not run.
+    BLANK_LINE_GAP: Blank lines between methods; the check exists but is not run.
+    DOC_SUMMARY: Summary chaining implementation steps; the check exists but is not run.
+  """
+  # A line longer than the configured limit, code, comment and docstring alike
+  LINE_LENGTH = 'line-length'
+  # Leading whitespace that is not a two-space step
+  INDENT = 'indent'
+  # A letter of no allowed language in a comment or a docstring
+  LANGUAGE = 'language'
+  # A code block that does not open with a purpose comment
+  BLOCK_COMMENT = 'block-comment'
+  # A marker clause, a Contract or Domain block body, or a block-marker boundary that is malformed
+  MARKER_CLAUSE = 'marker-clause'
+  # A cache decorator without its `opt:` clause
+  CACHE_MARKER = 'cache-marker'
+  # An import block out of its rank
+  IMPORT_ORDER = 'import-order'
+  # An import written in a banned form
+  IMPORT_FORM = 'import-form'
+  # A wrong blank-line count around or inside the imports
+  IMPORT_GAP = 'import-gap'
+  # A multi-name project import not in the parenthesised multi-line layout
+  IMPORT_LAYOUT = 'import-layout'
+  # The mandatory future import or type-checking block missing or misplaced
+  IMPORT_HEADER = 'import-header'
+  # A literal that belongs in a named constant, or a name reference that resolves to nothing
+  MAGIC_LITERAL = 'magic-literal'
+  # A broad exception handler that only passes
+  SILENT_CATCH = 'silent-catch'
+  # A checker-suppression comment without a waiver
+  SUPPRESSION = 'suppression'
+  # A separator line of the wrong width
+  SEPARATOR_LINE = 'separator-line'
+  # Double backticks instead of single ones
+  COMMENT_MARKUP = 'comment-markup'
+  # A `typing.cast()` call
+  TYPE_CAST = 'type-cast'
+  # A bare `type` or an `Any` that erodes the type check
+  TYPE_BAN = 'type-ban'
+  # A production `assert` statement
+  ASSERT = 'assert'
+  # Docstring text sharing a line with its triple quotes
+  DOC_DELIMITERS = 'doc-delimiters'
+  # A returned value with no Returns or Yields section
+  DOC_RETURNS = 'doc-returns'
+  # A project-banned phrase in a docstring
+  DOC_BANNED_PHRASE = 'doc-banned-phrase'
+  # A comment marker inside a docstring
+  DOC_MARKER = 'doc-marker'
+  # A private name in a docstring that a caller reads
+  DOC_HIDDEN_NAME = 'doc-hidden-name'
+  # Docstring sections out of their rank
+  DOC_SECTION_ORDER = 'doc-section-order'
+  # A docstring section in the wrong list style
+  DOC_SECTION_FORMAT = 'doc-section-format'
+  # A docstring section with no empty line before it
+  DOC_BLANK_LINES = 'doc-blank-lines'
+  # A docstring narrating implementation steps
+  DOC_NARRATION = 'doc-narration'
+  # A property docstring with a section a property never carries
+  DOC_ACCESSOR = 'doc-accessor'
+  # Named-argument `=` spacing; the check is not run
+  ARG_SPACING = 'arg-spacing'
+  # Blank lines between methods; the check is not run
+  BLANK_LINE_GAP = 'blank-line-gap'
+  # A summary chaining implementation steps; the check is not run
+  DOC_SUMMARY = 'doc-summary'
+
+
+
+# ----------------------------------------------------------------------------------------
+class Finding(NamedTuple):
+  """
+  One issue a check found in a source file.
+
+  Attributes:
+    line: 1-based source line the finding names.
+    check: Check that raised the finding.
+    message: Description of what is wrong.
+  """
+  # 1-based line the finding names
+  line: int
+  # Check that raised the finding
+  check: CheckId
+  # What is wrong
+  message: str
+
+
+# Line one finding prints as: the reported path, the line, the check in brackets and what is wrong
+FINDING_LINE = '{path}:{line}: note: [{check}] {message}'
+
+# Summary line closing a run with no finding, and closing a run with findings
+CLEAN_SUMMARY = 'Success: no issues found in {checked} {files}'
+FINDINGS_SUMMARY = 'Found {count} {issues} in {dirty} of {checked} {files}'
+
+# Singular and plural of the nouns the summary line counts
+ISSUE_NOUNS = ( 'issue', 'issues' )
+FILE_NOUNS = ( 'source file', 'source files' )
+
 # Type alias for a suggestion map
-SuggestionsMap = dict[str, list[tuple[int, str]]]
+SuggestionsMap = dict[str, list[Finding]]
 
 # Type alias for the AST nodes that can carry a docstring
 DocstringHostNode = ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef
@@ -271,24 +414,24 @@ DEFINITION_SECTIONS = {'Type Parameters', 'Attributes', 'Args', 'Raises'}
 PLAIN_SECTIONS = {'Returns', 'Yields'}
 
 
-# Regex: marker tags forbidden inside docstring text (D7).
+# Regex: marker tags forbidden inside docstring text (`doc-marker`).
 # these belong in code comments, never in docstring bodies.
 _DOCSTRING_MARKERS_RE = re.compile(r'\b(TODO|TMP|DBG|ref|opt|guard|limit|Domain\s*\([^)]*\)):')
 
-# Regex: imperative summary with 3+ comma-separated clauses joined by ", and " (D6).
+# Regex: imperative summary with 3+ comma-separated clauses joined by ", and " (`doc-summary`).
 # matches forms like "Enter X, install Y, and render Z."
 _COMMA_CHAINED_SUMMARY_RE = re.compile(
   r'^[A-Z]\w+\s+[^.,]+,\s+[^.,]+,\s+and\s+[^.,]+\.\s*$'
 )
 
-# Regex: leading-underscore identifier referenced in narrative text (D9).
+# Regex: leading-underscore identifier referenced in narrative text (`doc-hidden-name`).
 # excludes dunders like __init__ and standalone underscore.
 _PRIVATE_NAME_RE = re.compile(r'(?<![\w_])(_[a-z]\w*)\b')
 
-# Sections where private-name narrative references (D9) are tolerated:
+# Sections where private-name narrative references (`doc-hidden-name`) are tolerated:
 # Subclassing/Overriding target subclass authors who legitimately need private hooks;
 # Notes/Type Parameters/Args/Returns/Raises/Attributes either describe
-# advanced detail or are checked by other rules (D2).
+# advanced detail or are checked by other rules (`doc-hidden-name`).
 _D9_SKIP_SECTIONS = frozenset({
   'Subclassing', 'Overriding', 'Notes', 'Type Parameters',
   'Args', 'Raises', 'Attributes',
@@ -302,7 +445,7 @@ _D2_MARKER_MUTATING_METHODS = frozenset({
   'add', 'append', 'update', 'setdefault', 'pop', 'remove', 'discard', 'clear', 'extend', 'insert',
 })
 
-# Connecting prepositions that turn a comma-list into criteria/scope rather than steps (D6).
+# Connecting prepositions that turn a comma-list into criteria/scope rather than steps (`doc-summary`).
 _D6_LIST_PREPOSITIONS = frozenset({
   'for', 'by', 'with', 'using', 'from', 'to', 'over',
   'as', 'into', 'across', 'on', 'against', 'about', 'of',
@@ -1260,8 +1403,8 @@ class ImportFormatAnalyzer(ast.NodeVisitor):
     # every import as (line_number, block_type, node), replayed in source order by the checks
     self.imports: list[tuple[int, int, ast.Import | ast.ImportFrom]] = []
 
-    # findings as `(line_number, message)`, drained by the caller after the walk
-    self.issues: list[tuple[int, str]] = []
+    # findings, each naming its line and its check, drained by the caller after the walk
+    self.issues: list[Finding] = []
 
     # imports met while this is set are classified into the TYPE_CHECKING block, not by origin
     self.in_type_checking_block = False
@@ -1395,8 +1538,9 @@ class ImportFormatAnalyzer(ast.NodeVisitor):
     # flag local (in-function) imports unless waived
     if self.scope_depth > 0:
       if not self._has_local_import_waiver(node.lineno):
-        self.issues.append((
+        self.issues.append(Finding(
           node.lineno,
+          CheckId.IMPORT_FORM,
           "local (in-function) import -- all imports must be at module level"
           " (add '# waiver: <reason>' to exempt)"
         ))
@@ -1426,8 +1570,9 @@ class ImportFormatAnalyzer(ast.NodeVisitor):
     # flag local (in-function) imports unless waived
     if self.scope_depth > 0:
       if not self._has_local_import_waiver(node.lineno):
-        self.issues.append((
+        self.issues.append(Finding(
           node.lineno,
+          CheckId.IMPORT_FORM,
           "local (in-function) import -- all imports must be at module level"
           " (add '# waiver: <reason>' to exempt)"
         ))
@@ -1458,16 +1603,18 @@ class ImportFormatAnalyzer(ast.NodeVisitor):
 
       # `from . import X` hides which module X comes from
       if node.level > 0 and not node.module:
-        self.issues.append((
+        self.issues.append(Finding(
           node.lineno,
+          CheckId.IMPORT_FORM,
           "unnamed relative import detected (use 'from .module import X' instead of 'from . import X')"
         ))
 
       # a wildcard is a re-export only in a package init; elsewhere it hides names
       for alias in node.names:
         if alias.name == '*' and not self.is_init_file:
-          self.issues.append((
+          self.issues.append(Finding(
             node.lineno,
+            CheckId.IMPORT_FORM,
             "wildcard import outside __init__.py"
           ))
 
@@ -1633,8 +1780,9 @@ class ImportFormatAnalyzer(ast.NodeVisitor):
 
       # an ordinary import below the guarded block breaks the last-block rule
       if seen_type_checking:
-        self.issues.append((
+        self.issues.append(Finding(
           lineno,
+          CheckId.IMPORT_ORDER,
           f"import block order violation: {ImportBlockType.NAMES.get(block_type, 'unknown')} import after "
           "TYPE_CHECKING block"
         ))
@@ -1649,8 +1797,9 @@ class ImportFormatAnalyzer(ast.NodeVisitor):
         # the message names both blocks so the reader sees which order was expected
         expected = ImportBlockType.NAMES.get(current_block_type, 'unknown')
         actual = ImportBlockType.NAMES.get(block_type, 'unknown')
-        self.issues.append((
+        self.issues.append(Finding(
           lineno,
+          CheckId.IMPORT_ORDER,
           f"import block order violation: {actual} import after {expected} block"
         ))
 
@@ -1696,9 +1845,13 @@ class ImportFormatAnalyzer(ast.NodeVisitor):
         tc_blank_count += 1
         check_line -= 1
       if tc_blank_count == 0:
-        self.issues.append(( self.type_checking_import_line, TC_MISSING_BLANK_MSG ))
+        self.issues.append(Finding(self.type_checking_import_line, CheckId.IMPORT_GAP, TC_MISSING_BLANK_MSG))
       elif tc_blank_count > 1:
-        self.issues.append(( self.type_checking_import_line, TC_TOO_MANY_BLANKS_MSG.format(count = tc_blank_count) ))
+        self.issues.append(Finding(
+          self.type_checking_import_line,
+          CheckId.IMPORT_GAP,
+          TC_TOO_MANY_BLANKS_MSG.format(count = tc_blank_count)
+        ))
 
     # guard: fewer than two imports outside the TYPE_CHECKING block, no pair to check
     if len(main_imports) < 2:
@@ -1754,13 +1907,15 @@ class ImportFormatAnalyzer(ast.NodeVisitor):
 
         # should be exactly 1 blank line between different blocks
         if blank_count == 0:
-          self.issues.append((
+          self.issues.append(Finding(
             lineno,
+            CheckId.IMPORT_GAP,
             f"missing blank line before {ImportBlockType.NAMES.get(block_type, 'unknown')} import block"
           ))
         elif blank_count > 1:
-          self.issues.append((
+          self.issues.append(Finding(
             lineno,
+            CheckId.IMPORT_GAP,
             f"too many blank lines ({blank_count}) "
             f"before {ImportBlockType.NAMES.get(block_type, 'unknown')} "
             f"import block (expected 1)"
@@ -1788,8 +1943,9 @@ class ImportFormatAnalyzer(ast.NodeVisitor):
     for lineno, import_node in typing_imports:
       names = [alias.name for alias in import_node.names]
       if 'TYPE_CHECKING' in names and len(names) > 1:
-        self.issues.append((
+        self.issues.append(Finding(
           lineno,
+          CheckId.IMPORT_HEADER,
           "TYPE_CHECKING must be imported separately from other typing imports"
         ))
 
@@ -1820,15 +1976,17 @@ class ImportFormatAnalyzer(ast.NodeVisitor):
 
       # report non-blank lines (other imports or code) between them - more important
       if non_blank_lines:
-        self.issues.append((
+        self.issues.append(Finding(
           self.type_checking_import_line,
+          CheckId.IMPORT_HEADER,
           "'from typing import TYPE_CHECKING' must be placed immediately "
           "before 'if TYPE_CHECKING:' (found other code/imports between them)"
         ))
       elif blank_count > 0:
         # only report blank lines if there are no non-blank lines
-        self.issues.append((
+        self.issues.append(Finding(
           self.type_checking_block_line,
+          CheckId.IMPORT_GAP,
           f"no blank lines allowed between 'from typing import TYPE_CHECKING' "
           f"and 'if TYPE_CHECKING:' (found {blank_count})"
         ))
@@ -1950,14 +2108,16 @@ class ImportFormatAnalyzer(ast.NodeVisitor):
 
         # should be exactly 1 blank line between different blocks
         if blank_count == 0:
-          self.issues.append((
+          self.issues.append(Finding(
             lineno,
+            CheckId.IMPORT_GAP,
             f"missing blank line before {ImportBlockType.NAMES.get(block_type, 'unknown')} "
             f"import block inside TYPE_CHECKING"
           ))
         elif blank_count > 1:
-          self.issues.append((
+          self.issues.append(Finding(
             lineno,
+            CheckId.IMPORT_GAP,
             f"too many blank lines ({blank_count}) before {ImportBlockType.NAMES.get(block_type, 'unknown')} "
             f"import block inside TYPE_CHECKING (expected 1)"
           ))
@@ -1998,8 +2158,9 @@ class ImportFormatAnalyzer(ast.NodeVisitor):
 
       # a block below the highest seen means the ordering was broken at this import
       if block_type < highest_block:
-        self.issues.append((
+        self.issues.append(Finding(
           lineno,
+          CheckId.IMPORT_ORDER,
           f"import block order violation inside TYPE_CHECKING: "
           f"{ImportBlockType.NAMES.get(block_type, 'unknown')} import after "
           f"{ImportBlockType.NAMES.get(highest_block, 'unknown')} block"
@@ -2076,8 +2237,9 @@ class ImportFormatAnalyzer(ast.NodeVisitor):
 
         # the message lists the imported names so the fix is mechanical
         names = [alias.name for alias in node.names]
-        self.issues.append((
+        self.issues.append(Finding(
           lineno,
+          CheckId.IMPORT_LAYOUT,
           f"project/local import with multiple items must use multi-line format with parentheses: "
           f"'from {module_str} import {', '.join(names)}'"
         ))
@@ -2162,8 +2324,9 @@ class ImportFormatAnalyzer(ast.NodeVisitor):
 
     # require exactly 1 blank line between copyright and imports
     if blank_count != 1:
-      self.issues.append((
+      self.issues.append(Finding(
         self.first_import_line,
+        CheckId.IMPORT_GAP,
         f"expected exactly 1 blank line between copyright comment and imports (found {blank_count})"
       ))
 
@@ -2198,8 +2361,9 @@ class ImportFormatAnalyzer(ast.NodeVisitor):
     # require exactly 2 blank lines before separator or code
     if blank_count != 2:
       target_line = separator_line if separator_line else self.first_code_line
-      self.issues.append((
+      self.issues.append(Finding(
         target_line,
+        CheckId.IMPORT_GAP,
         f"expected exactly 2 blank lines after imports before code/separator (found {blank_count})"
       ))
 
@@ -2230,8 +2394,9 @@ class ImportFormatAnalyzer(ast.NodeVisitor):
 
     # the import is mandatory, so its absence is reported against the file header
     if not self.has_future_annotations:
-      self.issues.append((
+      self.issues.append(Finding(
         1,
+        CheckId.IMPORT_HEADER,
         "missing required 'from __future__ import annotations' import"
       ))
 
@@ -2249,8 +2414,9 @@ class ImportFormatAnalyzer(ast.NodeVisitor):
 
     # the block is mandatory, so its absence is reported against the file header
     if not self.has_type_checking_block:
-      self.issues.append((
+      self.issues.append(Finding(
         1,
+        CheckId.IMPORT_HEADER,
         "missing required 'if TYPE_CHECKING:' block"
       ))
 
@@ -2296,15 +2462,17 @@ class ImportFormatAnalyzer(ast.NodeVisitor):
     for lineno, node in wildcard_imports:
       # the future import must stay the first statement of the file
       if future_import_line is not None and lineno < future_import_line:
-        self.issues.append((
+        self.issues.append(Finding(
           lineno,
+          CheckId.IMPORT_ORDER,
           "wildcard import must come after 'from __future__ import annotations'"
         ))
 
       # re-exports go first so nothing imported below can shadow them
       if first_non_future_non_wildcard_line is not None and lineno > first_non_future_non_wildcard_line:
-        self.issues.append((
+        self.issues.append(Finding(
           lineno,
+          CheckId.IMPORT_ORDER,
           "wildcard import must come before any other non-future imports in __init__.py"
         ))
 
@@ -2421,8 +2589,9 @@ class ImportFormatAnalyzer(ast.NodeVisitor):
         for depth in range(1, len(package_parts)):
           parent_parts = package_parts[:depth]
           if import_parts == parent_parts:
-            self.issues.append((
+            self.issues.append(Finding(
               lineno,
+              CheckId.IMPORT_FORM,
               f"import from parent module '{node.module}' is not allowed"
             ))
             break
@@ -2459,25 +2628,27 @@ class ImportFormatAnalyzer(ast.NodeVisitor):
           parent_parts = package_parts[:depth]
           if target_parts == parent_parts:
             if node.module:
-              self.issues.append((
+              self.issues.append(Finding(
                 lineno,
+                CheckId.IMPORT_FORM,
                 f"relative import from parent module '{'.' * node.level}{node.module}' "
                 f"resolves to '{'.'.join(target_parts)}' which is not allowed"
               ))
             else:
-              self.issues.append((
+              self.issues.append(Finding(
                 lineno,
+                CheckId.IMPORT_FORM,
                 f"relative import from parent module (level {node.level}) is not allowed"
               ))
             break
 
 
-  def analyze(self) -> list[tuple[int, str]]:
+  def analyze(self) -> list[Finding]:
     """
     Run all checks and return a list of issues.
 
     Returns:
-      List of (line_number, message) tuples for each issue found.
+      List of `Finding` tuples for each issue found, each carrying its line, check and message.
     """
     self._check_future_annotations()
     self._check_type_checking_block()
@@ -2494,7 +2665,7 @@ class ImportFormatAnalyzer(ast.NodeVisitor):
     self._check_trailing_blank_lines()
 
     # report in source order so the caller can print findings top-down
-    return sorted(self.issues, key = lambda issue: issue[0])
+    return sorted(self.issues, key = lambda issue: issue.line)
 
 
 # ----------------------------------------------------------------------------------------
@@ -2550,8 +2721,8 @@ class CodeFormatAnalyzer:
     self.allowed_scripts = _scripts_for_languages(self.allowed_languages)
     # parsed module, needed by the block-comment check
     self.tree = tree
-    # findings collected as (line, message) pairs
-    self.issues: list[tuple[int, str]] = []
+    # findings collected with their line and check
+    self.issues: list[Finding] = []
 
 
   def _check_line_length(self) -> None:
@@ -2598,8 +2769,9 @@ class CodeFormatAnalyzer:
 
       # only a code or comment line reaches this point, so its width is the finding
       if len(line) > self.max_line_length:
-        self.issues.append((
+        self.issues.append(Finding(
           line_num,
+          CheckId.LINE_LENGTH,
           f"line exceeds {self.max_line_length} chars ({len(line)} chars)"
         ))
 
@@ -2631,8 +2803,9 @@ class CodeFormatAnalyzer:
 
       # a tab-indented line gets the tab finding instead of the width check
       if line.startswith('\t'):
-        self.issues.append((
+        self.issues.append(Finding(
           line_num,
+          CheckId.INDENT,
           "line uses tabs for indentation instead of spaces"
         ))
         continue
@@ -2641,8 +2814,9 @@ class CodeFormatAnalyzer:
       # continuation lines can have odd indentation for alignment
       # only a single leading space is flagged as clearly wrong indentation
       if leading_spaces == 1:
-        self.issues.append((
+        self.issues.append(Finding(
           line_num,
+          CheckId.INDENT,
           "indentation should use two spaces (found 1 space)"
         ))
 
@@ -2716,8 +2890,9 @@ class CodeFormatAnalyzer:
         # a dictionary-like line is exempt from the call-argument rule
         if ':' in line and '{' in line:
           continue
-        self.issues.append((
+        self.issues.append(Finding(
           line_num,
+          CheckId.ARG_SPACING,
           f"named argument should have spaces around '=' (found '{match[:-1]}')"
         ))
         break  # only report the first issue per line
@@ -2803,8 +2978,9 @@ class CodeFormatAnalyzer:
             if not (prev_stripped.startswith(('class ', '@')) or
                     prev_stripped.endswith(('"""', "'''"))):
               if blank_count != 2:
-                self.issues.append((
+                self.issues.append(Finding(
                   line_num,
+                  CheckId.BLANK_LINE_GAP,
                   f"expected 2 blank lines before method (found {blank_count})"
                 ))
 
@@ -2861,8 +3037,9 @@ class CodeFormatAnalyzer:
       # a waiver comment exempts the handler
       if _has_waiver(self.source_lines, node.lineno):
         continue
-      self.issues.append((
+      self.issues.append(Finding(
         node.lineno,
+        CheckId.SILENT_CATCH,
         "silent broad-except: handler catches Exception/BaseException/bare-except and body is `pass` only"
         " -- narrow the exception class or do something in the body, or add a"
         " '# waiver: <reason>' comment to exempt"
@@ -2923,8 +3100,9 @@ class CodeFormatAnalyzer:
         continue
 
       # an unwaived suppression is reported with the directive text it carried
-      self.issues.append((
+      self.issues.append(Finding(
         line_num,
+        CheckId.SUPPRESSION,
         f"error suppression comment found: '{match.group().strip()}'"
         " -- fix root cause or add a '# waiver: <reason>' comment to exempt"
       ))
@@ -2954,8 +3132,9 @@ class CodeFormatAnalyzer:
     for idx, line in enumerate(self.source_lines):
       line_num = idx + 1
       if double_bt_pattern.search(line):
-        self.issues.append((
+        self.issues.append(Finding(
           line_num,
+          CheckId.COMMENT_MARKUP,
           "double backticks found -- use single backticks for inline code references"
         ))
 
@@ -2972,7 +3151,7 @@ class CodeFormatAnalyzer:
     real is a review-phase judgement, not a checker one.
 
     Only real comments are scanned. The same text inside a string literal is not a marker;
-    inside a docstring it is a D7 violation and is reported by that check instead.
+    inside a docstring it is a `doc-marker` finding and is reported by that check instead.
     """
 
     # Domain(pytool.marker-grammar):
@@ -2999,8 +3178,9 @@ class CodeFormatAnalyzer:
         continue
       match = EMPTY_MARKER_CLAUSE_RE.search(token.string)
       if match:
-        self.issues.append((
+        self.issues.append(Finding(
           token.start[0],
+          CheckId.MARKER_CLAUSE,
           f"marker '# {match.group(1)}:' carries no clause; state what it annotates"
         ))
 
@@ -3055,8 +3235,9 @@ class CodeFormatAnalyzer:
         continue
 
       # the finding anchors on the first decorator line, where the marker block should end
-      self.issues.append((
+      self.issues.append(Finding(
         first_line,
+        CheckId.CACHE_MARKER,
         f"cached '{node.name}' has no '# opt:' clause naming what the cache assumes"
       ))
 
@@ -3179,8 +3360,9 @@ class CodeFormatAnalyzer:
         # the author declared the exemption on the line above
         if _has_waiver(self.source_lines, lineno):
           return
-        self.issues.append((
+        self.issues.append(Finding(
           lineno,
+          CheckId.LANGUAGE,
           f"{where} is not written in a configured language -- '{char}' is {script}, "
           f"allowed: {', '.join(self.allowed_languages)} (add '# waiver: <reason>' to exempt)"
         ))
@@ -3228,8 +3410,9 @@ class CodeFormatAnalyzer:
       if not CONTRACT_MARKER_RE.match(text.strip()):
         continue
       if not comment_lines.get(lineno + 1, '').lstrip('#').strip():
-        self.issues.append((
+        self.issues.append(Finding(
           lineno,
+          CheckId.MARKER_CLAUSE,
           "marker '# Contract:' carries no guarantee text; "
           "state the guarantee on the following '#' lines"
         ))
@@ -3269,8 +3452,9 @@ class CodeFormatAnalyzer:
       if token.type != tokenize.COMMENT:
         continue
       if UNFILED_DOMAIN_RE.search(token.string):
-        self.issues.append((
+        self.issues.append(Finding(
           token.start[0],
+          CheckId.MARKER_CLAUSE,
           "unfiled domain block -- assign a real group from the project's "
           "domain groups dictionary; /lazy-wiki.knowledge-sweep grows the "
           "dictionary and refiles parked blocks"
@@ -3330,8 +3514,9 @@ class CodeFormatAnalyzer:
       lineno = token.start[0]
       above = self.source_lines[lineno - 2].strip() if lineno >= 2 else ''
       if above:
-        self.issues.append((
+        self.issues.append(Finding(
           lineno,
+          CheckId.MARKER_CLAUSE,
           f"block marker '{token.string.strip()}' is glued to the line above; "
           f"a block marker is a standalone block -- separate it with a blank line"
         ))
@@ -3342,8 +3527,9 @@ class CodeFormatAnalyzer:
         last += 1
       below = self.source_lines[last].strip() if last < len(self.source_lines) else ''
       if below:
-        self.issues.append((
+        self.issues.append(Finding(
           last,
+          CheckId.MARKER_CLAUSE,
           f"block opened by '{token.string.strip()}' touches the code below its body; "
           f"a block marker is a standalone block -- separate it with a blank line"
         ))
@@ -3481,8 +3667,9 @@ class CodeFormatAnalyzer:
             and head.lstrip('#').strip()
             and not DIRECTIVE_COMMENT_RE.match(head)):
           continue
-        self.issues.append((
+        self.issues.append(Finding(
           top + 1,
+          CheckId.BLOCK_COMMENT,
           "code block without a purpose comment on its first line "
           "(a waiver or a tooling directive is not a purpose comment)"
         ))
@@ -3562,8 +3749,9 @@ class CodeFormatAnalyzer:
 
       # the qualified form needs no import detection; it is unambiguous
       if qualified_cast_re.search(line):
-        self.issues.append((
+        self.issues.append(Finding(
           line_num,
+          CheckId.TYPE_CAST,
           "typing.cast() is forbidden"
           " -- use isinstance() narrowing instead"
           " (add '# waiver: <reason>' to exempt)"
@@ -3577,8 +3765,9 @@ class CodeFormatAnalyzer:
         # `cast` reached as a method (e.g., `obj.cast(`) is not the banned function
         if code_before_cast.rstrip().endswith('.'):
           continue
-        self.issues.append((
+        self.issues.append(Finding(
           line_num,
+          CheckId.TYPE_CAST,
           "typing.cast() usage found"
           " -- use isinstance() narrowing instead"
           " (add '# waiver: <reason>' to exempt)"
@@ -3618,8 +3807,9 @@ class CodeFormatAnalyzer:
         if stripped == expected:
           continue
         dash_count = len(stripped) - 2  # subtract `# `
-        self.issues.append((
+        self.issues.append(Finding(
           line_num,
+          CheckId.SEPARATOR_LINE,
           f"separator line has {dash_count} dashes (expected 88)"
         ))
 
@@ -3694,8 +3884,9 @@ class CodeFormatAnalyzer:
 
       # check for type[object] — equally meaningless as bare type
       if type_object_re.search(code):
-        self.issues.append((
+        self.issues.append(Finding(
           line_num,
+          CheckId.TYPE_BAN,
           "'type[object]' in annotation is forbidden"
           " -- use 'type[SpecificClass]' instead"
           " (add '# waiver: <reason>' to exempt)"
@@ -3704,8 +3895,9 @@ class CodeFormatAnalyzer:
 
       # check for type[Any] — equally meaningless as bare type
       if type_any_re.search(code):
-        self.issues.append((
+        self.issues.append(Finding(
           line_num,
+          CheckId.TYPE_BAN,
           "'type[Any]' in annotation is forbidden"
           " -- use 'type[SpecificClass]' instead"
           " (add '# waiver: <reason>' to exempt)"
@@ -3716,8 +3908,9 @@ class CodeFormatAnalyzer:
       if (ann_colon_re.search(code) or ann_return_re.search(code)
           or ann_union_l_re.search(code) or ann_union_r_re.search(code)
           or ann_generic_re.search(code)):
-        self.issues.append((
+        self.issues.append(Finding(
           line_num,
+          CheckId.TYPE_BAN,
           "bare 'type' in annotation is forbidden"
           " -- use 'type[SpecificClass]' instead"
           " (add '# waiver: <reason>' to exempt)"
@@ -3816,8 +4009,9 @@ class CodeFormatAnalyzer:
         continue
 
       # the annotation survived every exemption above, so it is a real finding
-      self.issues.append((
+      self.issues.append(Finding(
         line_num,
+        CheckId.TYPE_BAN,
         "'Any' in type annotation is forbidden"
         " -- use a specific type, protocol, or generic instead"
         " (add '# waiver: <reason>' to exempt)"
@@ -3877,20 +4071,21 @@ class CodeFormatAnalyzer:
         continue
 
       # the assert carried no waiver, so it is reported
-      self.issues.append((
+      self.issues.append(Finding(
         line_num,
+        CheckId.ASSERT,
         "assert statement found -- assert is stripped by python -O;"
         " use explicit validation instead"
         " (add '# waiver: <reason>' to exempt)"
       ))
 
 
-  def analyze(self) -> list[tuple[int, str]]:
+  def analyze(self) -> list[Finding]:
     """
     Run all code format checks and return a list of issues.
 
     Returns:
-      List of (line_number, message) tuples for each issue found.
+      List of `Finding` tuples for each issue found, each carrying its line, check and message.
     """
     if self.check_line_length:
       self._check_line_length()
@@ -3924,7 +4119,7 @@ class CodeFormatAnalyzer:
     # self._check_blank_lines_between_methods()
 
     # report in source order so the caller can print findings top-down
-    return sorted(self.issues, key = lambda issue: issue[0])
+    return sorted(self.issues, key = lambda issue: issue.line)
 
 
 # ----------------------------------------------------------------------------------------
@@ -3956,35 +4151,36 @@ class DocstringAnalyzer(ast.NodeVisitor):
       source_lines: list of source code lines.
       max_line_length: maximum allowed line length in docstrings.
       check_line_length: whether to check docstring line length.
-      check_docstring_content: whether to run extended docstring-content checks (D1-D9).
-      banned_docstring_phrases: substrings rejected anywhere in a docstring body (D5 input).
+      check_docstring_content: whether to run the extended `doc-*` content checks.
+      banned_docstring_phrases: substrings rejected anywhere in a docstring body (`doc-banned-phrase` input).
       extra_docstring_sections: consumer-registered docstring sections from `[tool.pcf]`.
-      d2_exempt_marker_attrs: class attribute names whose declaration exempts a class from D2.
-      d2_exempt_attr_names: private labels allowed in any class's `Attributes` section by D2.
-      private_name_allowlist: private identifiers tolerated in docstring narrative by D9.
+      d2_exempt_marker_attrs: class attribute names whose declaration exempts a class from `doc-hidden-name`.
+      d2_exempt_attr_names: private labels allowed in any class's `Attributes` section by `doc-hidden-name`.
+      private_name_allowlist: private identifiers tolerated in docstring narrative by `doc-hidden-name`.
     """
     # lines of the module under check, read by every docstring rule
     self.source_lines = source_lines
     # longest docstring line accepted before a line-length finding
     self.max_line_length = max_line_length
-    # switches for the docstring line-length rule and the extended content rules (D1-D9)
+    # switches for the docstring line-length rule and the extended content rules
     self.check_line_length = check_line_length
     self.check_docstring_content = check_docstring_content
-    # substrings rejected anywhere in a docstring body (D5)
+    # substrings rejected anywhere in a docstring body (`doc-banned-phrase`)
     self.banned_docstring_phrases = list(banned_docstring_phrases or [])
-    # class attribute names whose presence exempts a class's private labels from D2
+    # class attribute names whose presence exempts a class's private labels from `doc-hidden-name`
     self.d2_exempt_marker_attrs = frozenset(d2_exempt_marker_attrs or [])
-    # private labels allowed in any class's `Attributes` section (D2)
+    # private labels allowed in any class's `Attributes` section (`doc-hidden-name`)
     self.d2_exempt_attr_names = frozenset(d2_exempt_attr_names or [])
-    # private identifiers tolerated in docstring narrative (D9)
+    # private identifiers tolerated in docstring narrative (`doc-hidden-name`)
     self.private_name_allowlist = frozenset(private_name_allowlist or [])
-    # findings collected as (line, message) pairs
-    self.issues: list[tuple[int, str]] = []
+    # findings collected with their line and check
+    self.issues: list[Finding] = []
     # ids of AST nodes already checked, so a node reached twice is reported once
     self._visited_nodes: set[int] = set()
 
-    # stack of per-class context for D2: each entry is True when the enclosing class declares or mutates a
-    # configured D2-exempt marker attribute, which exempts its private labels in `Attributes:` from D2
+    # stack of per-class context for `doc-hidden-name`: each entry is True when the enclosing class declares or
+    # mutates a configured D2-exempt marker attribute, which exempts its private labels in `Attributes:` from
+    # `doc-hidden-name`
     self._class_ctx_stack: list[bool] = []
     # section names in their required order, extended by consumer-declared sections
     self.sections_order = list(DOCSTRING_SECTIONS_ORDER)
@@ -3994,9 +4190,9 @@ class DocstringAnalyzer(ast.NodeVisitor):
     self.definition_sections = set(DEFINITION_SECTIONS)
     # sections whose body must be plain indented text
     self.plain_sections = set(PLAIN_SECTIONS)
-    # sections the D9 private-name narrative scan skips
+    # sections the `doc-hidden-name` private-name narrative scan skips
     self.d9_skip_sections = set(_D9_SKIP_SECTIONS)
-    # consumer-declared sections whose body is shielded from D5/D7/D9
+    # consumer-declared sections whose body is shielded from `doc-banned-phrase`, `doc-marker` and `doc-hidden-name`
     self.ref_exempt_sections: set[str] = set()
 
     # consumer-declared sections join the section machinery above
@@ -4009,9 +4205,9 @@ class DocstringAnalyzer(ast.NodeVisitor):
 
     Each entry names a section, its list style, an optional order anchor
     (`after` / `before` an existing section), and an optional `ref_exempt`
-    flag that shields the section's body from D5/D7/D9. Definition-style
-    sections are skipped by the D9 narrative scan like the built-in
-    definition sections. Malformed entries are skipped -- a checker must
+    flag that shields the section's body from `doc-banned-phrase`, `doc-marker` and
+    `doc-hidden-name`. Definition-style sections are skipped by the `doc-hidden-name` narrative scan
+    like the built-in definition sections. Malformed entries are skipped -- a checker must
     not crash on a config typo.
 
     Args:
@@ -4049,12 +4245,13 @@ class DocstringAnalyzer(ast.NodeVisitor):
       self.sections_order.insert(pos, name)
       style_sets[style].add(name)
 
-      # definition sections are name/description label lists -- D9 skips them
+      # definition sections are name/description label lists -- `doc-hidden-name` skips them
       # like the built-in definition sections (Attributes, Args, Raises, Type Parameters)
       if style == 'definition':
         self.d9_skip_sections.add(name)
 
-      # ref-exempt sections are skipped by D5/D7 (line scan) and D9 (section scan)
+      # ref-exempt sections are skipped by `doc-banned-phrase` and `doc-marker` (line scan) and `doc-hidden-name`
+      # (section scan)
       if entry.get('ref_exempt'):
         self.ref_exempt_sections.add(name)
         self.d9_skip_sections.add(name)
@@ -4118,8 +4315,9 @@ class DocstringAnalyzer(ast.NodeVisitor):
 
       # the limit applies to the physical line, indentation included
       if line_length > self.max_line_length:
-        self.issues.append((
+        self.issues.append(Finding(
           actual_line,
+          CheckId.LINE_LENGTH,
           f"docstring line exceeds {self.max_line_length} chars in '{node_name}' ({line_length} chars)"
         ))
 
@@ -4208,8 +4406,9 @@ class DocstringAnalyzer(ast.NodeVisitor):
         prev_section = section_names[idx - 1]
         curr_section = section_names[idx]
         sec_line = sections[idx][1]
-        self.issues.append((
+        self.issues.append(Finding(
           start_line + sec_line,
+          CheckId.DOC_SECTION_ORDER,
           f"section '{curr_section}' should come before '{prev_section}' in '{node_name}'"
         ))
 
@@ -4246,8 +4445,9 @@ class DocstringAnalyzer(ast.NodeVisitor):
         in_bullet_item = True
       elif not in_bullet_item:
         # non-bullet line that isn't a continuation of a previous bullet
-        self.issues.append((
+        self.issues.append(Finding(
           start_line + section_rel_line + idx + 1,
+          CheckId.DOC_SECTION_FORMAT,
           f"'{section_name}' section must use bulleted list (- ) in '{node_name}'"
         ))
         break
@@ -4298,8 +4498,9 @@ class DocstringAnalyzer(ast.NodeVisitor):
       # only check for bullets at the base indentation level (definition names)
       # bullets in continuation lines (more indented) are allowed
       if current_indent == base_indent and stripped.startswith(('- ', '* ')):
-        self.issues.append((
+        self.issues.append(Finding(
           start_line + section_rel_line + idx + 1,
+          CheckId.DOC_SECTION_FORMAT,
           f"'{section_name}' section must not use bullets for definition names in '{node_name}'"
         ))
         break
@@ -4362,8 +4563,9 @@ class DocstringAnalyzer(ast.NodeVisitor):
           if idx > 0:
             prev_line = lines[idx - 1].strip()
             if prev_line:
-              self.issues.append((
+              self.issues.append(Finding(
                 start_line + idx,
+                CheckId.DOC_BLANK_LINES,
                 f"section '{section_name}' must have empty line before it in '{node_name}'"
               ))
           break
@@ -4408,8 +4610,9 @@ class DocstringAnalyzer(ast.NodeVisitor):
     for idx, line in enumerate(lines):
       stripped = line.strip()
       if stripped in forbidden:
-        self.issues.append((
+        self.issues.append(Finding(
           start_line + idx,
+          CheckId.DOC_ACCESSOR,
           f"property '{node.name}' must not have '{stripped[:-1]}' section"
         ))
 
@@ -4462,8 +4665,9 @@ class DocstringAnalyzer(ast.NodeVisitor):
         break
       match = impl_patterns.search(line)
       if match:
-        self.issues.append((
+        self.issues.append(Finding(
           start_line + idx,
+          CheckId.DOC_NARRATION,
           f"implementation detail phrase in docstring of '{node_name}': "
           f"'{match.group()}' -- describe WHAT, not HOW"
         ))
@@ -4471,7 +4675,7 @@ class DocstringAnalyzer(ast.NodeVisitor):
 
   def _class_has_d2_exempt_marker(self, node: ast.ClassDef) -> bool:
     """
-    Detect whether the class is exempt from D2 through a configured marker attribute.
+    Detect whether the class is exempt from `doc-hidden-name` through a configured marker attribute.
 
     A class is exempt, and may surface its private fields in the `Attributes:` section, when its own body declares
     a configured marker attribute, or when one of its own methods mutates that marker through `cls` or `self`.
@@ -4593,7 +4797,7 @@ class DocstringAnalyzer(ast.NodeVisitor):
                                    end_line: int,
                                    node_name: str) -> None:
     """
-    D1: reject docstring text that shares a line with the triple quotes.
+    Reject docstring text that shares a line with the triple quotes (check `doc-delimiters`).
 
     Opening and closing triple quotes must each sit on their own line, never on the same line as content. Flag
     the whole docstring written on one line, text on the opening-quote line of a multi-line docstring, and text
@@ -4626,9 +4830,10 @@ class DocstringAnalyzer(ast.NodeVisitor):
     # both opening and closing triple-quotes on the same source line == single-line form
     if start_line == end_line:
       if open_line.count('"""') >= 2 or open_line.count("'''") >= 2:
-        self.issues.append((
+        self.issues.append(Finding(
           start_line,
-          f"D1 single-line docstring in '{node_name}'; use multi-line "
+          CheckId.DOC_DELIMITERS,
+          f"single-line docstring in '{node_name}'; use multi-line "
           f'""" form (newline after opening quotes)'
         ))
       return
@@ -4636,18 +4841,20 @@ class DocstringAnalyzer(ast.NodeVisitor):
     # text after the opening quotes shares their line; a bare line continuation is not text
     open_at = min(pos for pos in ( open_line.find('"""'), open_line.find("'''"), len(open_line) ) if pos >= 0)
     if open_line[open_at + 3:].strip() not in { '', '\\' }:
-      self.issues.append((
+      self.issues.append(Finding(
         start_line,
-        f"D1 text on the opening-quote line of the docstring in '{node_name}'; "
+        CheckId.DOC_DELIMITERS,
+        f"text on the opening-quote line of the docstring in '{node_name}'; "
         f'put the opening """ on its own line'
       ))
 
     # text before the closing quotes shares their line
     close_at = max(close_line.rfind('"""'), close_line.rfind("'''"))
     if close_at > 0 and close_line[:close_at].strip():
-      self.issues.append((
+      self.issues.append(Finding(
         end_line,
-        f"D1 text on the closing-quote line of the docstring in '{node_name}'; "
+        CheckId.DOC_DELIMITERS,
+        f"text on the closing-quote line of the docstring in '{node_name}'; "
         f'put the closing """ on its own line'
       ))
 
@@ -4657,7 +4864,7 @@ class DocstringAnalyzer(ast.NodeVisitor):
                                       start_line: int,
                                       node_name: str) -> None:
     """
-    D2: reject private-name labels in the `Attributes:` section.
+    Reject private-name labels in the `Attributes:` section (check `doc-hidden-name`).
 
     Private names are permitted in two cases: the enclosing class declares or
     mutates a configured D2-exempt marker attribute (the project's escape hatch,
@@ -4700,9 +4907,10 @@ class DocstringAnalyzer(ast.NodeVisitor):
           # a label the project lists as allowed in Attributes is not a violation
           if full_name in self.d2_exempt_attr_names:
             continue
-          self.issues.append((
+          self.issues.append(Finding(
             start_line + rel_line + idx + 1,
-            f"D2 private attribute '{full_name}' in Attributes of '{node_name}' "
+            CheckId.DOC_HIDDEN_NAME,
+            f"private attribute '{full_name}' in Attributes of '{node_name}' "
             "(allowed only for names in d2_exempt_attr_names "
             "or when the class declares a configured D2-exempt marker)"
           ))
@@ -4713,7 +4921,7 @@ class DocstringAnalyzer(ast.NodeVisitor):
                                       sections: list[tuple[str, int, list[str]]],
                                       start_line: int) -> None:
     """
-    D4: require `Returns:` section when the function's return annotation is non-None.
+    Require `Returns:` section when the function's return annotation is non-None (check `doc-returns`).
 
     Properties are exempt (they document via Summary). `__init__` is exempt (returns
     None implicitly). `Yields:` is accepted as a substitute for generator functions.
@@ -4779,9 +4987,10 @@ class DocstringAnalyzer(ast.NodeVisitor):
       return_repr = ast.unparse(node.returns)
     except (AttributeError, ValueError):
       return_repr = '<non-None>'
-    self.issues.append((
+    self.issues.append(Finding(
       start_line,
-      f"D4 missing 'Returns:' section in '{node.name}' (return type is {return_repr})"
+      CheckId.DOC_RETURNS,
+      f"missing 'Returns:' section in '{node.name}' (return type is {return_repr})"
     ))
 
 
@@ -4792,7 +5001,7 @@ class DocstringAnalyzer(ast.NodeVisitor):
     Ref-exempt sections are registered by the consumer via `[tool.pcf]
     extra_docstring_sections` with `ref_exempt = true`; their bodies carry
     `# ref:` lines and generator-owned content that project tooling consumes,
-    so D5/D7/D9 must not flag them.
+    so `doc-banned-phrase`, `doc-marker` and `doc-hidden-name` must not flag them.
 
     Args:
       docstring: the cleaned docstring text.
@@ -4832,7 +5041,7 @@ class DocstringAnalyzer(ast.NodeVisitor):
                             start_line: int,
                             node_name: str) -> None:
     """
-    D5: reject configured banned phrases anywhere in the docstring body.
+    Reject configured banned phrases anywhere in the docstring body (check `doc-banned-phrase`).
 
     Banned phrases are loaded from `pyproject.toml` `[tool.pcf]
     banned_docstring_phrases`. Substring match is case-sensitive and applies
@@ -4869,9 +5078,10 @@ class DocstringAnalyzer(ast.NodeVisitor):
         if idx in skip_idx:
           continue
         if phrase in line:
-          self.issues.append((
+          self.issues.append(Finding(
             start_line + idx,
-            f"D5 banned docstring phrase in '{node_name}': '{phrase}'"
+            CheckId.DOC_BANNED_PHRASE,
+            f"banned docstring phrase in '{node_name}': '{phrase}'"
           ))
 
 
@@ -4881,7 +5091,7 @@ class DocstringAnalyzer(ast.NodeVisitor):
                                    start_line: int,
                                    node_name: str) -> None:
     """
-    D6: reject comma-chained imperative summaries (3+ clauses joined by `, and`).
+    Reject comma-chained imperative summaries of 3+ clauses joined by `, and` (check `doc-summary`, not run).
 
     Form `X, Y, and Z.` is the canonical implementation-step chain: the documenting
     canon forbids implementation steps in a Summary. Class summaries are noun-phrases and
@@ -4895,12 +5105,12 @@ class DocstringAnalyzer(ast.NodeVisitor):
       start_line: source line of the docstring opening `\"\"\"`.
       node_name: enclosing class/function name for the message.
     """
-    # class summaries are noun-phrases; D6 targets imperative method chains
+    # class summaries are noun-phrases; `doc-summary` targets imperative method chains
     if isinstance(node, ast.ClassDef):
       return
     lines = docstring.split('\n')
 
-    # the summary is the first non-empty line, and D6 judges only that line
+    # the summary is the first non-empty line, and `doc-summary` judges only that line
     for idx, line in enumerate(lines):
       stripped = line.strip()
 
@@ -4914,9 +5124,10 @@ class DocstringAnalyzer(ast.NodeVisitor):
         head_words = set(head.split())
         if head_words & _D6_LIST_PREPOSITIONS:
           break
-        self.issues.append((
+        self.issues.append(Finding(
           start_line + idx,
-          f"D6 comma-chained implementation steps in summary of '{node_name}'"
+          CheckId.DOC_SUMMARY,
+          f"comma-chained implementation steps in summary of '{node_name}'"
         ))
 
       # only the first non-empty line is the summary -- stop after it
@@ -4928,7 +5139,7 @@ class DocstringAnalyzer(ast.NodeVisitor):
                                  start_line: int,
                                  node_name: str) -> None:
     """
-    D7: reject development-marker tokens inside docstring text.
+    Reject development-marker tokens inside docstring text (check `doc-marker`).
 
     The configured marker tokens (TODO, TMP, DBG, ref, opt, guard, limit, and the
     `Domain(...)` tag) belong in code comments, never in docstring bodies; the
@@ -4985,9 +5196,10 @@ class DocstringAnalyzer(ast.NodeVisitor):
         # name, not a marker
         if current_section in self.definition_sections:
           continue
-        self.issues.append((
+        self.issues.append(Finding(
           start_line + idx,
-          f"D7 marker 'Decision:' inside docstring of '{node_name}'; "
+          CheckId.DOC_MARKER,
+          f"marker 'Decision:' inside docstring of '{node_name}'; "
           f"markers belong in code comments"
         ))
         continue
@@ -5009,9 +5221,10 @@ class DocstringAnalyzer(ast.NodeVisitor):
         # meta-references to marker syntax are not violations
         if wrapped:
           continue
-        self.issues.append((
+        self.issues.append(Finding(
           start_line + idx,
-          f"D7 marker '{marker_match.group(0)}' inside docstring of '{node_name}'; "
+          CheckId.DOC_MARKER,
+          f"marker '{marker_match.group(0)}' inside docstring of '{node_name}'; "
           f"markers belong in code comments"
         ))
 
@@ -5021,7 +5234,7 @@ class DocstringAnalyzer(ast.NodeVisitor):
                                         start_line: int,
                                         node_name: str) -> None:
     """
-    D9: reject private-name token references in caller-facing docstring narrative.
+    Reject private-name token references in caller-facing docstring narrative (check `doc-hidden-name`).
 
     A leading-underscore lowercase token in narrative text signals that the
     docstring is narrating internal components -- a violation of the "describe
@@ -5091,9 +5304,10 @@ class DocstringAnalyzer(ast.NodeVisitor):
         # string-literal and template-placeholder contexts are not code references
         if prev_char in ("'", '"', '{'):
           continue
-        self.issues.append((
+        self.issues.append(Finding(
           start_line + idx,
-          f"D9 private internal '{name}' referenced in docstring of '{node_name}'"
+          CheckId.DOC_HIDDEN_NAME,
+          f"private internal '{name}' referenced in docstring of '{node_name}'"
         ))
 
         # one report per line is enough -- avoid spamming on the same line
@@ -5142,7 +5356,7 @@ class DocstringAnalyzer(ast.NodeVisitor):
     if isinstance(node, ast.FunctionDef):
       self._check_property_sections(node, docstring, start_line)
 
-    # extended docstring-content checks (D1-D9, gated by config)
+    # extended docstring-content checks (gated by config)
     if self.check_docstring_content:
       self._check_docstring_quote_lines(start_line, node.body[0].end_lineno or start_line, node.name)
       if sections:
@@ -5157,7 +5371,7 @@ class DocstringAnalyzer(ast.NodeVisitor):
       # marker and private-name checks close the content pass
       self._check_marker_in_docstring(docstring, start_line, node.name)
 
-      # D9 only fires on caller-facing hosts -- public names and dunder methods; other private
+      # `doc-hidden-name` only fires on caller-facing hosts -- public names and dunder methods; other private
       # classes/methods are implementer-facing, so private-name references are legitimate prose.
       if not node.name.startswith('_') or (node.name.startswith('__') and node.name.endswith('__')):
         self._check_private_names_in_narrative(docstring, start_line, node.name)
@@ -5184,7 +5398,7 @@ class DocstringAnalyzer(ast.NodeVisitor):
     Args:
       node: class definition AST node.
     """
-    # track per-class D2 exemption context: whether the class declares a configured marker
+    # track per-class `doc-hidden-name` exemption context: whether the class declares a configured marker
     self._class_ctx_stack.append(self._class_has_d2_exempt_marker(node))
     try:
       self._analyze_docstring(node)
@@ -5221,14 +5435,14 @@ class DocstringAnalyzer(ast.NodeVisitor):
     self._analyze_docstring(node)
 
 
-  def analyze(self) -> list[tuple[int, str]]:
+  def analyze(self) -> list[Finding]:
     """
     Run all docstring checks and return a list of issues.
 
     Returns:
-      List of (line_number, message) tuples for each issue found.
+      List of `Finding` tuples for each issue found, each carrying its line, check and message.
     """
-    return sorted(self.issues, key = lambda issue: issue[0])
+    return sorted(self.issues, key = lambda issue: issue.line)
 
 
 # ----------------------------------------------------------------------------------------
@@ -5612,8 +5826,8 @@ class MagicLiteralAnalyzer(ast.NodeVisitor):
     # opt: held for the analyzer's life -- the project's files do not change during one run
     self._waivered_classes: frozenset[str] | None = None
 
-    # list of issues found: `(line_number, message)`
-    self.issues: list[tuple[int, str]] = []
+    # findings collected with their line and check
+    self.issues: list[Finding] = []
 
 
   def visit(self, node: ast.AST) -> None:
@@ -5758,15 +5972,17 @@ class MagicLiteralAnalyzer(ast.NodeVisitor):
 
       # unknown name(s) -- likely typo or stale reference
       display = ', '.join(repr(tok) for tok in missing)
-      self.issues.append((
+      self.issues.append(Finding(
         node.lineno,
+        CheckId.MAGIC_LITERAL,
         f"name reference {display} not found in the project -- typo or stale reference?",
       ))
       return
 
     # nothing exempted the literal -- report it as magic
-    self.issues.append((
+    self.issues.append(Finding(
       node.lineno,
+      CheckId.MAGIC_LITERAL,
       self._format_message(node.value),
     ))
 
@@ -5904,12 +6120,12 @@ class MagicLiteralAnalyzer(ast.NodeVisitor):
       # an inline trailing tag (line does not start with a '#' comment) is misplaced
       stripped = line.lstrip()
       if not stripped.startswith('#'):
-        self.issues.append((idx, misplaced_msg))
+        self.issues.append(Finding(idx, CheckId.MAGIC_LITERAL, misplaced_msg))
         continue
 
       # flag a tag without a non-empty reason after `--`
       if not _CALLERS_WAIVER_STRICT_RE.match(line):
-        self.issues.append((idx, empty_reason_msg))
+        self.issues.append(Finding(idx, CheckId.MAGIC_LITERAL, empty_reason_msg))
         continue
 
       # function-scope placement -- tag inside any function body (including methods)
@@ -5923,7 +6139,7 @@ class MagicLiteralAnalyzer(ast.NodeVisitor):
         continue
 
       # neither scope matched -- misplaced
-      self.issues.append((idx, misplaced_msg))
+      self.issues.append(Finding(idx, CheckId.MAGIC_LITERAL, misplaced_msg))
 
 
   @staticmethod
@@ -6529,17 +6745,17 @@ class MagicLiteralAnalyzer(ast.NodeVisitor):
     )
 
 
-  def analyze(self) -> list[tuple[int, str]]:
+  def analyze(self) -> list[Finding]:
     """
     Return the list of issues found, sorted by line number.
 
     Returns:
-      List of (line_number, message) tuples for each issue found.
+      List of `Finding` tuples for each issue found, each carrying its line, check and message.
     """
-    return sorted(self.issues, key = lambda issue: issue[0])
+    return sorted(self.issues, key = lambda issue: issue.line)
 
 
-def analyze_file(path: str, config: dict | None = None) -> list[tuple[int, str]]:
+def analyze_file(path: str, config: dict | None = None) -> list[Finding]:
   """
   Analyze a Python file for code format issues.
 
@@ -6560,7 +6776,7 @@ def analyze_file(path: str, config: dict | None = None) -> list[tuple[int, str]]
     config: configuration dictionary with settings.
 
   Returns:
-    List of (line_number, message) tuples for each issue found.
+    List of `Finding` tuples for each issue found, each carrying its line, check and message.
 
   Raises:
     SyntaxError: If the file contains invalid Python syntax.
@@ -6588,7 +6804,7 @@ def analyze_file(path: str, config: dict | None = None) -> list[tuple[int, str]]
   tree = ast.parse(source, filename = path)
 
   # findings from every enabled analyzer accumulate into one list
-  all_issues: list[tuple[int, str]] = []
+  all_issues: list[Finding] = []
 
   # a package init is allowed wildcard imports that a module is not
   is_init_file = os.path.basename(path) == '__init__.py'
@@ -6612,8 +6828,8 @@ def analyze_file(path: str, config: dict | None = None) -> list[tuple[int, str]]
     max_line_length = mll_raw if isinstance(mll_raw, int) else 117
 
     # read the list-valued docstring-analyzer settings normalised to lists of strings (banned phrases,
-    # extra sections, D2 markers and names, the D9 allowlist); the line-length and content switches are
-    # read at the call below, and docstring line length is only checked when check_line_length is on
+    # extra sections, the `doc-hidden-name` markers, labels and allowlist); the line-length and content switches
+    # are read at the call below, and docstring line length is only checked when check_line_length is on
     banned_phrases_raw = config.get('banned_docstring_phrases', []) or []
     banned_phrases = (
       [ phrase for phrase in banned_phrases_raw if isinstance(phrase, str) ]
@@ -6714,7 +6930,79 @@ def analyze_file(path: str, config: dict | None = None) -> list[tuple[int, str]]
   # is NEVER excluded, regardless of any waiver comment covering its line.
 
   # merge the per-analyzer findings into a single source-ordered report
-  return sorted(all_issues, key = lambda issue: issue[0])
+  return sorted(all_issues, key = lambda issue: issue.line)
+
+
+def render_finding(path: str, finding: Finding) -> str:
+  """
+  Render one finding as one output line.
+
+  Guarantees:
+    - The line opens with `<path>:<line>:` and carries the `: note:` marker, so editors, the check runner and
+      the edit hook can locate and select it without reading the message.
+    - The name of the check that raised the finding is printed in brackets, directly after the marker.
+
+  Args:
+    path: path the line reports the finding under.
+    finding: finding to render.
+
+  Returns:
+    The line `<path>:<line>: note: [<check>] <message>`.
+  """
+
+  # Contract:
+  # A rendered finding opens with the location `<path>:<line>:`, then the literal `: note:` marker,
+  # then the raising check's name in brackets. The edit hook selects violation lines by the marker
+  # and editors and the check runner parse the location, so none of the three may move or change.
+
+  # the line editors and the check runner parse
+  return FINDING_LINE.format(path = path, line = finding.line, check = finding.check, message = finding.message)
+
+
+def _pick_noun(count: int, nouns: tuple[str, str]) -> str:
+  """
+  Pick the form of a noun that agrees with a count.
+
+  Args:
+    count: number the noun follows.
+    nouns: singular form followed by plural form.
+
+  Returns:
+    The singular form after exactly one, the plural form for any other count, zero included.
+  """
+
+  # the singular stands only after exactly one
+  return nouns[0] if count == 1 else nouns[1]
+
+
+def format_summary(issue_count: int, dirty_count: int, checked_count: int) -> str:
+  """
+  Format the line that closes a run.
+
+  Every noun in the line agrees with the number before it.
+
+  Args:
+    issue_count: number of findings in the run.
+    dirty_count: number of files holding at least one finding.
+    checked_count: number of source files checked.
+
+  Returns:
+    `Success: no issues found in N source file(s)` when there is no finding, otherwise
+    `Found M issue(s) in K of N source file(s)`.
+  """
+
+  # the files noun agrees with the count of files checked
+  files = _pick_noun(checked_count, FILE_NOUNS)
+
+  # guard: a clean run has no issue count to report
+  if not issue_count:
+    return CLEAN_SUMMARY.format(checked = checked_count, files = files)
+
+  # a run with findings names how many, in how many files, out of how many checked
+  return FINDINGS_SUMMARY.format(
+    count = issue_count, issues = _pick_noun(issue_count, ISSUE_NOUNS),
+    dirty = dirty_count, checked = checked_count, files = files,
+  )
 
 
 def walk_dir(root: str, 
@@ -6780,7 +7068,8 @@ def main() -> None:
   """
   The main entry point for the Python code format checker CLI tool.
 
-  Parse command line arguments, scan directories, and report findings.
+  Report the code format findings of a file or a directory tree, one line per finding as
+  `<path>:<line>: note: [<check>] <message>`, and close the run with a summary line.
 
   Guarantees:
     - Exits with status 1 only when the explicitly-targeted single file fails
@@ -6880,12 +7169,9 @@ def main() -> None:
       print(f'[!] Syntax error in {base_path}: {error}', file = sys.stderr)
       sys.exit(1)
     relpath = os.path.relpath(base_path, start = os.getcwd())
-    if issues:
-      for lineno, message in issues:
-        print(f'{relpath}:{lineno}: note: {message}')
-      print('Found issues in 1 source file')
-    else:
-      print('Success: no issues found in 1 source file')
+    for finding in issues:
+      print(render_finding(relpath, finding))
+    print(format_summary(len(issues), 1 if issues else 0, 1))
   else:
     # directory mode
     results, files_processed = walk_dir(base_path, config_excludes, config)
@@ -6893,14 +7179,11 @@ def main() -> None:
     # the file:line prefix is what editors and the check runner parse
     for filepath, issues in results.items():
       relpath = os.path.relpath(filepath, start = os.getcwd())
-      for lineno, message in issues:
-        print(f'{relpath}:{lineno}: note: {message}')
+      for finding in issues:
+        print(render_finding(relpath, finding))
 
     # the summary line is the runner's success signal
-    if not results:
-      print(f'Success: no issues found in {files_processed} source files')
-    else:
-      print(f'Found issues in {len(results)} of {files_processed} source files')
+    print(format_summary(sum(len(issues) for issues in results.values()), len(results), files_processed))
 
 
 # entry point when executed as a script rather than imported as a module

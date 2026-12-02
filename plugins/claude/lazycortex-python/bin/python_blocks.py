@@ -16,7 +16,7 @@ from pathlib import Path
 
 from typing import TYPE_CHECKING
 if TYPE_CHECKING:
-  pass
+  from typing import NoReturn
 
 
 _BIN = Path(__file__).resolve().parent
@@ -101,6 +101,10 @@ KEY_LINES = "lines"
 _KEY_CONTENT = "content"
 _KEY_SYMBOL = "symbol"
 _KEY_OWNER = "owner_digest"
+
+# Name the verb goes by in its usage text, and the argument that names the repository root.
+_PROG = "lazycortex-python knowledge-blocks"
+_ARG_CWD = "--cwd"
 
 # Exit codes of the verb: an answered request, and a request that cannot be answered as a whole.
 _EXIT_OK = 0
@@ -371,6 +375,29 @@ class BlocksRequestError(Exception):
 
   Its message states why the request was rejected.
   """
+
+
+# ----------------------------------------------------------------------------------------
+class RequestArgumentParser(argparse.ArgumentParser):
+  """
+  Argument parser of the `knowledge-blocks` verb.
+
+  Reports a usage error as a request that cannot be answered as a whole instead of ending the process with a usage
+  exit.
+  """
+
+  def error(self, message: str) -> NoReturn:
+    """
+    Reject a command line that cannot be read.
+
+    Args:
+      message: Description of the usage error.
+
+    Raises:
+      BlocksRequestError: Always; this method never returns.
+    """
+    # a command line that cannot be read is a request that cannot be answered, not a usage exit
+    raise BlocksRequestError(f"the command line cannot be read: {message}")
 
 
 # ----------------------------------------------------------------------------------------
@@ -745,6 +772,11 @@ def main(argv: list[str]) -> int:
 
   Reads one JSON request from stdin and prints one JSON answer line on stdout.
 
+  Notes:
+    - A command line that cannot be read, such as an unknown argument or `--cwd` without a value, and a `--cwd` that
+      names no directory make a request that cannot be answered as a whole: usage goes to stderr, one JSON line with
+      `files` null and an `error` text goes to stdout, and the exit code is 1.
+
   Args:
     argv: Command-line arguments without the program name; `--cwd` names the repository root, defaulting to the
       current checkout.
@@ -752,12 +784,18 @@ def main(argv: list[str]) -> int:
   Returns:
     Exit code 0 when the request was answered, 1 when it cannot be answered as a whole.
   """
-  # the root the request's paths are relative to
-  # waiver: argparse CLI signature, not a domain key
-  parser = argparse.ArgumentParser(prog = "lazycortex-python knowledge-blocks")
-  # waiver: argparse CLI signature, not a domain key
-  parser.add_argument("--cwd", default = None)
-  args = parser.parse_args(argv)
+  # the root the request's paths are relative to; a command line that cannot be read, or one that names a root
+  # that is no directory, is a request with no answer
+  parser = RequestArgumentParser(prog = _PROG)
+  parser.add_argument(_ARG_CWD, default = None)
+  try:
+    args = parser.parse_args(argv)
+    if args.cwd and not Path(args.cwd).is_dir():
+      raise BlocksRequestError(f"`{_ARG_CWD}` names no directory: {args.cwd}")
+  except BlocksRequestError as error:
+    parser.print_usage(sys.stderr)
+    print(json.dumps({ _KEY_FILES: None, _KEY_ERROR: str(error) }))
+    return _EXIT_FAILED
 
   # the request comes on stdin and the answer leaves as one JSON line of plain ASCII
   code, answer = answer_request(sys.stdin.buffer.read(), python_locator.query_repo_root(args.cwd))

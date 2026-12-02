@@ -1,7 +1,7 @@
 ---
 name: lazy-html.check-style
 description: "Use when the user asks to review, check, or clean up HTML pages, Jinja templates or CSS they just changed — 'check my markup', 'review these templates against our guidelines', 'is this page ready to commit'. Run it after a batch of markup edits and before committing: it pairs a read of the files against the canon with the `chk-html` gate and the guideline review."
-allowed-tools: Bash, Read, Edit, Glob, Grep, Agent
+allowed-tools: Bash, Read, Edit, Glob, Grep, AskUserQuestion, Agent
 user-invocable: true
 ---
 # Markup check-style — seven-step review
@@ -42,7 +42,7 @@ Outcome: `guidelines-loaded`.
 ## Step 2 — Identify modified files
 
 - The user passed explicit paths: use those and run no enumeration.
-- Otherwise run the plugin's own listing, which prints the changed and untracked files that carry one of the extensions the plugin declares, one path per line, relative to the repository root:
+- Otherwise run the plugin's own listing — the default scope of `chk-html review` — which prints the files changed against `HEAD` and the untracked ones git does not ignore that carry one of the extensions the plugin declares, leaving out the templates install deploys, one path per line, relative to the repository root:
 
 ```
 Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-html" changed-files)
@@ -71,13 +71,15 @@ Outcome: `<N>-issues-found-manually` or `manual-clean`.
 
 ## Step 4 — Automated checks
 
-Run the project's runner, deployed by `/lazy-html.install`:
+Run the canonical aggregator. Path: `<repo>/cli/chk-html` (wrapper installed by `/lazy-html.install`).
 
-- One file: `bash ./cli/chk-html all <file> -q`.
-- More than three modified files in one directory: `bash ./cli/chk-html all <dir>/ -q`.
-- After those are clean: `bash ./cli/chk-html all -q` for the whole project.
+- **Per file**: `chk-html all <file> -q` for each modified file.
+- **Per dir**: if more than three modified files share a directory, run `chk-html all <dir>/ -q` instead of looping per file.
+- **Whole project**: after the per-file/per-dir sweep is clean, run `chk-html all -q` from the project root.
 
-Collect every finding by file.
+Always pass `-q` in every automated run.
+
+Aggregate every finding reported by `hcf` / `djl`. Group them by file for the fix pass. A `chk all: FAILED at <phase> — not run: <phases>` line on standard error means the phases it names did not run: their findings are still unknown, so fix what stopped the run and run it again before judging the file clean.
 
 Outcome: `<N>-findings-from-chk` or `chk-clean`.
 
@@ -85,9 +87,9 @@ Outcome: `<N>-findings-from-chk` or `chk-clean`.
 
 The review phase judges the rules that depend on meaning. It is not part of `chk-html all`.
 
-1. Run `bash ./cli/chk-html review <file> ...` with the files of Step 2. Exit 0 with nothing to dispatch means the scope is empty or was already reviewed unchanged: emit `review-clean` or the outcome the printed findings give.
+1. Run `chk-html review <file> ...` with the files of Step 2. Exit 0 with nothing to dispatch means the scope is empty or was already reviewed unchanged: emit `review-clean` or the outcome the printed findings give.
 2. Exit 2 means a review is pending: the command printed the path of the manifest it wrote, the path the findings are expected at, and the agent to dispatch. Dispatch `lazy-html.code-reviewer` through the `Agent` tool with the manifest path as its input. The agent reads the manifest, judges each file and writes the findings JSON; it never edits the files.
-3. Render the findings: `bash ./cli/chk-html review --render <findings.json>`. Each line carries the severity (`FAIL`, `WARN`, `INFO`), the path, the line, the check and the message; the command exits 1 when a `FAIL` is among them.
+3. Render the findings: `chk-html review --render <findings.json>`. Each line carries the severity (`FAIL`, `WARN`, `INFO`), the path, the line, the check and the message; the command exits 1 when a `FAIL` is among them.
 4. Every `FAIL` is carried to Step 6 with its file and line. `WARN` and `INFO` findings are not fixed here: count them per file for the Report, where the operator decides on them.
 5. The agent cannot be dispatched in this context: ask the operator what to do with the scope; a pending review is never passed over.
 
@@ -107,7 +109,7 @@ Outcome: `review-clean`, `<N>-review-fails`, `review-pending` or `review-skipped
 Apply one targeted `Edit` per issue from Step 3, per finding from Step 4 and per `FAIL` from Step 5.
 
 - A finding is fixed in the markup. A waiver is written only when the markup is right as written, and the reason says why.
-- A check is never switched off or narrowed: no `html` settings key is added or changed here.
+- A check is never switched off or narrowed: no key of `[html.hcf]` in `project.toml` is added or changed here.
 - Code inside a `<script>` element is left as it is.
 - A missing `Domain(…):` or `Contract:` block is written by dispatching `lazy-html.domain-writer` or `lazy-html.contract-writer`, never by hand.
 - Nothing to fix: emit `no-fixes-needed`.
@@ -116,7 +118,12 @@ Outcome: `<N>-issues-fixed` or `no-fixes-needed`.
 
 ## Step 7 — Re-verify
 
-Re-run the Step 4 commands on the fixed files, then on the whole project. When Step 6 fixed a `FAIL` of the review, run Step 5 once more on the same files: the rounds repeat only while a `FAIL` is open. Findings that remain are listed in the Report with their file and line; the fix loop is not re-entered silently.
+Confirm the fixes landed cleanly:
+
+- **Per file / per dir**: re-run `chk-html all <file> -q` for each fixed file, or `chk-html all <dir>/ -q` for a multi-file change.
+- **Whole project**: re-run `chk-html all -q`.
+
+When Step 6 fixed a `FAIL` of the review, run Step 5 once more on the same files: the rounds repeat only while a `FAIL` is open. Findings that remain are listed in the Report with their file and line; the fix loop is not re-entered silently.
 
 Outcome: `verified-clean` or `<N>-issues-remain`.
 
@@ -126,7 +133,7 @@ One line per task in the canonical list above, each with its outcome word. A mis
 
 ## Failure modes
 
-- **`bash ./cli/chk-html` says the file does not exist** — the wrapper was never deployed in this project → run `/lazy-html.install`.
+- **`<repo>/cli/chk-html` does not exist** — the wrapper was never deployed in this project → run `/lazy-html.install`.
 - **The `djl` phase stops with a line naming the pinned djLint version** — no `djlint` at that version on `PATH` and no `uvx` → run `/lazy-html.install`, which installs it when `uv` is present.
 - **Step 2 reports `listing-failed`** — the directory is not a git repository, or `git` is not on `PATH` → pass the files explicitly.
 - **Step 3 finds issues and Step 4 reports clean** — the checker proves form, not meaning; the manual findings stand and are fixed in Step 6.

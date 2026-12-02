@@ -1,9 +1,11 @@
 const nodeFs = require("node:fs");
 const path = require("node:path");
 
+// waiver: bin/ holds entry scripts, not a package; the shared source lister is one, so it has no index
+const { SourceTree } = require("../source-tree.cjs");
+
 const { JscfConfig } = require("./config.cjs");
 const { FileAnalyzer } = require("./file-analyzer.cjs");
-const { SourceTree } = require("./source-tree.cjs");
 
 /**
  * @import { Finding } from "./types.cjs"
@@ -198,11 +200,14 @@ class JscfCli
   // Line that sums up the check of an explicitly named file the excludes cover.
   static MSG_SKIPPED = "Skipped: 1 excluded source file";
 
-  // Line that sums up the check of an explicitly named file with findings.
-  static MSG_ONE_DIRTY = "Found issues in 1 source file";
+  // Noun the summary line counts findings with, in the singular.
+  static NOUN_ISSUE = "issue";
 
-  // Line that sums up the check of an explicitly named file without findings.
-  static MSG_ONE_CLEAN = "Success: no issues found in 1 source file";
+  // Noun the summary line counts checked files with, in the singular.
+  static NOUN_FILE = "source file";
+
+  // Suffix that turns a noun of the summary line into its plural.
+  static PLURAL_SUFFIX = "s";
 
   // Setting that lists the excluded path parts.
   static KEY_EXCLUDE = "exclude";
@@ -245,6 +250,10 @@ class JscfCli
   /**
    * Prepare a run.
    *
+   * Notes:
+   *   - Reads the file system to tell whether the target is a file.
+   *   - Reads the project settings from disk and runs `git` as a blocking subprocess to find the checkout root.
+   *
    * @param {CliRequest} request - What the command line asks for.
    * @param {string} cwd - Directory the command runs in.
    */
@@ -283,6 +292,41 @@ class JscfCli
    */
   static #print(text) {
     process.stdout.write(`${text}\n`);
+  }
+
+
+  /**
+   * Build the summary line that closes a run.
+   *
+   * @param {number} findingCount - Findings the run reports.
+   * @param {number} dirtyCount - Checked files with at least one finding.
+   * @param {number} fileCount - Files the run checked.
+   * @returns {string} The summary line, each noun in the number its count asks for.
+   */
+  static #summarize(findingCount, dirtyCount, fileCount) {
+    // the checked files, named alike by both forms of the line
+    const files = `${fileCount} ${JscfCli.#inflect(JscfCli.NOUN_FILE, fileCount)}`;
+
+    // guard: a run without findings closes with the success line
+    if (findingCount === 0) {
+      return `Success: no issues found in ${files}`;
+    }
+
+    // a run with findings counts them and the files that hold them
+    const issues = `${findingCount} ${JscfCli.#inflect(JscfCli.NOUN_ISSUE, findingCount)}`;
+    return `Found ${issues} in ${dirtyCount} of ${files}`;
+  }
+
+
+  /**
+   * Put a noun of the summary line in the number a count asks for.
+   *
+   * @param {string} noun - Noun in the singular.
+   * @param {number} count - Count the noun follows.
+   * @returns {string} The noun in the singular for a count of one, else in the plural.
+   */
+  static #inflect(noun, count) {
+    return count === 1 ? noun : `${noun}${JscfCli.PLURAL_SUFFIX}`;
   }
 
 
@@ -334,7 +378,7 @@ class JscfCli
   #printFindings(filePath, findings) {
     const relPath = path.relative(this.#cwd, filePath);
     for (const finding of findings) {
-      JscfCli.#print(`${relPath}:${finding.line}: note: ${finding.message}`);
+      JscfCli.#print(`${relPath}:${finding.line}: note: [${finding.check}] ${finding.message}`);
     }
   }
 
@@ -372,9 +416,9 @@ class JscfCli
       return JscfCli.EXIT_SYNTAX;
     }
 
-    // the summary line is what the check runner reads
+    // the findings, then the summary line that closes every run
     this.#printFindings(this.#basePath, findings);
-    JscfCli.#print(findings.length > 0 ? JscfCli.MSG_ONE_DIRTY : JscfCli.MSG_ONE_CLEAN);
+    JscfCli.#print(JscfCli.#summarize(findings.length, Number(findings.length > 0), 1));
     return JscfCli.EXIT_OK;
   }
 
@@ -393,11 +437,13 @@ class JscfCli
     const excludes = [ ...this.#trimmedExcludes, ...this.#request.excludes ];
     let fileCount = 0;
     let dirtyCount = 0;
+    let findingCount = 0;
     for (const filePath of SourceTree.listFiles(this.#basePath, excludes)) {
       try {
         const findings = this.#analyze(filePath);
         fileCount += 1;
         dirtyCount += Number(findings.length > 0);
+        findingCount += findings.length;
         this.#printFindings(filePath, findings);
       }
       // the syntax error is reported and the walk goes on
@@ -410,17 +456,19 @@ class JscfCli
       }
     }
 
-    // the summary line is what the check runner reads
-    const summary = dirtyCount === 0
-      ? `Success: no issues found in ${fileCount} source files`
-      : `Found issues in ${dirtyCount} of ${fileCount} source files`;
-    JscfCli.#print(summary);
+    // the summary line closes every run
+    JscfCli.#print(JscfCli.#summarize(findingCount, dirtyCount, fileCount));
     return JscfCli.EXIT_OK;
   }
 
 
   /**
    * Run the command.
+   *
+   * Notes:
+   *   - Prints the findings and the summary line to stdout, and syntax errors and the usage to stderr.
+   *   - Reads the project settings and every checked file from disk; for a directory target, runs `git` as
+   *     blocking subprocesses to list its files.
    *
    * @param {readonly string[]} args - Arguments after the script name.
    * @param {string} cwd - Directory the command runs in.

@@ -1,8 +1,9 @@
 ---
 name: lazy-html.code-reviewer
 description: "Use when new or changed HTML pages, Jinja templates or CSS need judging against the `lazy-html.*` guidelines and the project overlay — 'review templates/shop/cart.html against our guidelines'. Dispatched when `chk-html review` prints a manifest, or directly with a file list. Reports findings only and never edits; `/lazy-html.check-style` is the check-and-clean-up pass."
-tools: Read, Write, Edit, Grep, Glob, Agent
 model: inherit
+color: yellow
+tools: Read, Write, Edit, Grep, Glob, Bash, Agent
 ---
 # Markup Guideline Reviewer
 
@@ -77,7 +78,7 @@ A severity a clause states for itself wins over this table.
 
 ## Step 1 — Read the manifest
 
-Read the manifest JSON the prompt names. It carries `files` (the scope, relative to the repository root), `guidelines` (the layers), `findings_path` (where the output goes) and `scope_key`.
+Read the manifest JSON the prompt names. It carries `files` (the scope, relative to the repository root), `guidelines` (the layers), `findings_path` (where the output goes) and `scope_key`. A review taken against a base also carries `base`: the commit the reviewed change starts from.
 
 With no manifest: take the file list from the prompt, take the canon from `${CLAUDE_PLUGIN_ROOT}/references/` (`lazy-html.markup-guidelines.md`, `lazy-html.css-guidelines.md`, `lazy-html.comment-guidelines.md`, `lazy-html.checking-guidelines.md`), find the other layers with `Glob` in the precedence order above, and write the findings beside the other review artifacts under `.runtime/lazy-html/review/`.
 
@@ -102,7 +103,7 @@ Outcome: `<N>-items`.
 
 ## Step 4 — Read the files and apply the checklist
 
-Read every file of `files` in full. Walk every checklist item over every file it can apply to: the markup and template items over pages, templates and fragments and over the CSS of a `<style>` element, the CSS items over stylesheets and `<style>` elements, the comment items over all of them.
+Read every file of `files` in full. For a changed file, also read its diff, so you can tell a touched region from an untouched one: `git diff <base> -- <file>` when the manifest carries `base`, `git diff HEAD -- <file>` when it does not or when there is no manifest. The diff against `base` holds the commits made since that commit together with the uncommitted edits — the whole unit of work, which a diff against `HEAD` would show as empty once the work is committed. Wherever the checklist speaks of "the change", it means this diff. Walk every checklist item over every file it can apply to: the markup and template items over pages, templates and fragments and over the CSS of a `<style>` element, the CSS items over stylesheets and `<style>` elements, the comment items over all of them.
 
 Where an item needs a second file, find it and read it before judging:
 

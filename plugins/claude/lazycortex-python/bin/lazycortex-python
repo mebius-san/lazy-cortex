@@ -19,11 +19,12 @@ sys.path.insert(0, str(Path(__file__).parent))
 
 # Usage text printed with no arguments or a help flag
 USAGE = ("usage: lazycortex-python <subcommand> [args...]\n"
-         "Subcommands: adopt-overlays, knowledge-blocks, overlay-refs")
+         "Subcommands: adopt-overlays, changed-files, knowledge-blocks, overlay-refs")
 
 # Verbs and the module that serves each
 _ROUTES = {
   "adopt-overlays": "overlay_adopt",
+  "changed-files": "python_changed_files",
   "knowledge-blocks": "python_blocks",
   "overlay-refs": "overlay_refs",
 }

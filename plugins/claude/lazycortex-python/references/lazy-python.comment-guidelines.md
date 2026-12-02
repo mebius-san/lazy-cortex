@@ -8,6 +8,9 @@ docstring canon; this file carries the comment half — purpose comments and
 guard clauses, marker comments, contract comments, and Domain comments for
 Python projects that adopt these conventions.
 
+Where a rule names a check (check `marker-clause`), the `pcf` phase of `chk-py` enforces it; a rule with no
+check is judged in review. `lazy-python.checking-guidelines.md` lists every check.
+
 ## Comments
 - Always explain why the code exists, not just what it does.
 - Add comments to clarify complex logic, algorithms, or transformations.
@@ -17,7 +20,8 @@ Python projects that adopt these conventions.
   - Do not verify this with line-count heuristics ("no more than N uncommented lines") — check every block start after a blank line.
   - Complex logic (branching decisions, math, data reshaping, batching, protocol interplay) is commented in detail — explain the why, not a restatement of the code.
   - Applies to production, tests, and test stubs/fakes equally.
-  - `pcf`'s `check_block_comments` enforces the *presence* of the comment; whether the comment states a real purpose is the review phase's call. A block that goes green on `pcf` with `# return the result` above `return result` satisfies nothing.
+  - `pcf`'s `check_block_comments` enforces the *presence* of the comment (check `block-comment`); whether the comment states a real purpose is the review phase's call. A block that goes green on `pcf` with `# return the result` above `return result` satisfies nothing.
+- Inline code references in comments, docstrings and `Domain(…)` blocks are wrapped in a single backtick, never the double-backtick pair reStructuredText uses. The rule holds for every line of a source file, code and string literals included; a run of exactly two backticks is the wrong flavour, while a full triple-backtick fence is a different construct and is allowed (check `comment-markup`).
 - Use inline comments only when the intent is not obvious.
 - Never leave more than five consecutive lines of code inside functions or methods without a comment.
 - Do not comment on self-explanatory code (e.g. library imports or simple assignments).
@@ -96,7 +100,7 @@ The codebase uses several marker prefixes in comments. Each serves a specific pu
 
 The register of a marker's name encodes its category: CAPS markers (`TODO:`, `TMP:`, `DBG:`) are temporary and die before the work is done; Capitalized markers (`Domain(…):`, `Contract:`, `Decision:`) open standalone knowledge blocks; lowercase markers (`opt:`, `guard:`, `limit:`, `waiver:`, `ref:`) are one-line annotations.
 
-A block marker is **not a comment to the code** — it is a standalone block, separated by an empty line from the surrounding code and from any other comments. Never glue it to a statement in place of the block's purpose comment, and never glue other comments to it: every `#` line adjacent to the block is treated as the block's own text.
+A block marker is **not a comment to the code** — it is a standalone block, separated by an empty line from the surrounding code and from any other comments. Never glue it to a statement in place of the block's purpose comment, and never glue other comments to it: every `#` line adjacent to the block is treated as the block's own text. A `Contract:`, `Domain(…):` or `Decision:` block glued to code or to a foreign comment above it, or whose body touches the code below it, is a finding (check `marker-clause`).
 - `TODO:` — marks unfinished work or a planned enhancement that has not been implemented yet.
 - `TMP:` — marks temporary code (debugging aids, workarounds, scaffolding) that must be removed before the feature is considered complete.
 - `DBG:` — marks diagnostic/debug code blocks used during development to inspect runtime state.
@@ -107,7 +111,7 @@ A block marker is **not a comment to the code** — it is a standalone block, se
       # opt: index built once — every caller passes the same sorted keys
   - An optimization the surrounding code cannot silently break (a set for membership, a hoisted invariant) needs no marker. One that a change elsewhere can break always gets one — every cache, memo, precomputed table, or value reused across calls is the canonical case: what it stores goes stale the moment its assumption stops holding, and nothing in the code says so without the marker.
   - Every `opt:` earns a test that violates the named assumption and proves the result stays correct or the cache is dropped — see *Knowledge-derived tests* in `lazy-python.testing-guidelines.md`. When a change touches a `Contract:`, a `Domain(…):` block, or the body of a function in a file, every `opt:` in that file is re-checked against the change, by the review and by that test.
-  - `pcf` proves the clause is non-empty and that a `functools` cache decorator (`cache`, `lru_cache`, `cached_property`) has an `opt:` in the comment block directly above it; whether the clause names the real assumption is the review phase's call.
+  - `pcf` proves the clause is non-empty (check `marker-clause`) and that a `functools` cache decorator (`cache`, `lru_cache`, `cached_property`) has an `opt:` in the comment block directly above it (check `cache-marker`); whether the clause names the real assumption is the review phase's call.
 - `limit:` — marks a deliberate simplification with a known ceiling: the implementation is correct at the current scale but stops being adequate under the named condition. One line, naming the ceiling and the upgrade path.
   - Correct:
       # limit: global lock, per-account locks if throughput matters
@@ -115,7 +119,7 @@ A block marker is **not a comment to the code** — it is a standalone block, se
   - Not `TODO:` — the code is finished as written; the marker records a boundary, not unfinished work.
   - Not `opt:` — that annotates a choice made **for** performance; this one annotates a choice made **against** it, knowingly.
   - Not `waiver:` — no checker rule is being broken.
-  - `pcf` proves only that the clause is non-empty; whether it names a real ceiling and a real upgrade path is the review phase's call.
+  - `pcf` proves only that the clause is non-empty (check `marker-clause`); whether it names a real ceiling and a real upgrade path is the review phase's call.
 - `Decision:` — marks a recorded design decision: a real fork where the author chose X over Y and the why is worth keeping next to the code. Hybrid format: the thesis is mandatory on the marker line — `# Decision: <chose X, not Y> — <why>`; rationale or rejected alternatives that do not fit the line continue on the following `#` lines. A short decision stays a single line.
   - Correct:
       # Decision: dict over dataclass — the schema drifts with the config
@@ -129,7 +133,7 @@ A block marker is **not a comment to the code** — it is a standalone block, se
   - Not `limit:` — that annotates a deliberate simplification with a named ceiling; a decision has no ceiling to name.
   - Not `waiver:` — no checker rule is being broken.
   - The clause is written in English, like every other comment — even when the linked registry record is in another language; the thesis is then a translated paraphrase and the original stays behind the link.
-  - `pcf` proves only that the thesis is non-empty; whether it records a real fork with an honest why is the review phase's call.
+  - `pcf` proves only that the thesis is non-empty (check `marker-clause`); whether it records a real fork with an honest why is the review phase's call.
 - `guard:` — marks a guard clause: an `if`, a `case` arm, or an equivalent `try`/`except` validation that protects the code below from an invalid, missing, or degenerate input or state, by leaving early or by repairing the state. Not for the main path, a regular outcome, an accumulation, or a dispatch branch (see guard rules in Comments section above).
 - `Domain(…):` — marks documentation comments that describe domain rules, mechanics, algorithms, or other domain-specific concepts (see Domain Comments section below).
 - `waiver:` — marks an intentional exception from a coding rule. The comment must explain **why** the exception is justified. Required whenever `typing.cast()` is used (see Type Casting rules) or any other banned pattern is unavoidable.
@@ -209,7 +213,7 @@ A block marker is **not a comment to the code** — it is a standalone block, se
   - Presentation details: the exact wording or format of human-readable output — exception message text, log lines, pretty-print or repr formatting. These are presentation, not API; pinning them freezes wording that must stay free to change. A contract on such a string is justified only when a caller demonstrably parses it programmatically, and then it names the parsed structure, not the prose.
 - Format:
   - Place the comment **inside the method or class body**, on its own line, above the code it governs — separated from it (and from everything above) by a blank line, per the standalone-block rule in Marker Comments.
-  - Start with `# Contract:` on its own line (no text after the colon).
+  - Start with `# Contract:` on its own line (no text after the colon); a `Contract:` line with no guarantee text below it is a finding (check `marker-clause`).
   - The guarantee text follows on subsequent `#` comment lines:
     ```python
     # Contract:
@@ -227,7 +231,7 @@ A block marker is **not a comment to the code** — it is a standalone block, se
 ## Domain Comments
 - Domain comments (`# Domain(group name):`) are special documentation comments that describe domain rules, mechanics, algorithms, or other domain-specific principles.
 - The **group name** in parentheses categorizes the comment by topic. **Always use a group listed in the project's domain-groups dictionary** (the path `.claude/lazy.settings.json[wiki.domains.dictionary]` names, else `docs/guidelines/domain-groups.md`, as the `/lazy-wiki.knowledge-sweep` `scope` verb resolves it — a language-neutral project registry shared by every language's markers). Do not invent new groups without explicit user approval.
-- The group `unfiled` is **reserved**: it marks a block whose real group is not in the dictionary yet. The sweep's `dictionary-apply` verb refuses to list it (`reason: reserved_group`), and the checker flags every `Domain(unfiled)` block until the operator adds the real group and renames the block.
+- The group `unfiled` is **reserved**: it marks a block whose real group is not in the dictionary yet. The sweep's `dictionary-apply` verb refuses to list it (`reason: reserved_group`), and the checker flags every `Domain(unfiled)` block until the operator adds the real group and renames the block (check `marker-clause`).
 - Domain comments explain **principles and concepts**, not method implementation details.
 - A `Domain(…):` block that states a formula or a rule is the source of expected values in tests: the test works them out by hand from the block, never from the implementation — see *Knowledge-derived tests* in `lazy-python.testing-guidelines.md`.
 - Domain comments must always be placed **inside methods or functions**, near the code that implements the described mechanic, or **at class body level** when documenting enum members, class-level constants, or weight mappings that are not tied to a single method. Never place Domain comments between class definitions, above class definitions, or at module level outside a class or function. When a constant or mapping is used by only one method, prefer placing the Domain comment inside that method.

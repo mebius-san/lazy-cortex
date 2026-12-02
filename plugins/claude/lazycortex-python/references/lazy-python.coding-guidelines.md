@@ -8,6 +8,10 @@ Code style, formatting, naming, imports, class and method design, error handling
 debug logging, and module-specific patterns for Python projects that adopt these
 conventions.
 
+Where a rule names a check (check `indent`), the `pcf` phase of `chk-py` enforces it, and check
+`type-only-import` is the `toi` phase; a rule with no check is judged in review.
+`lazy-python.checking-guidelines.md` lists every check.
+
 
 # AI Contract
 
@@ -86,6 +90,7 @@ def launch(self, *, db = None) -> None:
 - **A project's language governs generated documents, not code.** The domain-spec writer reads a group's `Domain(…)` blocks and materialises them in the configured language, so the translation lives in the generated doc; the block it was translated from stays English. Writing the source in the target language moves the translation to the wrong end of the pipeline — the docs regenerate from scratch, the code does not.
 - **Why English holds even in a single-language team:** the toolchain, the traceback, the library names, and every third-party reader are English, so a mixed file forces a reader to switch alphabets mid-line; and `ruff`'s `RUF003` flags any comment word whose letters have Latin lookalikes, which most Cyrillic prose does.
 - A quoted foreign-language literal the code genuinely handles (a user-facing string, a test fixture, a term being matched) is data, not prose, and stays as it is.
+- A letter in a comment or a docstring that belongs to no language of `[tool.pcf] allowed_languages` is a finding (check `language`).
 
 ## Code Style Philosophy
 - Prioritize readability and maintainability over brevity.
@@ -112,7 +117,7 @@ def launch(self, *, db = None) -> None:
 
 ## Code Formatting
 - In function calls with named arguments, always put spaces around '=' (use `width = self.width`, not `width=self.width`).
-- Use two spaces for indentation (except for continuation lines in function parameters).
+- Use two spaces for indentation (except for continuation lines in function parameters); a tab or a one-space step in leading whitespace is a finding (check `indent`).
 - Maintain consistent indentation (two spaces for continuation lines in function parameters).
 - Align parameters vertically when they span multiple lines.
 - In list, dict, and set **literals and comprehensions** (and generator expressions inside braces/brackets), always put a space after the opening bracket and before the closing bracket.
@@ -122,6 +127,7 @@ def launch(self, *, db = None) -> None:
 ## Separator line rules
 - A separator line must separate sections and top-level classes.
 - `# ----------------------------------------------------------------------------------------`.
+- A separator line carries exactly 88 dashes; a comment line of that shape with any other dash count is a malformed separator, not a stylistic variant (check `separator-line`).
 - All imports must be in the first section of the file.
 - Must be used to separate top-level classes in the same file.
 - Must not be used inside classes, methods, or functions.
@@ -143,7 +149,7 @@ def launch(self, *, db = None) -> None:
 ## Function/Method Signatures — Multi-line Wrapping
 - Keep the function name and opening parenthesis on the same line. Do not place the opening parenthesis on its own line.
 - If parameters do not fit on one line (or the line would exceed the line-length limit), break after self, * (or after * for functions) and put one parameter per line. End each line with a comma.
-- The line-length limit, `max_line_length` in `[tool.pcf]`, covers every line, comment-only lines included (plain comments, `Domain(…)` and `Contract:` blocks); only a line carrying a URL is exempt.
+- The line-length limit, `max_line_length` in `[tool.pcf]`, covers every line, comment-only lines included (plain comments, `Domain(…)` and `Contract:` blocks). Outside docstrings, exempt are a line carrying a URL (`http://`, `https://` or `file://` anywhere in it) and a line that starts, after its indentation, with a string literal's opening quote; a docstring line has no exemption (check `line-length`).
 - Keep * after cls/self on its own line, put * on a separate line if there are other positional parameters.
 - Vertically align all continued parameters to the same column.
 - Place the closing parenthesis `)` on the same line as the last parameter, followed by the return annotation and the colon on that same line.
@@ -263,9 +269,11 @@ Always include the project's standard copyright/license header at the top of all
 #  -
 #  <License notice or proprietary terms describing how this file may be used.>
 ```
+- Exactly one blank line separates the leading comment header (and any module docstring below it) from the first import (check `import-gap`).
 
 ## Error Suppression
 - **Never suppress linter or type-checker errors** (`# type: ignore`, `# noqa`, `# pylint: disable`, etc.) without explicit user approval.
+- A comment that tells a static checker to look away from its line — `# type: ignore`, a bare `noqa` directive, `# pylint: disable`, `# pylint: disable-next` — is a finding unless a `# waiver: <reason>` accompanies it (check `suppression`). A PyCharm `# noinspection` directive silences the IDE's own inspection, not a project checker, and is never flagged.
 - If a linter or type checker reports an error, fix the root cause.
 - **A touched file is brought fully clean.** A finding that predates the change but sits in a file the change edits is fixed in the same pass, or waived with a real reason when the code is right as-is. Pre-existing findings in an edited file are not out of scope and not "while I'm here" work — the file is already being touched, and leaving them is leaving the file half-clean. Findings in files the change never opens stay out of scope.
 - If suppression is truly the only option, ask the user first and explain why.
@@ -345,6 +353,7 @@ Organize modules in the following order:
 4. Module-level constants, TypeVars, TypeAliases, and enums.
 5. Classes and functions.
 
+- **Every source file except a package's own `__init__.py` opens its imports with `from __future__ import annotations` and carries an `if TYPE_CHECKING:` block**, whether or not it needs a forward reference today: the shape is required uniformly, so a later edit that does need one never retrofits the header. An `__init__.py` is exempt from both, because its role is re-exporting symbols, not declaring forward-referenced types (check `import-header`).
 - **No module-level (global) mutable variables.** Do not create mutable variables at module scope. Module-level constants, TypeVars, TypeAliases, and enums are permitted.
 
 ## __init__.py File Patterns
@@ -374,7 +383,8 @@ Organize modules in the following order:
   6. Local project imports.
   7. Local module imports.
   8. TYPE_CHECKING imports block.
-- Blocks must be separated by a single blank line.
+- A block that comes after a block ranked below it is a finding, inside the `if TYPE_CHECKING:` block too; in an `__init__.py` a wildcard import that does not stand right after the `__future__` import and before every other import is one as well (check `import-order`).
+- Blocks must be separated by a single blank line (check `import-gap`).
 ```python
 from __future__ import annotations
 
@@ -409,32 +419,33 @@ if TYPE_CHECKING:
 ```
 
 ## Import Guidelines
-- **Never use local (in-function or in-method) imports.** All imports must be at module level. If a circular import issue arises, ask the user for guidance instead of adding a local import.
+- **Never use local (in-function or in-method) imports.** All imports must be at module level. If a circular import issue arises, ask the user for guidance instead of adding a local import. A local import without a `# waiver:` is a finding (check `import-form`).
   - **Exception — deferred-import libraries:** libraries listed in `docs/project_settings.md` under "Deferred-Import Libraries" must **always** be imported locally inside the method that uses them, never at module level. Add `# waiver: deferred import for optional dependency` on the preceding line and `# noqa: PLC0415` on the import line.
 - Always use absolute imports for cross-package dependencies.
 - Use full module and do not use submodule imports for cross-package dependencies (e.g., use `from myproject.core import BaseClass` instead of `from myproject.core.base_class import BaseClass`).
 - Use submodule imports for local package dependencies (e.g., use `from .base_class import BaseClass` if the import is from the same package).
-- Use relative imports (`.core`, `..core`, etc) for same-package or parent-package imports.
-  - Do not use unnamed relative imports (e.g., `from .. import BaseClass`).
+- Use relative imports (`.core`, `..core`, etc) for imports inside the project package: the same package, or a sibling or cousin package reached through a shared parent (`from ..entity import X`).
+  - Do not use unnamed relative imports (e.g., `from .. import BaseClass`) (check `import-form`).
+  - **Never import from an ancestor package**, neither by its absolute dotted name nor by a relative import whose dots walk up past the module's own package: that direction of dependency inverts the package hierarchy. Only an import that resolves to a strict prefix of the module's own package path is rejected; a sibling or cousin import stays allowed (check `import-form`).
 - When importing from a sibling subpackage, import from its `__init__.py` (the package), not from individual files inside it:
   - **WRONG:** `from .gcl.sec_manager import SecretStoreGcl` — reaches into the subpackage's internal file.
   - **RIGHT:** `from .gcl import SecretStoreGcl` — imports via the subpackage's public `__init__.py`.
 - When adding a name from a package the file already imports from, add it to the existing `from <pkg> import (...)` block — never open a second import line for the same package.
 - Group multiple imports from the same module in a single block.
-  - For imports from the main project package or for the local package imports always use multi-line with parentheses except for one item imports.
+  - For imports from the main project package or for the local package imports always use multi-line with parentheses except for one item imports (check `import-layout`).
   - For standard library and third-party imports always use single-line imports.
 - Import specific items rather than entire modules when possible.
-- Use wildcard imports (`*`) only in `__init__.py` files for module exports.
-- The import of `TYPE_CHECKING` must be separated from other typing imports
-  - It must be placed after all other import blocks and just before the `if TYPE_CHECKING:` block with a blank line.
+- Use wildcard imports (`*`) only in `__init__.py` files for module exports (check `import-form`).
+- The import of `TYPE_CHECKING` must be separated from other typing imports (check `import-header`)
+  - It must be placed after all other import blocks, after one blank line, and directly above the `if TYPE_CHECKING:` block with no blank line between them (check `import-header` for the placement, check `import-gap` for the blank lines).
   - It must not be grouped with other typing imports.
   - It must not be imported at the top typing imports block.
 - Always separate `TYPE_CHECKING` imports: 
   - To avoid circular dependencies between modules.
   - To reduce runtime overhead by putting here imports that are only needed for type checking.
-  - To import modules that are used exclusively for static type checking (type-only).
+  - To import modules that are used exclusively for static type checking (type-only). An import whose name is used only inside annotations belongs in this block (check `type-only-import`).
   - This block must always be the last import block in the file.
-- Separate with a blank line all non-empty import blocks. 
+- Separate with a blank line all non-empty import blocks (check `import-gap`). 
   - Do not allow more than one empty line between nonempty import blocks.
   - Put two blank lines after the last import block before any other code or comments.
 - Do not change any order of format of the import section in the __init__.py files. Keep the existing format and order.
@@ -491,18 +502,18 @@ if TYPE_CHECKING:
 - Each alias must have a preceding comment explaining its purpose.
 
 ### Type Casting.
-- **Never use `cast()` from the `typing` module** — it has zero runtime validation and defeats type checking.
+- **Never use `cast()` from the `typing` module** — it has zero runtime validation and defeats type checking (check `type-cast`).
 - Use `isinstance(obj, TargetClass)` and explicit narrowing when the situation where the instance does not support the class is possible during normal code operation and can be handled without breaking execution.
 - **Exception**: When `typing.cast()` is the only viable option (e.g., TypeVar narrowing after prior validation, third-party API type stub issues, class-type defaults), the call **must** be preceded by a `# waiver:` comment explaining why the exception is justified.
 
 ### Bare `type` and `type[object]` in Annotations.
-- **Never use bare `type` or `type[object]`** as a type annotation. Use `type[SpecificClass]` (the generic form) to annotate class types.
+- **Never use bare `type` or `type[object]`** as a type annotation. Use `type[SpecificClass]` (the generic form) to annotate class types (check `type-ban`, which also rejects `type[Any]`).
 - `type[object]` is semantically identical to bare `type` and equally forbidden.
 - Bare `type` includes: `: type`, `-> type`, `type | None`, `dict[str, type]`, `tuple[Any, type | None]`.
 - When bare `type` is truly unavoidable, add a `# waiver: <reason>` comment.
 
 ### `Any` in Annotations.
-- **Avoid `Any` in type annotations.** Prefer specific types, protocols, or generics.
+- **Avoid `Any` in type annotations.** Prefer specific types, protocols, or generics (check `type-ban`).
 - **`object` is not a stand-in for `Any`.** An `object` annotation says just as little; it falls under the same rule and needs the real type or a `# waiver: <reason>` comment.
 - **Auto-exempt** (no waiver needed): `*args: Any`, `**kwargs: Any`, and any `Any` inside dunder methods (`__init__`, `__eq__`, `__add__`, `__getitem__`, etc.).
 - When `Any` is truly unavoidable elsewhere, add a `# waiver: <reason>` comment.
@@ -644,7 +655,7 @@ if TYPE_CHECKING:
   - **Exception — mathematical notation.** In a pure math or geometry method, a parameter whose only meaning is its position in a formula may be shorter than three characters when it follows the standard notation of that formula: symmetric operands of a comparison or binary operation (`a`, `b`, `c`), coordinate components (`cx`, `cy`, `cz`), ordered curve points (`p0`, `p1`, `p2`, `p3`). A parameter that carries domain meaning is never covered, however short the name would be.
 
 ## Magic Literals
-- **Every magic numeric or string literal used inline must be moved to an Enum or a class-level constants container, or carry a `# waiver: <reason>` comment on the preceding line.** A "magic literal" is a value that encodes structural or domain meaning (a prefix, a tag, a threshold, a naming convention) but appears as a bare `'...'` or number at the use site. Declare it once — as an `Enum` / `IntEnum` / `StrEnum` member when the value belongs to a finite named set, or as a class attribute on a dedicated constants-container class when it is a singleton value.
+- **Every magic numeric or string literal used inline must be moved to an Enum or a class-level constants container, or carry a `# waiver: <reason>` comment on the preceding line.** A "magic literal" is a value that encodes structural or domain meaning (a prefix, a tag, a threshold, a naming convention) but appears as a bare `'...'` or number at the use site. Declare it once — as an `Enum` / `IntEnum` / `StrEnum` member when the value belongs to a finite named set, or as a class attribute on a dedicated constants-container class when it is a singleton value (check `magic-literal`).
 - **Applies to**: method-call arguments, comparisons, dict/attribute lookups, return values, augmented-assign RHS, binary operations with a non-constant operand, and subscript slices beyond the trivial set.
 - **Auto-exempt numeric values** (no constant required): `-1`, `0`, `0.25`, `0.5`, `1`, `2`, `4`, and their float equivalents. Extend per-project with `[tool.pcf] allowed_magic_numbers` (merged onto this set — use for domain constants like angles `[45, 90, 180, 270, 360]`).
 - **Auto-exempt strings** (no constant required):
@@ -674,6 +685,7 @@ if TYPE_CHECKING:
   - Inline on the same line: `print('debug', x) # TMP`.
   - As a standalone comment on the line immediately above an enclosing statement or block — it covers every statement inside that block.
 - **Waiver**: place `# waiver: <reason>` on the line above when a literal is genuinely one-off and extracting it would harm readability.
+- **Callers-waiver**: a callee may opt itself into the call-site exemption for its own callers with a body-level `# waiver: pcf-external-callers-may-inline-literals -- <reason>` — a standalone comment line with a non-empty reason after the double dash, placed directly inside a function or method body (it exempts calls to that function by name) or directly inside a class body, not nested in a method (it exempts calls through that class's own methods). Every caller may then pass literals as that callee's arguments without a waiver of its own. A tag that is a trailing comment, sits outside both scopes, or has no reason grants nothing and is a finding (check `magic-literal`).
 - **Bad**:
   ```python
   ns_key = entry.name.removeprefix('log_')
@@ -823,6 +835,8 @@ def move(self,
 - Validate inputs early to prevent downstream errors.
 - Always catch specific exceptions, not Exception or BaseException, unless in final fail-safe handlers (e.g. logging wrappers).
 - Log or handle exceptions meaningfully, do not silently pass unless explicitly justified (e.g. polling or optional probe logic).
+- **A broad handler never has a `pass`-only body.** A handler whose type is `Exception`, `BaseException`, a tuple holding either, or a bare `except:`, and whose whole body, comments aside, is the single statement `pass`, hides every failure of the protected region, cancellation included, behind no trace (check `silent-catch`). Either half alone is fine: a narrow handler may swallow silently when that is its documented contract, and a broad handler that does real work is not silent. A `# waiver: <reason>` above the `except` exempts an intentional swallow that is part of a documented contract.
+- **Never validate with `assert` in production code.** Python strips every `assert` under `-O`, so code that relies on one to reject bad input stops validating the moment the flag is set; validate with an `if` that raises or a dedicated check instead. A `# waiver: <reason>` exempts a line where the assertion genuinely belongs (check `assert`).
 
 ## When try ... except is Recommended
 - Operations involving external dependencies where failure is expected and must be handled gracefully.

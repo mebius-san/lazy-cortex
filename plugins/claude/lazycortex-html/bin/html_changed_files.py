@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import argparse
-import fnmatch
+import json
 import shutil
 import subprocess
 import sys
@@ -25,11 +25,17 @@ import html_locator  # noqa: E402  # pylint: disable=import-error,wrong-import-p
 # sys.path
 # pylint: disable-next=import-error,wrong-import-position
 from html_files import (  # noqa: E402
-  CheckSettings,
   CheckSetupError,
   FileLister,
 )
 
+
+# The plugin tree this file ships in: the parent of its `bin/`.
+PLUGIN_ROOT = _BIN.parent
+
+# The manifest of the templates install deploys into a project, and the key that maps each deployed path.
+_SCAFFOLD_MANIFEST_REL = Path("templates") / "html" / "scaffold.entries.json"
+_SCAFFOLD_TEMPLATES_KEY = "templates"
 
 # Name of the verb, shown in its usage text and in front of an error.
 _PROG = "changed-files"
@@ -39,7 +45,9 @@ _PROG = "changed-files"
 # changed in a repository with no commit yet), and the listing of the untracked files git does not ignore.
 _GIT = "git"
 _GIT_HAS_HEAD = ( "rev-parse", "--verify", "--quiet", "HEAD^{commit}" )
-_GIT_CHANGED = ( "diff", "--name-only", "--diff-filter=d", "-z", "HEAD", "--" )
+_GIT_CHANGED = ( "diff", "--name-only", "--diff-filter=d", "-z" )
+_GIT_HEAD = "HEAD"
+_GIT_PATHS = "--"
 _GIT_INDEXED = ( "ls-files", "--cached", "-z" )
 _GIT_UNTRACKED = ( "ls-files", "--others", "--exclude-standard", "-z" )
 
@@ -66,57 +74,60 @@ class ChangedFileLister:
   """
   Lister of the changed markup and style files of a checkout.
 
-  Tells which of the files that differ from the last commit are ones the markup runner checks.
+  Tells which of the files that differ from a base are ones the markup runner checks: the default scope of a review.
   """
 
-  def __init__(self, repo: Path, *, exclude: tuple[str, ...] = ()) -> None:
+  def __init__(self, repo: Path) -> None:
     """
     Prepare to list the changed files of a checkout.
 
     Args:
-      repo: Root of the checkout, which listed paths and exclude globs are relative to.
-      exclude: Path globs, relative to the checkout root, of files the project leaves out.
+      repo: Root of the checkout, which listed paths are relative to.
     """
 
-    # the root of the checkout, which listed paths and exclude globs are relative to
+    # the root of the checkout, which listed paths are relative to
     self._repo: Path = repo
-    self._exclude: tuple[str, ...] = exclude
 
-  def find_all_changed(self) -> list[str]:
+  def find_all_changed(self, base: str | None = None) -> list[str]:
     """
     List the changed files of the checkout that the markup runner checks.
 
     Guarantees:
       - Paths are relative to the checkout root, sorted, and each file appears once.
-      - A file that differs from `HEAD` or is untracked and not ignored is listed; a deleted file is left out.
-      - In a repository with no commit yet, every file the index holds is listed with the untracked ones.
-      - Only files with an extension the plugin manifest declares are listed, minus minified style sheets, files
-        inside a dependency folder, vendored code, a virtual environment or the settings folder of an Obsidian
-        vault, and those a project exclude glob matches.
+      - A file that differs from the base (`HEAD` when none is given) or is untracked and not ignored is listed; a
+        deleted file is left out.
+      - In a repository with no commit yet and no base, every file the index holds is listed with the untracked
+        ones.
+      - Only files a markup check reads are listed, and never a template install deploys into the project; the
+        exclude globs of the checker settings are not applied.
 
     Notes:
-      - Runs `git` and reads the plugin manifest from disk.
+      - Runs `git`, and reads the plugin manifest and the plugin's scaffold manifest from disk.
+
+    Args:
+      base: Ref the working tree is compared with; None means the last commit.
 
     Returns:
       The repository-relative paths of the changed files; empty when no checked file changed.
 
     Raises:
       ChangedFilesError: If `git` is missing, the directory is not a git repository, or a git listing fails.
-      CheckSetupError: If the plugin manifest cannot be read or declares no language.
+      CheckSetupError: If the plugin manifest cannot be read or declares no language, or the scaffold manifest
+        cannot be read or maps no templates.
     """
 
     # Domain(htmltool.scan-scope):
     # # Which changed files a review of recent work covers
     # The files of recent work are those that differ from the last commit — staged or not — together with
-    # the untracked files git does not ignore. In a repository with no commit yet there is no last commit to
+    # the untracked files git does not ignore; a unit of work that landed several commits is compared with the
+    # commit it started from instead. In a repository with no commit yet there is no last commit to
     # compare with, so every staged file counts as changed. A file that was deleted is not part of the work
     # to review: there is nothing left to read. Of those, only the files a markup check reads count: a name
     # ending with an extension the plugin declares for its languages, never a minified style sheet and never
     # a file inside a dependency folder, vendored code, a virtual environment or the settings folder of an
-    # Obsidian vault. The exclude globs of the project apply as
-    # they do to a check of the whole project: a changed file under an excluded path is left out, so the list
-    # holds exactly the changed files the project keeps clean. Each file is listed once, by its path relative
-    # to the repository root.
+    # Obsidian vault, and never a template the install puts into the project and replaces on every run. What the
+    # checker settings exclude from checking is still listed: the list is the scope of a review, which judges
+    # those files too. Each file is listed once, by its path relative to the repository root.
 
     # guard: without git nothing can tell what changed
     if shutil.which(_GIT) is None:
@@ -128,7 +139,7 @@ class ChangedFileLister:
 
     # the changed and the untracked files that are still on disk; a path that is no file is a submodule. Before the
     # first commit everything the index holds is a change
-    changed = _GIT_CHANGED if self._has_commit() else _GIT_INDEXED
+    changed = ( *_GIT_CHANGED, base or _GIT_HEAD, _GIT_PATHS ) if base or self._has_commit() else _GIT_INDEXED
     names = { *self._run_listing(changed), *self._run_listing(_GIT_UNTRACKED) }
     paths = [ self._repo / name for name in sorted(names) if (self._repo / name).is_file() ]
 
@@ -136,10 +147,37 @@ class ChangedFileLister:
     if not paths:
       return []
 
-    # the files a markup check reads among them, minus those the project leaves out
-    targets = FileLister(self._repo).find_all_targets(paths)
-    return [ target.rel for target in targets
-             if not any(fnmatch.fnmatch(target.rel, pattern) for pattern in self._exclude) ]
+    # the files a markup check reads among them, minus those install deploys and replaces
+    managed = self.read_managed_mirrors()
+    return [ target.rel for target in FileLister(self._repo).find_all_targets(paths)
+             if target.path.is_relative_to(self._repo) and target.rel not in managed ]
+
+  @staticmethod
+  def read_managed_mirrors() -> frozenset[str]:
+    """
+    Read the repo-relative paths of the templates install deploys into a project.
+
+    Notes:
+      - Reads the plugin's scaffold manifest from disk.
+
+    Returns:
+      The paths, as the scaffold manifest maps them.
+
+    Raises:
+      CheckSetupError: If the scaffold manifest cannot be read or does not map its templates as an object.
+    """
+
+    # the manifest install deploys the templates from is the one list of what lands in the project
+    path = PLUGIN_ROOT / _SCAFFOLD_MANIFEST_REL
+    try:
+      templates = json.loads(path.read_text(encoding = _ENCODING)).get(_SCAFFOLD_TEMPLATES_KEY)
+    except (OSError, ValueError, AttributeError) as error:
+      raise CheckSetupError(f"cannot read {path}: {error}") from error
+
+    # guard: the templates are mapped by the paths they land at
+    if not isinstance(templates, dict):
+      raise CheckSetupError(f"{path} maps no `{_SCAFFOLD_TEMPLATES_KEY}`")
+    return frozenset(templates)
 
   def _has_commit(self) -> bool:
     """
@@ -218,9 +256,7 @@ def main(argv: list[str]) -> int:
 
   # guard: a listing that cannot be made says why in one line
   try:
-    settings = CheckSettings.load(html_locator.query_settings_root(args.cwd))
-    lister = ChangedFileLister(html_locator.query_repo_root(args.cwd), exclude = settings.exclude)
-    changed = lister.find_all_changed()
+    changed = ChangedFileLister(html_locator.query_repo_root(args.cwd)).find_all_changed()
   except (ChangedFilesError, CheckSetupError) as error:
     sys.stderr.write(f"{_PROG}: {error}\n")
     return _EXIT_ERROR

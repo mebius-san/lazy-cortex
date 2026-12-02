@@ -9,8 +9,8 @@ source_skills:
   - lazy-html.contract-writer
   - lazy-html.domain-writer
 last_regen: 2026-12-02
-source_sha: 56db5207d6853233715997d17008016c5aac1d0e
-surface_sha: f22e4bedc7a27c60d26bda93f934adcaaca923b13d6db4e22c2d09e1eb14d678
+source_sha: 1f9dc51178154ac9b64448a170469e242a97e3e2
+surface_sha: 90dfc9395a6c2e6f1d68b0fe7705f1f5044ec189400622153d3cab339e78bda7
 ---
 # Agents that review markup and record what it knows
 
@@ -24,13 +24,16 @@ The reviewer holds itself to a few limits:
 
 - It reports only what it can point at with a file and a line, and only for a rule on its checklist.
 - It drops anything the checker's own phases already report.
-- It judges the current state of a file, not the diff, so a violation that predates your change is still a finding.
+- It judges the current state of a file, not the diff, so a violation that predates your change is still a finding. It does read the diff, against the manifest's base commit when there is one, so it can tell a region you touched from one you did not.
+- It reviews the whole file list the manifest carries. A dispatch that asks it to review only a subset, to focus on a topic, or to skip items called "already fixed" is not honoured.
 - It ignores any task, focus or "already fixed" list in the dispatch prompt. The prompt is read only for the manifest path or the file list.
 - It never judges the code inside a `<script>` element or the wording of visible text.
 
+Guidelines come in layers, weakest to strongest: the plugin's canon, your overlay under `docs/guidelines/html/`, project rules that scope themselves to markup, and the project notes in `CLAUDE.md`. A stronger layer can narrow, replace or switch off a checklist item but never adds one. Severity follows the clause: `FAIL` for a clause stated as mandatory or needing your approval, `WARN` for every other violation, `INFO` for worth knowing. A severity a clause states for itself wins.
+
 **`lazy-html.domain-writer`** writes `Domain(<group>):` blocks. A block describes a rule of the product the markup implements: what a screen shows, in which order, under which condition. It is written in plain product language and never names a class, an id, a macro or a file. The agent reads the whole file before writing and lists every candidate rule. A template branch that hides a section from some visitors can be a rule, and so can a fixed order or a fixed vocabulary of states. It then rejects what is technique, such as layout mechanics, styling craft or how a framework swaps a fragment. A rule that several pages share goes at the place where the family declares itself, such as the base template or a shared macro. Its report lists every candidate it considered, whether written or rejected, with the reason.
 
-The group comes from the project's domain-groups dictionary, the registry shared by the markers of every language. A dispatch can name its path with `dictionary=<path>`. Otherwise the agent uses the project's configured dictionary, falling back to `docs/guidelines/domain-groups.md`. The agent never invents a permanent group. When no listed group fits, or there is no dictionary, it writes the block under the reserved group `Domain(unfiled):` and reports a candidate group name with a one-line gloss. The checker reports every `unfiled` block on every run, so parking is a temporary state. A dispatch with `refile=true` re-picks the group of blocks already parked, and of blocks a `rename=<old>-><new>` instruction names. It changes the group in the header and nothing else. A file with nothing parked is handled as an ordinary write dispatch.
+The group comes from the project's domain-groups dictionary, the registry shared by the markers of every language. A dispatch can name its path with `dictionary=<path>`. Otherwise the agent uses the project's configured dictionary, falling back to `docs/guidelines/domain-groups.md`. A group name is lowercase with at least two dot-separated segments, subject area then topic, taken from the words your product already uses. The agent never invents a permanent group. When no listed group fits, or there is no dictionary, it writes the block under the reserved group `Domain(unfiled):` and reports a candidate group name with a one-line gloss. The checker reports every `unfiled` block on every run, so parking is a temporary state. A dispatch with `refile=true` re-picks the group of blocks already parked, and of blocks a `rename=<old>-><new>` instruction names. It changes the group in the header and nothing else. A file with nothing parked is handled as an ordinary write dispatch.
 
 **`lazy-html.contract-writer`** writes `Contract:` blocks. A contract records a promise other code builds on and a plausible edit could silently break: an id or data attribute a script or a test selects, a template block a child template fills, the arguments of a macro, a custom property other stylesheets redefine. The agent first searches the project for the other side of the promise: the script, the test, the child template, the call sites or the stylesheet. It writes the block only when something builds on the promise and a realistic edit could break it. Otherwise it declines and says why: `declined-unused`, `declined-unbreakable`, or `declined-domain` when the text is really a product rule, in which case it names the `Domain(…):` destination. The text states what the other side may rely on, never how the markup delivers it. An existing block is never altered without the dispatch approving that exact block.
 

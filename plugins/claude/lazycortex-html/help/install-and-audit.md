@@ -1,74 +1,84 @@
 ---
 chapter_type: block
-summary: Set up markup checking in a project with one re-runnable install, and verify the whole setup with a read-only ten-check audit.
+summary: Set up markup checking in a project with one re-runnable nine-step install, and verify the whole setup with a read-only thirteen-check audit.
 diagram_spec:
   - anchor: "Install sequence"
-    request: "The eight ordered steps of /lazy-html.install (rules, cli wrapper and locator, home launcher, overlay stubs, scaffold templates, djLint, agent-model tiers, reviewer expert)."
+    request: "The nine ordered steps of /lazy-html.install (rules, cli wrapper and locator, home launcher, overlay stubs, scaffold templates, djLint, agent-model tiers, reviewer expert, project.toml checker table)."
   - anchor: "Audit checks"
-    request: "The read-only /lazy-html.audit with its ten checks, each failing check pointing back to a re-run of install or a plugin update."
+    request: "The read-only /lazy-html.audit with its thirteen checks, each failing check pointing back to a re-run of install or a plugin update."
 source_skills:
   - lazy-html.install
   - lazy-html.audit
   - html_install_phases.py
   - html_audit_checks.py
 last_regen: 2026-12-02
-source_sha: 56db5207d6853233715997d17008016c5aac1d0e
-surface_sha: ac6601c228c9f4fcad832d7c0df09f067cbadd03fe39c445547842085a7fd942
+source_sha: 1f9dc51178154ac9b64448a170469e242a97e3e2
+surface_sha: a0316760672f4be1d8212d4cdef19a2248ec88194b6a5618b1d16b82bffb6718
 ---
 # Install and audit the markup checking setup
 
-This block gets markup checking running in a project and tells you when it stops working. `/lazy-html.install` puts every piece in place in one pass, asks you nothing, and is safe to run again after every plugin update. `/lazy-html.audit` is its read-only counterpart: it looks at the same pieces and reports what is missing, stale or broken, with the repair route for each finding. Most routes are "run `/lazy-html.install` again".
+This block gets markup checking running in a project and tells you when it stops working. `/lazy-html.install` puts every piece in place in one pass, asks you nothing, never touches `CLAUDE.md`, and is safe to run again after every plugin update. `/lazy-html.audit` is its read-only counterpart: it looks at the same pieces and reports what is missing, stale or broken, with the repair route for each finding. Most routes are "run `/lazy-html.install` again".
 
 ## What's in this block
 
-**`/lazy-html.install`** does eight things, always in the same order, and reports one outcome line per step.
+**`/lazy-html.install`** does nine things, always in the same order, and reports one outcome line per step. A step that has nothing to do still reports an outcome word such as `unchanged`.
 
 1. It mirrors the plugin's two rules, `lazy-html.style` and `lazy-html.comments`, into `.claude/rules/`, so Claude loads them whenever it touches a page, template or stylesheet.
 2. It deploys the `chk-html` wrapper and the plugin locator it runs into `cli/`. The wrapper finds the active plugin install each time it runs, so it keeps working after a plugin update. It carries no exec bit; you run it as `bash ./cli/chk-html`.
-3. It installs the `chk-html` launcher into `~/.local/bin`, so you can type `chk-html` anywhere inside the project. The launcher walks up from the current directory to the nearest `cli/chk-html`. If `~/.local/bin` is not on your `PATH`, the step reports a path warning. It never edits your shell startup files.
+3. It installs the `chk-html` launcher into `~/.local/bin`, so you can type `chk-html` anywhere inside the project. The launcher walks up from the current directory to the nearest `cli/chk-html`. It is the only file the plugin marks executable, because it lives outside every repository. If `~/.local/bin` is not on your `PATH`, the step reports a path warning. It never edits your shell startup files.
 4. It scaffolds two overlay stubs, `markup_guidelines.md` and `css_guidelines.md`, under `docs/guidelines/html/`. These are where your project adds its own rules to the canon. A stub that already exists is never touched, whatever it holds.
 5. It syncs the file templates into `.claude/templates/html/` and registers them, so a new page, Jinja template, fragment or stylesheet starts from the canon's skeleton.
 6. It makes the djLint version the plugin pins a program on `PATH`. If none is there and `uv` is available, it installs it with `uv tool install`. In protected mode it installs nothing and only reports.
-7. It seeds the model tiers for the plugin's agents, so the reviewer and the two knowledge-block writers resolve a model.
+7. It seeds the model tiers for the plugin's agents, so each of them resolves a model.
 8. It registers the reviewer as the expert `html.code-reviewer`, so the review phase can be dispatched from the expert runtime as well as from the checker.
+9. It completes the `[html.hcf]` table of `project.toml`, which is where `chk-html` reads its settings. It creates the file when it is absent and adds every key of the shipped defaults that the table lacks. A value already there, every other table and every comment stay as they are.
 
-Everything the plugin owns (rules, wrapper, locator, launcher, templates) is compared byte for byte: absent files are installed, identical files are left alone, different files are overwritten from the shipped copy. Each write is read back before it counts. Files that are yours stay yours: overlays are never overwritten, and in `lazy.settings.json` the install adds the reviewer entry and keeps only its `agent` and `aspects` fields current. Every other field and section stays as you recorded it.
+Everything the plugin owns (rules, wrapper, locator, launcher, templates) is compared byte for byte: absent files are installed, identical files are left alone, different files are overwritten from the shipped copy. Each write is read back before it counts. Files that are yours stay yours: overlays are never overwritten; in `lazy.settings.json` the install adds the reviewer entry and keeps only its `agent` and `aspects` fields current, and every other field and section stays as you recorded it; in `project.toml` it only adds missing keys of `[html.hcf]`.
 
-**`/lazy-html.audit`** runs ten read-only checks and prints one line per check with its severity (`PASS`, `INFO`, `WARN` or `FAIL`), its message and its repair route. It ends with a summary line whose verdict is the highest severity present, counting `INFO` as `PASS`.
+**`/lazy-html.audit`** runs thirteen read-only checks and prints one line per check with its severity (`PASS`, `INFO`, `WARN` or `FAIL`), its message and its repair route. The numbers have gaps (1, 2, 3, 4, 7, 8, 10, 12, 16, 17, 21, 22, 23) because a check shared with the other language plugins keeps the number it has in all of them. The report ends with a summary line whose verdict is the highest severity present, counting `INFO` as `PASS`.
 
-1. Rule mirror integrity: both rules are in `.claude/rules/` and identical to the shipped ones.
-2. References resolve: every `lazy-html.*` file the mirrored rules name is shipped by the plugin.
-3. Artifacts present: the plugin tree carries every file the surface needs (manifest, rules, references, agents, hook, checker scripts, templates, skills, help command).
-4. Wrappers deployed: `cli/chk-html`, `cli/lazy_html_locator.py` and the home launcher exist and match the shipped copies.
-5. Overlay stub headers: each overlay opens with its `Project additions to` header.
-6. Scaffold registry entries: the scaffold rule lists every template the plugin declares under the `lazycortex-html` key, and each template file is in place.
-7. djLint installed: a `djlint` at the pinned version is on `PATH`.
-8. Checker settings valid: the `html` section of `.claude/lazy.settings.json` reads the way the checker reads it. A missing file, section or key is valid and means the default.
-9. Edit hook manifest: the plugin's `hooks/hooks.json` parses and declares the `PostToolUse` hook that checks an edited file. The hook registers itself when the plugin is enabled, so there is nothing to verify in your project.
-10. Reviewer expert registered: the settings register `html.code-reviewer` and its agent is one the plugin ships.
+1. Check 1, rule mirror integrity: both rules are in `.claude/rules/` and identical to the shipped ones.
+2. Check 2, references resolve: every `lazy-html.*` file the mirrored rules name is shipped by the plugin.
+3. Check 3, artifacts present: the plugin tree carries every file the surface needs (manifest, rules, references, agents, hook, checker scripts, wrapper and file templates).
+4. Check 4, wrappers deployed: `cli/chk-html` exists, opens with a shebang and has no unfilled placeholder, and `cli/lazy_html_locator.py` matches the shipped copy.
+5. Check 7, overlay stub headers: each overlay opens with its `Project additions to` header.
+6. Check 8, scaffold registry entries: the scaffold rule lists every template the plugin declares under the `lazycortex-html` key, and each template file is in place.
+7. Check 10, edit hook manifest: the plugin's `hooks/hooks.json` parses and declares the `PostToolUse` hook that checks an edited file. The hook registers itself when the plugin is enabled, so there is nothing to verify in your project.
+8. Check 12, djLint installed: a `djlint` at the pinned version is on `PATH`.
+9. Check 16, reviewer expert registered: the settings register `html.code-reviewer`, and its `agent` and `aspects` fields hold what the plugin ships. Your other fields on that entry are not judged.
+10. Check 17, agent model tiers: every agent of the plugin that your repository can dispatch has a model tier.
+11. Check 21, seeded checker settings present: the `[html.hcf]` table of `project.toml` carries every key the install seeds. Only presence is checked; the values are yours.
+12. Check 22, per-user command wrappers: the `~/.local/bin/chk-html` launcher is present, current and executable. It belongs to one user and the project's own `cli/` wrapper works without it, so this check never reports above `INFO`.
+13. Check 23, checker settings valid: the `[html.hcf]` table reads the way the checker reads it. A missing file, table or key is valid and means the default.
 
 ## How they work together
 
-On a fresh project you run `/lazy-html.install` once and then `/lazy-html.audit` to confirm. After a plugin update you run the install again, because an update can add rules, templates or checks the project does not have yet; the audit will tell you which pieces went stale if you would rather look first.
+On a fresh project you run `/lazy-html.install` once and then `/lazy-html.audit` to confirm. After a plugin update you run the install again, because an update can add rules, templates, settings keys or checks the project does not have yet; the audit will tell you which pieces went stale if you would rather look first.
 
 When the audit reports something, the repair route is on the same line. The common ones:
 
-- A rule, wrapper, locator, launcher, overlay stub, scaffold entry or expert entry is missing or stale: run `/lazy-html.install`. It restores exactly that piece and leaves the rest alone.
-- The plugin tree itself is incomplete or its hook manifest is broken (checks 3 and 9): run `/plugin update lazycortex-html@lazycortex`. Re-running install cannot fix a damaged plugin tree.
-- Check 7 says only `INFO`: no pinned `djlint` is on `PATH`, but the checker's `djl` phase still runs it through `uvx`, which fetches it on demand. Run the install to get a local copy, and put the directory that `uv tool dir --bin` prints on `PATH`.
-- Check 7 says `WARN`: neither a pinned `djlint` nor `uvx` is reachable, so the `djl` phase stops while the `hcf` phase keeps working. Install `uv`, then run the install again.
-- Check 8 says `FAIL`: the message names the key in the `html` settings that the checker refuses (a list that is not a list of strings, an unknown language, a line length that is not a positive integer). The checker exits with an error on every run until that key is corrected.
-- An overlay cannot be read as text, or its header was changed (check 5): the overlay holds your own additions, so the audit never routes it through the install. Fix the file yourself; for a changed header, restore the `Project additions to` line and keep the body.
+- A rule, wrapper, locator, overlay stub, scaffold entry, expert entry, model tier or seeded checker key is missing or stale: run `/lazy-html.install`. It restores exactly that piece and leaves the rest alone.
+- The plugin tree itself is incomplete or its hook manifest is broken (checks 3 and 10): run `/plugin update lazycortex-html@lazycortex`. Re-running install cannot fix a damaged plugin tree. The same goes for a plugin defaults file the audit cannot read (check 21).
+- Check 12 says only `INFO`: no pinned `djlint` is on `PATH`, but the checker's `djl` phase still runs it through `uvx`, which fetches it on demand. Run the install to get a local copy, and put the directory that `uv tool dir --bin` prints on `PATH`.
+- Check 12 says `WARN`: neither a pinned `djlint` nor `uvx` is reachable, so the `djl` phase stops while the `hcf` phase keeps working. Install `uv`, then run the install again.
+- Check 17 says it cannot reach the core tier lookup: install or enable `lazycortex-core`, then run `/lazy-html.install`.
+- Check 22 says `INFO`: the home launcher is missing, different or not executable. No action is needed; `/lazy-html.install` deploys it if you want it.
+- Check 23 says `FAIL`: the message names the key in `[html.hcf]` that the checker refuses (a list that is not a list of strings, an unknown language, a line length that is not a positive integer). The checker exits with an error on every run until that key is corrected in `project.toml`. A `project.toml` that cannot be read as TOML needs the same hand fix (check 21).
+- An overlay cannot be read as text, or its header was changed (check 7): the overlay holds your own additions, so the audit never routes it through the install. Fix the file yourself; for a changed header, restore the `Project additions to` line and keep the body. An untouched stub left by an earlier install is brought up to date by `/lazy-core.migrate`.
+- A scaffold rule that cannot be read as text (check 8) holds your own entries, so fix that file by hand.
 
-A `FAIL` in the audit is a finding, not a crash. A check that cannot read a file reports a `FAIL` naming that file and its route. If an audit command itself exits with an error, that means a wrong command line or the check crashing, so look at its error output and run that check again before judging the setup.
+A `FAIL` in the audit is a finding, not a crash. A check that cannot read a file reports a finding naming that file and its route. If an audit command itself exits with an error, that means a wrong command line or the check crashing, so look at its error output and run that check again before judging the setup.
 
 Install failures have their own routes:
 
 - A missing file under `rules/` in step 1 means the plugin tree is incomplete: run `/plugin update lazycortex-html@lazycortex`, then install again.
 - Step 2 reporting `failed` means `cli/` or a file in it is not writable: fix the permissions and run again.
+- Step 3 reporting a path warning means `~/.local/bin` is not on `PATH`: add it in your shell profile. `bash ./cli/chk-html` works meanwhile.
 - Step 5 ending with an error means a template under `.claude/templates/html/` is write-protected: unlock it and run again.
+- Step 6 reporting that djLint runs through `uvx` after an install attempt means the directory `uv` installs tools into is not on `PATH`: add the directory that `uv tool dir --bin` prints and run again. Step 6 reporting it missing means neither a pinned `djlint` nor `uv` is available: install `uv` and run again; the `hcf` phase works without djLint.
 - Step 7 answering that there are no entries means the core tier table lists no agent of this plugin yet: update `lazycortex-core` and run again.
 - Step 8 reporting a failure means `.claude/lazy.settings.json` is not valid JSON, or its `experts` section is not an object. The install leaves such a file byte for byte as it was; repair it, then run again.
+- Step 9 reporting a manual edit means `project.toml` does not parse, or defines `html` or `html.hcf` as an inline table or a plain value, where a key cannot be added safely. Nothing is written; make the edit the note names and run again.
 
 ## Where this fits
 
@@ -83,35 +93,38 @@ The plugin depends on `lazycortex-core`: scaffold registration, model-tier seedi
 ```mermaid
 %%{init: {'themeVariables':{'background':'transparent','lineColor':'#000','textColor':'#000','edgeLabelBackground':'#fff'},'themeCSS':'.edgeLabel{background-color:transparent!important}.edgeLabel p{background-color:transparent!important}','flowchart':{'diagramPadding':5,'useMaxWidth':true}}}%%
 flowchart LR
-  installRules["1. Rules"]
-  installCliWrapperLocator["2. Cli wrapper and locator"]
-  installHomeLauncher["3. Home launcher"]
-  installOverlayStubs["4. Overlay stubs"]
-  installScaffoldTemplates["5. Scaffold templates"]
-  installDjLint["6. djLint"]
-  installAgentModelTiers["7. Agent-model tiers"]
-  installReviewerExpert["8. Reviewer expert"]
+  rules["1. Rules"]
+  cliWrapperAndLocator["2. Cli wrapper and locator"]
+  homeLauncher["3. Home launcher"]
+  overlayStubs["4. Overlay stubs"]
+  scaffoldTemplates["5. Scaffold templates"]
+  djLint["6. djLint"]
+  agentModelTiers["7. Agent-model tiers"]
+  reviewerExpert["8. Reviewer expert"]
+  projectTomlCheckerTable["9. project.toml checker table"]
 
-  installRules -->|next| installCliWrapperLocator
-  installCliWrapperLocator -->|next| installHomeLauncher
-  installHomeLauncher -->|next| installOverlayStubs
-  installOverlayStubs -->|next| installScaffoldTemplates
-  installScaffoldTemplates -->|next| installDjLint
-  installDjLint -->|next| installAgentModelTiers
-  installAgentModelTiers -->|next| installReviewerExpert
+  rules -->|next| cliWrapperAndLocator
+  cliWrapperAndLocator -->|next| homeLauncher
+  homeLauncher -->|next| overlayStubs
+  overlayStubs -->|next| scaffoldTemplates
+  scaffoldTemplates -->|next| djLint
+  djLint -->|next| agentModelTiers
+  agentModelTiers -->|next| reviewerExpert
+  reviewerExpert -->|next| projectTomlCheckerTable
 
   classDef entry fill:#1e3a5f,stroke:#4a90e2,color:#fff
   classDef action fill:#1e5f3a,stroke:#4ae290,color:#fff
   classDef success fill:#0d4d2a,stroke:#4ae290,color:#fff,stroke-width:2px
 
-  class installRules entry
-  class installCliWrapperLocator action
-  class installHomeLauncher action
-  class installOverlayStubs action
-  class installScaffoldTemplates action
-  class installDjLint action
-  class installAgentModelTiers action
-  class installReviewerExpert success
+  class rules entry
+  class cliWrapperAndLocator action
+  class homeLauncher action
+  class overlayStubs action
+  class scaffoldTemplates action
+  class djLint action
+  class agentModelTiers action
+  class reviewerExpert action
+  class projectTomlCheckerTable success
 ```
 
 ### Audit checks
@@ -119,28 +132,35 @@ flowchart LR
 ```mermaid
 %%{init: {'themeVariables':{'background':'transparent','lineColor':'#000','textColor':'#000','edgeLabelBackground':'#fff'},'themeCSS':'.edgeLabel{background-color:transparent!important}.edgeLabel p{background-color:transparent!important}','flowchart':{'diagramPadding':5,'useMaxWidth':true}}}%%
 flowchart LR
-  operatorRunsAudit["/lazy-html.audit (read-only)"]
-  runTenChecks["Run the ten checks"]
-  anyCheckFailed{"Any check failed?"}
-  reportFailingChecks["Report each failing check"]
-  pointToRepair["Point back to re-run of install or a plugin update"]
-  auditClean["Done: all ten checks pass"]
+  runAudit["/lazy-html.audit (read-only)"]
+  runChecks["Run thirteen checks"]
+  allChecksPass{"All thirteen checks pass?"}
+  auditDone["Done"]
+  failingCheck["Failing check names its repair route"]
+  repairRoute{"Repair route?"}
+  rerunInstall["Re-run /lazy-html.install"]
+  pluginUpdate["Plugin update"]
 
-  operatorRunsAudit -->|start| runTenChecks
-  runTenChecks -->|collect results| anyCheckFailed
-  anyCheckFailed -->|yes| reportFailingChecks
-  anyCheckFailed -->|no| auditClean
-  reportFailingChecks -->|name repair route| pointToRepair
+  runAudit -->|start| runChecks
+  runChecks -->|evaluate| allChecksPass
+  allChecksPass -->|all pass| auditDone
+  allChecksPass -->|a check fails| failingCheck
+  failingCheck -->|point to repair| repairRoute
+  repairRoute -->|re-run install| rerunInstall
+  repairRoute -->|plugin update| pluginUpdate
 
   classDef entry fill:#1e3a5f,stroke:#4a90e2,color:#fff
   classDef guard fill:#5f4a1e,stroke:#e2a14a,color:#fff
   classDef action fill:#1e5f3a,stroke:#4ae290,color:#fff
   classDef success fill:#0d4d2a,stroke:#4ae290,color:#fff,stroke-width:2px
   classDef error fill:#5f1e1e,stroke:#e24a4a,color:#fff,stroke-width:2px
-  class operatorRunsAudit entry
-  class runTenChecks action
-  class anyCheckFailed guard
-  class reportFailingChecks action
-  class pointToRepair error
-  class auditClean success
+
+  class runAudit entry
+  class runChecks action
+  class allChecksPass guard
+  class auditDone success
+  class failingCheck error
+  class repairRoute guard
+  class rerunInstall action
+  class pluginUpdate action
 ```

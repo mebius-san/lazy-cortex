@@ -16,8 +16,8 @@ source_skills:
   - lazy-python.install
   - lazy-python.docstring-writer
   - lazy-python.coding-guidelines
-source_sha: f1ea4dd6efef5a4c9cc350df545cf9fa4dac3784
-surface_sha: 7b6a4e963a1cffdf47685a00b1311239d01efc5db57b3969858f5c3ea4e07dfe
+source_sha: dfb7f885ebc4d433b5705f96b96fdd32d0331e92
+surface_sha: d7e197a389d141ade0406a88965ad0bed2dbdef5de5c34c1ca7a2f6245154427
 ---
 # Add a project-specific documentation-guideline clause and confirm the docstring writer honors it
 

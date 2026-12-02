@@ -19,7 +19,8 @@ Behavior (every branch exits 0; the hook never blocks an edit and writes nothing
 - `bin/jscf.cjs` is missing from the plugin: one `additionalContext` line saying so.
 - `jscf` exits non-zero (a file that does not parse is an edit in progress), fails to start, or
   runs out of time: no-op.
-- `jscf` reports `: note:` lines: they are emitted as `additionalContext`.
+- `jscf` reports finding lines, `<path>:<line>: note: [<check>] <message>`: they are emitted
+  unchanged as `additionalContext`; the summary line and any other output are dropped.
 - `jscf` reports nothing (a clean or excluded file): no-op.
 
 `jscf` owns the exclude decision (`--honor-excludes`) and needs only `node`, no `node_modules`.
@@ -75,7 +76,7 @@ _FILE_KEYS = ( "file_path", "path" )
 # the payload field that names the directory the session works in
 _CWD_KEY = "cwd"
 
-# the marker jscf puts on every violation line
+# the marker jscf puts on every violation line, between the line number and the bracketed check name
 _NOTE_MARKER = ": note:"
 
 # the node executable on PATH, the variable that names another one, and the lowest supported major version

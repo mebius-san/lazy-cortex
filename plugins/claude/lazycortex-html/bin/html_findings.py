@@ -32,7 +32,13 @@ SOURCE_ENCODING = "utf-8-sig"
 CHECK_PARSE = "parse"
 MSG_UNREADABLE = "the file cannot be read as UTF-8 text"
 
-# Exit codes of a phase: nothing left to report, findings left, and a run that could not start.
+# The nouns of the summary line, in the singular: each takes a plural `s` unless its count is one.
+_NOUN_ISSUE = "issue"
+_NOUN_FILE = "source file"
+
+# Exit codes of a phase: a run that ended with nothing left to report, a run that failed (the linter phase with
+# findings left or a file it cannot lint for want of the pinned linter, the style phase on a single named file it
+# cannot read), and a run that could not start or whose linter failed.
 EXIT_CLEAN = 0
 EXIT_FINDINGS = 1
 EXIT_SETUP = 2
@@ -223,42 +229,63 @@ class FindingReport:
 
     self._findings.extend(findings)
 
-  def print_all(self) -> int:
+  @property
+  def has_findings(self) -> bool:
+    """
+    Whether the report holds at least one finding.
+    """
+
+    return bool(self._findings)
+
+  def print_all(self) -> None:
     """
     Print the findings and the summary line.
 
     Guarantees:
       - The findings print one per line, sorted by path and then by line, and the summary line comes last.
-      - The exit code is 0 when the report holds no finding and 1 otherwise.
 
     Notes:
       - Writes to standard output.
-
-    Returns:
-      The exit code of the phase.
     """
 
     # Contract:
     # The findings print one per line, sorted by path and then by line, and the summary line comes last.
-    # The exit code is 0 when the report holds no finding and 1 otherwise.
 
     # Domain(htmltool.lint-pipeline):
     # # What a phase of the markup check prints
-    # Every phase reports in one format: one line per finding, naming the file relative to the project
-    # root, or by its full path when it lies outside the project, the line, and the check in square
+    # Every phase reports in one format: one line per finding, naming the file relative to the directory the
+    # run was started in, the line, and the check in square
     # brackets followed by what is wrong. A finding of the external linter carries the linter's own rule
     # code as its check. The findings are ordered by file and then by
-    # line, and a summary line closes the run. A phase succeeds only when no finding is left after
-    # waivers; any finding left makes it fail.
+    # line, and a summary line closes the run; the summary line says whether any finding is left after
+    # waivers.
 
     # the findings in the order of the contract
     for finding in sorted(self._findings):
       print(finding.render())
 
-    # the summary line closes the run and the exit code says whether anything is left
+    # guard: the summary line closes a clean run
     if not self._findings:
-      print(f"Success: no issues found in {self._checked} source files")
-      return EXIT_CLEAN
+      print(f"Success: no issues found in {self._checked} {self._noun(self._checked, _NOUN_FILE)}")
+      return
+
+    # the summary line of a run with findings names how many and in how many files
     dirty = len({ finding.path for finding in self._findings })
-    print(f"Found {len(self._findings)} issues in {dirty} of {self._checked} source files")
-    return EXIT_FINDINGS
+    count = len(self._findings)
+    print(f"Found {count} {self._noun(count, _NOUN_ISSUE)} in {dirty} of {self._checked} "
+          f"{self._noun(self._checked, _NOUN_FILE)}")
+
+  @staticmethod
+  def _noun(count: int, noun: str) -> str:
+    """
+    Give a noun in the number a count asks for.
+
+    Args:
+      count: The count the noun follows.
+      noun: The noun in the singular.
+
+    Returns:
+      The noun as given for a count of one, with a plural `s` otherwise.
+    """
+
+    return noun if count == 1 else f"{noun}s"

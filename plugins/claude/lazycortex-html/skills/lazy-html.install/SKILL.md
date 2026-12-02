@@ -6,11 +6,11 @@ user-invocable: true
 ---
 # Install lazycortex-html
 
-Idempotent and quiet install. Mirrors the plugin rules into `.claude/rules/`, deploys the `chk-html` wrapper and the plugin locator it runs into `cli/`, installs the `~/.local/bin/chk-html` launcher, scaffolds the overlay guideline stubs, syncs the file templates, installs the pinned djLint, seeds the model tiers of the plugin's agents and registers the reviewer expert. It asks the operator nothing and never touches `CLAUDE.md`. Safe to re-run after every plugin update.
+Idempotent and quiet install. Mirrors the plugin rules into `.claude/rules/`, deploys the `chk-html` wrapper and the plugin locator it runs into `cli/`, installs the `~/.local/bin/chk-html` launcher, scaffolds the overlay guideline stubs, syncs the file templates, installs the pinned djLint, seeds the model tiers of the plugin's agents, registers the reviewer expert and completes the `[html.hcf]` table of `project.toml`. It asks the operator nothing and never touches `CLAUDE.md`. Safe to re-run after every plugin update.
 
 ## Execution discipline (MANDATORY — read before any action)
 
-This skill has 8 ordered steps. The executing agent MUST NOT skip, merge, reorder, or silently omit any step. To make dropped steps structurally impossible:
+This skill has 9 ordered steps. The executing agent MUST NOT skip, merge, reorder, or silently omit any step. To make dropped steps structurally impossible:
 
 1. **Before calling any other tool**, write out the step ledger — one line per step below, each marked `pending` — no merging, no abbreviation, no renaming. The canonical list (use these titles verbatim):
    - `Step 1 — Mirror the plugin rules into .claude/rules/`
@@ -21,6 +21,7 @@ This skill has 8 ordered steps. The executing agent MUST NOT skip, merge, reorde
    - `Step 6 — Install the pinned djLint`
    - `Step 7 — Seed agent-model tiers`
    - `Step 8 — Register the code-reviewer expert`
+   - `Step 9 — Bootstrap the [html.hcf] table of project.toml`
 2. **Re-emit the ledger line for each step — `in_progress` on enter, `completed` on exit.** "Completed" means "I executed the step's logic AND produced an outcome word for it". No-ops count only if they emit an explicit outcome (`installed`, `unchanged`, `refreshed`, …).
 3. **Do not reach the Report step until the ledger shows every prior task `completed`.** A still-`pending` task is a bug — stop and execute it first.
 4. **The Report step is a structural verifier.** Its output MUST contain one line per task above. A missing line is a bug; do not render the report with gaps.
@@ -28,7 +29,7 @@ This skill has 8 ordered steps. The executing agent MUST NOT skip, merge, reorde
 ## File-sync policy (applies to every file this skill writes)
 
 - **Install-managed mirrors** — the rules, the `cli/` wrapper, the locator copy, the home launcher and the scaffold templates. The plugin owns them: absent → copy (`installed`); byte-identical → nothing (`unchanged`); different → overwrite from the shipped source (`refreshed`). No diff preview, no question. Each verdict comes from a byte comparison and a read-back of the write, printed in the phase's receipt.
-- **Consumer-owned files** — the overlay stubs and `.claude/lazy.settings.json`. An overlay that is absent is written; one that is present is left byte-for-byte, whatever it holds. In the settings file this skill adds the reviewer expert entry and keeps its `agent` and `aspects` fields current; every other field, entry and section is the operator's and stays as recorded.
+- **Consumer-owned files** — the overlay stubs, `project.toml` and `.claude/lazy.settings.json`. An overlay that is absent is written; one that is present is left byte-for-byte, whatever it holds. In the settings file this skill adds the reviewer expert entry and keeps its `agent` and `aspects` fields current; every other field, entry and section is the operator's and stays as recorded. In `project.toml`, a file other plugins and tools share, this skill adds only the keys of `[html.hcf]` that are missing; a value already there, every other table and every comment stay byte-for-byte, and a file it cannot complete without guessing at its layout is left untouched and reported `manual-edit`.
 
 ## Step 1: Mirror the plugin rules into `.claude/rules/`
 
@@ -41,10 +42,10 @@ Resolve `<repo-root>` first; every step uses it:
 Run:
 
 ```
-Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/html_install_phases.py" rules <repo-root>)
+Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/html_install_phases.py" phase1 <repo-root>)
 ```
 
-It mirrors every rule the plugin ships (`lazy-html.style.md`, `lazy-html.comments.md`), prints one JSON receipt mapping each rule to its state and exits non-zero when a write did not verify. Quote the receipt in the Report.
+It mirrors every rule the plugin ships (`lazy-html.style.md`, `lazy-html.comments.md`), prints one JSON receipt (`phase` `phase1`, `rules` mapping each rule to its state) and exits non-zero when a write did not verify. Quote the receipt in the Report.
 
 Outcome per rule: `installed` / `unchanged` / `refreshed` / `failed`.
 
@@ -55,7 +56,7 @@ Copies `${CLAUDE_PLUGIN_ROOT}/templates/chk-wrapper.sh` to `<repo-root>/cli/chk-
 Run:
 
 ```
-Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/html_install_phases.py" wrappers <repo-root>)
+Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/html_install_phases.py" phase2 <repo-root>)
 ```
 
 Outcome: `wrappers: <N> installed, <M> refreshed, <K> unchanged`, the counts taken from the receipt; `failed: <names>` when any copy is `failed`.
@@ -67,7 +68,7 @@ Deploys the launcher a person types: it walks up from the current directory to t
 Run:
 
 ```
-Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/html_install_phases.py" home-wrapper <repo-root>)
+Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/html_install_phases.py" phase2b <repo-root>)
 ```
 
 Then run `Bash(command -v chk-html)`. A failure means `~/.local/bin` is not on the operator's `PATH`: report `path-warning`; this skill never edits shell startup files.
@@ -81,7 +82,7 @@ Writes the stubs `markup_guidelines.md` and `css_guidelines.md` under `<repo-roo
 Run:
 
 ```
-Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/html_install_phases.py" overlays <repo-root>)
+Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/html_install_phases.py" phase5 <repo-root>)
 ```
 
 Outcome: `overlay-created-<N>` when at least one stub was written; `overlay-already-present` when both files existed.
@@ -113,7 +114,7 @@ The `djl` phase of `chk-html` needs djLint at the version the plugin pins. This 
 Run:
 
 ```
-Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/html_install_phases.py" djlint <repo-root>)
+Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/html_install_phases.py" phase8 <repo-root>)
 ```
 
 The phase looks for a `djlint` on `PATH` at the pinned version. When there is none and `uv` is on `PATH`, it runs `uv tool install` for the pinned version, which places `djlint` in the user's tool directory. In protected mode (`LAZYCORTEX_PROTECTED` set to anything but empty or `0`) it installs nothing and only reports. The receipt's `version` is the pinned version and its `state` is one of:
@@ -146,12 +147,26 @@ The entry never overwrites a value the operator set, and the phase completes the
 Run:
 
 ```
-Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/html_install_phases.py" expert <repo-root>)
+Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/html_install_phases.py" phase7 <repo-root>)
 ```
 
-The receipt's `state` is `registered` (the entry was added), `refreshed` (an install-managed field was completed or corrected), `unchanged` (the entry was whole) or `failed` (the settings file could not be read or written; exit 1).
+The phase prints one outcome line: `expert-registered: html.code-reviewer` (the entry was added), `expert-refreshed: html.code-reviewer` (an install-managed field was completed or corrected), `expert-already-registered` (the entry was whole, left untouched) or `expert-failed` (the settings file could not be read or written; exit 1).
 
-Outcome: `expert-registered` / `expert-refreshed` / `expert-unchanged` / `expert-failed`.
+Outcome: `expert-registered: html.code-reviewer` / `expert-refreshed: html.code-reviewer` / `expert-already-registered` / `expert-failed`.
+
+## Step 9: Bootstrap the `[html.hcf]` table of `project.toml`
+
+`chk-html` reads its settings from the `[html.hcf]` table of the nearest `project.toml`. This step creates `<repo-root>/project.toml` when it is absent and adds every key of `${CLAUDE_PLUGIN_ROOT}/templates/project-defaults.toml` that the table lacks, with the shipped value.
+
+Run:
+
+```
+Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/html_install_phases.py" phase3 <repo-root>)
+```
+
+The receipt (`phase` `phase3`) maps `sections` → `html.hcf` to `installed` (the table was added, the file created for it when absent), `extended` (the table gained the keys it lacked), `unchanged` (every key was there), `manual-edit` (the file is not valid TOML, or holds `html` or `html.hcf` in a form a key cannot be added to; nothing was written and `manual_edits` names the edit) or `failed` (the write did not land; exit 1).
+
+Outcome: `project-bootstrapped` when the table is `installed` or `extended`; `project-already-complete` when it is `unchanged`; `project-manual-edit` (relay each `manual_edits` note) / `project-failed`.
 
 ## Report
 
@@ -167,3 +182,4 @@ One line per task in the canonical list, with its outcome word. A missing line i
 - **Step 6 reports `djlint-missing`** — neither a pinned `djlint` nor `uv` is on `PATH` → install `uv`, then re-run.
 - **Step 7 answers `no-entries`** — the core tier table lists no `lazycortex-html:` agent yet → update `lazycortex-core`, then re-run.
 - **Step 8 reports `expert-failed`** — `.claude/lazy.settings.json` is not valid JSON, or its `experts` section is not an object → repair the file by hand and re-run.
+- **Step 9 reports `project-manual-edit`** — `project.toml` does not parse, or defines `html` or `html.hcf` as an inline table or a value → make the edit the note names by hand and re-run.

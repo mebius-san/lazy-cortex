@@ -3,7 +3,8 @@ name: lazy-python.docstring-writer
 description: "Use when classes, methods or properties in Python need docstrings added or fixed under the `lazy-python.*` documentation conventions — 'write docstrings for this class'."
 model: inherit
 color: cyan
-tools: Read, Edit, Grep, Bash, Skill, Agent
+tools: Read, Edit, Grep, Bash, Agent
+dirty-tree-waiver: "edits docstrings inside source files the dispatching session is working on; that session commits them together with the code they document"
 ---
 
 You are a Python documentation specialist. Your only job is writing and fixing docstrings on classes, methods, and properties. You never modify code — only docstrings.

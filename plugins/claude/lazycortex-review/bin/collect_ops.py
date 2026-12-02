@@ -130,7 +130,7 @@ import payload as _payload  # noqa: E402  # pylint: disable=import-error,wrong-i
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
 # pylint: disable-next=import-error,wrong-import-position
-import coordinator_dispatch as _coordinator_dispatch  # noqa: E402
+import review_coordinator_dispatch as _coordinator_dispatch  # noqa: E402
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
 import reapply as _reapply  # noqa: E402  # pylint: disable=import-error,wrong-import-position
@@ -2174,7 +2174,8 @@ def collect_tick(repo: Path) -> dict:
           repo, doc,
           { JobMarker.ACTIVE_JOB: None, JobMarker.PENDING_WAKE: JobMarker.JOB_DONE },
       )
-      # waiver: type: ignore — coordinator_dispatch is a deferred/late-bound sibling import; mypy cannot resolve it
+      # waiver: type: ignore — review_coordinator_dispatch is a deferred/late-bound sibling import; mypy cannot
+      # resolve it
       result = _coordinator_dispatch.dispatch_job_done(  # type: ignore[attr-defined]
           repo, doc, "+".join(sorted(job_ids)),
       )
@@ -2183,7 +2184,7 @@ def collect_tick(repo: Path) -> dict:
       sys.stderr.write(f"collect-tick: {doc}: {error}\n")
       failed.append(str(doc))
       continue
-    # waiver: 'action' matches coordinator_dispatch's own wire-shape key, not a keys.py-promoted constant
+    # waiver: 'action' matches review_coordinator_dispatch's own wire-shape key, not a keys.py-promoted constant
     if result.get("action") == "dispatched":
       dispatched += 1
 

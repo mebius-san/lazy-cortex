@@ -621,15 +621,15 @@ class Messages
 
     // A documentation block written on one line.
     D1_SINGLE_LINE: (
-      "D1 single-line doc block in '${name}'; put the opening /** and the closing */ on lines of their own"
+      "single-line doc block in '${name}'; put the opening /** and the closing */ on lines of their own"
     ),
     // Text beside the opening delimiter of a documentation block.
     D1_OPENING_TEXT: (
-      "D1 text on the opening line of the doc block in '${name}'; put the opening /** on its own line"
+      "text on the opening line of the doc block in '${name}'; put the opening /** on its own line"
     ),
     // Text beside the closing delimiter of a documentation block.
     D1_CLOSING_TEXT: (
-      "D1 text on the closing line of the doc block in '${name}'; put the closing */ on its own line"
+      "text on the closing line of the doc block in '${name}'; put the closing */ on its own line"
     ),
 
     // An empty line directly under the opening delimiter.
@@ -671,18 +671,18 @@ class Messages
 
     // A documentation block that lists fields.
     D2_FIELD_LIST: (
-      "D2 field list '${section}' in the doc block of '${name}';"
+      "field list '${section}' in the doc block of '${name}';"
       + " document each field at its declaration"
     ),
 
     // A function that returns a value and documents none.
-    D4_MISSING_RETURNS: "D4 missing '@returns' in '${name}' (the function returns a value)",
+    D4_MISSING_RETURNS: "missing '@returns' in '${name}' (the function returns a value)",
     // A function that documents a returned value and returns none.
-    D4_EXTRA_RETURNS: "D4 '@returns' in '${name}' but the function returns no value",
+    D4_EXTRA_RETURNS: "'@returns' in '${name}' but the function returns no value",
     // A function that yields and documents no yielded value.
-    D4_MISSING_YIELDS: "D4 missing '@yields' in '${name}' (the function yields values)",
+    D4_MISSING_YIELDS: "missing '@yields' in '${name}' (the function yields values)",
     // A function that documents yielded values and yields nothing.
-    D4_EXTRA_YIELDS: "D4 '@yields' in '${name}' but the function yields nothing",
+    D4_EXTRA_YIELDS: "'@yields' in '${name}' but the function yields nothing",
 
     // A getter that carries a tag its kind never takes.
     GETTER_BANNED_TAG: "getter '${name}' must not carry '${tag}'",
@@ -701,15 +701,15 @@ class Messages
     ),
 
     // A phrase the project bans in documentation blocks.
-    D5_BANNED_PHRASE: "D5 banned doc block phrase in '${name}': '${phrase}'",
+    D5_BANNED_PHRASE: "banned doc block phrase in '${name}': '${phrase}'",
     // An opener that narrates how the code works.
     DOC_NARRATION: (
       "implementation detail phrase in doc block of '${name}': '${phrase}' -- describe WHAT, not HOW"
     ),
     // A comment marker inside a documentation block.
-    D7_MARKER: "D7 marker '${marker}' inside doc block of '${name}'; markers belong in code comments",
+    D7_MARKER: "marker '${marker}' inside doc block of '${name}'; markers belong in code comments",
     // A private or protected name in the caller-facing prose of a public declaration.
-    D9_HIDDEN_NAME: "D9 private internal '${hidden}' referenced in doc block of '${name}'",
+    D9_HIDDEN_NAME: "private internal '${hidden}' referenced in doc block of '${name}'",
 
     // A class, function, method, accessor or enum with no documentation block above it.
     DOC_BLOCK_MISSING: "${kind} '${name}' has no documentation block",
@@ -839,6 +839,330 @@ class Messages
       "jscf-external-callers-may-inline-literals waiver must have a non-empty reason after `--`"
     ),
   });
+
+  // Name of each check by the ids of the findings it reports; every id belongs to exactly one check, and a finding
+  // line names the check of its id.
+  static CHECKS = Object.freeze(Object.fromEntries(Object.entries({
+    // Rule 'Code Formatting' of the coding canon.
+    "line-length": [ "LINE_TOO_LONG", "DOC_LINE_TOO_LONG" ],
+    // Rule 'Code Formatting' of the coding canon.
+    "indent": [ "INDENT_TABS", "INDENT_ONE_SPACE", "INDENT_DEPTH" ],
+    // Rule 'Code Formatting' of the coding canon.
+    "pattern-spacing": [ "PATTERN_BRACE_SPACING" ],
+    // Rule 'Code Formatting' of the coding canon.
+    "brace-style": [
+      "BRACE_OPENING_LINE",
+      "BRACE_BODY_LINE",
+      "BRACE_CLOSING_LINE",
+      "BRACE_CLAUSE_LINE",
+      "CLASS_BRACE",
+    ],
+    // Rule 'Long String Formatting' of the coding canon.
+    "long-string": [ "TEMPLATE_MULTILINE_PLAIN", "CONCAT_NO_PARENTHESES" ],
+    // Rule 'Separator line rules' of the coding canon.
+    "separator-line": [
+      "SEPARATOR_INSIDE",
+      "SEPARATOR_WIDTH",
+      "CLASS_NO_SEPARATOR",
+      "SEPARATOR_AFTER_CLASS",
+      "IMPORT_SEPARATOR",
+    ],
+    // Rule 'Blank line rules' of the coding canon.
+    "blank-line-gap": [
+      "CLASS_GAP",
+      "CLASS_GAP_AFTER",
+      "FUNCTION_GAP_BEFORE",
+      "FUNCTION_GAP_AFTER",
+      "NESTED_CLASS_GAP",
+      "BLOCK_GAP",
+      "MEMBER_SPACING",
+      "FIELD_SPACING",
+    ],
+    // Rule 'Blank line rules' (import block) of the coding canon.
+    "import-gap": [ "IMPORT_HEADER_GAP", "IMPORT_GAP_MISSING", "IMPORT_GAP_EXTRA", "IMPORT_CODE_GAP" ],
+    // Rule 'Function/Method Signatures' of the coding canon.
+    "signature-shape": [
+      "SIGNATURE_FIRST_PARAM",
+      "SIGNATURE_ONE_PER_LINE",
+      "SIGNATURE_CLOSING",
+      "SIGNATURE_TRAILING_COMMA",
+      "OPTIONS_FIRST_OPTION",
+      "OPTIONS_ONE_PER_LINE",
+      "OPTIONS_CLOSING",
+      "OPTIONS_TRAILING_COMMA",
+      "CALL_FIRST_ARGUMENT",
+      "CALL_CLOSING",
+    ],
+    // Rule 'Error handling' of the coding canon.
+    "silent-catch": [ "SILENT_CATCH" ],
+    // Rules 'Error Suppression' of the coding canon and 'Suppression directives' of the comment canon.
+    "suppression": [
+      "SUPPRESSION",
+      "SUPPRESSION_NO_RULE",
+      "SUPPRESSION_BANNED",
+      "NOINSPECTION_NOT_STANDALONE",
+      "NOINSPECTION_NO_REASON",
+    ],
+    // Rules 'Marker clauses', 'Contract blocks', 'Domain blocks', 'Block markers' of the comment canon.
+    "marker-clause": [
+      "MARKER_NO_CLAUSE",
+      "DECISION_BARE_LINK",
+      "CONTRACT_PLACEMENT",
+      "CONTRACT_MARKER_TEXT",
+      "CONTRACT_NO_BODY",
+      "UNFILED_DOMAIN",
+      "DOMAIN_NO_TITLE",
+      "DOMAIN_CODE_REFERENCE",
+      "DOMAIN_GROUP_FORMAT",
+      "DOMAIN_PLACEMENT",
+      "BLOCK_MARKER_GLUED_ABOVE",
+      "BLOCK_MARKER_TOUCHES_BELOW",
+    ],
+    // Rule 'Caches' of the comment canon.
+    "cache-marker": [ "CACHE_NO_OPT" ],
+    // Rule 'Purpose comment' of the comment canon.
+    "block-comment": [ "NO_PURPOSE_COMMENT" ],
+    // Rule 'Clause comments' of the comment canon.
+    "clause-comment": [ "CATCH_NO_COMMENT" ],
+    // Rule 'Constructor blocks' of the comment canon.
+    "super-call-block": [ "SUPER_CALL_BLOCK" ],
+    // Rule 'Source Language' of the coding canon.
+    "language": [ "LANGUAGE_COMMENT", "LANGUAGE_DOC", "LANGUAGE_IDENTIFIER", "LANGUAGE_MESSAGE" ],
+    // Rule 'Error Messages' of the coding canon.
+    "message-form": [ "MESSAGE_CAPITAL", "MESSAGE_PERIOD" ],
+    // Rule 'Comment form' of the comment canon.
+    "comment-form": [ "PLAIN_BLOCK_COMMENT" ],
+    // Rule 'Capitalization by position' of the comment canon.
+    "comment-capitalization": [
+      "COMMENT_DECLARATION_CAPITAL",
+      "COMMENT_DECLARATION_PERIOD",
+      "COMMENT_BODY_CAPITAL",
+      "KNOWLEDGE_TEXT_CAPITAL",
+    ],
+    // Rule 'Markup' of the comment canon.
+    "comment-markup": [ "LATEX_MARKUP", "DOUBLE_BACKTICK" ],
+    // Rule 'Grounding' of the comment canon.
+    "grounding-phrase": [ "GROUNDING_PHRASE" ],
+    // Rule 'D1' of the documenting canon.
+    "doc-delimiters": [ "D1_SINGLE_LINE", "D1_OPENING_TEXT", "D1_CLOSING_TEXT", "DOC_LINE_LEADER" ],
+    // Rule 'Summary' of the documenting canon.
+    "doc-summary": [
+      "DOC_NO_SUMMARY",
+      "DOC_SUMMARY_NOT_SET_APART",
+      "DOC_SUMMARY_CASE",
+      "DOC_SUMMARY_NO_PERIOD",
+      "DOC_SUMMARY_SELF_REFERENCE",
+    ],
+    // Rule 'Sentences' of the documenting canon.
+    "doc-sentence-period": [ "DOC_SCOPE_NO_PERIOD", "DOC_BULLET_NO_PERIOD", "DOC_TAG_NO_PERIOD" ],
+    // Rule 'D2' of the documenting canon.
+    "doc-field-list": [ "D2_FIELD_LIST" ],
+    // Rule 'D4' of the documenting canon.
+    "doc-returns": [ "D4_MISSING_RETURNS", "D4_EXTRA_RETURNS", "D4_MISSING_YIELDS", "D4_EXTRA_YIELDS" ],
+    // Rule 'D5' of the documenting canon.
+    "doc-banned-phrase": [ "D5_BANNED_PHRASE" ],
+    // Rule 'D7' of the documenting canon.
+    "doc-marker": [ "D7_MARKER" ],
+    // Rule 'D9' of the documenting canon.
+    "doc-hidden-name": [ "D9_HIDDEN_NAME" ],
+    // Rule 'Order' of the documenting canon.
+    "doc-section-order": [ "DOC_SECTION_ORDER" ],
+    // Rule 'Tag set' of the documenting canon.
+    "doc-tag-set": [ "DOC_UNKNOWN_TAG" ],
+    // Rule 'Per-kind content' of the documenting canon.
+    "doc-kind-content": [
+      "DOC_SECTION_NOT_ALLOWED",
+      "DOC_TAG_NOT_ALLOWED",
+      "DOC_CUSTOM_SECTION",
+      "DOC_TITLE_FOR_TAG",
+      "FIELD_TAG",
+    ],
+    // Rule 'Formatting' of the documenting canon.
+    "doc-section-format": [ "DOC_SECTION_NOT_BULLETED", "DOC_LABEL_BULLETED", "DOC_SECTION_INDENT" ],
+    // Rule 'Blank lines' of the documenting canon.
+    "doc-blank-lines": [
+      "DOC_EMPTY_AFTER_OPENING",
+      "DOC_EMPTY_BEFORE_CLOSING",
+      "DOC_SECTION_NOT_SET_APART",
+      "DOC_TAGS_NOT_SET_APART",
+      "DOC_EMPTY_BETWEEN_TAGS",
+    ],
+    // Rule 'Tag forms' of the documenting canon.
+    "doc-tag-form": [
+      "DOC_TAG_NO_TYPE",
+      "DOC_TAG_FORM",
+      "DOC_TAG_STRAY_HYPHEN",
+      "DOC_TAG_PREFIXED",
+      "DOC_OPTIONS_HEAD",
+      "DOC_DEPRECATED_NO_SENTENCE",
+      "DOC_TAG_NO_DESCRIPTION",
+      "DOC_THROWS_NO_IF",
+      "DOC_TAG_CONTINUATION_INDENT",
+    ],
+    // Rule '@param' of the documenting canon.
+    "doc-param": [
+      "DOC_PARAM_MISSING",
+      "DOC_PARAM_UNKNOWN",
+      "DOC_PARAM_DUPLICATE",
+      "DOC_PARAM_ORDER",
+      "DOC_PARAM_NOT_OPTIONAL",
+    ],
+    // Rule 'Accessors' of the documenting canon.
+    "doc-accessor": [
+      "GETTER_NO_TYPE",
+      "GETTER_BANNED_TAG",
+      "SETTER_ONE_PARAM",
+      "SETTER_BANNED_TAG",
+      "CONSTRUCTOR_BANNED_TAG",
+    ],
+    // Rule 'Modifier tags' of the documenting canon.
+    "doc-modifier-tag": [
+      "DOC_PROTECTED_MISSING",
+      "DOC_PROTECTED_NO_PREFIX",
+      "DOC_ABSTRACT_MISSING",
+      "DOC_ABSTRACT_BODY",
+      "DOC_ABSTRACT_PRIVATE",
+      "DOC_ABSTRACT_CLASS",
+    ],
+    // Rule 'Type definitions' of the documenting canon.
+    "doc-typedef": [
+      "DOC_TYPEDEF_COUNT",
+      "DOC_TYPEDEF_NAME",
+      "DOC_TYPEDEF_NO_NAME",
+      "DOC_PROPERTY_NOT_OBJECT",
+      "DOC_PARAM_NOT_CALLBACK",
+      "DOC_ENUM_TYPEDEF_SUMMARY",
+    ],
+    // Rule 'Narration' of the documenting canon.
+    "doc-narration": [ "DOC_NARRATION" ],
+    // Rule 'Restated type' of the documenting canon.
+    "doc-type-restated": [ "DOC_TYPE_RESTATED" ],
+    // Rule 'Presence' of the documenting canon.
+    "doc-presence": [
+      "DOC_BLOCK_MISSING",
+      "FIELD_NO_COMMENT",
+      "CONSTANT_NO_COMMENT",
+      "ENUM_MEMBER_NO_COMMENT",
+      "DOC_MODULE_BLOCK_MISSING",
+    ],
+    // Rule 'Placement' of the documenting canon.
+    "doc-placement": [
+      "DOC_BLOCK_DETACHED",
+      "DOC_BLOCK_INNER_FUNCTION",
+      "DOC_MODULE_NOT_SET_APART",
+      "DOC_TYPEDEF_NOT_SET_APART",
+    ],
+    // Rule 'Magic Literals' of the coding canon.
+    "magic-literal": [
+      "MAGIC_LITERAL",
+      "PROBE_NAME_MISSING",
+      "CALLERS_WAIVER_MISPLACED",
+      "CALLERS_WAIVER_NO_REASON",
+    ],
+    // Rule 'Variables and Attributes' of the coding canon.
+    "constant-case": [ "CONSTANT_CASE" ],
+    // Rule 'Classes (naming)' of the coding canon.
+    "class-name-case": [ "CLASS_NAME_CASE", "ACRONYM_CASE" ],
+    // Rule 'Classes (naming)' of the coding canon.
+    "role-prefix-suffix": [ "BASE_PREFIX", "ERROR_SUFFIX" ],
+    // Rule 'Classes (naming)' of the coding canon.
+    "type-param-name": [ "TYPE_PARAM_NAME" ],
+    // Rule 'Variables and Attributes' of the coding canon.
+    "catch-binding-name": [ "CATCH_BINDING_NAME" ],
+    // Rule 'Code Quality Rules' of the coding canon.
+    "this-alias": [ "THIS_ALIAS" ],
+    // Rule 'File Names' of the coding canon.
+    "file-name": [ "FILE_NAME", "DIRECTORY_NAME", "FILE_CLASS_NAME" ],
+    // Rule 'Bare Function, object and any in Types' of the coding canon.
+    "type-ban": [ "TYPE_ANY", "TYPE_STAR", "TYPE_QUESTION", "TYPE_FUNCTION", "TYPE_OBJECT" ],
+    // Rule 'Type Casting' of the coding canon.
+    "type-cast": [ "TYPE_CAST" ],
+    // Rule 'Import Organization' of the coding canon.
+    "type-only-import": [
+      "IMPORT_TYPE_ONLY_NAME",
+      "IMPORT_TYPE_AS_VALUE",
+      "IMPORT_TYPE_BLOCK_SPLIT",
+      "IMPORT_TYPE_ORDER",
+    ],
+    // Rule 'Import Order and Grouping' of the coding canon.
+    "import-order": [ "IMPORT_ORDER", "IMPORT_BELOW_CODE" ],
+    // Rule 'Import Organization' of the coding canon.
+    "import-layout": [ "IMPORT_MULTI_LINE", "IMPORT_ONE_LINE", "IMPORT_NAME_PER_LINE" ],
+    // Rule 'Imports' of the comment canon.
+    "import-comment": [ "IMPORT_COMMENT" ],
+    // Rule 'Import Organization' of the coding canon.
+    "import-duplicate": [ "IMPORT_DUPLICATE_MODULE" ],
+    // Rule 'Import Organization' of the coding canon.
+    "import-specifier": [ "BUILTIN_NO_PREFIX", "SPECIFIER_NO_EXTENSION" ],
+    // Rule 'Import Organization' of the coding canon.
+    "import-index": [ "IMPORT_PAST_INDEX", "IMPORT_OWN_INDEX" ],
+    // Rule 'Import Organization' of the coding canon.
+    "import-form": [
+      "SIDE_EFFECT_IMPORT",
+      "RENAMED_IMPORT",
+      "DYNAMIC_IMPORT",
+      "LOCAL_IMPORT",
+      "IMPORT_NAMESPACE",
+      "IMPORT_ALIAS",
+    ],
+    // Rule 'index.js File Patterns' of the coding canon.
+    "index-reexport": [ "WILDCARD_REEXPORT", "INDEX_NOT_REEXPORT", "EXPORT_NAMED_AS_FILE" ],
+    // Rule 'Module Structure' of the coding canon.
+    "module-structure": [
+      "MODULE_LET",
+      "MODULE_UNFROZEN",
+      "MODULE_UNDERSCORE",
+      "MODULE_ORDER",
+      "FUNCTION_AS_CONST",
+      "EXPORT_LIST",
+    ],
+    // Rule 'Enums' of the coding canon.
+    "enum-shape": [
+      "ENUM_SUFFIX",
+      "ENUM_MEMBER_CASE",
+      "ENUM_NO_TYPEDEF",
+      "ENUM_MIXED_VALUES",
+      "ENUM_FLAGS_VALUE",
+      "ENUM_PLACEMENT",
+    ],
+    // Rule 'Method Organization' of the coding canon.
+    "member-order": [ "FIELD_BELOW_METHOD", "MEMBER_ORDER_STATIC", "CONSTRUCTOR_ORDER" ],
+    // Rule 'Fields' of the coding canon.
+    "field-declared": [ "FIELD_UNDECLARED" ],
+    // Rule 'Options Object -- Selection Rules' of the coding canon.
+    "options-object": [ "OPTIONS_NOT_LAST", "OPTION_REQUIRED", "OPTIONS_NO_DEFAULT", "OPTIONS_NOT_DESTRUCTURED" ],
+    // Rule 'Parameter Design' of the coding canon.
+    "positional-flag": [ "POSITIONAL_FLAG" ],
+    // Rule 'Parameter Design' of the coding canon.
+    "constructor-default-param": [ "CONSTRUCTOR_DEFAULT_PARAM" ],
+    // Rule 'Naming' of the coding canon.
+    "name-length": [ "NAME_TOO_LONG" ],
+    // Rule 'Methods and Functions (naming)' of the coding canon.
+    "function-prefix-suffix": [ "GENERATOR_PREFIX", "ASYNC_SUFFIX" ],
+    // Rule 'Checker Mapping' of the testing canon.
+    "test-location": [ "TEST_OUTSIDE_TESTS", "TEST_IN_ROOT" ],
+    // Rule 'Checker Mapping' of the testing canon.
+    "test-nested-describe": [ "TEST_NESTED_DESCRIBE" ],
+    // Rule 'Checker Mapping' of the testing canon.
+    "test-alias-it": [ "TEST_ALIAS_IT" ],
+    // Rule 'Checker Mapping' of the testing canon.
+    "test-title": [ "TEST_TITLE_LONG", "TEST_TITLE_SEPARATOR", "TEST_TITLE_DUPLICATE", "TEST_TITLE_REPEATS" ],
+    // Rule 'Checker Mapping' of the testing canon.
+    "test-hook": [ "TEST_HOOK" ],
+    // Rule 'Checker Mapping' of the testing canon.
+    "test-mock-global": [ "TEST_MOCK_GLOBAL" ],
+    // Rule 'Checker Mapping' of the testing canon.
+    "test-comment": [ "TEST_NO_UNIT_COMMENT", "TEST_NO_TEST_COMMENT" ],
+    // Rule 'Checker Mapping' of the testing canon.
+    "assert-message": [ "TEST_ASSERT_NO_MESSAGE" ],
+    // Rule 'Checker Mapping' of the testing canon.
+    "throws-validator": [ "TEST_THROWS_VALIDATOR" ],
+  }).map(([ name, ids ]) => [ name, Object.freeze(ids) ])));
+
+  // Name of the check of each finding id.
+  // opt: built once from the check names -- valid because the check names are frozen
+  static CHECK_BY_ID = Object.freeze(Object.fromEntries(Object.entries(Messages.CHECKS)
+    .flatMap(([ name, ids ]) => ids.map((findingId) => [ findingId, name ]))));
 
   // Every id of the catalog under its own name, for a rule to name a finding without spelling a string.
   static IDS = Object.freeze(Object.fromEntries(Object.keys(Messages.TEMPLATES).map((key) => [ key, key ])));

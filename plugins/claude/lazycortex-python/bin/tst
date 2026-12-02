@@ -5,6 +5,8 @@
 # when missing or stale and allowed), then the optional project-env
 # bootstrap (python.env_source in .claude/lazy.settings.json), then runs pytest
 # scoped to the requested module under tests/<module>/, or all tests if no arg given.
+# The suite is the one in the nearest directory holding a tests/ directory, searched from
+# the current directory up to the checkout root, and pytest runs from that directory.
 # `all` is the module name for the whole suite, so `tst all` and a bare `tst` are the
 # same run; a module with no tests/<module>/ directory is refused up front, naming the
 # modules that do exist, instead of handing pytest a path it cannot find.
@@ -128,6 +130,15 @@ export PYTHONPATH="${PYTHONPATH:+$PYTHONPATH:}$script_dir"
 if [ "$passthrough" -eq 1 ]; then
   exec "$pytest_bin" -p _pytest_cpu_yield "$@"
 fi
+
+# the suite is the one in the nearest directory holding tests/, from here up to the checkout root, and pytest runs
+# from there; with none found nothing runs
+start_dir="$(pwd)"
+if ! tests_root="$("${LAZYCORTEX_PYTHON:-python3}" "$script_dir/python_locator.py" nearest tests 2>/dev/null)"; then
+  echo "tst: no tests/ directory at or above ${start_dir} (searched up to the checkout root)" >&2
+  exit 1
+fi
+cd "$tests_root"
 
 # `all` and no argument are the same whole-suite run; anything else scopes to tests/<mod>/
 if [ -z "$mod" ] || [ "$mod" = "all" ]; then

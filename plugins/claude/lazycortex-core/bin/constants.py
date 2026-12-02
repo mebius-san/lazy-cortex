@@ -1270,17 +1270,23 @@ class MigrationFile:
 # ----------------------------------------------------------------------------------------
 class MigrationTerritory:
   """
-  The consumer paths a migration step may write; the spec catalog root joins them at runtime, and the terms
-  dictionaries join through the `{terms}` token.
+  Consumer paths a migration step may write.
+
+  The spec catalog root joins them at runtime, and the terms dictionaries join through the `{terms}` token.
 
   Attributes:
-    PREFIXES: Repo-relative directory prefixes (ending in `/`) and exact file paths of the territory.
+    PREFIXES: Repo-relative directory prefixes (ending in `/`), exact file paths, and file paths at any depth
+      (starting with `**/`) of the territory.
     TERMS_TOKEN: The `writes` entry that stands for every terms dictionary and the documents it serves.
+    ANY_DEPTH: The start of an entry that names a file path at any depth.
   """
 
-  # Repo-relative directory prefixes (ending in `/`) and exact file paths of the territory.
+  # Repo-relative directory prefixes (ending in `/`), exact file paths, and file paths at any depth (starting with
+  # `**/`) of the territory.
   PREFIXES = ( ".claude/", "docs/domains/", "docs/guidelines/", ".state/", "upstream/", "pyproject.toml",
-               ".obsidian.manifest.json" )
+               ".obsidian.manifest.json", "project.toml", "**/project.toml", "**/.claude/lazy.settings.json" )
+  # The start of an entry that names a file path at any depth.
+  ANY_DEPTH = "**/"
   # The `writes` entry that stands for every terms dictionary and the documents it serves.
   TERMS_TOKEN = "{terms}"
 

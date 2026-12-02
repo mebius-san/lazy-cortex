@@ -1,6 +1,6 @@
 {
   "name": "lazycortex-obsidian",
-  "version": "7.0.5",
+  "version": "7.0.6",
   "description": "Obsidian vault bootstrap and configuration management for Claude Code",
   "author": {
     "name": "Mebius-san"

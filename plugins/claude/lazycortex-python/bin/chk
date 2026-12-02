@@ -18,7 +18,7 @@
 #   mypy       run mypy type checks
 #   rf         run ruff checks
 #   pylint     run pylint checks
-#   pch        PyCharm offline inspections (shipped: bin/pch.py) — standalone, NOT in `all`; skipped unless [tool.pch] is in pyproject.toml
+#   pch        PyCharm offline inspections (shipped: bin/pch.py) — standalone, NOT in `all`; skipped unless [tool.pch] is in the nearest pyproject.toml
 #
 # Usage:
 #   chk <subcommand> [module ...]
@@ -47,6 +47,18 @@ _activate_venv() {
 ensure_venv() {
   _activate_venv
   source "$script_dir/_ensure_env.sh"
+}
+
+# stop `all` at a failed phase: say on stderr which phase failed and which phases did not run after it, then exit
+# with the phase's own exit code
+#   $1 exit code of the failed phase   $2 its name   $3 the phases after it, comma-separated
+fail_all() {
+  if [ -n "$3" ]; then
+    echo "chk all: FAILED at $2 — not run: $3" >&2
+  else
+    echo "chk all: FAILED at $2" >&2
+  fi
+  exit "$1"
 }
 
 # extra options handed to the file listing by the phase that needs them
@@ -97,7 +109,7 @@ function print_help()
   echo "  mypy       run mypy type checks"
   echo "  rf         run ruff checks"
   echo "  pylint     run pylint checks"
-  echo "  pch        run PyCharm offline inspections (standalone, not in 'all'; skipped unless [tool.pch] in pyproject.toml)"
+  echo "  pch        run PyCharm offline inspections (standalone, not in 'all'; skipped unless [tool.pch] in the nearest pyproject.toml)"
   echo
   echo "options:"
   echo "  module...  one or more target paths (e.g., src/ pkg/foo.py; default: .)"
@@ -147,27 +159,27 @@ if [ "$cmd" = "all" ]; then
   export CHK_BATCH_MODE=1
 
   echo ">>> [1/6] pcf - Python code format check"
-  bash "$script_dir/chk" pcf "${mods[@]}"
+  bash "$script_dir/chk" pcf "${mods[@]}" || fail_all $? pcf "toi, cmp, mypy, rf, pylint"
   echo
 
   echo ">>> [2/6] toi - type-only imports check"
-  bash "$script_dir/chk" toi "${mods[@]}"
+  bash "$script_dir/chk" toi "${mods[@]}" || fail_all $? toi "cmp, mypy, rf, pylint"
   echo
 
   echo ">>> [3/6] cmp - py_compile check"
-  bash "$script_dir/chk" cmp "${mods[@]}"
+  bash "$script_dir/chk" cmp "${mods[@]}" || fail_all $? cmp "mypy, rf, pylint"
   echo
 
   echo ">>> [4/6] mypy - mypy type check"
-  bash "$script_dir/chk" mypy "${mods[@]}"
+  bash "$script_dir/chk" mypy "${mods[@]}" || fail_all $? mypy "rf, pylint"
   echo
 
   echo ">>> [5/6] rf - ruff check"
-  bash "$script_dir/chk" rf "${mods[@]}"
+  bash "$script_dir/chk" rf "${mods[@]}" || fail_all $? rf "pylint"
   echo
 
   echo ">>> [6/6] pylint - pylint check"
-  bash "$script_dir/chk" pylint "${mods[@]}"
+  bash "$script_dir/chk" pylint "${mods[@]}" || fail_all $? pylint ""
   echo
 
 # mypy type checks (excludes read from pyproject.toml)
@@ -255,9 +267,28 @@ elif [ "$cmd" = "review" ]; then
 # in pyproject.toml. pch spins up a headless IDE (minutes) and needs PyCharm
 # installed, so it stays off by default: a repo enables it by declaring
 # `[tool.pch]` (added on request during `lazy-python.install`). No section →
-# skip cleanly (exit 0) instead of running / erroring.
+# skip cleanly (exit 0) instead of running / erroring. The section is looked for in
+# the nearest pyproject.toml at or above the cwd within the checkout — the same file
+# pch.py reads its configuration from — so a run from a subdirectory sees it.
 elif [ "$cmd" = "pch" ]; then
-  if ! grep -qE '^\[tool\.pch\]' pyproject.toml 2>/dev/null; then
+  # the locator answers "none found" with exit 1 and one `error: no directory at or above` line; that alone means
+  # the phase is not configured, and any other failure leaves the check undecided, so it fails loudly instead
+  pch_status=0
+  pch_err="$(mktemp)"
+  pch_project="$("${LAZYCORTEX_PYTHON:-python3}" "$script_dir/python_locator.py" nearest pyproject.toml \
+    2>"$pch_err")" || pch_status=$?
+  if [ "$pch_status" -ne 0 ]; then
+    if [ "$pch_status" -eq 1 ] && grep -q '^error: no directory at or above ' "$pch_err"; then
+      pch_project=""
+    else
+      pch_reason="$(tail -n 1 "$pch_err")"
+      rm -f "$pch_err"
+      echo "pch: cannot find the project's pyproject.toml — the plugin locator failed (exit ${pch_status})${pch_reason:+: $pch_reason}" >&2
+      exit 2
+    fi
+  fi
+  rm -f "$pch_err"
+  if [ -z "$pch_project" ] || ! grep -qE '^\[tool\.pch\]' "$pch_project/pyproject.toml" 2>/dev/null; then
     echo "pch: skipped — no [tool.pch] in pyproject.toml (PyCharm inspections not enabled for this repo)"
   else
     ensure_venv

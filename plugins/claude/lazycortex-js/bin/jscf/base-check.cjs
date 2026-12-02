@@ -100,7 +100,9 @@ class BaseCheck
     if (this.findings.some((finding) => finding.line === line && finding.message === message)) {
       return;
     }
-    this.findings.push({ line, message });
+    /** @type {Readonly<Record<string, string>>} */
+    const checkById = Messages.CHECK_BY_ID;
+    this.findings.push({ line, check: checkById[messageId], message });
   }
 
 

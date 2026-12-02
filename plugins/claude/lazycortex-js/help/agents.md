@@ -13,8 +13,8 @@ source_skills:
   - lazy-js.domain-writer
   - lazy-js.test-writer
 last_regen: 2026-12-02
-source_sha: ac13f4604a9e7363bd3c5120df42fe38ec9cf1b9
-surface_sha: f0892c991d1da5f70da10dae4fd57995371f56e98f1d7d3d21651f4f31b90136
+source_sha: 6714710b355cb631b3a2a10d6f4750624bb8b33c
+surface_sha: eb2f4dda0021416eeec9a02cf93b41e2bc740cdf8065e59011e5fc20adaf02e5
 ---
 
 # Agents

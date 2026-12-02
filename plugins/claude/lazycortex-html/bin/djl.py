@@ -30,6 +30,7 @@ from html_files import (  # noqa: E402
 # pylint: disable-next=import-error,wrong-import-position
 from html_findings import (  # noqa: E402
   CHECK_PARSE,
+  EXIT_CLEAN,
   EXIT_FINDINGS,
   EXIT_SETUP,
   MSG_UNREADABLE,
@@ -431,22 +432,24 @@ def main(argv: list[str]) -> int:
     - Writes the findings and the summary line to standard output, and a setup or linter error to standard error.
 
   Args:
-    argv: Command-line arguments, without the program name; no path means the whole project is linted.
+    argv: Command-line arguments, without the program name; no path means the directory the run works in.
 
   Returns:
-    0 when no finding is left; 1 when findings are left, a file cannot be read as text, or a file is left to
-    lint and the pinned djLint is not available; 2 when the run could not start or djLint failed.
+    0 when no finding is left; 1 when findings are left or a file to lint cannot be linted for want of the pinned
+    djLint; 2 when the run could not start or djLint failed.
   """
 
   # guard: a run that cannot start says why in one line
   try:
-    run = CheckRun.parse(argv, prog = _PROG)
+    runs = CheckRun.parse_all(argv, prog = _PROG)
   except CheckSetupError as error:
     sys.stderr.write(f"{_PROG}: {error}\n")
     return EXIT_SETUP
 
-  # djLint reads markup and templates, never a style sheet
-  targets = [ target for target in run.files if not target.is_css ]
+  # every path's files under its own settings, each file once; djLint reads markup and templates, never a style
+  # sheet
+  unique = { target.rel: target for run in runs for target in run.files }
+  targets = [ unique[rel] for rel in sorted(unique) if not unique[rel].is_css ]
   report = FindingReport(checked = len(targets))
 
   # a file that is not text is reported as such and kept away from the linter
@@ -457,7 +460,8 @@ def main(argv: list[str]) -> int:
 
   # guard: nothing to lint
   if not targets:
-    return report.print_all()
+    report.print_all()
+    return EXIT_FINDINGS if report.has_findings else EXIT_CLEAN
 
   # guard: no pinned djLint on this machine — the phase fails, it never passes unchecked
   if (command := DjlintLocator.find_command()) is None:
@@ -477,7 +481,8 @@ def main(argv: list[str]) -> int:
 
   # the findings take the common line numbering, then go through the same waivers as the plugin's own checks
   report.add_findings(filter_waived(remap_lines(findings, texts), texts))
-  return report.print_all()
+  report.print_all()
+  return EXIT_FINDINGS if report.has_findings else EXIT_CLEAN
 
 
 if __name__ == "__main__":

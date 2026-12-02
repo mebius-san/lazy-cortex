@@ -65,6 +65,18 @@ SEVERITY_MAP = {
   'server problem': 'error',
 }
 
+# Exit code of a run stopped by a project file that cannot be read
+EXIT_CONFIG = 2
+
+
+# ----------------------------------------------------------------------------------------
+class ConfigError(Exception):
+  """
+  Error for a project file the runner cannot read its configuration from.
+
+  Its message names the file and the cause.
+  """
+
 
 # ----------------------------------------------------------------------------------------
 def load_config() -> dict:
@@ -72,16 +84,24 @@ def load_config() -> dict:
   Load configuration from the nearest `pyproject.toml` between the working directory and its checkout's root.
 
   Guarantees:
-    - Returns an empty mapping, never raises, when 'pyproject.toml' is missing or the '[tool.pch]' table
-      is absent.
+    - Never raises for a missing `pyproject.toml` or an absent `[tool.pch]` table; both cases return an
+      empty mapping.
+    - A `pyproject.toml` that cannot be read, is not UTF-8, or is not valid TOML raises `ConfigError` and
+      nothing else, with a message that names the file and the cause.
 
   Returns:
     Configuration dictionary for the pch tool.
+
+  Raises:
+    ConfigError: If the nearest `pyproject.toml` cannot be read, is not UTF-8, or is not valid TOML; the message
+      names the file and the cause.
   """
 
   # Contract:
   # NEVER raises for a missing 'pyproject.toml' or an absent '[tool.pch]' table; both cases return an
   # empty mapping.
+  # A 'pyproject.toml' that cannot be read, is not UTF-8, or is not valid TOML raises ConfigError and
+  # NOTHING else, with a message that names the file and the cause.
 
   # the nearest project config from the working directory up to the checkout root, so a nested subproject keeps
   # its own
@@ -91,9 +111,14 @@ def load_config() -> dict:
   if found is None:
     return {}
 
-  # tomllib needs a binary handle; the whole file is parsed to reach one nested table
-  with open(found / 'pyproject.toml', 'rb') as fle:
-    data = tomllib.load(fle)
+  # tomllib needs a binary handle; the whole file is parsed to reach one nested table, and a file the consumer
+  # broke is reported by name
+  pyproject = found / 'pyproject.toml'
+  try:
+    with open(pyproject, 'rb') as fle:
+      data = tomllib.load(fle)
+  except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as error:
+    raise ConfigError(f'cannot read {pyproject}: {error}') from error
 
   # an absent [tool.pch] table means "defaults" — an empty mapping is the neutral config
   return data.get('tool', {}).get('pch', {})
@@ -587,6 +612,9 @@ def main() -> None:
     - Exits the process with status 1 only when inspect.sh cannot be located or the inspection run fails
       to produce results; findings that inspect.sh reports are never treated as a failure, however many
       are found.
+    - Exits the process with status 2, after one line on stderr naming the file and the cause, when the
+      project's `pyproject.toml` cannot be read, is not UTF-8, or is not valid TOML; it never ends the run
+      with a traceback.
     - The sandbox directory is always removed before this function returns or the process exits, even
       when the inspection run fails.
 
@@ -599,9 +627,17 @@ def main() -> None:
   # This function exits the process with status 1 only when inspect.sh cannot be located or when the
   # inspection run fails to produce results; findings that inspect.sh reports are NEVER treated as a
   # failure exit, no matter how many are found.
+  # A 'pyproject.toml' that cannot be read, is not UTF-8, or is not valid TOML exits the process with
+  # status 2 after one line on stderr naming the file and the cause; it NEVER ends the run with a
+  # traceback.
 
   # project settings supply the excludes, extensions and ignored inspections applied below
-  config = load_config()
+  try:
+    config = load_config()
+  # the consumer's own project file is broken: say which and why, and stop
+  except ConfigError as error:
+    print(f'pch: {error}', file = sys.stderr)
+    sys.exit(EXIT_CONFIG)
 
   # setup CLI parser
   parser = argparse.ArgumentParser(description = 'Run PyCharm offline inspections')

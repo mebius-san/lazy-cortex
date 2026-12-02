@@ -27,8 +27,8 @@ source_skills:
   - lazy-python.code-reviewer
   - lazy-python.domain-writer
   - lazy-python.contract-writer
-source_sha: fa621e7f582bcd9f28e0d750dcd52a92df159c53
-surface_sha: b07ad2704b9b6609c56cbc37ba3fb8f784debb06cb10093a4afaeb63a72e4a28
+source_sha: dfb7f885ebc4d433b5705f96b96fdd32d0331e92
+surface_sha: 9d220935b92231ea8c92ccc81ccf8fb150e5140561975b96e141d7b8a26940c9
 ---
 # Troubleshooting
 
@@ -114,7 +114,7 @@ surface_sha: b07ad2704b9b6609c56cbc37ba3fb8f784debb06cb10093a4afaeb63a72e4a28
 
 ## `pyproject.toml` is absent and checker sections never merged
 
-**Symptom**: `/lazy-python.install` completes but the seven always-on checker sections (`[tool.pcf]`, `[tool.toi]`, `[tool.pytest]`, `[tool.mypy]`, `[tool.protected_access]`, `[tool.pylint]`, `[tool.ruff]`) are missing when you run `/lazy-python.audit` (`[tool.pch]` is separate — added only when PyCharm is present, never a finding). The audit reports `check5 FAIL` (three or more sections missing, or `pyproject.toml` not found).
+**Symptom**: `/lazy-python.install` completes but the always-on checker sections (`[tool.pcf]`, `[tool.toi]`, `[tool.pytest]`, `[tool.mypy]`, `[tool.pylint]`, `[tool.ruff]`, plus `[tool.protected_access]`) are missing when you run `/lazy-python.audit` (`[tool.pch]` is separate — added only when PyCharm is present, never a finding). The audit reports `check5 FAIL` (three or more of the first six missing, or `pyproject.toml` not found); `check21` also reports `WARN` for a missing `[tool.protected_access]` section or a missing seeded key inside any section.
 
 **Likely cause**: The project has no `pyproject.toml` at the repo root. Phase 3 merges into the existing file; it does not create one from scratch.
 
@@ -324,7 +324,7 @@ Re-run `chk-py all -q` after saving; the newly-declared config keys restore the 
 
 **Likely cause**: The check itself crashed — a missing positional argument, an unrecognized check ID, or an internal exception — rather than finding an actual invariant violation. A check that finds a real problem always reports `FAIL` and exits `0`; a crash is a different failure class and means the check never ran to completion.
 
-**Fix**: Read the command's stderr for the underlying traceback, confirm the check argument is one of `check1`–`check14`, and re-run `/lazy-python.audit`. If the crash persists on a clean re-run with a valid argument, the plugin's own `audit_checks.py` has a bug — file an issue against `lazycortex-python@lazycortex` rather than treating it as a project-level finding.
+**Fix**: Read the command's stderr for the underlying traceback, confirm the check argument is one of the audit's check names (`check1` to `check11`, `check13` to `check19`, `check21`, `check22` — numbers 12 and 20 do not exist), and re-run `/lazy-python.audit`. If the crash persists on a clean re-run with a valid argument, the plugin's own `audit_checks.py` has a bug — file an issue against `lazycortex-python@lazycortex` rather than treating it as a project-level finding.
 
 ---
 
@@ -430,7 +430,7 @@ Re-run `chk-py all -q` after saving; the newly-declared config keys restore the 
 
 ## `/lazy-python.audit` has no `check12`, but the domain-groups dictionary is missing
 
-**Symptom**: `/lazy-python.audit` reports checks 1 to 14 with number 12 absent, yet your sources carry `Domain(…)` blocks and no domain-groups dictionary exists.
+**Symptom**: `/lazy-python.audit` runs 20 checks, numbered 1–11, 13–19, 21 and 22 (12 is retired and never reused; 20 belongs to the JavaScript audit), so there is no `check12` line — yet your sources carry `Domain(…)` blocks and no domain-groups dictionary exists.
 
 **Likely cause**: The style checker deliberately never validates a `Domain(<group>):` marker's group against anything — it only ever matches the reserved `unfiled` literal — so a project whose markers all cite real-looking group names passes every checker even if the dictionary that defines those groups was never created. That dictionary check no longer belongs to this plugin: the audit skips number 12, and `/lazy-wiki.audit` checks the dictionary now.
 
@@ -465,6 +465,66 @@ Re-run `chk-py all -q` after saving; the newly-declared config keys restore the 
 **Likely cause**: Two separate causes. `worktree-link-failed` means `pyproject.toml` at the repo root is not valid TOML, so the venv location cannot be read. An `error` reply from the verb means the core `daemon.git.worktree_links` setting is not a list, or `daemon.git` is not an object. In both cases nothing was written.
 
 **Fix**: For `worktree-link-failed`, fix `pyproject.toml` and re-run `/lazy-python.install`. For the `error` reply, the install documents a manual fallback: make `daemon.git.worktree_links` in `.claude/lazy.settings.json` a list of repo-relative paths (and `daemon.git` an object), then re-run `/lazy-python.install`. `/lazy-python.audit` check 14 confirms the result.
+
+---
+
+## `/lazy-python.audit` `check15` reports `WARN` — overlay still at the legacy path
+
+**Symptom**: Check 15 shows `WARN` naming a topic (`coding`, `documenting`, `testing` or `checking`) whose overlay still sits at `docs/guidelines/<topic>_guidelines.md`.
+
+**Likely cause**: Nothing reads the legacy path. The writer agents, the rules, check 7 and the guideline review read only `docs/guidelines/python/`.
+
+**Fix**: Run `/lazy-core.migrate` when the message says the migration can settle it. When both files of a topic carry real content, merge what matters into `docs/guidelines/python/<topic>_guidelines.md` and delete the legacy file. A legacy path that is not a regular file needs fixing by hand.
+
+---
+
+## `/lazy-python.audit` `check16` or `check17` reports `WARN` — expert or agent tier missing
+
+**Symptom**: Check 16 says the `python.code-reviewer` expert is not registered in `.claude/lazy.settings.json`, or that its managed fields hold another value. Check 17 says an agent of this plugin has no model tier.
+
+**Likely cause**: Install Step 7.6 registers the expert and Step 7.5 seeds the agent model tiers. Either install has not run since the plugin gained them, or the entry was changed away from what the plugin ships. For check 17, a message about the core verb means `lazycortex-core` could not be reached.
+
+**Fix**: Run `/lazy-python.install`. If check 17 names the core verb, install or enable `lazycortex-core` first, then run `/lazy-python.install`. A settings file that cannot be read has to be repaired by hand.
+
+---
+
+## `/lazy-python.audit` `check18` reports `WARN` — `.venv` is not git-ignored
+
+**Symptom**: Check 18 shows `WARN` about `.gitignore`.
+
+**Likely cause**: `.gitignore` has no line of its own ignoring `.venv` or `/.venv`. A directory-only `.venv/` does not count, because a job worktree receives the venv as a symbolic link, which a directory-only pattern does not ignore.
+
+**Fix**: Run `/lazy-python.install`; it appends the line and rewrites a directory-only one. A `.gitignore` that is not UTF-8 text has to be fixed by hand.
+
+---
+
+## `/lazy-python.audit` `check19` reports `FAIL` — `python.env_source` names no file
+
+**Symptom**: Check 19 shows `FAIL`, and every `chk-py` and `tst-py` run aborts before any checker or test starts.
+
+**Likely cause**: `python.env_source` in `.claude/lazy.settings.json` names a bootstrap script that is not a file. A relative path is resolved from the directory holding the settings file. An absent or blank key is fine.
+
+**Fix**: Fix the path or remove the key — re-running `/lazy-python.install` Step 7 lets you pick the project's bootstrap script again when more than one candidate exists. A settings file that cannot be read has to be fixed by hand.
+
+---
+
+## `/lazy-python.audit` `check21` reports `WARN` — seeded checker keys missing
+
+**Symptom**: Check 21 shows `WARN` naming a checker section or a key inside one that is missing from `pyproject.toml`. A `FAIL` says the plugin's own defaults file is unreadable.
+
+**Likely cause**: Install seeds every key of each `[tool.<section>]` from the plugin's defaults and never changes a value you set. An absent key means the checker runs on its built-in default, and a later change of the shipped default would reach the project unseen.
+
+**Fix**: Run `/lazy-python.install`; it merges the missing keys and leaves your values. For a `pyproject.toml` that is not valid TOML, or a `tool` that is not a table, fix the file by hand. For the `FAIL`, update or reinstall the lazycortex-python plugin.
+
+---
+
+## `/lazy-python.audit` `check22` reports `INFO` — per-user wrappers missing or stale
+
+**Symptom**: Check 22 shows `INFO` saying one of `~/.local/bin/cfg-py`, `chk-py`, `tst-py` is missing, differs from the shipped one, or is not executable.
+
+**Likely cause**: Those home-directory copies belong to one user and sit outside the repository; the repository's own `cli/` wrappers work without them, so this never rises above `INFO`.
+
+**Fix**: No action is needed. To get bare `cfg-py` / `chk-py` / `tst-py` commands, run `/lazy-python.install`, which deploys them.
 
 ---
 

@@ -11,26 +11,26 @@ source_skills:
   - lazy-html.help
   - lazy-html.install
 last_regen: 2026-12-02
-source_sha: 56db5207d6853233715997d17008016c5aac1d0e
-surface_sha: 7bf6576e7e43c81f224874ba797275790018b6f0a9a133b6446e3c282000a8e9
+source_sha: 1f9dc51178154ac9b64448a170469e242a97e3e2
+surface_sha: b65cd650eca5bbd1900b798cffd8ab90c4fdc87e3d7db5da00760c77888bcddc
 ---
 # Frequently asked questions
 
 ## How do I set up markup checking in a project?
 
-Run `/lazy-html.install` once in the project. It mirrors the plugin's two rules into `.claude/rules/`, puts the `chk-html` wrapper into `cli/`, installs a `chk-html` launcher into `~/.local/bin`, scaffolds overlay stubs under `docs/guidelines/html/`, syncs the file templates, installs the pinned djLint, seeds the model tiers of the plugin's agents and registers the reviewer as the expert `html.code-reviewer`. It asks you nothing. Then run `bash ./cli/chk-html all -q` to see every finding in the project's markup.
+Run `/lazy-html.install` once in the project. It mirrors the plugin's two rules into `.claude/rules/`, puts the `chk-html` wrapper into `cli/`, installs a `chk-html` launcher into `~/.local/bin`, scaffolds overlay stubs under `docs/guidelines/html/`, syncs the file templates, installs the pinned djLint, seeds the model tiers of the plugin's agents, registers the reviewer as the expert `html.code-reviewer` and adds the plugin's checker settings to the `[html.hcf]` table of `project.toml`. It asks you nothing. Then run `bash ./cli/chk-html all -q` to see every finding in the project's markup.
 
 ---
 
 ## Is it safe to run `/lazy-html.install` again?
 
-Yes. Re-run it after every plugin update. Files the plugin owns (the rules, the wrapper, the launcher, the file templates) are refreshed from the shipped copy when they differ. Files that are yours stay as they are: an overlay stub that already exists is never touched, and in `.claude/lazy.settings.json` only the reviewer entry is added or kept current.
+Yes. Re-run it after every plugin update. Files the plugin owns (the rules, the wrapper, the launcher, the file templates) are refreshed from the shipped copy when they differ. Files that are yours stay as they are: an overlay stub that already exists is never touched, in `.claude/lazy.settings.json` only the reviewer entry is added or kept current, and in `project.toml` only the `[html.hcf]` keys that are missing are added, so a value you set, every other table and every comment stay as they are.
 
 ---
 
 ## How do I know whether the setup is healthy?
 
-Run `/lazy-html.audit`. It is read-only and runs ten checks: the rule mirror, the references the rules name, the plugin's own files, the wrappers, the overlay headers, the scaffold registry, djLint, the checker settings, the edit hook manifest and the reviewer expert. Each finding names its repair route, and most of them are a re-run of `/lazy-html.install`. It never changes anything.
+Run `/lazy-html.audit`. It is read-only and runs thirteen checks: the rule mirror, the references the rules name, the plugin's own files, the wrappers, the overlay headers, the scaffold registry, the edit hook manifest, djLint, the reviewer expert, the agent model tiers, the presence of the seeded checker settings, the per-user `chk-html` launcher and the validity of the checker settings. Each finding names its repair route, and most of them are a re-run of `/lazy-html.install`. It never changes anything.
 
 ---
 
@@ -55,6 +55,24 @@ The checker proves form, not meaning. Whether a purpose comment says what a bloc
 ## Why is the guideline review not part of `chk-html all`?
 
 The review phase judges rules that depend on meaning, and a person or an agent has to read the files to apply them. `bash ./cli/chk-html review` collects the scope and the guideline layers into a manifest and exits 2 while the review is pending; the `lazy-html.code-reviewer` agent then writes its findings, and `bash ./cli/chk-html review --render <findings.json>` prints them and exits 1 on a `FAIL`. `/lazy-html.check-style` drives this whole round for you.
+
+---
+
+## Where do the checker settings live, and what if they are invalid?
+
+`chk-html` reads its settings from the `[html.hcf]` table of the nearest `project.toml`, for example `exclude`, `allowed_languages` and `max_line_length`. `/lazy-html.install` creates the file when it is absent and adds every key the table lacks with the shipped value. If the file is not valid TOML, or holds `html` or `html.hcf` in a form a key cannot be added to, install leaves it untouched and reports a manual edit. A key with a wrong type or an unknown language makes `chk-html` exit 2 on every run, and `/lazy-html.audit` names the key at fault.
+
+---
+
+## Can `/lazy-html.check-style` change the checker settings to make a finding go away?
+
+No. It fixes the markup, and it never adds or changes a key of `[html.hcf]` in `project.toml`. A finding is silenced only by a `waiver:` comment written for markup that is right as written.
+
+---
+
+## How do I move a parked `Domain(unfiled):` block into a real group?
+
+Add the group to the project's domain-groups dictionary, then dispatch `lazy-html.domain-writer` with `refile=true`. In that mode it re-picks the group of blocks already parked under `unfiled`, and of blocks the dispatch renames from one group to another, and changes only the group name in the header line. Text and blocks already filed under a listed group stay as they are. A block that still matches no group stays parked.
 
 ---
 

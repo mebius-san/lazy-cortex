@@ -29,6 +29,8 @@ from html_files import (  # noqa: E402
 # pylint: disable-next=import-error,wrong-import-position
 from html_findings import (  # noqa: E402
   CHECK_PARSE,
+  EXIT_CLEAN,
+  EXIT_FINDINGS,
   EXIT_SETUP,
   MSG_UNREADABLE,
   SOURCE_ENCODING,
@@ -3062,18 +3064,27 @@ def main(argv: list[str]) -> int:
   """
   Run the `hcf` phase and print its findings.
 
+  Guarantees:
+    - Exits 1 only when the single file the run names cannot be read or parsed; the presence or count of findings
+      never changes the exit status, so a run of several phases goes on to the next one.
+
   Notes:
     - Writes the findings and the summary line to standard output, and a setup error to standard error.
 
   Args:
-    argv: Command-line arguments, without the program name; no path means the whole project is checked.
+    argv: Command-line arguments, without the program name: at most one path, the directory the run works in when
+      none is given.
 
   Returns:
-    0 when no finding is left, 1 when findings are left, 2 when the run could not start.
+    1 when the single named file cannot be read or parsed, 2 when the run could not start, 0 otherwise.
 
   Raises:
     SystemExit: If the command line asks for the usage text, after it is printed.
   """
+
+  # Contract:
+  # The phase exits 1 only when the single file the run names cannot be read or parsed; the presence or count of
+  # findings NEVER changes the exit status, so a run of several phases goes on to the next one.
 
   # guard: a run that cannot start says why in one line
   try:
@@ -3082,11 +3093,15 @@ def main(argv: list[str]) -> int:
     sys.stderr.write(f"{_PROG}: {error}\n")
     return EXIT_SETUP
 
-  # every file is checked, and the report decides the exit code
+  # every file is checked, and the summary line is the signal of the findings
   report = FindingReport(checked = len(run.files))
-  for target in run.files:
-    report.add_findings(check_file(target, run.settings))
-  return report.print_all()
+  findings = [ finding for target in run.files for finding in check_file(target, run.settings) ]
+  report.add_findings(findings)
+  report.print_all()
+
+  # only a single named file that cannot be read or parsed fails the run
+  failed = run.single_file and any(finding.check == CHECK_PARSE for finding in findings)
+  return EXIT_FINDINGS if failed else EXIT_CLEAN
 
 
 if __name__ == "__main__":

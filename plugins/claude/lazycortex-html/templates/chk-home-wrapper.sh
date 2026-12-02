@@ -14,4 +14,4 @@ while :; do
   _dir=$(dirname "$_dir")
 done
 echo "chk-html: no cli/chk-html found between $PWD and /" >&2
-exit 2
+exit 1

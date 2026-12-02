@@ -15,8 +15,8 @@ source_skills:
   - lazy-js.check-style
   - lazy-js.install
 last_regen: 2026-12-02
-source_sha: ac13f4604a9e7363bd3c5120df42fe38ec9cf1b9
-surface_sha: 8edd6f71a8103298a809fbe6bdff7fadb24285408552b78121201f117df1913f
+source_sha: 6714710b355cb631b3a2a10d6f4750624bb8b33c
+surface_sha: acd8c86dd7ed44a7a45a55231165d64651febb70b80a3ed6c9caa1c1bd63894e
 ---
 
 # Troubleshooting
@@ -129,7 +129,7 @@ An audit check prints a usage line and exits with code 2.
 
 **Likely cause**
 
-The check was called without the `<repo-root>` argument, or it named a check outside `check1` to `check20`, or the retired `check12`. That surface has not been judged yet.
+The check was called without the `<repo-root>` argument, or it named a check outside `check1` to `check22`, or one of the unused numbers `check12`, `check13` and `check15`. That surface has not been judged yet.
 
 **Fix**
 
@@ -162,6 +162,20 @@ The repo never ran the install, or the wrappers were removed.
 **Fix**
 
 Run `/lazy-js.install`, then run `/lazy-js.check-style` again.
+
+---
+
+**Symptom**
+
+`/lazy-js.check-style` ends its file-listing step with `listing-failed` and a `changed-files:` message.
+
+**Likely cause**
+
+`git` is not on `PATH`, the directory is not a git repository, or a git listing failed.
+
+**Fix**
+
+Fix what the message names, or pass the files to review explicitly.
 
 ---
 

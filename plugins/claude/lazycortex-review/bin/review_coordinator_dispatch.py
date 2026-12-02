@@ -63,7 +63,7 @@ import job_markers as _job_markers  # noqa: E402  # pylint: disable=import-error
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
 # pylint: disable-next=import-error,wrong-import-position
-import note_ops as _note_ops  # noqa: E402
+import review_note_ops as _note_ops  # noqa: E402
 # waiver: `import parser` is the local sibling parser.py, not the removed stdlib `parser` module
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
@@ -538,13 +538,13 @@ def _resolve_trigger(current_report: dict,
   Resolve which of the four wake triggers fired this tick, in check order.
 
   Args:
-    current_report: `note_ops.build_report` of the document's current text.
-    blob_report: `note_ops.build_report` of the document's pre-commit blob (an empty report
+    current_report: `review_note_ops.build_report` of the document's current text.
+    blob_report: `review_note_ops.build_report` of the document's pre-commit blob (an empty report
       when there was no parent commit).
     is_operator_edit: Whether the git-watch item's own commit is operator-authored.
     markers: The document's runtime marker entry, as the dispatch decision read it.
     command_open: Whether the document's current text holds an open operator command, as
-      `note_ops.has_open_command` reads it.
+      `review_note_ops.has_open_command` reads it.
 
   Returns:
     A `_Trigger` token, or None when nothing wakes the coordinator this tick.
@@ -559,8 +559,8 @@ def _resolve_trigger(current_report: dict,
   # purpose — a command is itself delivered by an operator commit, so checking edits first
   # would consume the wake as a plain edit and the command would never be seen.
 
-  # waiver: 'frontmatter' is note_ops.build_report's own wire-shape key (module docstring), not a keys.py-promoted
-  # constant
+  # waiver: 'frontmatter' is review_note_ops.build_report's own wire-shape key (module docstring), not a
+  # keys.py-promoted constant
   current_fm, blob_fm = current_report["frontmatter"], blob_report["frontmatter"]
 
   # 1. review-entry — blob has review_active absent/false, current has it true; any author
@@ -589,7 +589,7 @@ def _resolve_trigger(current_report: dict,
     return _Trigger.JOB_DONE
 
   # 3. command — an open operator command outside code fences and foreign protected sections, as
-  # `note_ops.has_open_command` reads it. Checked BEFORE operator-edit: the
+  # `review_note_ops.has_open_command` reads it. Checked BEFORE operator-edit: the
   # callout is itself delivered by an operator commit, so the edit trigger would otherwise shadow
   # this one on the very wake that carries the command (found live in an end-to-end review run).
   if command_open:
@@ -761,9 +761,7 @@ def _resolve_and_dispatch(repo: Path, asset_note: Path, item: dict) -> dict:
 
   # the document's current text and its structural report, the state every trigger is judged on
   current_text = asset_note.read_text(encoding = "utf-8")
-  # waiver: type: ignore — a whole-project mypy run binds `note_ops` to
-  # `lazycortex-specs/bin/note_ops.py`, so this review module's attributes are unknown to it
-  current_report = _note_ops.build_report(current_text, markers)  # type: ignore[attr-defined]
+  current_report = _note_ops.build_report(current_text, markers)
 
   # guard: the document is not under review and nothing is waiting to land on it — no trigger
   # can legitimately fire, so the wake ends here before any settings read or blob fetch
@@ -789,17 +787,13 @@ def _resolve_and_dispatch(repo: Path, asset_note: Path, item: dict) -> dict:
   )
 
   # the pre-commit blob's report, against which the review-entry transition is judged
-  # waiver: type: ignore — a whole-project mypy run binds `note_ops` to
-  # `lazycortex-specs/bin/note_ops.py`, so this review module's attributes are unknown to it
-  blob_report = _note_ops.build_report(blob_text or "")  # type: ignore[attr-defined]
+  blob_report = _note_ops.build_report(blob_text or "")
 
   # check the four triggers in order; the first that fires wins. An open command is read the way `strip-command`
   # reads it, so a command the coordinator cannot remove never wakes it
   trigger = _resolve_trigger(
       current_report, blob_report, is_operator_edit = is_operator_edit, markers = markers,
-      # waiver: type: ignore — a whole-project mypy run binds `note_ops` to
-      # `lazycortex-specs/bin/note_ops.py`, so this review module's attributes are unknown to it
-      command_open = _note_ops.has_open_command(current_text),  # type: ignore[attr-defined]
+      command_open = _note_ops.has_open_command(current_text),
   )
 
   # nothing wakes the coordinator this tick
@@ -816,7 +810,7 @@ def _is_under_review(current_report: dict, markers: dict) -> bool:
   Decide whether a document is the coordinator's business at all this wake.
 
   Args:
-    current_report: The document's structural report, as `note_ops.build_report` returns it.
+    current_report: The document's structural report, as `review_note_ops.build_report` returns it.
     markers: The document's runtime marker entry, as the dispatch decision read it.
 
   Returns:
@@ -835,8 +829,8 @@ def _is_under_review(current_report: dict, markers: dict) -> bool:
   # becoming a full coordinator turn for every document an operator happens to edit.
 
   # an expert payload landed by the postman is picked up even as the review closes around it
-  # waiver: 'frontmatter' is note_ops.build_report's own wire-shape key (module docstring), not a keys.py-promoted
-  # constant
+  # waiver: 'frontmatter' is review_note_ops.build_report's own wire-shape key (module docstring), not a
+  # keys.py-promoted constant
   return (current_report.get("frontmatter") or {}).get(ReviewKey.ACTIVE) is True or bool(
       markers.get(JobMarker.PENDING_WAKE))
 

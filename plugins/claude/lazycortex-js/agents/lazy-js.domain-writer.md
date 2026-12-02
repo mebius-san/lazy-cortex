@@ -116,7 +116,7 @@ In refile mode the same matching runs once per parked block collected in Step 2,
 
 ## Step 4 — Write the Domain block
 
-Write or update the block per the canon: `// Domain(<group>):` header, `// #` title in sentence case naming the concept, body in complete sentences on `//` lines within the 117-character limit, standalone with its boundaries.
+Write or update the block per the canon: `// Domain(<group>):` header, `// #` title in sentence case naming the concept, body in complete sentences on `//` lines within the line-length limit (`max_line_length` in `package.json` → `"lazy-js"` → `"jscf"`), standalone with its boundaries.
 
 **Write the block in English**, whatever language the dictionary's glosses, the project's documents, or the dispatch prompt are in — the coding canon's *Source Language* section makes every source file English, and the domain-spec writer translates the block when it materialises the group's document. A dispatch asking for another language is asking for the translation at the wrong end of the pipeline: write English and say so in your report.
 

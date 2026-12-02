@@ -51,9 +51,6 @@ import asset_types  # noqa: E402  # pylint: disable=import-error,wrong-import-po
 import flip_gate  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
-import gate_tick  # noqa: E402  # pylint: disable=import-error,wrong-import-position
-# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
-# sys.path
 import history_journal  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
@@ -118,7 +115,7 @@ class _Kind:
     BOOL: The `true`/`false` literal shape written by `flip_gate.set_bool`.
     STR: The bare single-line scalar shape written by this module's own `set_fm_scalar`.
     LIST: The YAML block-list shape, or the empty inline-list shape (`key: []`), that
-      `gate_tick.write_fm_list` writes.
+      `spec_frontmatter.write_list` writes.
     DICT: The compact single-line JSON object shape `gate_tick.set_fm_json` writes.
     INT: A bare non-negative integer scalar, written by this module's own `set_fm_scalar`.
     MOMENT: An ISO 8601 UTC moment to the second, `YYYY-MM-DDTHH:MM:SSZ`, written by this module's own
@@ -129,7 +126,7 @@ class _Kind:
   BOOL = "bool"
   # The bare single-line scalar shape written by this module's own `set_fm_scalar`.
   STR = "str"
-  # The YAML block-list shape, or the empty inline-list shape (`key: []`), that `gate_tick.write_fm_list` writes.
+  # The YAML block-list shape, or the empty inline-list shape (`key: []`), that `spec_frontmatter.write_list` writes.
   LIST = "list"
   # The compact single-line JSON object shape `gate_tick.set_fm_json` writes.
   DICT = "dict"
@@ -826,7 +823,7 @@ def _apply_value(fm_text: str, key: str, kind: str, value: object) -> str:
   if kind in ( _Kind.STR, _Kind.INT, _Kind.MOMENT ) and isinstance(value, str):
     return set_fm_scalar(fm_text, key, value)
   if kind == _Kind.LIST and isinstance(value, list):
-    return gate_tick.write_fm_list(fm_text, key, [str(item) for item in value])
+    return spec_frontmatter.write_list(fm_text, key, [str(item) for item in value])
   raise TypeError(f"value {value!r} does not match kind {kind!r}")
 
 

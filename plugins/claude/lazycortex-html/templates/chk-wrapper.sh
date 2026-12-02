@@ -19,7 +19,7 @@ _run() {
   _interp=$(sed -n '1s/^#![[:space:]]*//p' "$_file")
   if [ -z "$_interp" ]; then
     echo "chk-html: $_file has no shebang" >&2
-    exit 2
+    exit 1
   fi
   # shellcheck disable=SC2086 — the shebang line is intentionally word-split
   exec $_interp "$_file" "$@"
@@ -32,14 +32,14 @@ _here=$(cd "$(dirname "$0")" && pwd)
 _locator="$_here/lazy_html_locator.py"
 if [ ! -f "$_locator" ]; then
   echo "chk-html: $_locator is missing; re-run /lazy-html.install." >&2
-  exit 2
+  exit 1
 fi
 if ! _root=$("${LAZYCORTEX_PYTHON:-python3}" "$_locator" root lazycortex-html --start "$_here"); then
   echo "chk-html: cannot locate the lazycortex-html plugin; install/enable it, or re-run /lazy-html.install." >&2
-  exit 2
+  exit 1
 fi
 if [ ! -f "$_root/$_bin" ]; then
   echo "chk-html: cannot locate the lazycortex-html plugin: $_root carries no $_bin; re-run /lazy-html.install." >&2
-  exit 2
+  exit 1
 fi
 _run "$_root/$_bin" "$@"
