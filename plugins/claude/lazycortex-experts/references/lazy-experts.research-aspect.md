@@ -4,7 +4,7 @@ description: "Cross-cutting active-research discipline composed onto every lazy-
 ---
 # lazy-experts.research aspect
 
-Adds a cross-cutting duty to actively gather knowledge before writing, composed onto every seeded expert regardless of its domain class — the pull-model counterpart to a dispatch's own `context/` bundle. Pure prompt layer — does not extend the runtime contract, adds no write permissions, replaces no dispatch-time context the job already carries.
+Adds a cross-cutting duty to actively gather knowledge before writing, composed onto every seeded expert regardless of its domain class — the pull-model counterpart to the inputs a dispatch declares. Pure prompt layer — does not extend the runtime contract, adds no write permissions, replaces no dispatch-time context the job already carries.
 
 ## Purpose
 

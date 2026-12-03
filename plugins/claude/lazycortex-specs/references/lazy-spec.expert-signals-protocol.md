@@ -26,7 +26,7 @@ Two extra fields, both optional, both arrays of repo-relative paths pointing int
 - `guidelines` — the guideline documents the dispatcher resolved for this job's role, followed by the ones that apply to every role, in that order. Absent when the product declares none.
 - `decisions` — the asset's own `decisions.md` first, the owning product's second, each omitted when its file does not exist. The two share a basename, so the order is the only thing that distinguishes them and is therefore fixed, never incidental. An absent registry is normal (they are created lazily) and is never a warning.
 
-**The expert opens these paths in the working tree directly.** They are deliberately not copied into the job dir: a guideline and a decisions registry are living documents that other jobs keep writing to, and the expert must read the file as it stands when it runs rather than a snapshot of it. Nothing under `source/` or `context/` corresponds to them.
+**The expert opens these paths in the working tree directly.** They ride in the payload, not in the `source` / `context` manifests: a guideline and a decisions registry are living documents that other jobs keep writing to, and the expert reads the file as it stands when it runs. Nothing under `source/` or `context/` corresponds to them.
 
 ## `outcome` values
 

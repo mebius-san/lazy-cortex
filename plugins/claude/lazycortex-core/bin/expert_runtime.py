@@ -351,35 +351,6 @@ def _parse_manifest_paths(label: str, manifest: object) -> list[str]:
   return paths
 
 
-def _refuse_inline_clash(label: str, inline: dict[str, str] | None, paths: list[str]) -> None:
-  """
-  Refuse an inline file named like the copy a claim would make of a declared entry of the same bucket.
-
-  Args:
-    label: The bucket's name in the bundle, used in the refusal message.
-    inline: The bucket's inline files, filename mapped to text, or `None` when there are none.
-    paths: The declared manifest paths of the same bucket.
-
-  Raises:
-    ValueError: If an inline filename equals a declared entry's basename or its `<parent>-<name>` form.
-  """
-  # guard: a bucket without inline files has nothing a claim could overwrite
-  if not inline:
-    return
-
-  # a declared path may not exist yet and its kind is unknown until the claim, so both names a claim could
-  # copy it under count: the basename of a file entry and the `<parent>-<name>` of a directory entry
-  for path in paths:
-    entry = Path(path)
-    for copy_name in ( entry.name, f"{entry.parent.name}-{entry.name}" ):
-      # guard: the claim's copy would overwrite the inline file, and a re-claim would then remove it
-      if copy_name in inline:
-        raise ValueError(
-          f"{label}_inline file {copy_name!r} has the name the claim copies the declared {label} path "
-          f"{path!r} under (a file entry's basename or a directory entry's '<parent>-<name>')"
-        )
-
-
 def dispatch_job(repo: Path,
                  expert: str,
                  payload: dict,
@@ -401,8 +372,8 @@ def dispatch_job(repo: Path,
   Create one job bundle atomically and queue it for the pump.
 
   Writes `request.json` and `config.json` — the latter recording the `source`/`context`
-  paths, as plain path strings, for the pump to copy later — plus any inline `source/`, `context/`, and
-  `result/` content, in pump-safe order, and touches the `READY` marker last so the pump
+  paths, as plain path strings, and marking the bundle as reading them in place — plus any inline `source/`,
+  `context/`, and `result/` content, in pump-safe order, and touches the `READY` marker last so the pump
   never observes a partial bundle.
 
   When `dedup_key` is set and an active job for the same `(expert, key)`
@@ -415,12 +386,10 @@ def dispatch_job(repo: Path,
   Guarantees:
     - `source`, `context` and `result` are accepted only as lists of `{"path": "<string>"}` objects, and a
       `result` path only as `result/<filename>`; anything else is refused before any job bundle is written.
-    - An inline file name of `source_inline` or `context_inline` that equals the copy name of a declared entry of
-      the same bucket — the entry's basename, or its `<parent>-<name>` directory form — is refused with `ValueError`
-      before any job bundle is written, so a claim can never overwrite or drop a file written at dispatch.
-    - The `source/` and `context/` buckets an expert reads carry the work tree as it stands when
-      the pump claims the job, never as it stood at dispatch; only `source_inline` and
-      `context_inline` are written at dispatch, for content that exists in no file.
+    - The declared `source` and `context` paths are recorded as manifests and the bundle is marked as reading
+      them in place; they are never copied into the bundle, and the expert reads them in its working directory as
+      they stand when it runs. Only `source_inline` and `context_inline` are written at dispatch, for content that
+      exists in no file.
     - The expert's configured `provider` entry, and the explicit `model` of a provider-bound
       expert, are resolved and validated before any job bundle is written, so a misconfigured
       provider or a non-tier `model` fails the dispatch loudly rather than surfacing later
@@ -458,17 +427,15 @@ def dispatch_job(repo: Path,
       routine's own; empty for a caller that adds nothing of its own. With `inherit_protocols` false
       they are the job's complete list.
     source: List of `{"path": "<repo-relative path>"}` objects (an optional `description` is ignored); the paths
-      are recorded into `config.json` as plain strings under `source_paths`, and the pump
-      copies them under `<job_dir>/source/` when it claims the job, a directory entry
-      under `<parent-directory-name>-<directory-name>` and a file entry under its basename.
+      are recorded into `config.json` as plain strings under `source_paths`, never copied, checked by the pump
+      when it claims the job, and read by the expert in place.
     context: List of `{"path": "<repo-relative path>"}` objects (an optional `description` is ignored); the paths
-      are recorded into `config.json` as plain strings under `context_paths`, and the pump
-      copies them under `<job_dir>/context/` when it claims the job, a directory entry
-      under `<parent-directory-name>-<directory-name>` and a file entry under its basename.
+      are recorded into `config.json` as plain strings under `context_paths`, never copied, checked by the pump
+      when it claims the job, and read by the expert in place.
     source_inline: Mapping of filename to text written under `<job_dir>/source/` at
-      dispatch, for content that exists in no file; a name equal to the copy name of a `source` entry is refused.
+      dispatch, for content that exists in no file.
     context_inline: Mapping of filename to text written under `<job_dir>/context/` at
-      dispatch, for content that exists in no file; a name equal to the copy name of a `context` entry is refused.
+      dispatch, for content that exists in no file.
     result: List of `{"path": "result/<filename>"}` objects (an optional `description` is ignored); an empty
       placeholder is created under `<job_dir>/result/` for each filename, for the agent to fill.
     job_id: Caller-computed deterministic identifier; a 12-hex slice of
@@ -506,28 +473,23 @@ def dispatch_job(repo: Path,
     SessionTimeoutConfigError: If the expert's `timeout_sec` is not a positive integer.
     ValueError: If the expert's configured git author email lies outside the bot email domain, or if `source`,
       `context` or `result` is not a list of `{"path": "<string>"}` objects, or a `result` path is not
-      `result/<filename>`, or an inline file name collides with the copy name of a manifest entry of the same bucket.
+      `result/<filename>`.
     json.JSONDecodeError: If the repository's tracked or local settings file is not valid JSON.
     OSError: If `dedup_key` is set and the expert's queue folder exists but cannot be listed, or a job in it
       cannot be looked at or read for any reason other than its absence.
   """
 
   # Contract:
-  # The `source/` and `context/` buckets an expert reads MUST carry the work tree as it stands
-  # when the pump claims the job, never as it stood at dispatch — the declared paths are recorded
-  # here as manifests and copied only at claim. The `source_inline` and `context_inline` buckets
-  # are the sole exception: they carry content that exists in no file and are written now.
+  # The declared `source` and `context` paths MUST be recorded here as manifests, with the bundle marked as reading
+  # its inputs in place, and never copied into the bundle: the expert reads them in its working directory as they
+  # stand when it runs. The `source_inline` and `context_inline` buckets carry content that exists in no file and
+  # are written now.
 
   # Contract:
   # `source`, `context` and `result` MUST be lists of `{"path": "<string>"}` objects — the one
   # shape a path entry has in a bundle, a request and a response alike. A dispatch carrying
   # anything else is refused with `ValueError` before any job bundle is written, so a malformed
   # manifest reaches the caller that built it instead of the pump that would later claim the job.
-
-  # Contract:
-  # An inline file name in `source_inline` or `context_inline` that equals the copy name of a declared entry of
-  # the same bucket — the entry's basename, or its `<parent>-<name>` directory form — MUST be refused with
-  # `ValueError` before any job bundle is written, so a claim can never overwrite or drop a file written at dispatch.
 
   # Contract:
   # With `inherit_protocols` true, the `protocols` the job carries MUST be the dispatching routine's own protocols
@@ -538,10 +500,6 @@ def dispatch_job(repo: Path,
   # the manifests are checked first — nothing is on disk yet, so a refusal leaves no bundle behind
   source_paths = _parse_manifest_paths(JobIODir.SOURCE, source)
   context_paths = _parse_manifest_paths(JobIODir.CONTEXT, context)
-
-  # an inline file may not take the name a claim copies a declared entry of its bucket under
-  _refuse_inline_clash(JobIODir.SOURCE, source_inline, source_paths)
-  _refuse_inline_clash(JobIODir.CONTEXT, context_inline, context_paths)
 
   # a result entry names its placeholder the way a response names a result file: `result/<filename>`
   result_names: list[str] = []
@@ -701,9 +659,10 @@ def dispatch_job(repo: Path,
     JobConfigKey.PROTOCOLS:         (
       _with_routine_protocols(protocols) if inherit_protocols else list(protocols or [])
     ),
-    # the pump copies these when it claims the job — recorded here rather than acted on now
+    # the pump checks these when it claims the job and the expert reads them where they stand — nothing is copied
     JobConfigKey.SOURCE_PATHS:      source_paths,
     JobConfigKey.CONTEXT_PATHS:     context_paths,
+    JobConfigKey.INPUTS_IN_PLACE:   True,
     JobConfigKey.ASPECTS:           list(expert_entry.get(JobConfigKey.ASPECTS) or []),
     JobConfigKey.ARGUMENTS:         dict(expert_entry.get(JobConfigKey.ARGUMENTS) or {}),
     JobConfigKey.GIT_AUTHOR:        expert_entry.get(JobConfigKey.GIT_AUTHOR, {}),

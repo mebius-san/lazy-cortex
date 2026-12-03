@@ -449,6 +449,8 @@ def _resolve_context_path(repo: Path, raw: str) -> str:
   """
   Turn a context path named by the caller into a repository-relative path.
 
+  The expert reads the file in place from the working tree, so the path has to exist inside the repository.
+
   Args:
     repo: The repository root.
     raw: The path as the caller gave it, taken against the repository root.
@@ -462,7 +464,7 @@ def _resolve_context_path(repo: Path, raw: str) -> str:
   # the path is taken against the repository root and named back relative to it
   target = (repo / raw).resolve()
 
-  # guard: the pump copies only what the working tree holds
+  # guard: the expert reads only what the working tree holds
   if not target.exists():
     raise DispatchRefusalError(f"context path does not exist: {raw}")
 
@@ -475,18 +477,18 @@ def _resolve_context_path(repo: Path, raw: str) -> str:
 
 def _validate_unique_names(names: Sequence[str]) -> None:
   """
-  Validate that no two context files of a job share a file name.
+  Validate that no two inline context files of a job share a file name.
 
   Args:
-    names: The file names of every context file the job carries.
+    names: The file names of the job's inline context files, those written into the job's own `context/` folder.
 
   Raises:
-    DispatchRefusalError: If two context files share a file name.
+    DispatchRefusalError: If two inline context files share a file name.
   """
-  # the pump copies every context file flat by its basename, so two of one name would overwrite each other
+  # every inline context file lands flat in the job's context folder by its name, so two of one name would collide
   repeated = sorted({ name for name in names if names.count(name) > 1 })
 
-  # guard: two context files of one basename cannot both reach the job
+  # guard: two inline context files of one name cannot both reach the job
   if repeated:
     raise DispatchRefusalError(f"context files share a basename: {repeated}")
 
@@ -815,6 +817,11 @@ def _build_bundle(  # pylint: disable=too-many-locals
   context, while the absolute paths of the plugin canon are named in the request's `guidelines` field. A repair
   carries neither.
 
+  Repository files (the role's guidelines, the `--context` files, the files the frontmatter names, and a repair's own
+  document) are named in the request by repository-relative path with the `repo` root and read in place by the
+  expert. Only content that exists in no file (verb answers, a repair's defect report, the writer's body view) lives
+  in the job's own `source/` and `context/` folders.
+
   A main-mode dispatch on a report class also tells the writer that its document is a report. Every dispatch on a
   report class (main writer, section writer or repair) withholds the right to commit in the repository; a job on a
   document of any other class, and a repair whose frontmatter is too broken to name a class, keeps the expert's
@@ -841,8 +848,8 @@ def _build_bundle(  # pylint: disable=too-many-locals
       section, a document that is not a markdown file inside the repository, a document outside the review loop,
       an unreadable round or settings, an unmatched class or writer, a context path that is missing or outside
       the repository, a malformed frontmatter-key or verb declaration, a verb that cannot be resolved, cannot start,
-      exits non-zero, times out or answers nothing, or two context files, whether given by `--context`, named by
-      frontmatter or answered by a verb, that share a file name.
+      exits non-zero, times out or answers nothing, or two verb answers that share a file name; repository files
+      never clash.
   """
 
   # Domain(review.dispatch):
@@ -904,8 +911,8 @@ def _build_bundle(  # pylint: disable=too-many-locals
   )
   warnings = list(guidelines[_guidelines_context.WARNINGS_KEY])
 
-  # the guideline paths split by where the expert reads them: an absolute path into a plugin tree is read in place
-  # from the payload's `guidelines`, a repo path is copied into `context` ahead of what the coordinator named
+  # the guideline paths split by where the expert reads them: an absolute path into a plugin tree is named in the
+  # payload's `guidelines`, a repo path joins the repository context ahead of what the coordinator named
   canon_paths = [ path for path in guidelines[_guidelines_context.PATHS_KEY] if Path(path).is_absolute() ]
   repo_guidelines = [ path for path in guidelines[_guidelines_context.PATHS_KEY] if not Path(path).is_absolute() ]
 
@@ -924,12 +931,10 @@ def _build_bundle(  # pylint: disable=too-many-locals
   ]))
 
   # in-memory context: a repair's defect report or the main writer's verb answers, their names reserved up front so
-  # a clash refuses before any verb runs
+  # a clash refuses before any verb runs; a repository file is read where it stands and takes no name in the job
   inline_context: dict[str, str] = {}
   verb_names = [ name for name, _command in _parse_verb_entries(class_cfg) ] if mode == Phase.MAIN else []
-  _validate_unique_names([
-      *( Path(rel).name for rel in path_context ), *( [ _DEFECTS_FILE ] if is_repair else [] ), *verb_names,
-  ])
+  _validate_unique_names([ *( [ _DEFECTS_FILE ] if is_repair else [] ), *verb_names ])
 
   # the verbs the class declares answer for the main writer alone; any that fails refuses the dispatch, and an
   # answering verb's own warnings join the report
@@ -945,9 +950,6 @@ def _build_bundle(  # pylint: disable=too-many-locals
     except (ValueError, RuntimeError, OSError) as error:
       warnings.append(DEFECTS_UNAVAILABLE_TEMPLATE.format(error = error))
 
-  # every context file's name inside the job, the copied files first and then the in-memory ones
-  context_names = [ *( Path(rel).name for rel in path_context ), *inline_context ]
-
   # the request the job receives, through the payload contract's own builder
   result_name = f"{section_id}{_MARKDOWN_SUFFIX}" if section_id is not None else file_path.name
   request = _payload.build_request(
@@ -955,8 +957,10 @@ def _build_bundle(  # pylint: disable=too-many-locals
       mode = mode,
       role = Outcome.REPAIR if is_repair else str(entry.get(JobKey.ROLE) or mode),
       round_ = round_,
-      source_path = f"{_SOURCE_DIR}{file_path.name}",
-      context_paths = [ f"{_CONTEXT_DIR}{name}" for name in context_names ],
+      source_path = rel_doc if is_repair else f"{_SOURCE_DIR}{file_path.name}",
+      source_in_repo = is_repair,
+      repo_context_paths = path_context,
+      context_paths = [ f"{_CONTEXT_DIR}{name}" for name in inline_context ],
       result_path = f"{_RESULT_DIR}{result_name}",
       edit_marker_style = _read_style(file_path),
       concerns = _collect_concerns(class_cfg or {}, _fm.parse(text)[1]) if mode == Phase.MAIN else None,
@@ -964,7 +968,7 @@ def _build_bundle(  # pylint: disable=too-many-locals
   request[JobKey.TARGET_FILE] = str(file_path)
 
   # a job with no context file carries no context field at all
-  if not context_names:
+  if not path_context and not inline_context:
     del request[JobKey.CONTEXT]
 
   # Domain(review.dispatch):
@@ -1035,12 +1039,12 @@ def _build_bundle(  # pylint: disable=too-many-locals
 
   # Domain(review.dispatch):
   # # The source view follows the writer's job
-  # A repair fixes the file's own structure, so it is handed the file itself, as it stands when
-  # the job is claimed. A main writer revises the body and is handed the body with its edit
+  # A repair fixes the file's own structure, so it is pointed at the file itself and reads it where
+  # it stands in the working tree. A main writer revises the body and is handed the body with its edit
   # markup untouched. A validation or terminal writer judges the final state and is handed the
   # body with the markup resolved. Neither body view exists as a file, so both travel as text.
 
-  # the source: the whole file by path for a repair, a computed body view as text for a writer
+  # the source: the whole file by path for a repair, checked at claim, a computed body view as text for a writer
   if is_repair:
     bundle[JobKey.SOURCE] = [ { JobKey.PATH: rel_doc } ]
   else:

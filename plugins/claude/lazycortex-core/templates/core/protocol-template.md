@@ -85,8 +85,8 @@ Document every `role` string the expert prompt knows to handle and how each shif
 For each kind, describe what the consumer puts in `source/` / `context/` and what the expert writes to `result/`.
 
 ### `<kind-1>`
-- **source/** — <required input files, naming conventions>
-- **context/** — <optional reference files>
+- **source** — <repo-relative paths the dispatcher declares as `source_paths`; the expert reads each in place from its working directory, nothing is copied. `source/` holds inline content only>
+- **context** — <repo-relative paths the dispatcher declares as `context_paths`, read in place; `context/` holds inline content only>
 - **result/** — <output files the expert writes>
 
 ### `<kind-2>`
@@ -94,7 +94,7 @@ For each kind, describe what the consumer puts in `source/` / `context/` and wha
 
 ## Side-effect rules
 
-- The expert MAY: <enumerate allowed side-effects, e.g. editing source/ files in place for `kind=review`>
+- The expert MAY: <enumerate allowed side-effects, e.g. editing a declared `source` input in place for `kind=review`>
 - The expert MUST NOT: <enumerate forbidden side-effects>
 
 ## Error categories

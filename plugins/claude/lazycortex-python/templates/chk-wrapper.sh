@@ -25,11 +25,11 @@ _run() {
   exec $_interp "$_file" "$@"
 }
 
-# Locate the plugin through the shared locator deployed beside this wrapper: the exported plugin
+# Locate the plugin through the shared locator deployed in cortex/ beside this wrapper: the exported plugin
 # directories, then the install the registry records for this repository or for the whole user — never
 # another project's install, and never this checkout's own plugins/claude/ tree unless an export names it. A miss prints the locator's error naming every place searched, and the wrapper stops.
 _here=$(cd "$(dirname "$0")" && pwd)
-_locator="$_here/lazy_python_locator.py"
+_locator="$_here/cortex/lazy_python_locator.py"
 if [ ! -f "$_locator" ]; then
   echo "chk-py: $_locator is missing; re-run /lazy-python.install." >&2
   exit 1

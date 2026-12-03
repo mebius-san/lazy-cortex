@@ -1,7 +1,7 @@
 ---
 chapter_type: walkthrough
 summary: Install lazycortex-python, let the install bring the project venv up to date, then run chk-py all -q and tst-py -q to prove the checker stack is clean.
-last_regen: 2026-12-02
+last_regen: 2026-12-03
 diagram_spec:
   anchor: "Install-and-first-check flow"
   request: "Sequence diagram: user runs /lazy-python.install (quiet install wizard, detail out of scope here); its last step creates or updates the project-local .venv from pyproject.toml with mypy/pylint/pytest/ruff plus pytest-clarity/pytest-sugar/pytest-xdist → user runs cli/chk-py all -q from a terminal → the shared venv resolver probes $VIRTUAL_ENV, then the target venv ([tool.lazy-python] venv or <repo>/.venv), finds it fresh and activates it (it would configure a missing or stale one itself unless protected mode or bootstrap-fallback = false forbids it) → the six-step gate runs in order: pcf, toi, cmp, mypy, rf (ruff), pylint, each reporting clean on the still-untouched repo (the guideline-review phase is deliberately NOT part of this run — it has its own cadence) → user runs cli/tst-py -q to confirm the same venv's pytest works → pytest completes with no failures."
@@ -11,8 +11,8 @@ source_skills:
   - chk
   - tst
   - pcf.py
-source_sha: dfb7f885ebc4d433b5705f96b96fdd32d0331e92
-surface_sha: 7575006e1f8d3df4ed5019e8082fcc64858e792cff131035d77bdd01e2f00d5a
+source_sha: 1b62453c4ad8bc1505ed6d5a52d3757a589215a2
+surface_sha: fb282bb196957070fd50cae7a44c55c1a7ec68b66007619c9f9bcfb19508adf1
 ---
 # Bootstrap the plugin in a clean repo and confirm the checker stack is wired up
 
@@ -22,7 +22,7 @@ This walkthrough is for anyone enabling `lazycortex-python` in a repo for the fi
 
 After this walkthrough you have:
 
-- The plugin installed — the four rule mirrors in `.claude/rules/` (style, docstrings, tests, and failing-tests, which tells Claude to judge a failing test before touching either side and never to edit or exclude a test without your explicit yes), `cli/cfg-py` / `cli/chk-py` / `cli/tst-py` wrappers plus the plugin locator they run (`cli/lazy_python_locator.py`) and the mypy plugin shim at `cli/mypy/protected_access.py` (no exec bit required — the wrappers launch through `bash`), matching human-facing `~/.local/bin/cfg-py` / `chk-py` / `tst-py` copies, bootstrapped `pyproject.toml` sections, and overlay stubs under `docs/guidelines/python/` all in place (see the **install-and-audit** block article for the full wizard).
+- The plugin installed — the four rule mirrors in `.claude/rules/` (style, docstrings, tests, and failing-tests, which tells Claude to judge a failing test before touching either side and never to edit or exclude a test without your explicit yes), `cli/cfg-py` / `cli/chk-py` / `cli/tst-py` wrappers plus the plugin locator they run (`cli/cortex/lazy_python_locator.py`) and the mypy plugin shim at `cli/mypy/protected_access.py` (no exec bit required — the wrappers launch through `bash`), matching human-facing `~/.local/bin/cfg-py` / `chk-py` / `tst-py` copies, bootstrapped `pyproject.toml` sections, and overlay stubs under `docs/guidelines/python/` all in place (see the **install-and-audit** block article for the full wizard).
 - A project-local `.venv` at the repo root (or at the path your `pyproject.toml` names under `[tool.lazy-python] venv`), configured from your `pyproject.toml`: an interpreter that satisfies `requires-python` (or `.python-version`), your project dependencies, extras and dependency groups, plus the checker tools `mypy`, `pylint`, `pytest`, `ruff`, `pytest-clarity`, `pytest-sugar`, and `pytest-xdist`. The install brings it up to date as its closing step; later it is also configured automatically by `chk-py` or `tst-py` whenever it is missing or stale, or on demand with `cfg-py`.
 - A completed `chk-py all -q` run reporting all six deterministic steps clean — `pcf`, `toi`, `cmp`, `mypy`, `rf` (ruff), `pylint` — and a completed `tst-py -q` run confirming the same venv's pytest works.
 - Confidence that the venv resolver and the six-step gate are correctly wired before you start relying on them for real edits.

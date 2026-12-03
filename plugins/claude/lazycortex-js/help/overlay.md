@@ -4,9 +4,9 @@ summary: Add your project's own JavaScript style rules on top of the shipped can
 no_diagram: true
 source_skills:
   - lazy-js.install
-last_regen: 2026-12-02
-source_sha: ac13f4604a9e7363bd3c5120df42fe38ec9cf1b9
-surface_sha: 6398689de9edf439ed3e62813d7f91034bd9d3231bfea89594f695510d6dfbd4
+last_regen: 2026-12-03
+source_sha: 1b62453c4ad8bc1505ed6d5a52d3757a589215a2
+surface_sha: 167a163ce39cf9060ca791a989c89208504689ac311bbbe0a74e536216b5e1b3
 ---
 # Project overlay: your own rules on top of the canon
 
@@ -38,7 +38,7 @@ The always-loaded plugin rules also point at these files, so Claude is reminded 
 
 ## How they work together
 
-You run `/lazy-js.install` once. For every overlay stub that is absent it writes the file; for every one that already exists it leaves the file exactly as it is, whatever it contains. The install receipt reports `overlay-created-N` when stubs were written and `overlay-already-present` when none were needed. Re-running the install after a plugin update is therefore always safe: it never overwrites your edits, and it never compares your file with the stub.
+You run `/lazy-js.install` once. For every overlay stub that is absent it writes the file; for every one that already exists it leaves the file exactly as it is, whatever it contains. The install receipt reports `overlay-created-N` when stubs were written and `overlay-already-present` when none were needed; `overlay-failed` means a stub write did not land, and the install reports it instead of claiming success. Re-running the install after a plugin update is therefore always safe: it never overwrites your edits, and it never compares your file with the stub.
 
 After that you edit the overlay by hand, in a normal editor. These are ordinary project documents, not configuration owned by a skill, so no verb is needed to change them. The next time an agent runs, it picks up the change. There is nothing to register or refresh.
 

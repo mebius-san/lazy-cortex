@@ -1,0 +1,89 @@
+{
+  "name": "lazycortex-data",
+  "version": "0.1.0",
+  "description": "YAML, JSON and TOML data-file discipline as a plugin: one canon and one chk-data checker for data files, plus the YAML, JSON and TOML language provider for other lazycortex plugins. Installs once per repo via /lazy-data.install.",
+  "author": {
+    "name": "Mebius-san"
+  },
+  "dependencies": ["lazycortex-core"],
+  "provides_experts": [
+    "data.code-reviewer"
+  ],
+  "provides_languages": {
+    "yaml": {
+      "extensions": [".yaml", ".yml"]
+    },
+    "json": {
+      "extensions": [".json"]
+    },
+    "jsonc": {
+      "extensions": [".jsonc"]
+    },
+    "json5": {
+      "extensions": [".json5"]
+    },
+    "jsonl": {
+      "extensions": [".jsonl"]
+    },
+    "toml": {
+      "extensions": [".toml"]
+    }
+  },
+  "provides_guidelines": {
+    "architect": [
+      "lazycortex-data:lazy-data.yaml-guidelines",
+      "docs/guidelines/data/yaml_guidelines.md",
+      "lazycortex-data:lazy-data.json-guidelines",
+      "docs/guidelines/data/json_guidelines.md",
+      "lazycortex-data:lazy-data.toml-guidelines",
+      "docs/guidelines/data/toml_guidelines.md"
+    ],
+    "planner": [
+      "lazycortex-data:lazy-data.yaml-guidelines",
+      "docs/guidelines/data/yaml_guidelines.md",
+      "lazycortex-data:lazy-data.json-guidelines",
+      "docs/guidelines/data/json_guidelines.md",
+      "lazycortex-data:lazy-data.toml-guidelines",
+      "docs/guidelines/data/toml_guidelines.md"
+    ],
+    "ui-designer": [
+      "lazycortex-data:lazy-data.yaml-guidelines",
+      "docs/guidelines/data/yaml_guidelines.md",
+      "lazycortex-data:lazy-data.json-guidelines",
+      "docs/guidelines/data/json_guidelines.md",
+      "lazycortex-data:lazy-data.toml-guidelines",
+      "docs/guidelines/data/toml_guidelines.md",
+      "lazycortex-data:lazy-data.comment-guidelines"
+    ],
+    "developer": [
+      "lazycortex-data:lazy-data.yaml-guidelines",
+      "docs/guidelines/data/yaml_guidelines.md",
+      "lazycortex-data:lazy-data.json-guidelines",
+      "docs/guidelines/data/json_guidelines.md",
+      "lazycortex-data:lazy-data.toml-guidelines",
+      "docs/guidelines/data/toml_guidelines.md",
+      "lazycortex-data:lazy-data.comment-guidelines",
+      "lazycortex-data:lazy-data.checking-guidelines"
+    ],
+    "reviewer": [
+      "lazycortex-data:lazy-data.yaml-guidelines",
+      "docs/guidelines/data/yaml_guidelines.md",
+      "lazycortex-data:lazy-data.json-guidelines",
+      "docs/guidelines/data/json_guidelines.md",
+      "lazycortex-data:lazy-data.toml-guidelines",
+      "docs/guidelines/data/toml_guidelines.md",
+      "lazycortex-data:lazy-data.comment-guidelines"
+    ],
+    "tester": [
+      "lazycortex-data:lazy-data.checking-guidelines"
+    ],
+    "debugger": [
+      "lazycortex-data:lazy-data.yaml-guidelines",
+      "docs/guidelines/data/yaml_guidelines.md",
+      "lazycortex-data:lazy-data.json-guidelines",
+      "docs/guidelines/data/json_guidelines.md",
+      "lazycortex-data:lazy-data.toml-guidelines",
+      "docs/guidelines/data/toml_guidelines.md"
+    ]
+  }
+}

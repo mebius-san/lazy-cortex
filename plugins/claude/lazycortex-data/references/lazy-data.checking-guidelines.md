@@ -1,0 +1,186 @@
+---
+description: The chk-data runner for YAML, JSON, JSONC, JSON5, JSON Lines and TOML — its phases, every check, the verification order, configuration and waivers.
+---
+# Checking Data Files
+
+`chk-data` is the one command that checks data files. It runs the same phases over every format the plugin covers; there is no per-format mode and no per-format configuration.
+
+## Toolchain
+
+| Phase | What it checks | Engine |
+|---|---|---|
+| `dcf` | Parsing of the JSON family and TOML, duplicate keys, layout, comments and the format rules of the canon, for every format. | Shipped with the plugin; Python standard library only. |
+| `yml` | Structure of YAML: anchors, flow brackets, colons, commas, hyphens, duplicate keys, octal values, indentation and truth values. | yamllint, at the version the plugin pins. |
+
+Both phases run through `chk-data`, which applies the canon's rule set and one waiver mechanism to both. yamllint is never run by hand: its own defaults are a different rule set, it reads a project's own yamllint configuration, and its findings would ignore waivers.
+
+`chk-data` finds yamllint in this order: a `yamllint` on `PATH` at the pinned version, then `uvx yamllint==<pinned version>`. With neither, the `yml` phase stops with one line that names the pinned version and both install routes and exits 1; it never passes silently. A run with no YAML file to lint does not look for yamllint.
+
+## Commands
+
+Run from the project root.
+
+- `bash ./cli/chk-data all <path> -q` — both phases over a file or a directory.
+- `bash ./cli/chk-data all -q` — both phases over the directory the runner is started in; from the project root, the whole project.
+- `bash ./cli/chk-data dcf <path> -q` and `bash ./cli/chk-data yml <path> -q` — one phase.
+
+Without a path the runner checks `.`, the directory it is started in: every file under it that carries one of the plugin's extensions and is not left out (§ Configuration). With several paths, `dcf` runs once per path and the first path that fails ends the run with its exit code; `yml` runs once over all of them and lints only the YAML files among them. `-q` is mandatory in every automated run.
+
+A finding prints as `<path>:<line>: note: [<check>] <message>`, the path relative to the directory the runner is started in. A finding of `yml` carries yamllint's rule name as its check (`[truthy]`); the one exception is a YAML file that cannot be read as UTF-8 text, which `yml` does not hand to yamllint and reports as `[parse]` itself. Each phase ends with a summary line: `Success: no issues found in <N> source files`, or `Found <M> issues in <K> of <N> source files`, each noun in the singular when its number is 1 (`Found 1 issue in 1 of 1 source file`). For `dcf` the summary line is the only signal of findings: their presence or count never changes its exit status, because a non-zero status from the first phase would stop the run and hide the results of the phases after it. `dcf` exits 1 only when the single file it is named cannot be read or parsed. `yml` exits 1 when findings are left. `chk-data all` runs `dcf`, then `yml`; the first phase that exits non-zero ends the run with its status and says so on standard error: `chk all: FAILED at <phase> — not run: <phases after it>`, or `chk all: FAILED at <phase>` for the last one. A setup error of a phase, and a yamllint run that fails, exit 2; a usage error of the runner exits 1.
+
+## Verification order (MANDATORY)
+
+After changing data files, **always** verify in this order, with the scope the moment of the work calls for:
+
+| Moment | Check |
+|---|---|
+| After every task or fix | local (step 1) |
+| Implementation complete; after a cycle of review and fixes | whole project (step 2) |
+| Before any commit | whole project (step 2) |
+| Final gate (step 4) | whole project |
+
+Every step goes through the runner — `chk-data` runs both phases with the canon's rule set and one waiver mechanism; running yamllint directly reports a different set. `-q` is mandatory on every invocation. A project that declares `data.check_cmd` runs that command instead at every step (§ Project runner).
+
+1. **Local check — both phases on each changed file**, after every task and every fix:
+   ```bash
+   bash ./cli/chk-data all <file> -q
+   ```
+   If more than three files in the same directory changed, target the directory instead of one-by-one — `bash ./cli/chk-data all <dir>/ -q`. A changed file leaves the loop clean as a whole: findings that were there before the edit are fixed in the same pass.
+2. **Whole-project check**, from the project root, when the implementation is complete, after each cycle of review and fixes, and before any commit — not after a single task or fix:
+   ```bash
+   bash ./cli/chk-data all -q
+   ```
+3. **Guideline review**: run the reviewer phase once the checks are clean — it covers what no checker can (whether a purpose comment states a purpose, whether a key says what its value is, whether an entry carries anything, guideline conformance):
+   ```bash
+   bash ./cli/chk-data review
+   ```
+   Unlike steps 1-2, this one does not belong in the edit loop: it runs at the end of a logical piece of work, and is mandatory at the end of a full cycle of planned work. See `## Guideline review phase` below.
+4. **Final gate** — once, when the whole work is finished: `chk-data all -q` with no path, from the project root. It starts only when nothing is left open: the implementation is complete, the last review left no open finding, and every fix is done. Never after a single task, a single fix, or one review round, and never as a pre-commit step. Read the full output; a filtered view (`head`, `grep`, `tail`) hides findings. Green means exit 0 and a `Success` summary line from every phase — `dcf` reports its findings in the summary line, never in the exit status; anything red keeps the work open and is reported with the failing names, never presented as passing or dismissed as pre-existing.
+   ```bash
+   bash ./cli/chk-data all -q
+   ```
+
+## Checks of the `dcf` phase
+
+| Check | Finding | Waivable |
+|---|---|---|
+| `parse` | A JSON, JSONC, JSON5, JSON Lines or TOML file that does not parse — in strict JSON and JSON Lines also a comment, a trailing comma, `NaN`, `Infinity`, a control character inside a string, or anything but whitespace after the top-level value; in JSON Lines a blank line; a file of any format, YAML included, that cannot be read as UTF-8 text. A YAML file that can be read never gets this finding: its syntax is the `yml` phase's. | no |
+| `indent` | A tab in leading whitespace; in the JSON family, a line that starts with a value, a key, a comment or a closing bracket and is not indented two spaces for every bracket open at its start, one level fewer when it starts by closing one; a line of a JSON Lines file outside the first column; in TOML, a line inside an array or an inline table not indented two spaces per bracket open at its start, counted from the line the outermost bracket opened on. In YAML only the tab: nesting depth is the `yml` phase's `indentation`. | no |
+| `line-length` | A line longer than the limit, unless the overflow is one token without whitespace. | no |
+| `blank-lines` | Two blank lines in a row; a blank line at the start of a file of more than one line; a blank line directly before a line that starts by closing a bracket. | no |
+| `whitespace` | Trailing whitespace; a file that does not end with exactly one newline. | no |
+| `duplicate-key` | A key written twice in one object of the JSON family, compared after its escapes are resolved. | yes |
+| `json-layout` | Two members of an object written over several lines on one line; a space before the colon of a member, or not exactly one after it, in every object of the JSON family, one-line objects and JSON Lines lines included; an array of values that hold no other value spread over lines when it fits the line limit on one line at its column. | no |
+| `trailing-comma` | A comma after the last member of an object or the last item of an array in JSONC or JSON5. | yes |
+| `toml-layout` | An `=` of a key-value pair, inside an inline table too, without exactly one space on each side; a table header or array-of-tables header, other than the first of the file, not preceded by a blank line above the comment lines directly over it. | no |
+| `tool-directive` | The text `yamllint disable`, in any form and any letter case, anywhere in a data file of any format: in a comment, a string value, the content of a block scalar. | no |
+| `block-comment` | A block that follows a blank line and does not start with a comment of its own lines — a `waiver:` line is not one; a comment run whose first line is neither a marker nor part of a knowledge block and starts with a capital letter. | no |
+| `comment-placement` | A comment that shares its line with data. | no |
+| `marker-clause` | A marker with nothing after its colon; a `limit:` clause without a comma between the ceiling and the upgrade path; a `Decision:` thesis without a dash (`—`, or `-` with whitespace before it and whitespace or the end of the line after it) between the choice and the reason; a `Contract:` line that carries text after the colon, or one with no text below it; a `Domain(…):` whose group has fewer than two segments, or a segment that is not a lowercase letter followed by lowercase letters, digits and hyphens, or whose first text line is not a `# Title`; a `Domain(unfiled):` block; a `Contract:` or `Domain(…):` block not separated by a blank line from what stands above and below it. | no |
+| `language` | A letter outside the allowed languages in a comment. | yes |
+
+The comment checks — `block-comment`, `comment-placement`, `marker-clause`, `language` — run for YAML, TOML, JSONC and JSON5. JSON and JSON Lines have no comments and get none of them.
+
+The content of a YAML literal or folded block scalar, of a TOML multi-line string and of a JSON5 string continued over a line break is the author's own layout: the lines between its first and its last line are not checked, and its last line is checked only after the closing quotes.
+
+### A file that does not parse
+
+A JSON, JSONC, JSON5, JSON Lines or TOML file that does not parse gets exactly one `parse` finding, on the line the parser names or on line 1, and no other finding: its layout and its comments cannot be read with certainty, and no waiver is read from its raw text. A YAML file the checker's own reading cannot follow gets only the checks that read lines — a tab in the indentation, trailing whitespace, the end of the file, line length and `tool-directive` — and no comment check.
+
+### Line ends of a YAML file
+
+A YAML file is checked whatever its line ends: a line feed, a carriage return with or without a line feed after it, and the other characters YAML counts as a line end. Every finding of both phases names the line the YAML parser counts. The `yml` phase hands yamllint a copy of such a file with plain line feeds and puts the file's own path into the findings; the file on disk is never changed.
+
+## Guideline review phase
+
+`chk-data all` proves form. The rules that depend on meaning — the list under "What the review judges" below, each judged in review, and the comment rules `lazy-data.comment-guidelines.md` marks "judged in review" — belong to the review phase:
+
+- `bash ./cli/chk-data review [<path> ...]` collects the scope (the paths given, else the files changed against `HEAD` plus untracked ones; `--base <ref>` diffs against that ref instead) and every guideline layer that applies, writes a manifest, and names the `lazy-data.code-reviewer` agent to dispatch. It never calls a model itself and exits 2 while the review is pending.
+- The agent reads the manifest, judges each file against the list below, and writes its findings as JSON. It never edits the files it reviews.
+- `bash ./cli/chk-data review --render <findings.json>` prints the findings in the common format with their severity (`FAIL`, `WARN`, `INFO`) and exits 1 when a `FAIL` is among them.
+- The phase is not part of `all`: one dispatch carries the whole canon, so it runs once at the end of a unit of work, and is mandatory before that work is reported complete. A pending review is never passed over: the agent is dispatched, or the operator is asked what to do with the scope.
+
+What the review judges:
+
+- whether two files that do the same job are written the same way. Judged in review.
+- whether a key, a table or an entry carries anything, or is empty, unused or kept "for later". Judged in review.
+- whether a key names what its value is rather than how one consumer uses it, and whether the keys of one kind in one file share one casing style. Judged in review.
+- whether one value is written in two places of one file, or in two files one consumer reads, where the format itself does not need the repeat. Judged in review.
+- whether a renamed key was renamed everywhere, or an alias of the old name was left behind. Judged in review.
+- whether a purpose comment states the purpose of its block;
+- whether a waiver's reason makes the data right as written;
+- whether a `Contract:` records a promise something builds on and states what the other side may rely on rather than how the data delivers it, and whether a `Domain(…):` block describes the product without naming keys, tables or files;
+- whether a `Domain(…):` group is listed in the project's domain-groups dictionary, and whether a knowledge block sits above the entry it describes;
+- whether the change removed, reworded or moved a marker comment that was there before it, switched off or narrowed a check (an `exclude` entry, an extra allowed language, a raised line limit), or added a waiver where the data could be fixed instead.
+
+The process obligations of the canon — run `chk-data` after every task and before every commit, pass `-q`, bring a touched file fully clean, never run yamllint by hand, dispatch the writer agents for knowledge blocks, finish a unit of work with the review — bind whoever does the work. No run of a tool can see them; `/lazy-data.check-style` walks them step by step, and the reviewer reports a diff that shows one broken.
+
+## Rule set of the `yml` phase
+
+yamllint runs with the configuration the plugin ships, passed explicitly; a project's `.yamllint`, the user's own configuration and the `YAMLLINT_CONFIG_FILE` variable never change it. Its findings print under yamllint's rule names (`[colons]`). Every rule switched on reports at the error level:
+
+| Rule | Change | Why |
+|---|---|---|
+| `anchors` | on | An alias names an anchor declared above it. |
+| `braces`, `brackets` | on | No space inside the braces and brackets of a flow mapping or sequence. |
+| `colons` | on | No space before a colon, at most one after it. |
+| `commas` | on | No space before a comma, exactly one after it. |
+| `hyphens` | on | At most one space after the hyphen of a sequence item. |
+| `indentation` | on | Two spaces per level, and a sequence is indented under its key. |
+| `key-duplicates` | on | A key appears once in one mapping. |
+| `octal-values` | on | No implicit (`010`) or explicit (`0o10`) octal number: a reader takes it for a decimal one. |
+| `truthy` | on | The only truth values are `true` and `false`, in values and keys alike: `yes`, `on` and `True` read differently in different YAML versions. |
+| `comments`, `comments-indentation` | off | Comments are `dcf`'s `block-comment`, `comment-placement` and `marker-clause`. |
+| `empty-lines` | off | Blank lines are `dcf`'s `blank-lines`. |
+| `line-length` | off | Line length is `dcf`'s `line-length`, which accepts an overflow of one unbreakable token. |
+| `new-line-at-end-of-file`, `trailing-spaces` | off | Whitespace is `dcf`'s `whitespace`. |
+| `document-start`, `document-end` | off | A file of one document needs no `---` and no `...`. |
+| `empty-values` | off | An empty value is valid YAML; whether a key carries anything is judged in review. |
+| `float-values` | off | No canon rule on how a float is written. |
+| `key-ordering` | off | The order of keys is the author's. |
+| `new-lines` | off | Line ends are handled by the phase itself (§ Line ends of a YAML file). |
+| `quoted-strings` | off | No canon rule on quoting a string. |
+
+## Waivers
+
+A finding is silenced by a `waiver: <reason>` comment on the line directly above the line the finding names, in the comment syntax of the format. `lazy-data.comment-guidelines.md` § Waivers holds the full rule. Every yamllint finding of the `yml` phase can be waived; its `[parse]` finding for a YAML file that cannot be read as UTF-8 text cannot. A check of `dcf` marked "no" in the table above ignores waivers. JSON and JSON Lines have no comments, so nothing in them can be waived.
+
+## Configuration
+
+The runner reads the optional `[data.dcf]` table of the `project.toml` nearest to each path it is given, at or above that path and never above the repository root, so every path is checked under its own settings. Both phases read it: `yml` takes its files and its `exclude` from the same table and states its rule set itself (§ Rule set of the `yml` phase). The edit hook looks it up from the edited file. The review phase reads no settings. Every key is optional, and an absent key means the default.
+
+```toml
+[data.dcf]
+exclude = ["fixtures/**", "docs/export/**"]
+allowed_languages = ["english"]
+max_line_length = 117
+```
+
+- `exclude` — path globs, relative to the repository root, of files neither phase reads from a directory it walks. A file named explicitly on the command line is still checked. Default: none.
+- `allowed_languages` — languages whose letters the `language` check accepts, by name (`english`, `russian`, `greek`, …). Default: `["english"]`.
+- `max_line_length` — the limit of `line-length`. Default: 117.
+
+Some places are never walked, whatever the settings: `node_modules/`, `.venv/`, `vendor/`, `.obsidian/`, `.vscode/`, `.idea/` wherever they sit inside the project, `.git/`, and every file git ignores. A project that itself lies inside such a folder keeps its files. A file named explicitly on the command line is checked even when git ignores it or an `exclude` glob matches it, but never when it sits inside one of the folders listed here.
+
+## Project runner (`data.check_cmd`)
+
+A repo that ships its own check aggregator declares it once, so every agent and skill invokes the project's runner instead of the plugin wrapper:
+
+```json
+{
+  "data": {
+    "check_cmd": "./cli/chk"
+  }
+}
+```
+
+- **The key is optional.** Absent → `chk-data` is used, which is the default for a repo with no aggregator of its own.
+- **A declared runner is authoritative.** It replaces the wrapper at every step of the Verification order, including the `review` phase (`<check_cmd> review`). A local aggregator carries project configuration the plugin wrapper does not see; falling back to `chk-data` when `check_cmd` is set produces misleading results.
+- **The subcommand vocabulary is unchanged** — a project runner is expected to accept the same verbs (`all`, `dcf`, `yml`, `review`), delegating to the plugin where it has no implementation of its own.
+- This key supersedes a runner declaration written in prose in a project rule or a `docs/guidelines/data/*.md` overlay; when both exist, they must name the same command.
+
+## Never disable or relax a check without explicit approval (MANDATORY)
+
+Switching a check off instead of fixing what it reports is a serious violation. Without the operator's explicit approval, given for that exact change in the current conversation, nothing is added or changed that suppresses or weakens the pipeline: an `exclude` entry, an extra allowed language, a raised line limit, a yamllint config file in the project, a tool directive in a file. A waiver comment needs the same approval when the data could be fixed instead.
+
+When a check complains: fix the data. When the data is right and the check is wrong, propose a narrow waiver and ask.

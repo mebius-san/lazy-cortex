@@ -44,8 +44,8 @@ Every job under `.experts/.jobs/<expert-name>/<job-id>/` follows this structure:
 ├── request.json     # consumer-written (dispatcher) — job parameters + file-list arrays
 ├── config.json      # consumer-written (dispatcher) — agent ref + resolved protocols + git_author
 ├── READY            # consumer-written marker — pump picks up only after this exists
-├── source/...       # pump-written at claim from `config.json[source_paths]`; may be absent
-├── context/...      # pump-written at claim from `config.json[context_paths]`; may be absent
+├── source/...       # dispatcher-written inline content (`source_inline`) only; may be absent
+├── context/...      # dispatcher-written inline content (`context_inline`) and the pump's `base-merge.json` only; may be absent
 ├── result/...       # expert-written output files; layout is protocol's choice; may be absent
 ├── PID              # pump-written while expert subprocess is running
 ├── response.json    # expert-written
@@ -62,8 +62,8 @@ File-role summary:
 | `request.json` | dispatcher | job parameters + file-list arrays |
 | `config.json` | dispatcher | agent path-ref, resolved protocols list, git_author (consumed by pump at spawn time — REQUIRED, pump aborts with `logical` error if absent) |
 | `READY` | dispatcher | signals job is ready for pickup |
-| `source/` | pump | input files the expert processes — copied at claim from the repo-relative paths the dispatcher declared in `config.json[source_paths]`, beside whatever inline content the dispatcher wrote at dispatch |
-| `context/` | pump | reference files the expert may read — copied at claim from `config.json[context_paths]`, beside whatever inline content the dispatcher wrote at dispatch |
+| `source/` | dispatcher | inline input content only (`source_inline`), written at dispatch; declared files are never copied here — the expert reads them in place by the paths of `config.json[source_paths]` |
+| `context/` | dispatcher, pump | inline reference content only (`context_inline`), written at dispatch, plus the pump's own `base-merge.json`; declared files are never copied here — the expert reads them in place by the paths of `config.json[context_paths]` |
 | `result/` | expert | output files the expert writes |
 | `PID` | pump | process-id while expert is running; cleared on exit |
 | `response.json` | expert | outcome + optional result file-list |
@@ -72,7 +72,7 @@ File-role summary:
 | `dead.json` | pump | audit log of the kill (timestamps, signals) — paired with DEAD |
 | `CANCELLED` | `cancel-job` | terminal marker — the job was cancelled; `READY` is withdrawn and a running expert is stopped; outranks `DONE` and `DEAD` |
 
-**When the two input buckets are filled.** The dispatcher declares repo-relative paths; nothing is copied while the job is being queued. The pump copies each declared path when it **claims** the job, after any linked worktree for that job exists — a directory entry whole under `<parent-directory-name>-<directory-name>`, a file entry under its basename. So the buckets carry the work tree as it stands at claim time, not as it stood at dispatch. A declared entry that resolves outside the work tree, or that no longer exists when the pump claims the job, fails the job with an `outcome: error` of category `logical` — neither condition can resolve itself on a retry. The `source_inline` / `context_inline` pair remains dispatcher-written at dispatch time, for content that exists in no file.
+**Inputs are read in place.** A `source` / `context` manifest entry is a repo-relative path the expert reads in place from its working directory; the pump checks it exists at claim and copies nothing. `source/` and `context/` hold inline content only. The dispatcher declares repo-relative paths; nothing is copied while the job is being queued or when it is claimed. The pump checks every declared entry when it **claims** the job, after any linked worktree for that job exists: an entry that is not a string, that resolves outside the work tree, or that does not exist fails the job with an `outcome: error` of category `logical` — none of these can resolve itself on a retry. The claim head the pump records is the commit the inputs were checked against; the expert reads each input at that commit or after it, as it stands when the expert reads it. The prompt lists each entry as `- source input:       <rel>` / `- context input:      <rel>`, relative to the expert's working directory. The `source_inline` / `context_inline` pair is dispatcher-written at dispatch time, for content that exists in no file. A bundle queued before inputs were read in place (its `config.json` lacks `inputs_in_place`) fails at claim with an `outcome: error` of category `logical`, before any spawn; its caller dispatches the work again.
 
 Any of the `source` / `context` / `result` subdirs may be absent when no files of that kind exist for the job. The corresponding arrays in JSON may be omitted or empty. When a subdir IS present but the matching `request.json` array is empty/absent, the expert receives the directory path in its prompt but no per-file descriptions — protocols should populate the array whenever the dir contains files.
 
@@ -91,6 +91,8 @@ Any of the `source` / `context` / `result` subdirs may be absent when no files o
   "role": "<free-form string — agent self-label, transport only>",
   "request": "<free-form prose — what the consumer is asking the expert to do>",
 
+  // source / context entries describe inline content in the job dir; manifest
+  // inputs are listed by the prompt's `source input` / `context input` lines
   "source": [
     {
       "path": ".experts/.jobs/<expert>/<job-id>/source/<...>",
@@ -122,7 +124,7 @@ Standard field semantics:
 - **`mode`** — closed enum the protocol defines; structural classification the dispatcher derives from the expert's wiring (typically the bucket the expert sits in). The protocol's per-mode rules describe what the dispatcher will accept back from each mode — wire-side ownership / IO contract, never agent behaviour. Optional: protocols whose dispatches are uniform across all consumers may omit `mode` entirely.
 - **`role`** — free-form string transported from the expert's config to the agent verbatim. Pure self-label; the dispatcher does NOT enforce semantics. Two experts sharing a `mode` (same bucket) may carry different `role` values. Protocols MUST NOT enumerate `role` values or define per-role rules — that's agent-side behaviour, not wire contract.
 - **`request`** — free-form prose: the actual instruction or question. Not metadata. Protocol may suggest a template.
-- **`source` / `context` / `result`** — optional file-list arrays. Each entry: `{path, description}`. `path` is full from the source repo root (where the daemon spawned the expert with `cwd=<source-repo>`). Expert reads / writes via these paths directly with `Read` / `Write`. When the corresponding directory exists on disk but its array is absent in `request.json`, the expert sees only the directory path in its prompt (no per-file descriptions) — protocols should populate the array whenever the dir contains files.
+- **`source` / `context` / `result`** — optional file-list arrays. Each entry: `{path, description}`. Expert reads / writes via these paths directly with `Read` / `Write`. An entry under the job dir (`source/<file>`, `context/<file>`) describes inline content the dispatcher wrote there. A protocol may also let an entry describe a manifest input, read in place, as long as it marks such entries so the two kinds stay apart — the doc-review protocol gives them `"root": "repo"`. A manifest input's `path` is repo-relative and resolves from the expert's working directory: the checkout the daemon spawned it in, or the job's linked worktree for a `workspace: branch` job. The prompt lists the same inputs on its `source input` / `context input` lines. When the corresponding directory exists on disk but its array is absent in `request.json`, the expert sees only the directory path in its prompt (no per-file descriptions) — protocols should populate the array whenever the dir contains files.
 
 ### response.json
 
@@ -211,11 +213,11 @@ and what to focus on. E.g. "Review walkthroughs/foo.md for accuracy and tone."
 ### 4.4 Per-kind subdir contents
 
 For each `kind`, specify:
-- what goes in `source/` (required files, naming conventions), **and the manifest that produces it** — which repo-relative paths the dispatcher declares as `source_paths`, each named as a file or a directory, since a directory lands under `<parent-directory-name>-<directory-name>` and a file under its basename
+- what goes in `source/` (required files, naming conventions), **and the manifest that names it** — which repo-relative paths the dispatcher declares as `source_paths`, each a file or a directory the expert reads in place; `source/` itself holds inline content only
 - what goes in `context/` (optional supporting files), and the same manifest declaration for `context_paths`
 - what the expert writes to `result/` (output files, naming conventions)
 
-The manifest half is dispatcher-facing only. The expert-facing half is unchanged: the expert finds its input at `source/<file>` and never reads a manifest.
+The manifest half is dispatcher-facing; the expert sees its entries as `source input` / `context input` prompt lines and reads each at that repo-relative path from its working directory, never from `source/`. Inline content, when the dispatcher wrote any, is at `source/<file>` / `context/<file>`.
 
 ### 4.5 Extra `request.json` fields
 
@@ -246,7 +248,7 @@ If none: state "No extra fields."
 ### 4.8 Side-effects rules
 
 State explicitly:
-- what the expert **may** write outside `result/` (e.g. editing `source/` files in-place for `kind=review`)
+- what the expert **may** write outside `result/` (e.g. editing a declared `source` input in place for `kind=review`; an input is never edited unless the protocol says so)
 - what the expert **must not** write (e.g. must not modify files outside `.experts/.jobs/<job-id>/`)
 
 ### 4.9 Error categories used

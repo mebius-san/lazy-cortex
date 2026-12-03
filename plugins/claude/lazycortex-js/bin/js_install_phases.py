@@ -359,7 +359,7 @@ class Phase2Wrappers(BaseInstallPhase):
     ( "templates/cfg-wrapper.sh", "cfg-js" ),
     ( "templates/chk-wrapper.sh", "chk-js" ),
     ( "templates/tst-wrapper.sh", "tst-js" ),
-    ( "bin/js_locator.py", "lazy_js_locator.py" ),
+    ( "bin/js_locator.py", "cortex/lazy_js_locator.py" ),
     ( "templates/eslint-base.config.mjs", "eslint/lazy-js-base.mjs" ),
     ( "templates/tsconfig-base.json", "tsconfig/lazy-js-base.json" ),
   )

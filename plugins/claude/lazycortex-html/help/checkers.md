@@ -11,8 +11,8 @@ source_skills:
   - hcf.py
   - html_changed_files.py
   - html_review.py
-last_regen: 2026-12-02
-source_sha: 1f9dc51178154ac9b64448a170469e242a97e3e2
+last_regen: 2026-12-03
+source_sha: bcbf35409a05e8ec42761163dbc70046e5205245
 surface_sha: e7110eab0731d967542961891002b26fefcbb1adae9133002cb546e676e51169
 ---
 # Checking markup with one command
@@ -33,7 +33,7 @@ A page without template tags is simply a template that uses none, so there is no
 
 **The changed-files listing** is the plugin's `changed-files` verb. It prints the changed and untracked files that carry one of the plugin's extensions, one repo-relative path per line, relative to `HEAD`. Deleted files, minified stylesheets, dependency and vendor folders and paths your project excludes are left out. `/lazy-html.check-style` uses it to find its scope when you name no files; it needs a git repository.
 
-**`/lazy-html.check-style`** is the guided pass you run after a batch of markup edits and before committing. It works through seven steps and reports one outcome line per step: read the canon and your project overlays; identify the modified files; review them manually for what no checker can prove (purpose comments, names, repeated structure, values that deserve a custom property, waiver reasons, knowledge blocks, preserved markers); run `chk-html all` on the files and then on the whole project; run the guideline review; fix what remains; re-verify. Findings are fixed in the markup, never by switching a check off.
+**`/lazy-html.check-style`** is the guided pass you run after a batch of markup edits and before committing. It works through seven steps and reports one outcome line per step: read the canon and your project overlays; identify the modified files; review them manually for what no checker can prove (purpose comments, names, repeated structure, values that deserve a custom property, waiver reasons, knowledge blocks, preserved markers); run `chk-html all` on the files and then on the whole project; run the guideline review; fix what remains; re-verify. Findings are fixed in the markup, never by switching a check off or narrowing one. Code inside a `<script>` element is left as it is. When a `Contract:` or `Domain(…):` block is missing, the pass dispatches `lazy-html.contract-writer` or `lazy-html.domain-writer` to write it instead of writing it by hand.
 
 ## How they work together
 

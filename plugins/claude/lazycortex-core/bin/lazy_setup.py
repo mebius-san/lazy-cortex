@@ -106,7 +106,9 @@ _K_ROOT = "root"
 # derived per run — a headless agent needs the verdict BEFORE any installer runs, and every
 # installer documents its writes under these roots (`.claude/` mirrors and settings, Obsidian
 # and git-hook bootstraps, run logs, daemon state, tracked migration stamps, the Python runner
-# wrappers, `pyproject.toml` and guideline overlays, the git and lazy ignore/attribute files).
+# wrappers, `pyproject.toml` and guideline overlays, the git and lazy ignore/attribute files, the
+# root config files the js, html and data installs create or complete: `package.json` with its
+# lockfile, `eslint.config.mjs`, `tsconfig.json`, `project.toml`).
 # The plugin-authoring tree `plugins/claude/` is not among them: installers and repairs only
 # read plugin sources there, so an operator's dirty plugin source never blocks a headless run.
 # The one root an operator can move, the spec content root, is read from the repo's settings
@@ -115,7 +117,8 @@ _K_ROOT = "root"
 # waiver: repo-relative roots the install chain owns, not reusable domain keys
 WRITE_SCOPE = (
     ".claude/", ".obsidian/", ".githooks/", ".experts/", ".logs/", ".runtime/", ".state/", "cli/",
-    "docs/guidelines/", ".gitignore", ".gitattributes", ".lazyignore", "pyproject.toml")
+    "docs/guidelines/", ".gitignore", ".gitattributes", ".lazyignore", "pyproject.toml", "project.toml",
+    "package.json", "package-lock.json", "eslint.config.mjs", "tsconfig.json")
 # waiver: the lazycortex settings file and the spec plugin's content-root key (lazycortex-specs `spec_paths`)
 _LAZY_SETTINGS_REL, _SPEC_SECTION, _SPEC_ROOT_KEY = ".claude/lazy.settings.json", "spec", "vault_root"
 # waiver: the spec plugin's default content root (lazycortex-specs `spec_paths.DEFAULT_VAULT_ROOT`)

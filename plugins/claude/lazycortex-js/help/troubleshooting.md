@@ -14,9 +14,9 @@ source_skills:
   - lazy-js.audit
   - lazy-js.check-style
   - lazy-js.install
-last_regen: 2026-12-02
-source_sha: 6714710b355cb631b3a2a10d6f4750624bb8b33c
-surface_sha: acd8c86dd7ed44a7a45a55231165d64651febb70b80a3ed6c9caa1c1bd63894e
+last_regen: 2026-12-03
+source_sha: 1b62453c4ad8bc1505ed6d5a52d3757a589215a2
+surface_sha: bf40095b2045fca1d39a2170ec19d8d98ca40ba961a8dc2199cacf98c5bf358f
 ---
 
 # Troubleshooting
@@ -92,6 +92,20 @@ The `package.json` at the repo root is not valid JSON.
 **Fix**
 
 Fix the JSON in `package.json` and run `/lazy-js.install` again.
+
+---
+
+**Symptom**
+
+Step 7.7 of the install answers `error` when it adds the worktree links.
+
+**Likely cause**
+
+The `daemon.git.worktree_links` value in `.claude/lazy.settings.json` is not a list, or `daemon.git` is not an object.
+
+**Fix**
+
+Make `worktree_links` a list of repo-relative paths, as the install's own failure note says, then run `/lazy-js.install` again.
 
 ---
 
@@ -253,33 +267,36 @@ flowchart TD
 ### Install steps 4 to 7.8
 
 ```mermaid
-%%{init: {'themeVariables':{'lineColor':'#000','textColor':'#000','edgeLabelBackground':'#fff'},'themeCSS':'.edgeLabel{background-color:transparent!important}.edgeLabel p{background-color:transparent!important}','flowchart':{'diagramPadding':5,'useMaxWidth':true}}}%%
-flowchart TD
-  installSymptom{"Which symptom does the failing install show?"}
-  modulesRefreshProtected{"Protected mode?"}
+%%{init: {'themeVariables':{'background':'transparent','lineColor':'#000','textColor':'#000','edgeLabelBackground':'#fff'},'themeCSS':'.edgeLabel{background-color:transparent!important}.edgeLabel p{background-color:transparent!important}','flowchart':{'diagramPadding':5,'useMaxWidth':true}}}%%
+flowchart LR
+  failingSymptom["Which symptom does the failing install show?"]
+  protectedMode{"Protected mode?"}
+  fixManualEdits["Make the edits the manual_edits notes name, re-run /lazy-js.install"]
+  fixPackageJson["Fix the JSON in package.json, re-run /lazy-js.install"]
+  fixWorktreeLinks["Make worktree_links a list of repo-relative paths, re-run /lazy-js.install"]
+  fixDetailRerun["Fix what the detail names, re-run /lazy-js.install or run cfg-js"]
+  fixDetailInteractive["Fix what the detail names, run cfg-js from an interactive session"]
+  cloneDaemonCheckout["Clone the daemon checkout to that location, or repoint with the daemon run-here verb"]
 
-  manualEditsFix["Make the edits the manual_edits notes name, re-run /lazy-js.install"]
-  worktreeLinkFix["Fix the JSON in package.json, re-run /lazy-js.install"]
-  refreshFixOpen["Fix what the detail names, re-run /lazy-js.install or run cfg-js"]
-  refreshFixProtected["Fix what the detail names, run cfg-js from an interactive session"]
-  daemonModulesFix["Clone the daemon checkout to that location, or repoint with the daemon run-here verb"]
+  failingSymptom -->|"Step 4: package-manual-edit"| fixManualEdits
+  failingSymptom -->|"Step 7.7: worktree-link-failed"| fixPackageJson
+  failingSymptom -->|"Step 7.7: error on worktree links"| fixWorktreeLinks
+  failingSymptom -->|"Step 7.8: modules-refresh-failed"| protectedMode
+  failingSymptom -->|"Step 7.8: daemon-modules-missing"| cloneDaemonCheckout
+  protectedMode -->|no| fixDetailRerun
+  protectedMode -->|yes| fixDetailInteractive
 
-  installSymptom -->|Step 4: package-manual-edit| manualEditsFix
-  installSymptom -->|Step 7.7: worktree-link-failed| worktreeLinkFix
-  installSymptom -->|Step 7.8: modules-refresh-failed| modulesRefreshProtected
-  installSymptom -->|Step 7.8: daemon-modules-missing| daemonModulesFix
-  modulesRefreshProtected -->|no| refreshFixOpen
-  modulesRefreshProtected -->|yes| refreshFixProtected
-
+  classDef entry fill:#1e3a5f,stroke:#4a90e2,color:#fff
   classDef guard fill:#5f4a1e,stroke:#e2a14a,color:#fff
-  classDef success fill:#0d4d2a,stroke:#4ae290,color:#fff,stroke-width:2px
-  class installSymptom guard
-  class modulesRefreshProtected guard
-  class manualEditsFix success
-  class worktreeLinkFix success
-  class refreshFixOpen success
-  class refreshFixProtected success
-  class daemonModulesFix success
+  classDef action fill:#1e5f3a,stroke:#4ae290,color:#fff
+  class failingSymptom entry
+  class protectedMode guard
+  class fixManualEdits action
+  class fixPackageJson action
+  class fixWorktreeLinks action
+  class fixDetailRerun action
+  class fixDetailInteractive action
+  class cloneDaemonCheckout action
 ```
 
 ### Audit check

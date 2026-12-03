@@ -4,6 +4,14 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 
 ## lazycortex-core
 
+### 12.5.0 — 2026-12-03 UTC
+
+- Expert jobs now read their inputs in place from the working directory instead of copying them into the job bundle. The pump checks that the inputs exist when it claims a job.
+- A job queued before this change fails at claim and is dispatched again, instead of being copied.
+- Headless autosetup now runs an install step whose command also writes `.gitignore`. It also commits the root config files that the js, html and data installs create.
+- Migration steps may write the consumer's `cli/` directory, where install deploys wrappers and helpers.
+- Agent model tiers now cover the `lazycortex-data` plugin, and `lazy-core.doctor` delegates to it.
+
 ### 12.4.1 — 2026-12-02 UTC
 
 - Plugin migration steps can now write `project.toml` and the `lazy.settings.json` of a nested subproject, so an update can repair those files too.
@@ -913,6 +921,11 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 - `lazy-log.audit` verifies the logging rule is installed and coherent.
 
 ## lazycortex-specs
+
+### 17.0.5 — 2026-12-03 UTC
+
+- Registering a new product no longer fails when a note sits in a folder that does not exist yet: its language is taken from the nearest existing folder.
+- Coherence checks now always read their inputs in place; a job queued before this change fails at claim and is dispatched again.
 
 ### 17.0.4 — 2026-12-02 UTC
 
@@ -1899,6 +1912,10 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 
 ## lazycortex-review
 
+### 6.17.4 — 2026-12-03 UTC
+
+- Review writers and the coordinator now read repository inputs in place instead of from copies, so guidelines that share a basename no longer cause a refusal.
+
 ### 6.17.3 — 2026-12-02 UTC
 
 - _no user-visible changes_
@@ -2700,6 +2717,13 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 
 ## lazycortex-python
 
+### 8.0.0 — 2026-12-03 UTC
+
+- **Breaking:** the plugin locator now lives at `cli/cortex/lazy_python_locator.py`, and the `cfg-py`, `chk-py` and `tst-py` wrappers and the mypy shim run it from there. Install never deletes files, so the old `cli/lazy_python_locator.py` stays behind unused; `/lazy-core.setup` removes it.
+- `pcf` and `toi` now count source lines the way the Python tokenizer does, so line counts match what the checker reports.
+- The style rule now names both lines the line-length check skips: a line with a URL and, outside docstrings, a line starting with a string literal's opening quote.
+- The coding canon says that fewer classes or methods is never an advantage when weighing designs, and no longer limits custom exceptions to conditions callers catch separately.
+
 ### 7.2.0 — 2026-12-02 UTC
 
 - Format and type-only-import checker findings now name their check in brackets, and the summary line gives the number of findings. The guidelines list every check by that name and state the rules the checker already enforced, including the ban on parent-package imports.
@@ -3068,6 +3092,10 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 
 ## lazycortex-wiki
 
+### 5.2.2 — 2026-12-03 UTC
+
+- The wiki curator now reads the node in place instead of a copy placed in its job, so classification and linking always see the current file.
+
 ### 5.2.1 — 2026-12-02 UTC
 
 - The plugin's locator tool gains a `nearest` command that prints the closest directory, at or above the starting point, that holds a given path. It exits with an error naming the path and the starting point when none is found.
@@ -3414,6 +3442,13 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 
 ## lazycortex-js
 
+### 1.0.0 — 2026-12-03 UTC
+
+- **Breaking:** install now deploys the plugin locator to `cli/cortex/lazy_js_locator.py` instead of `cli/lazy_js_locator.py`, and the `cfg-js`, `chk-js` and `tst-js` wrappers run it from there. The old copy in `cli/` is never updated again, so `/lazy-core.setup` removes it once the new copy is in place.
+- `lazy-js.install` places the locator in `cli/cortex/` and refreshes the wrappers to match.
+- The JavaScript coding guidelines now say that having fewer classes or methods is never an advantage, and custom errors are no longer limited to conditions callers catch separately, so reviews judge against the updated rules.
+- `lazy-js.audit` names the repair route for check 3 exactly as the check prints it.
+
 ### 0.3.0 — 2026-12-02 UTC
 
 - Every format-checker finding now names its check in brackets (`<path>:<line>: note: [<check>] <message>`), and the summary line gives the number of findings. The guidelines list each check beside the rule it enforces.
@@ -3437,6 +3472,14 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 
 ## lazycortex-html
 
+### 2.0.0 — 2026-12-03 UTC
+
+- **Breaking:** `chk-html` now reads its checker settings from the `[html.hcf]` table of `project.toml`, so the update removes the unused `exclude`, `allowed_languages` and `max_line_length` keys from the `html` section of every `.claude/lazy.settings.json` in the checkout. `html.check_cmd` and any other key you added stay; `/lazy-core.setup` applies it.
+- **Breaking:** Install now places the plugin locator at `cli/cortex/lazy_html_locator.py`, and the `chk-html` wrapper runs it from there, so the update deletes the old `cli/lazy_html_locator.py` copy once the new one is in place; `/lazy-core.setup` applies it.
+- Every `lazy-html.audit` finding that asks you to act now ends with the route that repairs it.
+- A real waiver in a file that fails to parse is no longer lost; waivers are read from every comment layer.
+- Install and migration writes to settings and project files are now atomic, so an interrupted run no longer leaves a half-written file.
+
 ### 1.0.0 — 2026-12-02 UTC
 
 - **Breaking:** The update removes the `html` section from every `.claude/lazy.settings.json` in the checkout, because the checker no longer reads it. Every other byte of those files stays as it was. `/lazy-core.setup` applies this.
@@ -3457,3 +3500,19 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 ### 0.1.0 — 2026-11-30
 
 - Initial scaffold. HTML and template markup discipline as a plugin: rules, reference guidelines, a markup checker, and the HTML language provider for other lazycortex plugins.
+
+## lazycortex-data
+
+### 0.1.0 — 2026-12-03 UTC
+
+- First release: one canon for YAML, JSON, JSONC, JSON5, JSON Lines and TOML files, so data files are held to the same standard as code.
+- New `chk-data` checker catches unparseable JSON-family and TOML files, duplicate keys, layout drift and misplaced comments, and runs yamllint at a pinned version with the canon's rule set. Both phases share one finding format and one `waiver:` mechanism.
+- A hook checks every file Claude edits or writes and feeds the findings into the next turn. It never blocks the edit and stays silent on a clean file.
+- New `/lazy-data.install` sets the plugin up in a project without questions and is safe to re-run. It deploys the checker wrapper, rules, overlay stubs, file templates and yamllint.
+- New `/lazy-data.audit` reports whether the setup is sound, read-only, with a repair route for each finding.
+- New `/lazy-data.check-style` runs the checker and the guideline review, and reads changed data files against the canon.
+- New `lazy-data.code-reviewer` agent judges what no checker can prove, reports findings only and never edits. `chk-data review` hands it the scope and every guideline layer that applies.
+- New `lazy-data.domain-writer` and `lazy-data.contract-writer` agents record product rules (`Domain(...)`) and promises other code builds on (`Contract:`) as comments in YAML, TOML, JSONC and JSON5.
+- Plugin acts as the YAML, JSON and TOML language provider, so knowledge blocks in data-file comments reach the wiki like those in code.
+- Per-format file templates make a new data file start from the canon's structure. Per-project overlay guidelines under `docs/guidelines/data/` extend the canon.
+

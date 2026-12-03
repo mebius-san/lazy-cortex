@@ -6,11 +6,13 @@ diagram_spec:
   request: "Sequence of the first-check journey: the user runs /lazy-js.install, which writes rules, cli wrappers, project config and node_modules; the user runs chk-js all -q and tst-js -q to confirm a clean baseline; the user edits a JavaScript file and the check-style hook reports format violations as context right after the edit; the user runs /lazy-js.check-style, which reviews the change, runs chk-js and tst-js, fixes issues and re-verifies; the run ends with zero violations."
 source_skills:
   - lazy-js.install
+  - chk
+  - tst
   - lazy-js.check-style
   - lazy-js.check-style.sh
-last_regen: 2026-12-02
-source_sha: 6714710b355cb631b3a2a10d6f4750624bb8b33c
-surface_sha: 4b20679ff992944df6e147ee0ea2744c9244a5babd9ef2b1db45908c6b707dfe
+last_regen: 2026-12-03
+source_sha: 1b62453c4ad8bc1505ed6d5a52d3757a589215a2
+surface_sha: b12060482c53632a9db5946ff4b266cbbd431fd91231acb9819abfbeabccca6c
 ---
 # Install the plugin and run your first check
 

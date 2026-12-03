@@ -7,8 +7,8 @@ diagram_spec:
 source_skills:
   - lazycortex-html
   - html_blocks.py
-last_regen: 2026-12-02
-source_sha: 1f9dc51178154ac9b64448a170469e242a97e3e2
+last_regen: 2026-12-03
+source_sha: bcbf35409a05e8ec42761163dbc70046e5205245
 surface_sha: 38caf9e7a9ce197957e1cfbd8631275a4d2e78b9e0c72ad7e53222b3a5d63f2a
 ---
 

@@ -1,7 +1,7 @@
 ---
 chapter_type: walkthrough
 summary: Add a named expert role and dispatch your first async job — keep working while the daemon runs it, then collect the result.
-last_regen: 2026-12-02
+last_regen: 2026-12-03
 diagram_spec:
   anchor: "How the pieces fit"
   request: "Sequence diagram showing a user dispatching a job via /lazy-expert.dispatch-job, the daemon picking it up from the .experts/.jobs/ queue, the expert agent writing response.json + DONE marker, and the user collecting the result via /lazy-expert.collect-job. Nodes: User, Claude session, .experts/.jobs/ queue, daemon (runner), expert agent."
@@ -11,8 +11,8 @@ source_skills:
   - lazy-expert.dispatch-job
   - lazy-expert.list-jobs
   - lazy-expert.collect-job
-source_sha: 091dfc8d092f1ccd84cd1fc0a9bf6f1e7ad1c364
-surface_sha: 3c46aa840299aa78b019b3b3404fa4943031e3881108969f7d069ae3b1d1b39a
+source_sha: dce517534c96cad23f7509bc0be76b98bcfbd761
+surface_sha: 5f2ac27a48eb808992989eb31ce6691804de4cbb0eeac243baf5d6d9b560c7d7
 ---
 # Add a named expert and dispatch your first async job
 
@@ -92,8 +92,8 @@ Optional inputs:
 
 - `inherit_protocols` — `true` or `false`. When the job is dispatched from a routine or another job, `true` (also the behavior when you omit it) gives it that dispatcher's protocols first, then the ones in `protocols`; `false` gives it only the `protocols` you pass. A non-boolean value, `null` included, is refused and no job is queued.
 
-- `source` and `context` — lists of `{"path": "<repo-relative path>"}` objects naming repository files the expert should read. These are manifests, not content: nothing is copied when you dispatch. The pump copies each file into the job's `source/` or `context/` folder when it claims the job, so the expert sees the file as it stands at claim time. A path that has been deleted by then fails the job; re-dispatch with the current path.
-- `source_inline` and `context_inline` — filename-to-text maps, for content that exists in no file.
+- `source` and `context` — lists of `{"path": "<repo-relative path>"}` objects naming repository files the expert should read. These are manifests, not content: nothing is copied, at dispatch or at claim. The expert reads each file in place, from its working directory, as the file stands when it reads it. When the pump claims the job it checks that every entry is a string, exists, and lies inside the work tree; an entry that fails the check fails the job, so re-dispatch with the current path.
+- `source_inline` and `context_inline` — filename-to-text maps, for content that exists in no file. These are written at dispatch into the job's `source/` and `context/` folders, which hold inline content only.
 - `result` — a list of `{"path": "result/<filename>"}` objects; each creates an empty placeholder file for the expert to fill.
 - `can_commit_in_repo` — `true` or `false`, overriding the expert's commit default for this one job.
 

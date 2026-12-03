@@ -221,12 +221,12 @@ _JOB_MARKER_CANCELLED = "CANCELLED"
 
 # Mirrored job-bundle lifecycle markers from the same runtime: `READY` is touched last by a
 # dispatch (the bundle is complete and queued), `PID` is written by the pump the moment it
-# claims the job and copies its `source/` / `context/` from the tree as it stands then.
+# claims the job and checks its declared inputs against the tree as it stands then.
 _JOB_MARKER_READY = "READY"
 _JOB_MARKER_PID = "PID"
 
 # Mirrored claim-time artifact from the same runtime: the commit the work tree stood at when the
-# pump claimed the job, i.e. the tree its `source/` / `context/` were copied from.
+# pump claimed the job: the commit the job's inputs were checked against; the job read them at or after it.
 _JOB_ARTIFACT_CLAIM_HEAD = "claim_head"
 
 # Mirrored job-bundle directory layout: `<repo>/.experts/.jobs/<expert>/<job_id>/`.
@@ -427,7 +427,7 @@ def is_job_queued(repo_root: Path, expert: str, job_id: str) -> bool:
 
 def read_job_claim_head(repo_root: Path, expert: str, job_id: str) -> str | None:
   """
-  Read the commit a claimed job's inputs were copied from.
+  Read the commit a claimed job's inputs were checked against; the job read them at or after it.
 
   Args:
     repo_root: The repository root holding `.experts/.jobs/`.

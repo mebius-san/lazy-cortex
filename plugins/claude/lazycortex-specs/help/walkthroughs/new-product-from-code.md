@@ -1,7 +1,7 @@
 ---
 chapter_type: walkthrough
 summary: Register a product bound to existing code, generate vision/design/tech docs from source, then gap-scan for anything missed.
-last_regen: 2026-12-02
+last_regen: 2026-12-03
 diagram_spec:
   anchor: "How the skills hand off"
   request: "Sequence diagram showing the three-skill journey: operator runs lazy-spec.product-config to register the product and write settings, then runs lazy-spec.create-from-code to scan source and produce vision + design + tech docs (and scaffold any candidate features), then runs lazy-spec.coverage to gap-scan the code against the spec tree and materialize anything missed; show the operator, each skill, and the spec vault as actors, with the key handoff points between them."
@@ -10,8 +10,8 @@ source_skills:
   - lazy-spec.create-from-code
   - lazy-spec.create-feature
   - lazy-spec.coverage
-source_sha: 63a57e631bfd46103a86184a6d0c0699469218d5
-surface_sha: 07f6bd96064f9ad7f74aee79bce66ca3ca8233fdd2959088a7ee840f2f18f3b2
+source_sha: 9ec7aeb93ecd0db127277c43ad8d2cb180652f48
+surface_sha: eece10972ffe2f198fa512bf8aa9b4f6d993b8d6a7bd36e1e3fb1bb9f98fa01a
 ---
 # How do I get specs for a codebase that already exists?
 
@@ -70,7 +70,7 @@ The key decisions you will make:
 - **Source paths** — the subdirectories of this repository that this product covers. A single path like `src/api` is fine; you can add more paths if the product spans multiple subdirectories. The skill validates that each path exists on disk.
 - **Dependencies** — the skill dispatches a read-only scan of your source paths and presents each detected dependency (internal products or external packages) for you to accept or skip, one at a time.
 - **Icon** — every product gets one: pick a concrete suggestion or type your own, or decline and the product still gets the default `LiPackage` — a product never ends up icon-less in the file explorer. The product root is also the only ordinary container the wizard paints a colour on (a neutral, state-independent shade); the group folders that appear under it as you add assets carry no colour of their own.
-- **Guidelines** (optional) — per-role file paths whose contents are folded into an expert's job context whenever an operator later ticks a launch checkbox on this product's assets, and into the expert jobs of the review rounds that run on this product's documents.
+- **Guidelines** (optional) — per-role file paths (plus an optional `*` entry that applies to every role). The paths themselves travel in the `guidelines` field of the job's payload whenever an operator later ticks a launch checkbox on this product's assets or a release job runs, and the expert reads each file in place; the file contents are never copied into the job. A path that does not resolve is not dropped silently: it shows up as a warning in the asset's `# History` section on every dispatch, so a typo stays visible until you fix it.
 - **Asset types** — optional; declare any beyond the shipped feature/change/bug/content/research/release set now, or later via `/lazy-spec.add-asset-type`. The wizard delegates this: declaring a type is a separate run of that skill once the product is fully written and audited.
 - **Workflow mode** — `full` (the default: approved assets are implemented, tested and shipped by the product's releases) or `spec-only` (no releases: an asset is released only by an explicit operator word once its start document is approved). Most code-bound products want `full`.
 - **Release** — asked only for a product that owns releases (it has source, no enclosing product already declares source, and mode is `full`): the expert that leads every release build (the inherited default, an explicit expert, or a chain of your own), the specialists that expert orders material from (one per role, derived from your registered experts — keep the derived list or change a role), the manifest file whose version a published release reads and writes, and up to two deploy targets (`staging`, `production`) with their commands and addresses. Answering `none` to the manifest and deploy questions is fine. In a new product the specialists question comes after the record is written, once the implementer is known. A nested product ships in its owner's releases and is not asked.

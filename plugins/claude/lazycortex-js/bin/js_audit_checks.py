@@ -563,7 +563,7 @@ class Check4Wrappers:
 
   WRAPPERS: tuple[str, ...] = ( "cfg-js", "chk-js", "tst-js" )
   MIRRORS: tuple[tuple[str, str], ...] = (
-    ( "cli/lazy_js_locator.py", "bin/js_locator.py" ),
+    ( "cli/cortex/lazy_js_locator.py", "bin/js_locator.py" ),
     ( "cli/eslint/lazy-js-base.mjs", "templates/eslint-base.config.mjs" ),
     ( "cli/tsconfig/lazy-js-base.json", "templates/tsconfig-base.json" ),
   )

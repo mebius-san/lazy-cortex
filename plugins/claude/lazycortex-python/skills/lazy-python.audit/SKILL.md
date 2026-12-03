@@ -75,11 +75,11 @@ Run:
 Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/audit_checks.py" check3 ${CLAUDE_PROJECT_DIR})
 ```
 
-Outcome: `PASS` / `FAIL` (the plugin tree at `${CLAUDE_PLUGIN_ROOT}` is incomplete on this machine → `/plugin update lazycortex-python@lazycortex` restores it).
+Outcome: `PASS` / `FAIL` (the plugin tree at `${CLAUDE_PLUGIN_ROOT}` is incomplete on this machine → update or reinstall the lazycortex-python plugin, which restores it).
 
 ## Check 4: Wrappers deployed
 
-Verify `<consumer>/cli/cfg-py`, `<consumer>/cli/chk-py` and `<consumer>/cli/tst-py` exist, open with a shebang, and contain no unsubstituted `{{CHK_BIN_PATH}}` / `{{TST_BIN_PATH}}` placeholders, and that `<consumer>/cli/lazy_python_locator.py` — the locator the wrappers and the mypy shim find the plugin through — exists and equals the shipped `${CLAUDE_PLUGIN_ROOT}/bin/python_locator.py` byte for byte. Missing wrappers or a missing locator mean install Phase 2 never ran or predates the locator; a differing locator means the plugin updated since the last install or the copy was hand-edited; unsubstituted placeholders mean the install completed with a corrupted template.
+Verify `<consumer>/cli/cfg-py`, `<consumer>/cli/chk-py` and `<consumer>/cli/tst-py` exist, open with a shebang, and contain no unsubstituted `{{CHK_BIN_PATH}}` / `{{TST_BIN_PATH}}` placeholders, and that `<consumer>/cli/cortex/lazy_python_locator.py` — the locator the wrappers and the mypy shim find the plugin through — exists and equals the shipped `${CLAUDE_PLUGIN_ROOT}/bin/python_locator.py` byte for byte. Missing wrappers or a missing locator mean install Phase 2 never ran or predates the locator; a differing locator means the plugin updated since the last install or the copy was hand-edited; unsubstituted placeholders mean the install completed with a corrupted template.
 
 Run:
 
@@ -87,7 +87,7 @@ Run:
 Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/audit_checks.py" check4 ${CLAUDE_PROJECT_DIR})
 ```
 
-Outcome: `PASS` (all three wrappers deployed and substituted, the locator present and current) / `WARN` (one or more wrappers missing from `<consumer>/cli/`, or `cli/lazy_python_locator.py` missing or stale → re-run `/lazy-python.install` (idempotent; it overwrites the mirror artifacts)) / `FAIL` (a `{{CHK_BIN_PATH}}` / `{{TST_BIN_PATH}}` placeholder is still in the wrapper — the install was interrupted → re-run `/lazy-python.install` (idempotent; it overwrites the mirror artifacts)).
+Outcome: `PASS` (all three wrappers deployed and substituted, the locator present and current) / `WARN` (one or more wrappers missing from `<consumer>/cli/`, or `cli/cortex/lazy_python_locator.py` missing or stale → re-run `/lazy-python.install` (idempotent; it overwrites the mirror artifacts)) / `FAIL` (a `{{CHK_BIN_PATH}}` / `{{TST_BIN_PATH}}` placeholder is still in the wrapper — the install was interrupted → re-run `/lazy-python.install` (idempotent; it overwrites the mirror artifacts)).
 
 ## Check 5: Pyproject checker sections
 
@@ -159,7 +159,7 @@ Run:
 Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/audit_checks.py" check10 ${CLAUDE_PROJECT_DIR})
 ```
 
-Outcome: `PASS` (manifest present + declares the hook) / `WARN` (`${CLAUDE_PLUGIN_ROOT}/hooks/hooks.json` missing, or no PostToolUse entry references `lazy-python.check-style.sh` → `/plugin update lazycortex-python@lazycortex` restores the shipped manifest) / `FAIL` (`hooks.json` is invalid JSON or not a JSON object, so the engine loads none of the plugin's hooks → `/plugin update lazycortex-python@lazycortex`).
+Outcome: `PASS` (manifest present + declares the hook) / `WARN` (`${CLAUDE_PLUGIN_ROOT}/hooks/hooks.json` missing, or no PostToolUse entry references `lazy-python.check-style.sh` → update or reinstall the lazycortex-python plugin, which restores the shipped manifest) / `FAIL` (`hooks.json` is invalid JSON or not a JSON object, so the engine loads none of the plugin's hooks → update or reinstall the lazycortex-python plugin).
 
 ## Check 11: Venv bootstrap state
 

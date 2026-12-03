@@ -594,6 +594,44 @@ TC_MISSING_BLANK_MSG = "missing blank line before TYPE_CHECKING import block"
 # Finding reported when more than one blank line precedes the TYPE_CHECKING import; `{count}` is the blank run
 TC_TOO_MANY_BLANKS_MSG = "too many blank lines ({count}) before TYPE_CHECKING import block (expected 1)"
 
+# The one character that ends a source line once the file is read with universal newlines
+LINE_END = '\n'
+
+
+def split_source_lines(source: str) -> list[str]:
+  """
+  Split source text into the lines Python's tokenizer counts.
+
+  Gives every check the line numbering the interpreter and the editor show, so a finding reported by pcf, by the
+  project-wide waiver scans and by `toi` stands on the same line.
+
+  Notes:
+    - A Unicode line or paragraph separator, the next-line control, the vertical tab, the form feed and the file,
+      group and record separators inside a line do not end it.
+
+  Args:
+    source: Source text read with universal newlines.
+
+  Returns:
+    The lines of `source` without their line ends, one per tokenizer line; a final line end adds no empty last line.
+  """
+
+  # Domain(pytool.code-discipline):
+  # # Source lines as the tokenizer counts them
+  # A line of Python source ends only where the language ends one: at a line feed, a carriage return, or the two
+  # together. Other characters that some text tools treat as line breaks - the Unicode line and paragraph
+  # separators, the next-line control, the vertical tab, the form feed and the file, group and record separators -
+  # stay inside the line that holds them, for example inside a string literal. Every line number a check reports
+  # is counted this way, so a finding stands on the line the interpreter and the editor show.
+
+  # the file was read with universal newlines, so a line feed is the only line end left in the text
+  lines = source.split(LINE_END)
+
+  # a final line end closes the last line rather than opening an empty one
+  if lines and not lines[-1]:
+    lines.pop()
+  return lines
+
 
 def _scripts_for_languages(languages: list[str]) -> set[str]:
   """
@@ -5584,7 +5622,7 @@ def _load_waivered_callable_tails(project_root: str) -> frozenset[str]:
       tree = ast.parse(source, filename = path)
     except SyntaxError:
       continue
-    tails.update(_collect_waivered_tails_from_tree(tree, source.splitlines()))
+    tails.update(_collect_waivered_tails_from_tree(tree, split_source_lines(source)))
 
   # freeze and memoize -- the project-wide scan must run once per root
   frozen = frozenset(tails)
@@ -5693,7 +5731,7 @@ def _load_waivered_classes(project_root: str) -> frozenset[str]:
       tree = ast.parse(source, filename = path)
     except SyntaxError:
       continue
-    classes.update(_collect_waivered_classes_from_tree(tree, source.splitlines()))
+    classes.update(_collect_waivered_classes_from_tree(tree, split_source_lines(source)))
 
   # freeze and memoize -- the project-wide scan must run once per root
   frozen = frozenset(classes)
@@ -6800,7 +6838,7 @@ def analyze_file(path: str, config: dict | None = None) -> list[Finding]:
     source = handle.read()
 
   # the analyzers need both views: line text for comment scans, AST for structure
-  source_lines = source.splitlines()
+  source_lines = split_source_lines(source)
   tree = ast.parse(source, filename = path)
 
   # findings from every enabled analyzer accumulate into one list

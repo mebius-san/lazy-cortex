@@ -857,14 +857,15 @@ def _dispatch(repo: Path, asset_note: Path, trigger: str, dedup_key: str) -> dic
       `job-done` wake is then left raised.
     OSError: When the `lazycortex-core` CLI cannot be launched, or the marker cannot be written once the job is
       queued; a pending `job-done` wake is then left raised.
-    ValueError: When the queue call's answer cannot be read; a pending `job-done` wake is then left raised.
+    ValueError: When the document lies outside the repository, before anything is queued, or when the queue call's
+      answer cannot be read; a pending `job-done` wake is then left raised.
   """
   # assemble and queue the coordinator job's wire bundle
   bundle = {
       JobKey.EXPERT: _COORDINATOR_EXPERT,
       JobKey.PAYLOAD: { JobKey.TARGET_FILE: str(asset_note), "trigger": trigger },
-      # the pump copies the note at claim, so the bundle names it rather than snapshotting it
-      JobKey.SOURCE: [ { JobKey.PATH: str(_to_repo_rel(asset_note, repo)) } ],
+      # the note is named, never copied: the pump checks it at claim and the doctor sees it vanish
+      JobKey.SOURCE: [ { JobKey.PATH: _to_repo_rel(asset_note, repo).as_posix() } ],
       JobKey.DEDUP_KEY: dedup_key,
       # the routine's own attached protocol, folded into the job's config.json on top of whatever the daemon
       # already unions in from the routine registration (`dev.plugin-boundaries.md` § 1c)

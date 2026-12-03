@@ -521,10 +521,12 @@ class JobConfigKey:
     MCP_CONFIG: Explicit MCP-config path(s) the spawn loads under strict mode, or unset for none.
     SETTING_SOURCES: Setting scopes the spawn loads (`user`/`project`/`local`), or unset for the hermetic default.
     WORKSPACE: The workspace mode (`main`/`branch`) the pump enforces before and after the spawn.
-    SOURCE_PATHS: The `source_paths` key — repo-relative paths the pump copies into
-      `source/` when it claims the job.
-    CONTEXT_PATHS: The `context_paths` key — repo-relative paths the pump copies into
-      `context/` when it claims the job.
+    SOURCE_PATHS: The `source_paths` key — repo-relative paths of the job's source inputs, checked by the pump
+      when it claims the job and read by the expert in its working directory.
+    CONTEXT_PATHS: The `context_paths` key — repo-relative paths of the job's context inputs, checked by the pump
+      when it claims the job and read by the expert in its working directory.
+    INPUTS_IN_PLACE: The `inputs_in_place` key — the mark that the job was queued with its inputs read in place;
+      a job without it fails at claim.
     PROVIDER: The resolved provider block for the spawn, or unset for Anthropic.
   """
 
@@ -555,10 +557,14 @@ class JobConfigKey:
   SETTING_SOURCES = "setting_sources"
   # The workspace mode (`main`/`branch`) the pump enforces before and after the spawn.
   WORKSPACE = "workspace"
-  # The `source_paths` key — repo-relative paths the pump copies into `source/` when it claims the job.
+  # The `source_paths` key — repo-relative paths of the job's source inputs, checked by the pump when it claims
+  # the job and read by the expert in its working directory.
   SOURCE_PATHS = "source_paths"
-  # The `context_paths` key — repo-relative paths the pump copies into `context/` when it claims the job.
+  # The `context_paths` key — repo-relative paths of the job's context inputs, checked by the pump when it claims
+  # the job and read by the expert in its working directory.
   CONTEXT_PATHS = "context_paths"
+  # The mark that the job was queued with its declared inputs read in place; a job without it fails at claim.
+  INPUTS_IN_PLACE = "inputs_in_place"
   # The resolved provider block for the spawn, or unset for Anthropic.
   PROVIDER = "provider"
 
@@ -1283,7 +1289,7 @@ class MigrationTerritory:
 
   # Repo-relative directory prefixes (ending in `/`), exact file paths, and file paths at any depth (starting with
   # `**/`) of the territory.
-  PREFIXES = ( ".claude/", "docs/domains/", "docs/guidelines/", ".state/", "upstream/", "pyproject.toml",
+  PREFIXES = ( ".claude/", "cli/", "docs/domains/", "docs/guidelines/", ".state/", "upstream/", "pyproject.toml",
                ".obsidian.manifest.json", "project.toml", "**/project.toml", "**/.claude/lazy.settings.json" )
   # The start of an entry that names a file path at any depth.
   ANY_DEPTH = "**/"
@@ -1436,9 +1442,8 @@ class JobArtifact:
     ERROR_JSON: The per-attempt rejection payload fed back into the next attempt's prompt.
     CLAIM_HEAD:
       The commit the work tree stood at when the pump claimed the job — the tree its
-      `source/` / `context/` were copied from. A consumer deciding whether the job already
+      declared inputs were checked against. A consumer deciding whether the job already
       saw a given commit compares against this, never against the claim's wall-clock time.
-    CLAIM_COPIES: The record of what the latest claim copied into the job's `source/` / `context/`.
     CLAIM_BRANCH_ORIGIN: The record, written at an isolated job's first attempt, of whether its branch existed before
       that attempt; every later attempt reads it instead of judging the branch afresh.
     CLAIM_BRANCH_TIP: The record, written at an isolated job's first attempt, of the commit its branch stood at once
@@ -1469,12 +1474,10 @@ class JobArtifact:
   TRANSCRIPT = "transcript.jsonl"
   # The per-attempt rejection payload fed back into the next attempt's prompt.
   ERROR_JSON = "error.json"
-  # The commit the work tree stood at when the pump claimed the job — the tree its `source/` / `context/` were
-  # copied from. A consumer deciding whether the job already saw a given commit compares against this, never against
+  # The commit the work tree stood at when the pump claimed the job — the tree its declared inputs were checked
+  # against. A consumer deciding whether the job already saw a given commit compares against this, never against
   # the claim's wall-clock time.
   CLAIM_HEAD = "claim_head"
-  # The record of what the latest claim copied into the job's `source/` / `context/`.
-  CLAIM_COPIES = ".claim_copies.json"
   # The record, written at an isolated job's first attempt, of whether its branch existed before that attempt; every
   # later attempt reads it instead of judging the branch afresh.
   CLAIM_BRANCH_ORIGIN = "claim_branch_origin"

@@ -37,6 +37,10 @@ from djl import (  # noqa: E402
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
 # pylint: disable-next=import-error,wrong-import-position
+from html_atomic_write import AtomicWriter  # noqa: E402
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
+# pylint: disable-next=import-error,wrong-import-position
 from html_files import (  # noqa: E402
   PROJECT_FILE,
   TABLE_LANGUAGE,
@@ -68,13 +72,13 @@ RULES_REL = Path("rules")
 RULES_TARGET_REL = Path(".claude") / "rules"
 RULE_SUFFIX = ".md"
 
-# The files install deploys into a consumer's `cli/`: the source inside the plugin, and the name of the copy.
+# The files install deploys into a consumer's `cli/`: the source in the plugin, and the copy's path under `cli/`.
 CLI_REL = Path("cli")
 WRAPPER_NAME = "chk-html"
-LOCATOR_NAME = "lazy_html_locator.py"
+LOCATOR_REL = "cortex/lazy_html_locator.py"
 WRAPPER_SOURCE_REL = Path("templates") / "chk-wrapper.sh"
 LOCATOR_SOURCE_REL = Path("bin") / "html_locator.py"
-CLI_FILES = ( ( WRAPPER_SOURCE_REL, WRAPPER_NAME ), ( LOCATOR_SOURCE_REL, LOCATOR_NAME ) )
+CLI_FILES = ( ( WRAPPER_SOURCE_REL, WRAPPER_NAME ), ( LOCATOR_SOURCE_REL, LOCATOR_REL ) )
 
 # The launcher a person types: its source inside the plugin, and where it lands under the home directory.
 HOME_WRAPPER_SOURCE_REL = Path("templates") / "chk-home-wrapper.sh"
@@ -244,7 +248,8 @@ class FileMirror:
         shipped bytes; a write that fails or does not verify is reported as `failed`.
 
     Notes:
-      - Creates the directory of the target and writes the target.
+      - Creates the directory of the target and replaces the target in one step, so it never holds a part of the
+        shipped bytes.
 
     Args:
       body: Bytes of the shipped file.
@@ -269,10 +274,8 @@ class FileMirror:
       else:
         state = STATE_REFRESHED
 
-      # the write is an outcome only once the target holds the shipped bytes
-      target.parent.mkdir(parents = True, exist_ok = True)
-      target.write_bytes(body)
-      return state if target.read_bytes() == body else STATE_FAILED
+      # the write lands whole or not at all, and is an outcome only once the target holds the shipped bytes
+      return state if AtomicWriter.write_verified(target, body) else STATE_FAILED
     # a target that cannot be read or written did not take the shipped bytes
     except OSError:
       return STATE_FAILED

@@ -537,8 +537,8 @@ class Check4Wrappers:
 
   WRAPPERS: tuple = ("cfg-py", "chk-py", "tst-py")
   PLACEHOLDER = re.compile(r'\{\{[A-Z_]+_BIN_PATH\}\}')
-  # Where install deploys the plugin locator in the consumer, beside the wrappers that run it
-  LOCATOR_REL = "cli/lazy_python_locator.py"
+  # Where install deploys the plugin locator in the consumer, in `cortex/` beside the wrappers that run it
+  LOCATOR_REL = "cli/cortex/lazy_python_locator.py"
   # The shipped locator the deployed copy must equal byte for byte
   LOCATOR_SOURCE_REL = "bin/python_locator.py"
 
@@ -577,7 +577,7 @@ class Check4Wrappers:
     if missing:
       return make_finding(Severity.WARN, f"wrappers missing or no shebang: {missing} — {ROUTE_INSTALL}")
 
-    # the locator every wrapper and the shim run, deployed beside the wrappers
+    # the locator every wrapper and the shim run, deployed in `cortex/` beside the wrappers
     locator = self.consumer_dir / self.LOCATOR_REL
 
     # a missing locator leaves the wrappers and the shim unable to locate the plugin

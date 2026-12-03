@@ -7,8 +7,8 @@ diagram_spec:
 source_skills:
   - lazy-js.check-style.sh
   - hooks.json
-last_regen: 2026-12-02
-source_sha: ac13f4604a9e7363bd3c5120df42fe38ec9cf1b9
+last_regen: 2026-12-03
+source_sha: 66a521c0084cf75317c2ba71834294c340455cfd
 surface_sha: 7c9b03ee3bf11c79748ef2debe17686de518422dbe7ffcc7103e95fe19d7b11d
 ---
 # Hook: format feedback on every JavaScript edit

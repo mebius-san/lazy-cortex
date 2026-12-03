@@ -10,9 +10,9 @@ source_skills:
   - jscf
   - lazy-js.domain-writer
   - lazy-js.contract-writer
-last_regen: 2026-12-02
-source_sha: 6714710b355cb631b3a2a10d6f4750624bb8b33c
-surface_sha: 8a2036ef7f5b7875ad2c4d9f811ecbbf8c10d64673f8655fb0e9b0affef873f6
+last_regen: 2026-12-03
+source_sha: 1b62453c4ad8bc1505ed6d5a52d3757a589215a2
+surface_sha: d6f9f769790d8389006bf3b8b738b52e95c4a644995de155ed7325b5338e890f
 ---
 # Migrate an existing repo to the JavaScript discipline
 

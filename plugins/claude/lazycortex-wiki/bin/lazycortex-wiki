@@ -4848,7 +4848,7 @@ class Cli:
     # assemble the classify job bundle from the node, its scope, and the scope's vocabulary
     payload = {
       self._PAYLOAD_KIND:          _dispatch.CoreDispatch.KIND_CLASSIFY,
-      self._PAYLOAD_NODE_PATH:     raw_path,
+      self._PAYLOAD_NODE_PATH:     str(abs_path),
       self._CFG_TAG_AXES:          tag_axes,
       self._PAYLOAD_SCOPE_ID:      scope_id,
       self._PAYLOAD_PINS:          pins,

@@ -552,6 +552,11 @@ Any one signal is sufficient — doctor should not skip a delegated audit just b
 - *Run condition*: same as availability — plugin installation / enablement is the opt-in.
 - *On invoke*: fold audit findings into an **HTML** subsection.
 
+**11p. Data-file coverage** → `lazy-data.audit`
+- *Availability*: `lazycortex-data` meets the canonical signal set above.
+- *Run condition*: same as availability — plugin installation / enablement is the opt-in.
+- *On invoke*: fold audit findings into a **Data** subsection.
+
 ## Phase 4 — Present + fix + waive
 
 Render in the existing format, with a new "Waived" tail section covering findings Phase 2.7 suppressed:

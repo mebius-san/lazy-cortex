@@ -9,8 +9,8 @@ source_skills:
   - js/js-template.js
   - js/scaffold.entries.json
   - js/test-template.test.js.template
-last_regen: 2026-12-02
-source_sha: ac13f4604a9e7363bd3c5120df42fe38ec9cf1b9
+last_regen: 2026-12-03
+source_sha: 66a521c0084cf75317c2ba71834294c340455cfd
 surface_sha: 9753fdafc4bd21130e67078ece67390741b3f682365a1b01ea6ee66258484834
 ---
 # Canonical JavaScript file skeletons
@@ -21,7 +21,7 @@ You do nothing to use it beyond running `/lazy-js.install`. The install copies t
 
 ## What's in this block
 
-**The source-file template (`js-template.js`).** The skeleton for a regular source file. It lays out the six import blocks in their fixed order: Node built-ins (with the `node:` prefix), third-party packages, project imports from other directories through their `index.js`, imports from the file's own directory, and last a single documentation comment of `@import` tags for type-only imports. Below the imports it shows a documented module-level constant, then a class with documented private fields, a constructor that takes its optional settings as a destructured options object, and a documented getter. Placeholders in angle brackets mark every sentence you have to write. The authoring comment at the top reminds you that a file defining classes carries no module documentation block, because each class documents itself.
+**The source-file template (`js-template.js`).** The skeleton for a regular source file. It lays out the five import blocks in their fixed order, after the project's copyright header when it has one: Node built-ins (with the `node:` prefix), third-party packages, project imports from other directories through their `index.js`, imports from the file's own directory, and last a single documentation comment of `@import` tags for type-only imports. Below the imports it shows a documented module-level constant, then a class with documented private fields, a constructor that takes its optional settings as a destructured options object, and a documented getter. Placeholders in angle brackets mark every sentence you have to write. The authoring comment at the top reminds you that a file defining classes carries no module documentation block, because each class documents itself.
 
 **The test-file template (`test-template.test.js.template`).** The skeleton for a `*.test.js` or `*.test.mjs` file. It opens with the `node:assert/strict` and `node:test` imports, shows a documented helper that builds test data and registers its own cleanup through the test context, then one `describe` titled with the class under test and one `test` inside it. Every `describe` and every `test` has a comment line above it, and every assertion carries a message. The class under test is imported by its full relative specifier in a block of its own.
 

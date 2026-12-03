@@ -8,8 +8,8 @@ source_skills:
   - lazy-html.code-reviewer
   - lazy-html.contract-writer
   - lazy-html.domain-writer
-last_regen: 2026-12-02
-source_sha: 1f9dc51178154ac9b64448a170469e242a97e3e2
+last_regen: 2026-12-03
+source_sha: bcbf35409a05e8ec42761163dbc70046e5205245
 surface_sha: 90dfc9395a6c2e6f1d68b0fe7705f1f5044ec189400622153d3cab339e78bda7
 ---
 # Agents that review markup and record what it knows
@@ -18,7 +18,7 @@ The checker proves form: indentation, wrapping, naming, CSS layout. Two jobs it 
 
 ## What's in this block
 
-**`lazy-html.code-reviewer`** is the agent behind the review phase of the checker. You do not usually start it by hand. The review phase collects the files in scope and every guideline layer that applies, writes a manifest, names this agent and exits with code 2 while the review is pending. The reviewer reads the manifest, then reads each guideline layer in full. It builds a checklist from the canon's "What the review judges" list and from the clauses the markup, CSS and comment guidelines mark as judged in review. It walks that checklist over every file in scope and writes its findings as JSON to the path the manifest names. Each finding carries a file, a line, a severity (`FAIL`, `WARN` or `INFO`), a short rule slug and a message. It never edits the files it reviews, and a clean file gives an empty findings list. You can also dispatch it directly with a list of files, for example "review `templates/shop/cart.html` against our guidelines".
+**`lazy-html.code-reviewer`** is the agent behind the review phase of the checker. You do not usually start it by hand. The review phase collects the files in scope and every guideline layer that applies, writes a manifest, names this agent and exits with code 2 while the review is pending. The reviewer reads the manifest, then reads each guideline layer in full. It builds a checklist from the canon's "What the review judges" list and from the clauses the markup, CSS and comment guidelines mark as judged in review. It walks that checklist over every file in scope and writes its findings as JSON to the path the manifest names. Each finding carries a file, a line, a severity (`FAIL`, `WARN` or `INFO`), a short rule slug and a message. It never edits the files it reviews, and a clean file gives an empty findings list. You can also dispatch it directly with a list of files, for example "review `templates/shop/cart.html` against our guidelines". With no manifest it takes the canon from the plugin, finds the other guideline layers itself and writes its findings under `.runtime/lazy-html/review/`.
 
 The reviewer holds itself to a few limits:
 

@@ -373,8 +373,8 @@ class CoreDispatch:
     # the absolute form of the node, the one its dedup key is built from
     abs_node = self._resolve_node(repo, node_path)
 
-    # the bundle names the node; the pump copies it when it claims the job, so the curator sees
-    # the file as it stands then rather than as it stood when the dispatch was queued
+    # the bundle names the node; the pump checks it exists when it claims the job and copies nothing,
+    # so the curator reads the file in place as it stands then rather than as it stood when the dispatch was queued
     try:
       node_rel = abs_node.relative_to(Path(repo)).as_posix()
     except ValueError as err:

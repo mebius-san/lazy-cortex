@@ -351,6 +351,7 @@ class JobKey:
     SOURCE: A job-bundle source work-file field.
     CONTEXT: A request / job-bundle context-file field.
     PATH: A path-entry field inside a source / context / result list item.
+    ROOT: A path-entry field naming what a source / context entry's path is relative to.
     DEDUP_KEY: A job-bundle dedup-key field.
     PROTOCOLS: A routine / job-bundle attached-protocols field.
     INHERIT_PROTOCOLS: A job-bundle switch for inheriting the dispatching routine's protocols.
@@ -484,6 +485,8 @@ class JobKey:
   CONTEXT = "context"
   # A path-entry field inside a source / context / result list item.
   PATH = "path"
+  # A path-entry field naming what a source / context entry's path is relative to.
+  ROOT = "root"
   # A job-bundle dedup-key field.
   DEDUP_KEY = "dedup_key"
   # A routine / job-bundle attached-protocols field.

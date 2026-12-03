@@ -1,0 +1,82 @@
+# yamllint configuration the `yml` phase of chk-data passes with `--config-file`.
+# It is read from the plugin in place and is never copied into a project.
+#
+# Passed explicitly, this file replaces every configuration yamllint would otherwise look up: a project's
+# `.yamllint`, the user's global file and the `YAMLLINT_CONFIG_FILE` variable, which the phase drops from the
+# environment of the run. Every rule of yamllint 1.38.0 is listed, switched on or off, with no `extends`, so the
+# canon's rule set is this file alone; every rule switched on reports at the error level.
+
+# no file is skipped: the runner names every file itself, or hands yamllint a copy of its text itself
+yaml-files:
+  - "*"
+ignore: []
+
+# the canon's rule set
+rules:
+  # rules switched on, with yamllint's own defaults unless the canon states otherwise
+  anchors:
+    level: error
+    forbid-undeclared-aliases: true
+    forbid-duplicated-anchors: false
+    forbid-unused-anchors: false
+  braces:
+    level: error
+    forbid: false
+    min-spaces-inside: 0
+    max-spaces-inside: 0
+    min-spaces-inside-empty: -1
+    max-spaces-inside-empty: -1
+  brackets:
+    level: error
+    forbid: false
+    min-spaces-inside: 0
+    max-spaces-inside: 0
+    min-spaces-inside-empty: -1
+    max-spaces-inside-empty: -1
+  colons:
+    level: error
+    max-spaces-before: 0
+    max-spaces-after: 1
+  commas:
+    level: error
+    max-spaces-before: 0
+    min-spaces-after: 1
+    max-spaces-after: 1
+  hyphens:
+    level: error
+    max-spaces-after: 1
+  indentation:
+    level: error
+    spaces: 2
+    indent-sequences: true
+    check-multi-line-strings: false
+  key-duplicates:
+    level: error
+    forbid-duplicated-merge-keys: false
+  octal-values:
+    level: error
+    forbid-implicit-octal: true
+    forbid-explicit-octal: true
+  truthy:
+    level: error
+    allowed-values:
+      - "true"
+      - "false"
+    check-keys: true
+
+  # rules the plugin's own `dcf` phase covers
+  comments: disable
+  comments-indentation: disable
+  empty-lines: disable
+  line-length: disable
+  new-line-at-end-of-file: disable
+  trailing-spaces: disable
+
+  # rules outside the canon
+  document-end: disable
+  document-start: disable
+  empty-values: disable
+  float-values: disable
+  key-ordering: disable
+  new-lines: disable
+  quoted-strings: disable

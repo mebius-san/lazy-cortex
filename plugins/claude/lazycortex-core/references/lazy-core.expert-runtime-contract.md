@@ -65,7 +65,7 @@ Before exiting, your final `git status --porcelain` MUST be empty. If you exit w
 
 ## Where your files live
 
-The user message you receive lists the concrete paths for this job: the protocol(s), the aspect(s) (zero or more behavior layers your expert opts into via its entry in `lazy.settings.json[experts]`), the literal argument values your expert was registered with, `request.json`, `source/`, `context/`, `result/`, and `response.json`. Use those paths verbatim — do not look up environment variables. Read every protocol and aspect before acting.
+The user message you receive lists the concrete paths for this job: the protocol(s), the aspect(s) (zero or more behavior layers your expert opts into via its entry in `lazy.settings.json[experts]`), the literal argument values your expert was registered with, `request.json`, `source/`, `context/`, `result/`, and `response.json`, then one `- source input: <rel>` / `- context input: <rel>` line per declared input, followed by the line that names the working directory the `<rel>` paths are relative to. Use those paths verbatim — do not look up environment variables. Read every protocol and aspect before acting.
 
 ## Reading files
 
@@ -141,4 +141,4 @@ Write artifact files into the `result/` directory inside your job dir. The dispa
 - Other experts' job dirs (`.experts/.jobs/<other-expert>/...`).
 - Branches other than the daemon's base branch (`daemon.git.base_branch`, the operator's branch the daemon rides).
 - The runtime's state file (`.runtime/state.json`).
-- The input file, until your work has succeeded. The input handed to you (`source/*` and any external paths passed as input) may be moved, deleted, or filed away — but only as the **last action once your result is ready and you return a success outcome**. While `outcome: "error"` is still possible, leave the original in place: on failure it is the only copy left to reprocess. (Leaving it untouched is equally fine — the dispatcher removes it on a success outcome.)
+- The input file, until your work has succeeded. The input handed to you (inline content under `source/*` and any external paths passed as input) may be moved, deleted, or filed away — but only as the **last action once your result is ready and you return a success outcome**. While `outcome: "error"` is still possible, leave the original in place: on failure it is the only copy left to reprocess. (Leaving it untouched is equally fine — the dispatcher removes it on a success outcome.)

@@ -46,6 +46,7 @@ def launch(self, *, db = None) -> None:
 ```
   Both the second guard and the `Raises` entry stay.
 - **Think before coding.** Before writing any code, ask: "Is there a simpler way?" If yes, use it.
+- **Fewer classes or methods is never an advantage.** The number of classes, methods or functions is not a criterion when weighing designs. A design is judged by what the code expresses and how each case is handled, never by how little it adds. "No new classes", "fewer methods", "less code to change" are never named as an advantage. The simplest-solution rule above is about needless copies and indirection, never about the count of classes or methods.
 - **Do not create unnecessary intermediate objects.** For example, don't use `dict(iterator)` when you can iterate directly; don't copy via `export_dict()` when a new empty instance suffices.
 - **No local aliases for built-in accessors.** Never assign `inst = self.__dict__` or similar aliases for `self.__dict__`, `self.__class__`, etc. Use the original accessor directly everywhere. **Exception:** capturing `self.__class__` for `super()` calls inside nested functions is allowed because Python requires an explicit class reference in that context.
 - **No useless intermediate variables.** Never assign to a local what is used exactly once — inline the expression at its single use site. Never alias trivial in-memory accessors (properties, `get_*()`-style getters with no I/O) into a local at all, even for repeated use — call them inline each time (`self.proto.x if self.proto else …`, never `proto = self.proto` first). A local is justified ONLY for:
@@ -853,7 +854,6 @@ def move(self,
 
 ## Custom Exceptions
 - Use a built-in Python exception (e.g., `ValueError`, `TypeError`, `RuntimeError`) whenever one fits the case.
-- Define a project-specific subclass only when callers need to catch the new condition separately from the built-in.
 - Always provide a short, clear error message with relevant context.
 - When wrapping another exception, use `raise ... from error` to preserve the cause chain.
 - Use `error` as the parameter name for exceptions to maintain consistency.

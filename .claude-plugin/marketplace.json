@@ -11,6 +11,11 @@
       "source": "./plugins/claude/lazycortex-core"
     },
     {
+      "name": "lazycortex-data",
+      "description": "YAML, JSON and TOML data-file discipline as a plugin: one canon and one chk-data checker for data files, plus the YAML, JSON and TOML language provider for other lazycortex plugins. Installs once per repo via /lazy-data.install.",
+      "source": "./plugins/claude/lazycortex-data"
+    },
+    {
       "name": "lazycortex-diagram",
       "description": "Format-agnostic diagram engine: /lazy-diagram.draw dispatcher + per-format writer agents (mermaid, ascii, more later). Picks kind and format from request context, ships exemplar templates plus an authoring contract, and bundles a fixture-based regression suite.",
       "source": "./plugins/claude/lazycortex-diagram"

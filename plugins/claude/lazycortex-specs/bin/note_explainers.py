@@ -315,7 +315,12 @@ def lang_for_note(note_path: Path,
   """
   # limit: re-resolved per note write (settings walk + config reads); memoise per settings
   # root if vault-wide reconcile passes ever grow slow enough to matter
-  vault = spec_paths.find_settings_root(note_path.resolve().parent)
+  # the search starts from the nearest folder on disk: a note about to be created may sit in a folder that does not
+  # exist yet, and git places a missing folder in no checkout
+  start = note_path.resolve().parent
+  while not start.is_dir() and start != start.parent:
+    start = start.parent
+  vault = spec_paths.find_settings_root(start)
   return resolve_language.resolve_spec_language(vault, str(note_path.resolve().relative_to(vault)),
                                                 products = products, catalog_guidelines = catalog_guidelines)
 

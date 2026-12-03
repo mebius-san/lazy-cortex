@@ -1,7 +1,7 @@
 ---
 chapter_type: troubleshooting
 summary: Symptoms, causes, and fixes for lazycortex-python install, audit, style checks, the guideline-review gate, and writer agents.
-last_regen: 2026-12-02
+last_regen: 2026-12-03
 diagram_spec:
   - anchor: "Audit check failures"
     request: "Decision-tree routing /lazy-python.audit failures: branch splits on check number (check-crash, check1 drift, check2 broken-pointer, check3 artifact-missing, check4 placeholder, check10 invalid-json, check11 venv-degraded, domain-groups-dictionary-missing routed to lazy-wiki.audit and lazy-wiki.knowledge-sweep); each leaf names the fix action"
@@ -27,8 +27,8 @@ source_skills:
   - lazy-python.code-reviewer
   - lazy-python.domain-writer
   - lazy-python.contract-writer
-source_sha: dfb7f885ebc4d433b5705f96b96fdd32d0331e92
-surface_sha: 9d220935b92231ea8c92ccc81ccf8fb150e5140561975b96e141d7b8a26940c9
+source_sha: 1b62453c4ad8bc1505ed6d5a52d3757a589215a2
+surface_sha: bc848f09fbad3f2be38abc05640d97e70b74647d245ace74b0cc497c064a117e
 ---
 # Troubleshooting
 

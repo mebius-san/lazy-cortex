@@ -52,7 +52,7 @@ Every `lazy-html.*.md` file the mirrored rules name, with or without a directory
 Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/html_audit_checks.py" check2 ${CLAUDE_PROJECT_DIR})
 ```
 
-Outcome: `PASS` / `WARN` (no mirrored rule to scan → re-run `/lazy-html.install`) / `FAIL` (a rule names a file the plugin does not ship → re-run `/lazy-html.install` when the mirror is stale; otherwise report a plugin defect; a mirrored rule cannot be read as UTF-8 text → re-run `/lazy-html.install`, which overwrites the mirror).
+Outcome: `PASS` / `WARN` (no mirrored rule to scan → re-run `/lazy-html.install`) / `FAIL` (a rule names a file the plugin does not ship → re-run `/lazy-html.install` when the mirror is stale, otherwise update or reinstall the lazycortex-html plugin; a mirrored rule cannot be read as UTF-8 text → re-run `/lazy-html.install`, which overwrites the mirror).
 
 ## Check 3: Artifacts present
 
@@ -62,17 +62,17 @@ The plugin tree at `${CLAUDE_PLUGIN_ROOT}` carries every artifact the surface ne
 Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/html_audit_checks.py" check3 ${CLAUDE_PROJECT_DIR})
 ```
 
-Outcome: `PASS` / `FAIL` (the plugin tree is incomplete on this machine → `/plugin update lazycortex-html@lazycortex`).
+Outcome: `PASS` / `FAIL` (the plugin tree is incomplete on this machine → update or reinstall the lazycortex-html plugin).
 
 ## Check 4: Wrappers deployed
 
-Verify `<consumer>/cli/chk-html` exists, opens with a shebang, and contains no unsubstituted `{{CHK_BIN_PATH}}`-style placeholder, and that `<consumer>/cli/lazy_html_locator.py` — the locator the wrapper finds the plugin through — exists and equals the shipped `${CLAUDE_PLUGIN_ROOT}/bin/html_locator.py` byte for byte. A missing wrapper or locator means install Phase 2 never ran; a differing locator means the plugin updated since the last install or the copy was hand-edited; an unsubstituted placeholder means the install completed with a corrupted template.
+Verify `<consumer>/cli/chk-html` exists, opens with a shebang, and contains no unsubstituted `{{CHK_BIN_PATH}}`-style placeholder, and that `<consumer>/cli/cortex/lazy_html_locator.py` — the locator the wrapper finds the plugin through — exists and equals the shipped `${CLAUDE_PLUGIN_ROOT}/bin/html_locator.py` byte for byte. A missing wrapper or locator means install Phase 2 never ran; a differing locator means the plugin updated since the last install or the copy was hand-edited; an unsubstituted placeholder means the install completed with a corrupted template.
 
 ```
 Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/html_audit_checks.py" check4 ${CLAUDE_PROJECT_DIR})
 ```
 
-Outcome: `PASS` (the wrapper deployed and substituted, the locator present and current) / `WARN` (the wrapper missing from `<consumer>/cli/` or opening with no shebang, or `cli/lazy_html_locator.py` missing or stale → re-run `/lazy-html.install`) / `FAIL` (a placeholder is still in the wrapper — the install was interrupted → re-run `/lazy-html.install`).
+Outcome: `PASS` (the wrapper deployed and substituted, the locator present and current) / `WARN` (the wrapper missing from `<consumer>/cli/` or opening with no shebang, or `cli/cortex/lazy_html_locator.py` missing or stale → re-run `/lazy-html.install`) / `FAIL` (a placeholder is still in the wrapper — the install was interrupted → re-run `/lazy-html.install`).
 
 ## Check 7: Overlay stub headers
 
@@ -92,7 +92,7 @@ The registry block of `<consumer>/.claude/rules/lazy-core.scaffold.md` carries t
 Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/html_audit_checks.py" check8 ${CLAUDE_PROJECT_DIR})
 ```
 
-Outcome: `PASS` / `WARN` (the scaffold rule, the key, a template entry or a template file is missing → re-run `/lazy-html.install`) / `FAIL` (the scaffold rule cannot be read as UTF-8 text → fix the file by hand, it holds the operator's own entries; the plugin's `scaffold.entries.json` cannot be read or does not hold `templates` as an object → `/plugin update lazycortex-html@lazycortex`).
+Outcome: `PASS` / `WARN` (the scaffold rule, the key, a template entry or a template file is missing → re-run `/lazy-html.install`) / `FAIL` (the scaffold rule cannot be read as UTF-8 text → fix the file by hand, it holds the operator's own entries; the plugin's `scaffold.entries.json` cannot be read or does not hold `templates` as an object → update or reinstall the lazycortex-html plugin).
 
 ## Check 10: Edit hook manifest
 
@@ -102,7 +102,7 @@ Outcome: `PASS` / `WARN` (the scaffold rule, the key, a template entry or a temp
 Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/html_audit_checks.py" check10 ${CLAUDE_PROJECT_DIR})
 ```
 
-Outcome: `PASS` / `WARN` (the manifest is missing or names no such entry → `/plugin update lazycortex-html@lazycortex`) / `FAIL` (the manifest is not valid JSON, so none of the plugin's hooks load → `/plugin update lazycortex-html@lazycortex`).
+Outcome: `PASS` / `WARN` (the manifest is missing or names no such entry → update or reinstall the lazycortex-html plugin) / `FAIL` (the manifest is not valid JSON, so none of the plugin's hooks load → update or reinstall the lazycortex-html plugin).
 
 ## Check 12: djLint installed
 
@@ -162,7 +162,7 @@ The `[html.hcf]` table of `<consumer>/project.toml` reads the way `chk-html` rea
 Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/html_audit_checks.py" check23 ${CLAUDE_PROJECT_DIR})
 ```
 
-Outcome: `PASS` / `FAIL` (the message names the key at fault; `chk-html` exits 2 on every run until it is repaired → correct that key in `project.toml` by hand).
+Outcome: `PASS` / `FAIL` (`chk-html` exits 2 on every run until it is repaired: a key holds a value the checker refuses, and the message names it → correct that key in `project.toml` by hand; `project.toml` cannot be read as TOML → fix the file by hand).
 
 ## Report
 

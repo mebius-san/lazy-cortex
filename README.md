@@ -29,6 +29,16 @@ Core skills, agents, and runtime daemon for Claude Code (expert runtime + agent-
 
 See [`plugins/claude/lazycortex-core/`](plugins/claude/lazycortex-core/) for details.
 
+### lazycortex-data
+
+YAML, JSON and TOML data-file discipline as a plugin: one canon and one chk-data checker for data files, plus the YAML, JSON and TOML language provider for other lazycortex plugins. Installs once per repo via /lazy-data.install.
+
+3 skills, 3 agents, 1 command, 2 rules, 1 hook
+
+Requires: lazycortex-core
+
+See [`plugins/claude/lazycortex-data/`](plugins/claude/lazycortex-data/) for details.
+
 ### lazycortex-diagram
 
 Format-agnostic diagram engine: /lazy-diagram.draw dispatcher + per-format writer agents (mermaid, ascii, more later). Picks kind and format from request context, ships exemplar templates plus an authoring contract, and bundles a fixture-based regression suite.
@@ -149,6 +159,7 @@ All plugins live in a single Claude Code marketplace. Add the marketplace once, 
 ```
 /plugin marketplace add mebius-san/lazy-cortex
 /plugin install lazycortex-core@lazycortex
+/plugin install lazycortex-data@lazycortex
 /plugin install lazycortex-diagram@lazycortex
 /plugin install lazycortex-experts@lazycortex
 /plugin install lazycortex-html@lazycortex

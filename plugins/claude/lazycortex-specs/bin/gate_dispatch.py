@@ -47,9 +47,8 @@ class WireKey:
   Attributes:
     EXPERT: The dispatched expert's name.
     PAYLOAD: The job payload dict (`kind` / `role` / `request`).
-    SOURCE: The list of `{"path": ...}` entries naming the repo-relative source files the pump copies at claim time.
-    CONTEXT: The list of `{"path": ...}` entries naming the repo-relative context files the pump copies at claim
-      time.
+    SOURCE: The list of `{"path": ...}` entries naming the repo-relative source files the expert reads in place.
+    CONTEXT: The list of `{"path": ...}` entries naming the repo-relative context files the expert reads in place.
     PROTOCOLS: The protocol references the expert reads on top of the dispatching routine's own.
     INHERIT_PROTOCOLS: The switch that leaves the dispatching routine's protocols out of the job when false.
     RESULT: The list of `{"path": "result/<name>"}` entries naming the expected result files.
@@ -65,9 +64,9 @@ class WireKey:
   EXPERT = "expert"
   # The job payload dict (`kind` / `role` / `request`).
   PAYLOAD = "payload"
-  # The list of `{"path": ...}` entries naming the repo-relative source files the pump copies at claim time.
+  # The list of `{"path": ...}` entries naming the repo-relative source files the expert reads in place.
   SOURCE = "source"
-  # The list of `{"path": ...}` entries naming the repo-relative context files the pump copies at claim time.
+  # The list of `{"path": ...}` entries naming the repo-relative context files the expert reads in place.
   CONTEXT = "context"
   # The protocol references the expert reads on top of the dispatching routine's own.
   PROTOCOLS = "protocols"

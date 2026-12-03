@@ -9,7 +9,7 @@ Critical Python-discipline reminders for any `.py` file. Read the full canon at 
 
 ## Top-violated style rules
 
-- **2-space indentation**, **line length within `max_line_length`** (`[tool.pcf]`). The limit covers comment lines too, `Domain(…)` and `Contract:` blocks included; only a line carrying a URL is exempt.
+- **2-space indentation**, **line length within `max_line_length`** (`[tool.pcf]`). The limit covers comment lines too, `Domain(…)` and `Contract:` blocks included; exempt are a line carrying a URL and, outside docstrings, a line that starts with a string literal's opening quote.
 - **Spaces around `=`** in named args: `func(width = 10)`, not `func(width=10)`.
 - **Spaces inside brackets**: `[ 1, 2 ]`, `{ key: val }`, `{ **dict }`.
 - **`__init__` keyword-only rule**: all params with defaults must be after `*`.

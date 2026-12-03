@@ -1,7 +1,7 @@
 ---
 chapter_type: walkthrough
 summary: Adopt lazycortex-python in a repo with pre-existing Python, inventory every drift violation phase by phase (including pcf's language and project-package checks) and clear them until chk-py all passes, then backfill Domain/Contract markers with /lazy-wiki.knowledge-sweep.
-last_regen: 2026-12-02
+last_regen: 2026-12-03
 diagram_spec:
   anchor: "Migration flow"
   request: "Sequence diagram: user invokes /lazy-python.install in a repo with pre-existing Python → install runs its ordered steps fully automatically (mirror rules, deploy cfg-py/chk-py/tst-py wrappers, detect PyCharm, bootstrap pyproject.toml, scaffold overlay, sync scaffold template, record python.env_source with a one-time disambiguation prompt only when multiple bootstrap-script candidates exist, seed agent-model tiers, register the code-reviewer expert, log) → user runs chk-py all -q → the six-step gate (pcf, toi, cmp, mypy, ruff, pylint) stops at the first failing phase, so the user also runs each phase on its own to inventory the existing violations, including pcf's language and project-package findings → user fixes violations in chunks and commits iteratively until chk-py all exits clean → user runs /lazy-wiki.knowledge-sweep (owned by the wiki plugin; the Python plugin supplies the language provider and its writer agents) to grow the domain-groups dictionary from any parked Domain(unfiled) blocks the fixes surfaced and file them under real groups"
@@ -11,8 +11,8 @@ source_skills:
   - chk
   - pcf.py
   - lazy-python.contract-writer
-source_sha: dfb7f885ebc4d433b5705f96b96fdd32d0331e92
-surface_sha: 72b2ea1bbba3379462e7dc0c1392e55330a08c7810d47702f61f8ff590ee602a
+source_sha: 1b62453c4ad8bc1505ed6d5a52d3757a589215a2
+surface_sha: d033385c7ef2b10a2735257dd45b5b42b167d81ff1032af9e60fde6c294ae422
 ---
 # Adopt the plugin in a repo with pre-existing Python that drifted from the canon
 
@@ -22,7 +22,7 @@ This walkthrough is for anyone bringing `lazycortex-python` into a repo that alr
 
 After this walkthrough you have:
 
-- The full plugin wired: the four rule mirrors in `.claude/rules/` (style, docstrings, tests, and the failing-tests rule that governs how a failing test is judged before anything is changed), `cli/cfg-py` / `cli/chk-py` / `cli/tst-py` wrappers plus the plugin locator they run (`cli/lazy_python_locator.py`) and the mypy plugin shim `cli/mypy/protected_access.py` (no exec bit needed — the wrappers launch through `bash`), matching human-facing `~/.local/bin/cfg-py` / `chk-py` / `tst-py` copies, `pyproject.toml` checker sections, overlay stubs under `docs/guidelines/python/`, scaffold template, an up-to-date project venv, and PostToolUse hook live.
+- The full plugin wired: the four rule mirrors in `.claude/rules/` (style, docstrings, tests, and the failing-tests rule that governs how a failing test is judged before anything is changed), `cli/cfg-py` / `cli/chk-py` / `cli/tst-py` wrappers plus the plugin locator they run (`cli/cortex/lazy_python_locator.py`) and the mypy plugin shim `cli/mypy/protected_access.py` (no exec bit needed — the wrappers launch through `bash`), matching human-facing `~/.local/bin/cfg-py` / `chk-py` / `tst-py` copies, `pyproject.toml` checker sections, overlay stubs under `docs/guidelines/python/`, scaffold template, an up-to-date project venv, and PostToolUse hook live.
 - A baseline inventory — one run per checker phase, every pre-existing violation captured in its output — with nothing hidden and nothing auto-fixed.
 - A `[tool.pcf]` section in `pyproject.toml` that actually matches this repo — `allowed_languages` declared if the existing comments/docstrings aren't English, `project_package` pinned if autodetection picked the wrong first-party package.
 - Each violation batch committed as a separate, passing checkpoint so `git log` reflects coherent units of remediation work.
@@ -66,6 +66,8 @@ Every step is idempotent — safe to re-run if interrupted.
 If you run a wrapper by absolute path and the repo root contains a space (a synced-folder path such as `Auriglaci Dropbox/...` is a common case), quote the path — `bash "<repo root>/cli/chk-py" all -q`. The relative `bash ./cli/chk-py` form used below needs no quoting.
 
 **Migrating overlays from the old folder.** Earlier versions kept the overlays directly in `docs/guidelines/` (for example `docs/guidelines/coding_guidelines.md`). The writer agents, rules, audit and `chk-py review` now read only `docs/guidelines/python/`, so an overlay left at the old path is silently ignored and the install would scaffold an empty stub beside it. The plugin ships a migration step for this: after the install, `/lazy-core.setup` runs it and settles each of the four overlay topics (`coding`, `documenting`, `testing`, `checking`) by what the two files hold. Because the install has already scaffolded an empty stub at every new path, the step does not stop at "both exist": an old overlay with real content replaces a new path that holds only the stub (`replaced-stub`); an old overlay that is itself only the stub is removed (`removed-stub`); an old overlay with no file at the new path simply moves (`moved`); a topic with no old overlay reports `absent`. Only when both files carry real content does nothing change — the step reports `kept-both` with the pair, `/lazy-python.audit` keeps flagging it, and you merge them by hand and delete the one you don't want. A file with real content is never overwritten. `docs/guidelines/domain-groups.md` and other language-neutral guides stay where they are.
+
+**Migrating the plugin locator.** Earlier versions deployed the locator to `cli/lazy_python_locator.py`; it now lives at `cli/cortex/lazy_python_locator.py`, and the wrappers and the mypy shim run it from there. The install never deletes a file, so the old copy stays beside the wrappers until `/lazy-core.setup` runs the plugin's migration step, which removes it once the new copy is in place. Nothing runs the old copy, so leaving it does no harm in the meantime.
 
 **Migrating from a pre-2.0 install.** If this repo adopted `lazycortex-python` before the 2.0.0 release, its docstrings may depend on things `pcf` used to ship built-in: `Generation Rules` / `Value Ranges` docstring sections and a hardcoded `_field_filters` private-name escape hatch. As of 2.0, none of that is baked in — every project declares its own via `[tool.pcf]` in `pyproject.toml`. The install only appends checker sections that are missing; it never touches a `[tool.pcf]` block you already have, so re-running `/lazy-python.install` on an existing repo is safe. If your repo relied on the old built-ins, open `pyproject.toml` and find the commented-out `extra_docstring_sections`, `d2_exempt_marker_attrs`, and `private_name_allowlist` examples under `[tool.pcf]` — uncomment and adapt them to your project's actual section names and field names before Step 2's inventory run, or `chk-py` will flag every class that used the old built-in sections as missing them.
 

@@ -106,12 +106,14 @@ class WaiverMap:
     self._comment_lines: set[int] = set()
     self._waiver_lines: set[int] = set()
 
-    # a comment that shares a line with markup gives no lines, so it neither waives nor continues a run
+    # a comment that shares a line with markup gives no lines, so it neither waives nor continues a run; a
+    # comment listed after one it begins inside has the last word on the lines both give
+    contents: dict[int, str] = {}
     for start, end in source.comment_spans:
-      contents = source.comments.read_lines(start, end)
-      if contents:
+      if lines := source.comments.read_lines(start, end):
         self._comment_lines.update(range(source.line_of(start), source.line_of(max(end - 1, start)) + 1))
-        self._waiver_lines.update(line for line, content in contents.items() if _WAIVER_RE.match(content))
+        contents.update(lines)
+    self._waiver_lines.update(line for line, content in contents.items() if _WAIVER_RE.match(content))
 
   def is_waived(self, line: int) -> bool:
     """

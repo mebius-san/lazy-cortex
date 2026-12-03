@@ -1502,11 +1502,13 @@ class CommentReader:
     Find the comments of the text without regard to its structure.
 
     Returns:
-      The start and end offsets of each comment in file order, none inside another; an opening fence with no
-      closing fence gives a span that ends with its line.
+      The start and end offsets of every possible comment, the layers one after another with the outermost first
+      and each layer in file order, so a comment that begins inside another comes after it; spans may overlap
+      or nest. An opening fence with no closing fence gives a span that ends with its line.
     """
 
-    return next(iter(self._find_loose_layers()), [])
+    # the layers one after another, so a comment that begins inside another comes after it
+    return [ span for layer in self._find_loose_layers() for span in layer ]
 
   def _find_loose_layers(self) -> list[list[tuple[int, int]]]:
     """
@@ -2412,10 +2414,14 @@ class MarkupSource:
   @property
   def comment_spans(self) -> list[tuple[int, int]]:
     """
-    Start and end offsets of every comment of the file, in file order.
+    Start and end offsets of every comment of the file.
+
+    For a parsed file these are the comment tokens in file order, none inside another. A file whose text cannot
+    be split gives every possible comment a reading without context finds.
 
     Notes:
-      - A file whose text cannot be split gives the comments a reading without context finds.
+      - In that case a comment that begins inside another is listed after it, so a reader that lets later spans
+        win gives the inner reading the last word.
     """
 
     # guard: no tokens — the comments are found without regard to the structure

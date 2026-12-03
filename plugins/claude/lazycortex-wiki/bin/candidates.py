@@ -1,8 +1,8 @@
 """
 Candidate recall for lazycortex-wiki link curation.
 
-`find-candidates` is the deterministic, non-LLM recall stage that feeds
-`context/candidates.json` for the curator's link phase.  It narrows a scope to a
+`find-candidates` is the deterministic, non-LLM recall stage that feeds the
+`candidates` shortlist of the curator's link request.  It narrows a scope to a
 short shortlist of likely See-also targets so the curator judges a handful of
 nodes instead of the whole catalog, and it offers the reverse lookup of the nodes
 a given node attracts.

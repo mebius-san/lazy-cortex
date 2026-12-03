@@ -11,8 +11,10 @@ Request shape (matches the trimmed protocol contract in
     {
       "role":   "<free-form string from expert config>",
       "round":  N,
-      "source": [{"path": "source/<file>"}],
-      "context": [{"path": "context/<file>"}, ...],
+      "source": [{"path": "source/<file>"} | {"path": "<repo-relative path>", "root": "repo"}],
+      "context": [{"path": "<repo-relative path>", "root": "repo"}, ..., {"path": "context/<file>"}, ...],
+                  # an entry without `root` is relative to the job directory; `root: repo` is read in place
+                  # from the expert's working directory
       "result": [{"path": "result/<file>"}],
       "edit_marker_style": "simple | diff | criticmarkup | html",
       "decisions": ["<repo-relative path>", ...],
@@ -95,6 +97,25 @@ _OUTCOMES_REQUIRING_HISTORY_ENTRY = {"edited", "summarized"}
 
 _VALID_MODES = frozenset({"main", "validation", "terminal", "history", "repair"})
 
+# The `root` value of a request entry whose path is repo-relative and read in place from the expert's working
+# directory; an entry without `root` is relative to the job directory.
+ROOT_REPO: Final = "repo"
+
+
+def _entry(path: str, *, in_repo: bool) -> dict[str, str]:
+  """
+  Build one source or context entry of a request.
+
+  Args:
+    path: The entry's path.
+    in_repo: Whether the path is repo-relative and read in place rather than relative to the job directory.
+
+  Returns:
+    The entry, carrying the repository root mark when the path is repo-relative.
+  """
+  # a job file is named by its path alone; a repository file also says where its path starts
+  return { JobKey.PATH: path, JobKey.ROOT: ROOT_REPO } if in_repo else { JobKey.PATH: path }
+
 
 def build_request(
     *,
@@ -107,6 +128,8 @@ def build_request(
     result_path: str,
     edit_marker_style: str,
     concerns: list[dict] | None = None,
+    source_in_repo: bool = False,
+    repo_context_paths: Iterable[str] = (),
 ) -> dict:
   """
   Build the agent request envelope.
@@ -130,11 +153,15 @@ def build_request(
     role: Free-form role string from the expert's config, transported verbatim.
     round_: Current round number.
     source_path: Path to the source file, or empty string to omit the field.
-    context_paths: Paths to attach as context entries.
+    context_paths: Job-relative paths of the context files that exist in no repository file.
     result_path: Path to the result file, or empty string to omit the field.
     edit_marker_style: Edit marker style identifier (`simple`, `diff`, `criticmarkup`, or `html`).
     concerns: Optional list of `{group, writer, section_h1_title, content}` entries describing
       currently-non-empty validation H1 sections. Omitted from the request when `None` or empty.
+    source_in_repo: Whether `source_path` is repo-relative and read in place, rather than relative to the job
+      directory.
+    repo_context_paths: Repo-relative paths of the context files the expert reads in place; their entries come
+      before those of `context_paths`.
 
   Returns:
     Request envelope dict ready to serialize as `request.json`.
@@ -158,8 +185,11 @@ def build_request(
       JobKey.ROLE: role,
       JobKey.ROUND: round_,
       JobKey.EDIT_MARKER_STYLE: edit_marker_style,
-      JobKey.SOURCE: [{JobKey.PATH: source_path}] if source_path else [],
-      JobKey.CONTEXT: [{JobKey.PATH: p} for p in context_paths],
+      JobKey.SOURCE: [ _entry(source_path, in_repo = source_in_repo) ] if source_path else [],
+      JobKey.CONTEXT: [
+          *( _entry(path, in_repo = True) for path in repo_context_paths ),
+          *( _entry(path, in_repo = False) for path in context_paths ),
+      ],
       JobKey.RESULT: [{JobKey.PATH: result_path}] if result_path else [],
   }
   if concerns:

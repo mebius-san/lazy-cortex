@@ -15,7 +15,6 @@ Canonical contract for jobs dispatched to `spec.coherence-checker` through lazyc
   "role":       "<free-form string transported from the expert's config>",
   "checked":    "<repo-relative path of the approved document>",
   "neighbours": ["<repo-relative path of an approved neighbour>", "..."],
-  "source":     [{"path": "source/<basename of checked>"}],
   "result":     [{"path": "result/conflicts.json", "description": "the conflicts found, [] when none"}]
 }
 ```
@@ -54,8 +53,8 @@ The response envelope — `outcome`, `result`, `error` — belongs to the expert
 
 ### `check`
 
-- **source/** — the checked document. Manifest: `source_paths` declares `checked` as a file, so it lands as `source/<basename>`, copied when the pump claims the job.
-- **context/** — empty; the job carries no copy of a neighbour. Each neighbour is read from the working tree at the repo-relative path `neighbours` lists, as it stands when the job runs. Neighbours sharing a basename need no renaming, since nothing is copied. The result always names the repo-relative path.
+- **source/** — empty; the job dir holds no copy of the checked document. Manifest: `source_paths` declares `checked` as a file; the expert reads it in place, from its working directory, at the repo-relative path `checked` gives, as the file stands when the job runs. A job queued before inputs were read in place fails at claim and is dispatched again, so the expert never runs one.
+- **context/** — empty; the job carries no copy of a neighbour. Each neighbour is read in place at the repo-relative path `neighbours` lists, as it stands when the job runs. Neighbours sharing a basename need no renaming, since nothing is copied. The result always names the repo-relative path.
 - **result/** — `result/conflicts.json`, below.
 
 ## Result format (`result/conflicts.json`)
@@ -75,7 +74,7 @@ The response envelope — `outcome`, `result`, `error` — belongs to the expert
 ## Side-effect rules
 
 - The expert MAY write `result/conflicts.json` and `response.json` inside its job dir.
-- The expert MUST NOT edit any file under `source/` or `context/`, or any tracked file in the working tree, and makes no commit.
+- The expert MUST NOT edit the checked document, a neighbour, or any other tracked file in the working tree, and makes no commit.
 
 ## Attachments
 
@@ -85,6 +84,6 @@ This channel permits no attachments. The whole output is `result/conflicts.json`
 
 | Category | Used when |
 |---|---|
-| `logical` | Input is unusable: `checked` or `neighbours` is absent or empty, the checked document is missing or empty in `source/`, or a neighbour the request names is missing or empty in the working tree. |
+| `logical` | Input is unusable: `checked` or `neighbours` is absent or empty, the checked document is missing or empty in the working tree, or a neighbour the request names is missing or empty in the working tree. |
 | `transient` | The Claude subprocess crashed or timed out — the runner should retry. |
 | `technical` | not used |

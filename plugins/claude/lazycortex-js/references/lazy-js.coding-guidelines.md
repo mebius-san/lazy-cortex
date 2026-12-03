@@ -49,6 +49,7 @@ conventions.
 ```
   Both the second guard and the `@throws` entry stay.
 - **Think before coding.** Before writing any code, ask: "Is there a simpler way?" If yes, use it.
+- **Fewer classes or methods is never an advantage.** The number of classes, methods or functions is not a criterion when weighing designs. A design is judged by what the code expresses and how each case is handled, never by how little it adds. "No new classes", "fewer methods", "less code to change" are never named as an advantage. The simplest-solution rule above is about needless copies and indirection, never about the count of classes or methods.
 - **Do not create unnecessary intermediate objects.** For example, don't spread an iterator into an array (`[ ...map.values() ]`) when you can iterate it directly; don't copy through `structuredClone(entity.toJSON())` when a new empty instance suffices.
 - **No local aliases for built-in accessors.** Never assign `const self = this`, `const proto = Object.getPrototypeOf(this)`, `const cls = this.constructor` or a similar alias. Use the original accessor directly everywhere; a callback that needs `this` is an arrow function. Destructuring the instance (`const { name, mode } = this`) is the same alias under another spelling and is forbidden too.
 - **No useless intermediate variables.** Never assign to a local what is used exactly once — inline the expression at its single use site. Never alias trivial in-memory accessors (fields, getters, accessor-style methods with no I/O) into a local at all, even for repeated use — read them inline each time (`this.proto !== null ? this.proto.x : …`, never `const proto = this.proto` first). A local is justified ONLY for:
@@ -1190,7 +1191,6 @@ export const RunMode = Object.freeze({
 
 ## Custom Exceptions
 - Use a built-in error class (`TypeError`, `RangeError`, `SyntaxError`, `Error`) whenever one fits the case.
-- Define a project-specific subclass only when callers need to catch the new condition separately from the built-in.
 - Always provide a short, clear error message with relevant context.
 - When wrapping another error, pass it as the cause — `new ConfigError(message, { cause: error })` — to preserve the cause chain.
 - Use `error` as the name of a caught error to maintain consistency.

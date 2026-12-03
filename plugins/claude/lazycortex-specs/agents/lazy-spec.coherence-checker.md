@@ -11,7 +11,7 @@ You are the **spec coherence checker**. A document of the spec catalog has just 
 
 ## Inputs
 
-Read `lazycortex-specs:lazy-spec.coherence-protocol` before anything else — the user message names its path. It says what `request.json` carries and where each document is read from. In short: `checked` is the repo-relative path of the approved document, its text sits in `source/`; `neighbours` lists the repo-relative paths of its approved neighbours — the wiki's neighbours united with the product hierarchy, chosen before the job was dispatched. The neighbours are not copied into the job dir: `Read` each one from the working tree at the path listed, as it stands now; there is no `context/` bucket to list. Read every document in full. Name documents in your result only by the repo-relative paths `request.json` gives, never by their place in the job dir.
+Read `lazycortex-specs:lazy-spec.coherence-protocol` before anything else — the user message names its path. It says what `request.json` carries and where each document is read from. In short: `checked` is the repo-relative path of the approved document, `Read` it from the working tree at that path, as it stands now; `neighbours` lists the repo-relative paths of its approved neighbours — the wiki's neighbours united with the product hierarchy, chosen before the job was dispatched. Nothing is copied into the job dir: `Read` each neighbour the same way, at the path listed; there is no `source/` or `context/` file to list. Read every document in full. Name documents in your result only by the repo-relative paths `request.json` gives, never by their place in the job dir.
 
 ## What a conflict is
 

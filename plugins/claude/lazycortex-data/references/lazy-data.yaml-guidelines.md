@@ -1,0 +1,77 @@
+---
+description: YAML canon for .yaml and .yml files — layout, structure, keys and values, and the rules the checker enforces.
+---
+# YAML Standards
+
+The rules below apply to every `.yaml` and `.yml` file. Where a rule names a check in backticks (`line-length`), the `dcf` phase of `chk-data` enforces it; a rule that names a yamllint rule (`truthy`) is enforced by the `yml` phase; a rule with neither is judged in review. `lazy-data.checking-guidelines.md` lists every check and every rule.
+
+## Philosophy
+
+The rules every data file follows beyond what a check proves — one way to write a thing, no entry that carries nothing, keys named for what their values are, no duplication, no compatibility leftovers — are judged in review and stated once, in the "What the review judges" list of `lazy-data.checking-guidelines.md`.
+
+## Layout
+
+### Indentation (`indent`, `indentation`)
+
+- Two spaces per level. No tab character anywhere in leading whitespace (`indent`).
+- A nested mapping is two spaces deeper than its key; the items of a sequence are indented under their key, two spaces deeper than it (`indentation`).
+- How deep a line is nested is the `yml` phase's to judge; `dcf` reports only the tab.
+
+Correct:
+
+```yaml
+# workers of the import service
+workers:
+  - name: orders
+    threads: 4
+  - name: invoices
+    threads: 2
+```
+
+Wrong — the sequence sits in the column of its key:
+
+```yaml
+# workers of the import service
+workers:
+- name: orders
+  threads: 4
+```
+
+### Line length (`line-length`)
+
+- At most `max_line_length` characters (`[data.dcf]` of `project.toml`).
+- A line whose overflow is one unbreakable token — a URL, a hash — is accepted as it is. Everything else is wrapped: a long text goes into a block scalar.
+- The content of a literal or folded block scalar is the author's own layout and is not checked.
+
+### Blank lines and whitespace (`blank-lines`, `whitespace`)
+
+- Exactly one blank line separates two logical blocks. Two blank lines in a row never occur, and the file never starts with one.
+- No blank line directly before a line that closes a flow mapping or sequence.
+- No trailing whitespace. The file ends with exactly one newline.
+- Any line end is accepted; every finding names the line the YAML parser counts.
+
+## Syntax (`yml`)
+
+- No space before a colon and at most one after it (`colons`); no space before a comma and exactly one after it (`commas`); at most one space after the hyphen of a sequence item (`hyphens`).
+- A flow mapping or sequence has no space inside its braces or brackets: `{a: 1}`, `[1, 2]` (`braces`, `brackets`).
+- A key appears once in one mapping (`key-duplicates`).
+- An alias names an anchor declared above it (`anchors`).
+- The only truth values are `true` and `false`, in values and keys alike; `yes`, `no`, `on`, `off` and `True` are not used (`truthy`).
+- No octal number, implicit (`010`) or explicit (`0o10`); a value that must keep its leading zero is a quoted string (`octal-values`).
+
+## File structure
+
+- A file of one document needs no `---` at its start and no `...` at its end.
+- The order of keys is the author's.
+
+## Comments
+
+YAML comments follow `lazy-data.comment-guidelines.md`: a `#` comment on lines of its own, a purpose comment opening every block, markers, waivers and knowledge blocks.
+
+- The text `yamllint disable` is not written anywhere in a file, in any form (`tool-directive`). A waiver is the only exemption.
+
+## AI output contract
+
+- A touched file is brought fully clean: every finding `chk-data` reports in it is fixed, whether or not the change introduced it.
+- A check is never switched off, narrowed or waived to make a finding go away. A waiver states why the data is right as written.
+- Marker comments already in a file are never removed, reworded or moved.

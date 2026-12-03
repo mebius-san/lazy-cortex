@@ -1,0 +1,155 @@
+#!/usr/bin/env bash
+# chk — data check aggregator for the lazycortex-data plugin.
+#
+# Dispatches the phases that check YAML, JSON and TOML files. Each phase is a Python file beside
+# this script and reads the project's settings itself, so the script is project-neutral and needs
+# no virtual environment.
+#
+# Subcommands:
+#   all        run both phases in sequence, dcf then yml; the first phase that exits non-zero
+#              ends the run with its status and names itself and the phases not run on stderr
+#   dcf        format, comment and layout rules (shipped: bin/dcf.py); run once per path, each
+#              under the project.toml nearest to it; the first path that fails ends the run
+#   yml        structure rules of YAML through the pinned yamllint (shipped: bin/yml.py); one run
+#              over every path, each path judged under the project.toml nearest to it
+#   review     guideline review phase (shipped: bin/data_review.py) — standalone, NOT in `all`;
+#              builds the manifest for the lazy-data.code-reviewer agent; renders its findings
+#              with --render; --base <ref> widens the scope from the last commit to a
+#              work-start ref; a bare `.` is no path, so `review` and `review .` review the
+#              diff; --render with a path or --base is a usage error (exit 2)
+#
+# Usage:
+#   chk <subcommand> [-q] [path ...]
+#   chk review [-q] [--base <ref>] [path ...]
+#   chk review --render <findings.json>
+#
+# Exit status: the status of the phase run, or of the first phase of `all` that exits non-zero;
+# findings never change the status of `dcf` (its summary line is the signal), `yml` exits 1 when
+# findings are left; 1 on a usage error of this script; 2 when a phase could not start. `review` exits 0 when the review is decided with no FAIL finding (or has
+# nothing in scope), 1 on a FAIL finding or a run it refuses, 2 while the review is pending.
+set -e
+set -u
+set -o pipefail
+
+# directory containing the script
+script_dir="$(cd "$(dirname "$0")" && pwd)"
+
+function print_help()
+{
+  echo "check YAML, JSON and TOML files"
+  echo "usage: chk <subcommand> [-q] [path ...]"
+  echo
+  echo "subcommands:"
+  echo "  all        run both phases in sequence (dcf, yml)"
+  echo "  dcf        format, comment and layout rules"
+  echo "  yml        structure rules of YAML (yamllint at the pinned version)"
+  echo "  review     guideline review of the current diff (standalone, not in 'all')"
+  echo "             --base <ref> scopes the diff to a ref instead of the last commit"
+  echo "             --render <findings.json> renders findings the reviewer agent produced"
+  echo "             exits 2 while the review is pending"
+  echo
+  echo "options:"
+  echo "  path...    files or directories to check (default: .;"
+  echo "             for review: the files changed against HEAD plus untracked ones)."
+  echo "             a bare '.' given to review counts as no path."
+  echo "             --render takes the findings document alone: no path, no --base"
+  echo "  -q         accepted for automated runs; the output is the same"
+  echo
+}
+
+# help shortcut
+if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
+  print_help
+  exit 0
+fi
+
+# parse main arguments
+cmd=""
+paths=()
+
+if [ -n "${1-}" ]; then
+  cmd=$1
+  shift
+fi
+
+while [ $# -gt 0 ]; do
+  # accept -q as a no-op: the mandate of every automated run
+  if [ "$1" = "-q" ]; then
+    shift
+    continue
+  fi
+  paths+=("$1")
+  shift
+done
+
+# no subcommand → usage + non-zero exit
+if [ -z "$cmd" ]; then
+  print_help
+  exit 1
+fi
+
+# no path means `.`; the review phase reads a bare `.` as no path
+if [ ${#paths[@]} -eq 0 ]; then
+  paths=(".")
+fi
+
+# run the review phase over the paths
+run_review() {
+  "${LAZYCORTEX_PYTHON:-python3}" "$script_dir/data_review.py" "${paths[@]}"
+}
+
+# run the dcf phase once per path; under `set -e` the first path that fails ends the run with its exit status
+run_dcf() {
+  local path
+  for path in "${paths[@]}"; do
+    "${LAZYCORTEX_PYTHON:-python3}" "$script_dir/dcf.py" "$path"
+  done
+}
+
+# run the yml phase once over every path
+run_yml() {
+  "${LAZYCORTEX_PYTHON:-python3}" "$script_dir/yml.py" "${paths[@]}"
+}
+
+# end a run of `all` at the phase that failed, naming it and the phases that did not run
+fail_all() {
+  if [ -n "$3" ]; then
+    echo "chk all: FAILED at $2 — not run: $3" >&2
+  else
+    echo "chk all: FAILED at $2" >&2
+  fi
+  exit "$1"
+}
+
+# run both phases in sequence; the first that exits non-zero ends the run
+if [ "$cmd" = "all" ]; then
+  echo ">>> [1/2] dcf - data format check"
+  bash "$script_dir/chk" dcf "${paths[@]}" || fail_all $? dcf "yml"
+  echo
+
+  echo ">>> [2/2] yml - yamllint check"
+  bash "$script_dir/chk" yml "${paths[@]}" || fail_all $? yml ""
+  echo
+
+# one phase
+elif [ "$cmd" = "dcf" ]; then
+  run_dcf
+  exit $?
+
+elif [ "$cmd" = "yml" ]; then
+  run_yml
+  exit $?
+
+# guideline review: builds the manifest and names the agent to dispatch; never part of `all`,
+# because one dispatch carries the whole canon and runs once per unit of work. A pending
+# review exits 2.
+elif [ "$cmd" = "review" ]; then
+  run_review
+  exit $?
+
+# unknown subcommand
+else
+  echo "Unknown subcommand: '$cmd'" >&2
+  print_help
+  exit 1
+fi

@@ -53,7 +53,7 @@ from html_install_phases import (  # noqa: E402
   EXPERT_KEY,
   HOME_BIN_REL,
   HOME_WRAPPER_SOURCE_REL,
-  LOCATOR_NAME,
+  LOCATOR_REL,
   LOCATOR_SOURCE_REL,
   OVERLAY_HEADER,
   OVERLAYS,
@@ -72,6 +72,10 @@ from html_install_phases import (  # noqa: E402
 # sys.path
 # pylint: disable-next=import-error,wrong-import-position
 from html_install_phases import EXPERT_MANAGED  # noqa: E402
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
+# pylint: disable-next=import-error,wrong-import-position
+from html_overlay_stubs import OverlayStubError, StubRewriter  # noqa: E402
 
 
 # One finding of a check: its severity and its message.
@@ -113,6 +117,7 @@ ARTIFACTS = (
   "bin/html_settings_drop.py",
   "bin/html_overlay_stubs.py",
   "bin/html_project_file.py",
+  "bin/html_atomic_write.py",
   "templates/chk-wrapper.sh",
   "templates/chk-home-wrapper.sh",
   "templates/djlint.toml",
@@ -185,6 +190,18 @@ _BAD_SHARE_DENOMINATOR = 4
 # Repair routes that close a message: run the install, and repair the plugin tree.
 _ROUTE_INSTALL = "run /lazy-html.install"
 _ROUTE_PLUGIN = "update or reinstall the lazycortex-html plugin"
+
+# Repair routes of a single finding: an overlay header restored by hand, an overlay stub of an earlier install
+# rewritten by the migration, a settings key corrected by hand, a rule that names a file the plugin lacks, a linter
+# that only runs through `uvx`, a machine with no way to run it, and a core plugin that cannot answer.
+_ROUTE_HEADER = "restore the header by hand, the body stays"
+_ROUTE_MIGRATE = "run `/lazy-core.migrate`"
+_ROUTE_SETTINGS_KEY = f"correct that key in {PROJECT_FILE} by hand"
+_ROUTE_DANGLING = f"{_ROUTE_REINSTALL} when the mirror is stale, else {_ROUTE_PLUGIN}"
+_ROUTE_DJLINT_PATH = (f"{_ROUTE_REINSTALL}, which installs it, and put the directory `uv tool dir --bin` prints "
+                      f"on PATH")
+_ROUTE_DJLINT_MISSING = f"install `uv`, then {_ROUTE_REINSTALL}"
+_ROUTE_CORE = f"install or enable the lazycortex-core plugin, then {_ROUTE_INSTALL}"
 
 # The consumer settings files: the tracked one and its local overlay.
 _SETTINGS_LOCAL_REL = Path(".claude") / "lazy.settings.local.json"
@@ -300,7 +317,8 @@ class RulesCheck:
       - Reads the shipped rules and their mirrors.
 
     Returns:
-      `FAIL` when a mirror differs from the shipped rule, `WARN` when a mirror is missing, `PASS` otherwise.
+      `FAIL` when a mirror differs from the shipped rule, `WARN` when a mirror is missing, `PASS` otherwise. Each
+      non-PASS finding ends with its repair route.
 
     Raises:
       OSError: If the shipped rules or a mirror cannot be read.
@@ -321,9 +339,10 @@ class RulesCheck:
 
     # drift outranks absence
     if drifted:
-      return make_finding(_FAIL, f"mirrored rules differ from the shipped ones: {', '.join(drifted)}")
+      return make_finding(_FAIL, f"mirrored rules differ from the shipped ones: {', '.join(drifted)} — "
+                                 f"{_ROUTE_REINSTALL}")
     if missing:
-      return make_finding(_WARN, f"rules missing from the mirror: {', '.join(missing)}")
+      return make_finding(_WARN, f"rules missing from the mirror: {', '.join(missing)} — {_ROUTE_REINSTALL}")
     return make_finding(_PASS, _MSG_RULES_MIRRORED)
 
 
@@ -356,8 +375,8 @@ class ReferencesCheck:
 
     Returns:
       `WARN` when no mirrored rule is there to scan; `FAIL` when a rule names a file the plugin ships neither as a
-      reference nor as a rule, or when a mirrored rule cannot be read as UTF-8 text, naming it and the route to
-      re-run `/lazy-html.install`; `PASS` otherwise.
+      reference nor as a rule, or when a mirrored rule cannot be read as UTF-8 text, naming it; `PASS` otherwise.
+      Each non-PASS finding ends with its repair route.
 
     Raises:
       OSError: If the rules directory cannot be listed.
@@ -370,7 +389,8 @@ class ReferencesCheck:
 
     # guard: nothing to scan
     if not names:
-      return make_finding(_WARN, f"no mirrored {_RULE_PREFIX}* rule under {RULES_TARGET_REL.as_posix()} to scan")
+      return make_finding(_WARN, f"no mirrored {_RULE_PREFIX}* rule under {RULES_TARGET_REL.as_posix()} to scan — "
+                                 f"{_ROUTE_REINSTALL}")
 
     # every plugin file the rules name; a mirror that cannot be read as text is replaced by a re-install
     cited: set[str] = set()
@@ -387,7 +407,8 @@ class ReferencesCheck:
       if not (PLUGIN_ROOT / _REFERENCES_REL / name).is_file() and not (PLUGIN_ROOT / RULES_REL / name).is_file()
     )
     if missing:
-      return make_finding(_FAIL, f"the mirrored rules name files the plugin lacks: {', '.join(missing)}")
+      return make_finding(_FAIL, f"the mirrored rules name files the plugin lacks: {', '.join(missing)} — "
+                                 f"{_ROUTE_DANGLING}")
     return make_finding(_PASS, f"all {len(cited)} files the mirrored rules name resolve")
 
 
@@ -416,13 +437,13 @@ class ArtifactsCheck:
     Look for every required artifact in the plugin tree.
 
     Returns:
-      `FAIL` when an artifact is missing, `PASS` otherwise.
+      `FAIL` when an artifact is missing, `PASS` otherwise. A `FAIL` finding ends with its repair route.
     """
 
     # every required file must be there
     missing = [ rel for rel in ARTIFACTS if not (PLUGIN_ROOT / rel).is_file() ]
     if missing:
-      return make_finding(_FAIL, f"the plugin tree lacks: {', '.join(missing)}")
+      return make_finding(_FAIL, f"the plugin tree lacks: {', '.join(missing)} — {_ROUTE_PLUGIN}")
     return make_finding(_PASS, f"all {len(ARTIFACTS)} artifacts are present")
 
 
@@ -456,7 +477,8 @@ class WrappersCheck:
 
     Returns:
       `FAIL` when the wrapper still carries a bin-path placeholder; `WARN` when the wrapper is missing or opens
-      with no shebang, or the locator is missing or differs from the shipped one; `PASS` otherwise.
+      with no shebang, or the locator is missing or differs from the shipped one; `PASS` otherwise. Each non-PASS
+      finding ends with its repair route.
 
     Raises:
       OSError: If a deployed file that is there, or the shipped locator, cannot be read.
@@ -475,13 +497,13 @@ class WrappersCheck:
 
     # a broken wrapper outranks a missing one
     if broken:
-      return make_finding(_FAIL, f"wrappers contain unsubstituted placeholders: {broken}")
+      return make_finding(_FAIL, f"wrappers contain unsubstituted placeholders: {broken} — {_ROUTE_REINSTALL}")
     if missing:
-      return make_finding(_WARN, f"wrappers missing or no shebang: {missing}")
+      return make_finding(_WARN, f"wrappers missing or no shebang: {missing} — {_ROUTE_REINSTALL}")
 
-    # the locator the wrapper runs, deployed beside it and equal to the shipped one byte for byte
-    locator = self.consumer_dir / CLI_REL / LOCATOR_NAME
-    locator_rel = ( CLI_REL / LOCATOR_NAME ).as_posix()
+    # the locator the wrapper runs, deployed in `cortex/` beside it and equal to the shipped one byte for byte
+    locator = self.consumer_dir / CLI_REL / LOCATOR_REL
+    locator_rel = ( CLI_REL / LOCATOR_REL ).as_posix()
     if not locator.is_file():
       return make_finding(_WARN, f"{locator_rel} is missing — {_ROUTE_REINSTALL}")
     if locator.read_bytes() != (PLUGIN_ROOT / LOCATOR_SOURCE_REL).read_bytes():
@@ -514,13 +536,20 @@ class OverlaysCheck:
     Inspect the first non-empty line of each overlay.
 
     Notes:
-      - Reads the overlay files.
+      - Reads the overlay files, also to recognise a stub an earlier install wrote.
 
     Returns:
-      `FAIL` when an overlay cannot be read as UTF-8 text, naming it and the route to fix the file by hand, or when
-      at least three quarters of the overlays are missing or open with another header; `WARN` when fewer are;
-      `PASS` otherwise.
+      `FAIL` when an overlay cannot be read as UTF-8 text, or when at least three quarters of the overlays are
+      missing or open with another header; `WARN` when fewer are; `PASS` otherwise. Each non-PASS finding ends with
+      its repair route, and each overlay named in it carries the route that fits its own defect.
     """
+
+    # the overlays that still hold the stub an earlier install wrote, which the migration rewrites; an overlay that
+    # cannot be read is reported by the loop below, so it leaves this set empty
+    try:
+      old_stubs = { path for path, _stub in StubRewriter(self.consumer_dir).find_all_old() }
+    except OverlayStubError:
+      old_stubs = set()
 
     # each overlay must be there and open with the header of its topic
     problems: list[str] = []
@@ -529,7 +558,7 @@ class OverlaysCheck:
 
       # guard: an overlay that is not there has no header to read
       if not overlay.is_file():
-        problems.append(f"{name} is missing")
+        problems.append(f"{name} is missing — {_ROUTE_REINSTALL}")
         continue
 
       # an overlay is the operator's text, so one that cannot be read is repaired by hand
@@ -542,7 +571,8 @@ class OverlaysCheck:
       # the header is the first line that is not empty
       first = next(( line for line in lines if line.strip() ), "")
       if not first.startswith(OVERLAY_HEADER + topic):
-        problems.append(f"{name} does not open with `{OVERLAY_HEADER}{topic}`")
+        route = _ROUTE_MIGRATE if overlay in old_stubs else _ROUTE_HEADER
+        problems.append(f"{name} does not open with `{OVERLAY_HEADER}{topic}` — {route}")
 
     # guard: at least three quarters of the overlays bad fail, fewer warn
     if problems:
@@ -587,10 +617,10 @@ class ScaffoldCheck:
 
     Returns:
       `FAIL` when the plugin's scaffold manifest cannot be read or does not hold `templates` as an object, or when
-      the scaffold registry rule cannot be read as UTF-8 text, naming it and the route to fix the file by hand;
-      `WARN` when the rule is missing, has no registry block or its registry block carries no key of the plugin,
-      the key lacks a template the plugin declares, or a template file is absent from the consumer's tree; `PASS`
-      otherwise.
+      the scaffold registry rule cannot be read as UTF-8 text; `WARN` when the rule is missing, has no registry
+      block or its registry block carries no key of the plugin, the key lacks a template the plugin declares, or a
+      template file is absent from the consumer's tree; `PASS` otherwise. Each non-PASS finding ends with its
+      repair route.
     """
 
     # Contract:
@@ -603,19 +633,19 @@ class ScaffoldCheck:
 
     # guard: with no scaffold rule nothing registers the templates
     if not rule.is_file():
-      return make_finding(_WARN, f"{rule_name} is missing")
+      return make_finding(_WARN, f"{rule_name} is missing — {_ROUTE_REINSTALL}")
 
     # the templates the plugin declares; a manifest that cannot be read is a broken plugin tree
     manifest_name = _SCAFFOLD_MANIFEST_REL.as_posix()
     try:
       declared = json.loads((PLUGIN_ROOT / _SCAFFOLD_MANIFEST_REL).read_text(encoding = _ENCODING))[_KEY_TEMPLATES]
     except (OSError, ValueError, KeyError, TypeError) as error:
-      return make_finding(_FAIL, f"the plugin's {manifest_name} cannot be read: {error}")
+      return make_finding(_FAIL, f"the plugin's {manifest_name} cannot be read: {error} — {_ROUTE_PLUGIN}")
 
     # guard: the manifest keys its templates by their paths
     if not isinstance(declared, dict):
       return make_finding(_FAIL, f"the plugin's {manifest_name} does not hold `{_KEY_TEMPLATES}` as an object keyed "
-                                 f"by template path")
+                                 f"by template path — {_ROUTE_PLUGIN}")
 
     # the registry rule holds the operator's own entries beside the plugins', so one that cannot be read is
     # repaired by hand
@@ -626,15 +656,18 @@ class ScaffoldCheck:
 
     # guard: the registry block carries the key of the plugin
     if (listed := self.find_templates(text)) is None:
-      return make_finding(_WARN, f"the registry block of {rule_name} carries no `{_SCAFFOLD_KEY}` key")
+      return make_finding(_WARN, f"the registry block of {rule_name} carries no `{_SCAFFOLD_KEY}` key — "
+                                 f"{_ROUTE_REINSTALL}")
 
     # every declared template stands under the key
     if (unlisted := [ template for template in declared if template not in listed ]):
-      return make_finding(_WARN, f"`{_SCAFFOLD_KEY}` in {rule_name} lacks: {', '.join(unlisted)}")
+      return make_finding(_WARN, f"`{_SCAFFOLD_KEY}` in {rule_name} lacks: {', '.join(unlisted)} — "
+                                 f"{_ROUTE_REINSTALL}")
 
     # every declared template is a file of the consumer
     if (absent := [ template for template in declared if not (self.consumer_dir / template).is_file() ]):
-      return make_finding(_WARN, f"template files missing from the repository: {', '.join(absent)}")
+      return make_finding(_WARN, f"template files missing from the repository: {', '.join(absent)} — "
+                                 f"{_ROUTE_REINSTALL}")
     return make_finding(_PASS, f"all {len(declared)} templates are registered under `{_SCAFFOLD_KEY}` and in place")
 
   @staticmethod
@@ -711,7 +744,7 @@ class DjlintCheck:
 
     Returns:
       `PASS` when a `djlint` at the pinned version is on `PATH`, `INFO` when the linter is only reachable through
-      `uvx`, `WARN` when neither is on `PATH`.
+      `uvx`, `WARN` when neither is on `PATH`. Each non-PASS finding ends with its repair route.
     """
 
     # how the pinned linter would run on this machine
@@ -719,12 +752,14 @@ class DjlintCheck:
 
     # nothing can run the linter, so the `djl` phase would stop
     if state == DJLINT_MISSING:
-      return make_finding(_WARN, f"neither a `djlint` at {DJLINT_VERSION} nor `uvx` is on PATH")
+      return make_finding(_WARN, f"neither a `djlint` at {DJLINT_VERSION} nor `uvx` is on PATH — "
+                                 f"{_ROUTE_DJLINT_MISSING}")
 
     # the linter runs from PATH, or through the runner that fetches it on demand
     if state == DJLINT_ON_PATH:
       return make_finding(_PASS, f"`djlint` {DJLINT_VERSION} is on PATH")
-    return make_finding(_INFO, f"no `djlint` at {DJLINT_VERSION} is on PATH; the linter runs through `uvx`")
+    return make_finding(_INFO, f"no `djlint` at {DJLINT_VERSION} is on PATH; the linter runs through `uvx` — "
+                               f"{_ROUTE_DJLINT_PATH}")
 
 
 # ----------------------------------------------------------------------------------------
@@ -755,7 +790,8 @@ class SettingsCheck:
       - Reads the settings file.
 
     Returns:
-      `FAIL` when the runner would refuse the settings, with the reason the runner gives, `PASS` otherwise.
+      `FAIL` when the runner would refuse the settings, with the reason the runner gives and the route to repair
+      them, `PASS` otherwise.
     """
 
     # the runner's own reader decides, so the check and the runner never disagree
@@ -763,7 +799,9 @@ class SettingsCheck:
       CheckSettings.load(self.consumer_dir)
     # settings the runner refuses stop every run of it
     except CheckSetupError as error:
-      return make_finding(_FAIL, str(error))
+      # a file that cannot be read as TOML is repaired whole, a key the runner refuses is corrected on its own
+      route = _ROUTE_BY_HAND if error.__cause__ is not None else _ROUTE_SETTINGS_KEY
+      return make_finding(_FAIL, f"{error} — {route}")
     return make_finding(_PASS, f"the runner reads `[{TABLE_LANGUAGE}.{TABLE_TOOL}]` of {PROJECT_FILE}")
 
 
@@ -796,7 +834,7 @@ class HookCheck:
 
     Returns:
       `WARN` when the manifest is missing or declares no such hook, `FAIL` when it is not valid UTF-8 JSON,
-      `PASS` otherwise.
+      `PASS` otherwise. Each non-PASS finding ends with its repair route.
 
     Raises:
       OSError: If the manifest is there but cannot be read.
@@ -807,18 +845,20 @@ class HookCheck:
 
     # guard: with no manifest no hook is registered
     if not manifest.is_file():
-      return make_finding(_WARN, f"{_HOOK_MANIFEST_REL.as_posix()} is missing from the plugin tree")
+      return make_finding(_WARN, f"{_HOOK_MANIFEST_REL.as_posix()} is missing from the plugin tree — "
+                                 f"{_ROUTE_PLUGIN}")
 
     # a manifest that does not parse loads none of the plugin's hooks
     try:
       data = json.loads(manifest.read_text(encoding = _ENCODING))
     except ValueError as error:
-      return make_finding(_FAIL, f"{_HOOK_MANIFEST_REL.as_posix()} is not valid JSON: {error}")
+      return make_finding(_FAIL, f"{_HOOK_MANIFEST_REL.as_posix()} is not valid JSON: {error} — {_ROUTE_PLUGIN}")
 
     # the hook is there when a command of the event names the script
     if any(_HOOK_SCRIPT in command for command in self._list_commands(data)):
       return make_finding(_PASS, f"{_HOOK_MANIFEST_REL.as_posix()} declares the {_HOOK_EVENT} hook {_HOOK_SCRIPT}")
-    return make_finding(_WARN, f"{_HOOK_MANIFEST_REL.as_posix()} has no {_HOOK_EVENT} entry for {_HOOK_SCRIPT}")
+    return make_finding(_WARN, f"{_HOOK_MANIFEST_REL.as_posix()} has no {_HOOK_EVENT} entry for {_HOOK_SCRIPT} — "
+                               f"{_ROUTE_PLUGIN}")
 
   @staticmethod
   def _list_commands(data: _Json) -> list[str]:
@@ -1044,15 +1084,16 @@ class AgentModelsCheck:
 
     Returns:
       `INFO` when the repository can dispatch no agent of the plugin, `WARN` when one has no tier or the core verb
-      cannot answer, `PASS` otherwise.
+      cannot answer, `PASS` otherwise. The `WARN` finding ends with its repair route; the `INFO` is an observation
+      and carries none.
     """
 
     # guard: a core verb that cannot answer leaves the question open, and its reason is told
     try:
       answer = self._discover()
     except CoreVerbError as error:
-      return make_finding(_WARN, f"cannot ask {_CORE_PLUGIN} which agents lack a model tier: {error} — install or "
-                                 f"enable the {_CORE_PLUGIN} plugin, then {_ROUTE_INSTALL}")
+      return make_finding(_WARN, f"cannot ask {_CORE_PLUGIN} which agents lack a model tier: {error} — "
+                                 f"{_ROUTE_CORE}")
 
     # the agents of this plugin the repository can dispatch
     agents = answer.get(_KEY_AGENTS)

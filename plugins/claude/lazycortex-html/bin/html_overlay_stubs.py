@@ -27,6 +27,10 @@ from html_install_phases import (  # noqa: E402
   OVERLAYS_REL,
   OverlaysPhase,
 )
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
+# pylint: disable-next=import-error,wrong-import-position
+from html_atomic_write import AtomicWriter  # noqa: E402
 
 
 # Name of the verb, shown in its usage text and in front of an error.
@@ -122,7 +126,8 @@ class StubRewriter:
       - A second run writes nothing.
 
     Notes:
-      - Reads the overlay files and writes the old stubs.
+      - Reads the overlay files and replaces each old stub in one step, so an overlay never holds a part of the new
+        text.
 
     Returns:
       What became of each overlay that is there, by its path: `rewritten` or `untouched`.
@@ -138,10 +143,9 @@ class StubRewriter:
     # the old stubs take the current text
     rewritten = dict(self.find_all_old())
     for path, text in rewritten.items():
-      try:
-        path.write_text(text, encoding = _ENCODING)
-      except OSError as error:
-        raise OverlayStubError(f"cannot write {path}: {error}") from error
+      # guard: an overlay takes the new text in one step, or keeps its bytes and the failure is raised
+      if not AtomicWriter.write_verified(path, text.encode(_ENCODING)):
+        raise OverlayStubError(f"cannot write {path}")
 
     # every overlay that is there is named with what became of it
     present = [ self._dir / name for name, _topic, _canon in OVERLAYS if ( self._dir / name ).is_file() ]

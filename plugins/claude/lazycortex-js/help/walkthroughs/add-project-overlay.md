@@ -7,9 +7,9 @@ diagram_spec:
 source_skills:
   - lazy-js.docblock-writer
   - lazy-js.install
-last_regen: 2026-12-02
-source_sha: ac13f4604a9e7363bd3c5120df42fe38ec9cf1b9
-surface_sha: 088d6bedf4f73be48c8e08c6321cfb38c08c6482faa34679f2e56aeee04b9a47
+last_regen: 2026-12-03
+source_sha: 1b62453c4ad8bc1505ed6d5a52d3757a589215a2
+surface_sha: c5ddcf5185347e44a40df22588626ae17a3d9693078cf9eb2f0739fcd47811df
 ---
 # Add a project rule on top of the canon
 

@@ -8,8 +8,8 @@ source_skills:
   - js-blocks-parse.cjs
   - js_blocks.py
   - lazycortex-js
-last_regen: 2026-12-02
-source_sha: 6714710b355cb631b3a2a10d6f4750624bb8b33c
+last_regen: 2026-12-03
+source_sha: 27f8e6f6c0165137d0182134fb01b6339651aeb6
 surface_sha: dad485a3efba781ba6b53591f4dff78e189460a8d87fafccebdecdc8c2b5e76c
 ---
 # Language provider: JavaScript as a language other plugins can read

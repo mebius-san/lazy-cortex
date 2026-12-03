@@ -482,9 +482,8 @@ def _queue(repo: Path, doc: str, kept: list[str]) -> str:
     RuntimeError: If the core CLI does not resolve or refuses the dispatch, or answers naming no job.
   """
 
-  # ref: dev.plugin-boundaries § 4 — neighbours travel only as repo-relative paths in the payload, read by the
-  # expert from the working tree when the job runs; a `source` manifest would copy them flat by basename and
-  # several `design.md` neighbours would overwrite each other
+  # ref: dev.plugin-boundaries § 4 — the checked document is the one `source` manifest entry; the neighbours
+  # travel as repo-relative paths in the payload. The expert reads all of them in place.
 
   bundle = {
       gate_dispatch.WireKey.EXPERT: CoherenceJob.EXPERT,

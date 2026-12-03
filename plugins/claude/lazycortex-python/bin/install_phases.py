@@ -267,8 +267,8 @@ class Phase1MirrorRules(BaseInstallPhase):
 class Phase2Wrappers(BaseInstallPhase):
   """
   Install phase that writes byte-for-byte copies of the `cfg-py`, `chk-py` and `tst-py` wrapper scripts, the
-  `lazy_python_locator.py` they and the shim locate the plugin through, and the `mypy/protected_access.py` plugin
-  shim into the consumer's `cli/` directory and ensures `.venv` is listed in the consumer's `.gitignore`.
+  `cortex/lazy_python_locator.py` they and the shim locate the plugin through, and the `mypy/protected_access.py`
+  plugin shim into the consumer's `cli/` directory and ensures `.venv` is listed in the consumer's `.gitignore`.
 
   Guarantees:
     - Leaves a `.gitignore` with a `.venv` or `/.venv` line byte-for-byte untouched; a directory-only `.venv/` or
@@ -296,7 +296,7 @@ class Phase2Wrappers(BaseInstallPhase):
     ("templates/chk-wrapper.sh", "chk-py"),
     ("templates/tst-wrapper.sh", "tst-py"),
     ("templates/mypy-protected-access-shim.py", "mypy/protected_access.py"),
-    ("bin/python_locator.py", "lazy_python_locator.py"),
+    ("bin/python_locator.py", "cortex/lazy_python_locator.py"),
   )
 
   # The line install appends, and every spelling of it that already ignores the venv. The line has no trailing

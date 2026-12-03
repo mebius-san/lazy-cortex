@@ -12,8 +12,8 @@ source_skills:
   - lazy-html.guidelines-index
   - lazy-html.markup-guidelines
   - lazy-html.style
-last_regen: 2026-12-02
-source_sha: 1f9dc51178154ac9b64448a170469e242a97e3e2
+last_regen: 2026-12-03
+source_sha: bcbf35409a05e8ec42761163dbc70046e5205245
 surface_sha: 5dfac07db36a891794ba27b3751cfdb8882d0e41fa378b4a677a52d10c26b9f8
 ---
 # Markup discipline: one canon for pages, templates and CSS
@@ -26,7 +26,7 @@ The block has two layers. Two short rules carry the reminders Claude breaks most
 
 **`lazy-html.style` (rule).** Loads on every `.html`, `.htm`, `.html.j2`, `.html.jinja`, `.html.jinja2` and `.css` file. It lists the most-violated markup and CSS rules, the order in which to verify work, the cadence of the guideline review, and the hard prohibitions. The reminders include:
 
-- two-space indentation and lines within the configured length limit (117 characters by default);
+- two-space indentation and lines within the configured length limit (`max_line_length` in the `[html.hcf]` table of `project.toml`, 117 characters by default);
 - one root per fragment, and a fixed order inside `<head>`;
 - no inline `style` unless its value is a template expression;
 - characters or named references such as `&mdash;`, never numeric ones;
@@ -70,7 +70,7 @@ Each rule is marked with the check that enforces it, or flagged as judged in rev
 - the two phases, `hcf` and `djl`, and every check of `hcf`, with a note on which ones accept a waiver;
 - how the output reads: one line per finding, a summary line per phase, and the exit status of each phase;
 - the verification order and the guideline review phase, including what the review judges;
-- the djLint rule set the canon uses, waivers, and the optional `html` configuration section.
+- the djLint rule set the canon uses, waivers, the optional `[html.hcf]` table of `project.toml` (`exclude`, `allowed_languages`, `max_line_length`) and the optional `html.check_cmd` project-runner setting.
 
 **`lazy-html.guidelines-index` (reference).** The entry point. It says which file to read for which job: markup and comment guidelines for pages and templates, CSS and comment guidelines for stylesheets, the checking guidelines for running checks. It also states the boundaries below.
 

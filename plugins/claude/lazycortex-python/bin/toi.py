@@ -577,7 +577,7 @@ def analyze_file(path: str) -> tuple[list[Suggestion], str | None, int, list[Sug
   with open(path, 'r', encoding = 'utf-8') as handle:
     source = handle.read()
   tree = ast.parse(source, filename = path)
-  source_lines = source.splitlines()
+  source_lines = pcf.split_source_lines(source)
 
   # initialize and apply the analyzer
   analyzer = TypeOnlyImportAnalyzer()

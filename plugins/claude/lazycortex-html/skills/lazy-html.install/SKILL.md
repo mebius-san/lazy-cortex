@@ -51,7 +51,7 @@ Outcome per rule: `installed` / `unchanged` / `refreshed` / `failed`.
 
 ## Step 2: Deploy `chk-html` and the locator into `cli/`
 
-Copies `${CLAUDE_PLUGIN_ROOT}/templates/chk-wrapper.sh` to `<repo-root>/cli/chk-html` and `${CLAUDE_PLUGIN_ROOT}/bin/html_locator.py` to `<repo-root>/cli/lazy_html_locator.py`, verbatim. The wrapper finds the active plugin install at run time through that locator, so it keeps working after a plugin update. It carries no exec bit: the runner is invoked as `bash ./cli/chk-html`.
+Copies `${CLAUDE_PLUGIN_ROOT}/templates/chk-wrapper.sh` to `<repo-root>/cli/chk-html` and `${CLAUDE_PLUGIN_ROOT}/bin/html_locator.py` to `<repo-root>/cli/cortex/lazy_html_locator.py`, verbatim. The wrapper finds the active plugin install at run time through that locator, so it keeps working after a plugin update. It carries no exec bit: the runner is invoked as `bash ./cli/chk-html`.
 
 Run:
 

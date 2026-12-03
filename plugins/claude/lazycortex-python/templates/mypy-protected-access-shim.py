@@ -24,14 +24,14 @@ if TYPE_CHECKING:
 _BIN_REL = "bin/mypy_protected_access.py"
 _MODULE_NAME = "lazycortex_mypy_protected_access"
 _PLUGIN_KEY = "lazycortex-python"
-# The shared plugin locator, deployed beside the wrappers one directory above this shim, and the name it loads under
-_LOCATOR_FILE = Path(__file__).resolve().parents[1] / "lazy_python_locator.py"
+# The shared plugin locator, deployed in `cortex/` beside the wrappers one directory up, and its module name
+_LOCATOR_FILE = Path(__file__).resolve().parents[1] / "cortex" / "lazy_python_locator.py"
 _LOCATOR_MODULE = "lazycortex_python_plugin_locator"
 
 
 def _load_locator() -> ModuleType:
   """
-  Load the plugin locator deployed in the consumer's `cli/` directory.
+  Load the plugin locator deployed in the consumer's `cli/cortex/` directory.
 
   Returns:
     The loaded locator module.

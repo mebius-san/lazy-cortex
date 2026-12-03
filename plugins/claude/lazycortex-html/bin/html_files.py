@@ -165,6 +165,10 @@ class CheckSettings:
       - A settings file that is not valid TOML, a table that is present but not a table, or a key of the wrong
         shape, raises instead of falling back to a default, so a setting that cannot be read never silently widens
         or narrows what is checked.
+      - A settings file that cannot be read, or cannot be parsed as TOML, raises `CheckSetupError` chained to the
+        original read or parse error, so its `__cause__` is that error. Every other refusal (a table that is not a
+        table, a key of the wrong shape or type, an unknown language name, a line limit that is not a positive
+        integer) raises `CheckSetupError` with no cause.
 
     Notes:
       - Reads the nearest `project.toml` at or above the place, never above the root of its checkout.
@@ -177,7 +181,7 @@ class CheckSettings:
 
     Raises:
       CheckSetupError: If the settings file cannot be read as TOML, naming the file, a table is not a table, a key
-        has the wrong shape, or a language name is unknown.
+        has the wrong shape, a language name is unknown, or the line limit is not a positive integer.
     """
 
     # Contract:
@@ -185,6 +189,12 @@ class CheckSettings:
     # A settings file that is not valid TOML, a table that is present but not a table, or a key of the wrong
     # shape, raises instead of falling back to a default: a setting that cannot be read never silently widens
     # or narrows what is checked.
+
+    # Contract:
+    # A settings file that cannot be read, or cannot be parsed as TOML, raises `CheckSetupError` chained to the
+    # original read or parse error, so its `__cause__` is that error. Every other refusal (a table that is not a
+    # table, a key of the wrong shape or type, an unknown language name, a line limit that is not a positive
+    # integer) raises `CheckSetupError` with no cause.
 
     # the nearest settings file at or above the place, within its checkout
     root = html_locator.find_nearest_dir(start, PROJECT_FILE)

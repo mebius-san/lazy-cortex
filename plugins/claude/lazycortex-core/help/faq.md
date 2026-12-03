@@ -1,7 +1,7 @@
 ---
 chapter_type: faq
 summary: Non-obvious answers on install, daemon setup, LLM providers, the runtime daemon and experts, routines, scaffolding, git staging, and MCP permissions.
-last_regen: 2026-12-02
+last_regen: 2026-12-03
 no_diagram: true
 source_skills:
   - lazy-core.install
@@ -45,8 +45,8 @@ source_skills:
   - lazy-log.recall
   - lazy-log.summary
   - lazy-log.timeline
-source_sha: 44d33a64895ce3676b152a3401f6f86c68057b1e
-surface_sha: 2af46d9784571930939522016ed42970158d10d8e065c9ffe912fbbcd753374a
+source_sha: dce517534c96cad23f7509bc0be76b98bcfbd761
+surface_sha: bb0265857041a550ed1a687d82a638bae75ff10f0a231eaec6f5b15e3e0b8535
 ---
 # FAQ
 

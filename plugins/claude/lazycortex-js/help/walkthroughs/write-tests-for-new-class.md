@@ -7,9 +7,10 @@ diagram_spec:
 source_skills:
   - lazy-js.test-writer
   - lazy-js.testing-guidelines
-last_regen: 2026-12-02
-source_sha: 6714710b355cb631b3a2a10d6f4750624bb8b33c
-surface_sha: d58bb99b182bb823e06bb2bf67da9e0b6c7430ccaa3f87f5fd5b06f845d666f3
+  - tst
+last_regen: 2026-12-03
+source_sha: 27f8e6f6c0165137d0182134fb01b6339651aeb6
+surface_sha: 6e5a2348fbc7a24d643ae5e60eccddc5f9dbcefa876a88cd754ff76b543b1af2
 ---
 # Write tests for a new class
 
@@ -92,7 +93,7 @@ tst-js <module> -q
 Passing tests print nothing, and one summary line follows, such as `1 failed, 14 passed in 0.42s`. If the agent left a test red, you see it here in full. Two other signals matter:
 
 - Tests slower than half a second are listed as `SLOW` lines after the summary. They do not change the exit code, but the guidelines treat a slow unit test as a finding, usually a real wait or an out-of-process call that should be mocked.
-- Exit code `5` means the scope has no JavaScript test file or no test. Check the path: the file must be `tests/<module>/<source>.test.js`, not directly in `tests/`.
+- Exit code `5` means the scope has no JavaScript test file, or the files hold no test, so a run that executed nothing is never reported green. Check the path: the file must be `tests/<module>/<source>.test.js`, not directly in `tests/`.
 
 ## After you're done
 

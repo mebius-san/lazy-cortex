@@ -11,9 +11,9 @@ diagram_spec:
 source_skills:
   - lazy-html.check-style
   - lazy-html.install
-last_regen: 2026-12-02
-source_sha: 1f9dc51178154ac9b64448a170469e242a97e3e2
-surface_sha: 8cf4d0026df6f275352195ea6f767787ce05edf498f192b716adc416f1f3be1d
+last_regen: 2026-12-03
+source_sha: 1b62453c4ad8bc1505ed6d5a52d3757a589215a2
+surface_sha: 021aae2800967e3eb5468398a4f02d9b0d8926da85e8e4768b8c2a21c72ce561
 ---
 # Troubleshooting
 

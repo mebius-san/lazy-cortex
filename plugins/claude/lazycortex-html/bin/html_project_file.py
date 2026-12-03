@@ -27,6 +27,10 @@ from html_files import (  # noqa: E402
   TABLE_LANGUAGE,
   TABLE_TOOL,
 )
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
+# pylint: disable-next=import-error,wrong-import-position
+from html_atomic_write import AtomicWriter  # noqa: E402
 
 
 # A value handed in for the settings table; only a string, a number, a truth value or a list of those can be written.
@@ -88,7 +92,8 @@ class ProjectTable:
       - A second call with the same values writes nothing.
 
     Notes:
-      - Reads the file, and writes it only when a key is added.
+      - Reads the file, and writes it only when a key is added, replacing it in one step so it never holds a part
+        of the new text.
 
     Args:
       values: The keys the table should hold, with the value each takes when it is missing, in the order they are
@@ -145,8 +150,9 @@ class ProjectTable:
     if parsed != expected:
       raise ProjectFileError(f"cannot add keys to {_TABLE} of {self._path} without changing what it holds")
 
-    # the file gains the keys
-    self._path.write_text(after, encoding = _ENCODING)
+    # guard: the file gains the keys in one step, or keeps its bytes and the failure is raised
+    if not AtomicWriter.write_verified(self._path, after.encode(_ENCODING)):
+      raise OSError(f"cannot write {self._path}")
     return state, added
 
   def _find_table(self, document: dict[str, _Json]) -> dict[str, _Json]:

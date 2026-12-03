@@ -2084,8 +2084,9 @@ def _build_bundle(repo_root: Path,
   Assemble the `lazycortex-core dispatch-job` wire bundle pieces for a coordinator wakeup.
 
   Source names the note itself; context names the documents and folders the coordinator needs to read, all as
-  repo-relative paths the pump copies when it claims the job. Guidelines and the `decisions.md` registries are
-  never copied: they ride in the payload as paths the expert reads in place. A declared path that does not
+  repo-relative paths the pump checks for existence when it claims the job and the expert reads in place from
+  its working directory. Guidelines and the `decisions.md` registries ride in the payload as paths the expert
+  reads in place the same way. A declared path that does not
   resolve to a file becomes a warning string for the caller's `# History` line, never a silent drop; a
   container folder with no folder-note and a missing `decisions.md` are the exceptions and never warn.
 
@@ -2113,7 +2114,7 @@ def _build_bundle(repo_root: Path,
   """
   relative = _to_rel_path(repo_root, asset_note)
 
-  # source is always the note itself, named by the path the pump copies at claim
+  # source is always the note itself, named by the path the expert reads in place
   source = [ relative ]
   context: list[str] = []
   warnings: list[str] = []
@@ -2718,8 +2719,8 @@ def coordinator_dispatch(asset_note: Path,  # pylint: disable=too-many-branches
         _stamp_dispatch_cursor(repo_root, asset_note, item.get(_ITEM_SHA))
         return { TickAction.ACTION: TickAction.NOOP }
 
-      # a claimed job copied its inputs from the tree at one exact commit; an item already
-      # reachable from that commit was inside what it read, so it is covered the same way —
+      # the claim head is the commit a claimed job's inputs were checked against; the job read them at or
+      # after it, so an item already reachable from that commit was inside what it read, covered the same way —
       # only a change that reached the tree after the claim is genuinely unseen and deferred.
       # A bundle without the marker (an older pump, a synthetic wake with no commit) reads as
       # unseen, the conservative side. The daemon checkout only ever fast-forwards, so no member

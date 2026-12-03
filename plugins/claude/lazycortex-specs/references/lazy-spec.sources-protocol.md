@@ -40,7 +40,7 @@ Defaults are written by `lazy-spec.create-asset` at scaffold time. The operator 
 Wikilinks MUST be **path-qualified** (e.g. `[[<spec_path>/<slug>/design]]` for an asset at the product root, `[[<spec_path>/<folder>/<slug>/design]]` for one under a group folder, not bare `[[design]]`) because asset slugs and doc basenames repeat across the vault — bare `[[design]]` is ambiguous. A content-root document, or any target whose short form is not unique, takes the vault form (`[[specs/vision]]`) — [file-roles](./lazy-spec.file-roles-protocol.md) § Wikilinks owns both forms and the resolution order.
 
 Consumers (read-only):
-- `lazycortex-review` dispatcher resolves each wikilink and ships the resolved file into the expert's `context/` payload (read-only) at dispatch time;
+- `lazycortex-review` dispatcher resolves each wikilink and names the resolved file as a `context` input the expert reads in place (read-only), at the path it has when the job runs;
 - `lazy-wiki` curator and `lazy-spec.audit` may read `spec_source_docs` for their own cross-referencing.
 
 `lazy-spec.audit` validates: every wikilink resolves to an existing file in the vault. Unresolvable wikilinks are a FAIL finding.

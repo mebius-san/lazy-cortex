@@ -1,0 +1,17 @@
+{
+  "description": "LazyCortex data hooks — PostToolUse check-style pass that runs dcf.py on edited YAML, JSON and TOML data files",
+  "hooks": {
+    "PostToolUse": [
+      {
+        "matcher": "Edit|Write",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/lazy-data.check-style.sh\"",
+            "timeout": 30
+          }
+        ]
+      }
+    ]
+  }
+}

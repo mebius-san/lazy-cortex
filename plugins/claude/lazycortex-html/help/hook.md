@@ -9,8 +9,8 @@ source_skills:
 diagram_spec:
   anchor: "How one edit is handled"
   request: "Flow of the PostToolUse hook for one Edit or Write call: daemon gate, file kind and exclude filters, hcf run, then either silence or findings returned as context"
-last_regen: 2026-12-02
-source_sha: 1f9dc51178154ac9b64448a170469e242a97e3e2
+last_regen: 2026-12-03
+source_sha: bcbf35409a05e8ec42761163dbc70046e5205245
 surface_sha: b9aa2be21676369aab04154ff3dcd391ed175002916287846c182d8e9f118b7b
 ---
 
@@ -44,7 +44,7 @@ Two situations are reported instead of passed over in silence, each as a single 
 - The plugin no longer carries its `hcf` checker. The line tells you to update or reinstall the plugin.
 - `hcf` cannot start on the project's settings. The line names the reason, and the fix is whatever it names.
 
-Every other trouble leaves the hook silent: a file that cannot be read or parsed (usually an edit still in progress), a checker process that fails to start, or a checker that runs out of time. A broken check never gets in the way of an edit.
+Every other trouble leaves the hook silent: a file that cannot be read or parsed (usually an edit still in progress), a checker process that fails to start, a checker that runs out of time, a session with no project directory to check against, or a plugin manifest that cannot be read. A broken check never gets in the way of an edit.
 
 The hook runs only the `hcf` phase, not djLint and not the guideline review. A clean hook therefore does not mean the file passes everything. Before committing, run `/lazy-html.check-style`, or `bash ./cli/chk-html all -q` for the whole project.
 

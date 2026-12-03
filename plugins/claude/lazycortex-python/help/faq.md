@@ -1,7 +1,7 @@
 ---
 chapter_type: faq
 summary: Answers to common questions about installing, running, and customising lazycortex-python across style, docstrings, knowledge markers, tests, and the checker stack.
-last_regen: 2026-12-02
+last_regen: 2026-12-03
 no_diagram: true
 source_skills:
   - lazy-python.install
@@ -21,8 +21,8 @@ source_skills:
   - review.py
   - lazy-python.coding-guidelines
   - lazy-python.checking-guidelines
-source_sha: dfb7f885ebc4d433b5705f96b96fdd32d0331e92
-surface_sha: 1e0931be0a42b467fa3d0ee18680ae3575391afeba710c66cc992e398ba4bb68
+source_sha: dbc97a13f89e480bb1863383b83b6c2e23ef8716
+surface_sha: c560362c1a62feb4a2a09d429604313d162a1363187be0de4c84ab63a0066163
 ---
 # Frequently asked questions
 

@@ -7,9 +7,9 @@ diagram_spec:
 source_skills:
   - lazy-js.install
   - lazy-js.audit
-last_regen: 2026-12-02
-source_sha: 6714710b355cb631b3a2a10d6f4750624bb8b33c
-surface_sha: 24bad28bbb1d47b9588fae0a378ff8a15131453574a4741117556ac7e8790ee3
+last_regen: 2026-12-03
+source_sha: 1b62453c4ad8bc1505ed6d5a52d3757a589215a2
+surface_sha: 599193addf8e1f9205febea25c3c87e9f0f670fef42b35aaf68dc794d5f8c8d9
 ---
 # Install and audit the JavaScript tooling
 
@@ -52,7 +52,7 @@ On a fresh repo you run `/lazy-js.install`. It prints a ledger of its twelve ste
 
 After a plugin update, run `/lazy-js.install` again. Rule mirrors, wrappers, base configs and templates refresh from the new plugin version; your own config stays as it is. It is safe to run at any time and quiet when nothing changed.
 
-When something seems off, run `/lazy-js.audit`. Its report has one line per check in a fixed order and ends with a summary of the form `audit: <verdict> (<n> findings)`, the verdict being the highest severity found. Read the repair route at the end of each line:
+When something seems off, run `/lazy-js.audit`. Its report has one line per check in a fixed order, each shaped as the severity, the check's title, what is wrong and the repair route, and it ends with a summary of the form `audit: <verdict> (<n> findings)`, the verdict being the highest severity found. Read the repair route at the end of each line:
 
 - Most routes say to run `/lazy-js.install`. A missing rule, a stale mirror, an absent wrapper, a missing or directory-only `node_modules` `.gitignore` line, an unregistered expert, a missing agent tier and an incomplete `package.json` all go this way.
 - Where a file of yours cannot be read as expected, for example a `package.json` that is not a JSON object, the route is to fix that file by hand and then re-run the install.
@@ -66,6 +66,7 @@ The install's own failure modes mirror the audit: an incomplete plugin tree stop
 ## Where this fits
 
 This block is the entry point for the rest of the plugin. The discipline rules, the checkers (`chk-js`, `tst-js`, `cfg-js`), the writer and reviewer agents, the check-style hook and the file templates all assume the install has run. The plugin builds on `lazycortex-core`: the install relies on core's interpreter resolution from `/lazy-core.install` and on core's scaffold and agent-model machinery, and `/lazy-core.setup` runs this install along with every other enabled plugin's.
+
 ## Install and audit at a glance
 
 ```mermaid

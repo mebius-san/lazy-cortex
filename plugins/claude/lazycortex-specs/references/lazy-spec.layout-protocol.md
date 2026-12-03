@@ -266,7 +266,7 @@ An author-document lives at `<spec_path>/<slug>/`, or at `<spec_path>/<folder>/<
 | Product-level `decisions.md` (opt-in — may not exist) | `../../decisions.md` |
 | Project-level `decisions.md` (opt-in — may not exist) | `<content-root>/decisions.md` — resolve from the vault root, not by relative hops |
 
-When an agent works over a specific author-doc, the canonical references it needs are usually already listed in that doc's `spec_source_docs` frontmatter — resolving those wikilinks is preferred over reasoning about paths from first principles (the dispatcher materialises the resolved files into the agent's `context/` payload). See [sources](./lazy-spec.sources-protocol.md) Part 1.
+When an agent works over a specific author-doc, the canonical references it needs are usually already listed in that doc's `spec_source_docs` frontmatter — resolving those wikilinks is preferred over reasoning about paths from first principles (the dispatcher names the resolved files as `context` inputs the agent reads in place). See [sources](./lazy-spec.sources-protocol.md) Part 1.
 
 ## Part 6 — Canonical writer per artifact (sanity check)
 

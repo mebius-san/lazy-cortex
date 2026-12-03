@@ -76,11 +76,11 @@ Run:
 Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/js_audit_checks.py" check3 <repo-root>)
 ```
 
-Outcome: `PASS` / `FAIL` (the plugin tree is incomplete; the message lists what is missing → update or reinstall the lazycortex-js plugin, `/plugin update lazycortex-js@lazycortex`).
+Outcome: `PASS` / `FAIL` (the plugin tree is incomplete; the message lists what is missing → update or reinstall the lazycortex-js plugin).
 
 ## Check 4 — Wrappers and mirrors deployed
 
-Verify `<repo-root>/cli/cfg-js`, `cli/chk-js` and `cli/tst-js` exist and open with a shebang, and that the three install-managed mirrors beside them exist and equal their shipped source byte for byte: `cli/lazy_js_locator.py` (the locator the wrappers find the plugin through), `cli/eslint/lazy-js-base.mjs` and `cli/tsconfig/lazy-js-base.json` (the rule sets the project's own config files build on). A missing file means the install never ran or predates it; a differing mirror means the plugin updated since the last install or the copy was hand-edited.
+Verify `<repo-root>/cli/cfg-js`, `cli/chk-js` and `cli/tst-js` exist and open with a shebang, and that the three install-managed mirrors beside them exist and equal their shipped source byte for byte: `cli/cortex/lazy_js_locator.py` (the locator the wrappers find the plugin through), `cli/eslint/lazy-js-base.mjs` and `cli/tsconfig/lazy-js-base.json` (the rule sets the project's own config files build on). A missing file means the install never ran or predates it; a differing mirror means the plugin updated since the last install or the copy was hand-edited.
 
 Run:
 

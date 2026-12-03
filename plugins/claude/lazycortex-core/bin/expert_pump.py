@@ -102,8 +102,10 @@ _FORBIDDEN_COMMIT_FAILURE = (
   "job barred from committing in the repository committed (see the forbidden_commit halt); it never runs again — "
   "re-dispatch the work as a new job"
 )
-# The temp file a claim's copy record is written into before it is renamed over the record itself.
-_CLAIM_COPIES_TMP = f"{JobArtifact.CLAIM_COPIES}.tmp"
+# The failure text a job without the in-place mark is closed with at claim.
+_LEGACY_BUNDLE_FAILURE = (
+  "job was queued before inputs were read in place and never runs; it must be dispatched again"
+)
 # The temp file, beside the buckets, a base-merge record is written into before it is renamed over the record itself.
 _BASE_MERGE_TMP = f"{JobFile.BASE_MERGE}.tmp"
 
@@ -172,7 +174,7 @@ RATE_LIMIT_BLIND_TEMPLATE = (
 # Runtime bookkeeping files the dead-job record leaves out of the expert's partial output.
 _DEAD_JSON_INTERNAL_FILES = {
   JobMarker.READY, JobMarker.PID, JobFile.REQUEST, JobMarker.DEAD, JobMarker.DEAD_CANDIDATE,
-  JobArtifact.DEAD_JSON, JobArtifact.CLAIM_COPIES, _CLAIM_COPIES_TMP, _BASE_MERGE_TMP,
+  JobArtifact.DEAD_JSON, _BASE_MERGE_TMP,
 }
 # Job-liveness classification thresholds (seconds): a job that died faster than
 # _STARTUP_CRASH_SEC with no output likely crashed at startup; one alive longer
@@ -1471,7 +1473,7 @@ def _record_claim_head(jdir: Path, work_root: Path) -> str | None:
 
   Args:
     jdir: Job bundle directory the marker is written into.
-    work_root: Tree the job's buckets were copied from — its linked worktree when it has
+    work_root: Tree the job's inputs were checked against — its linked worktree when it has
       one, otherwise the repository checkout.
 
   Returns:
@@ -1481,12 +1483,13 @@ def _record_claim_head(jdir: Path, work_root: Path) -> str | None:
 
   # Domain(runtime.jobs):
   # # A job's claim head
-  # A queued job reads nothing until the pump claims it; at that moment its inputs are copied
-  # from the tree as it stands, so the commit the tree points at then is the exact boundary of
-  # what the job saw. Anything reachable from that commit was in the job's inputs, anything
-  # landing later was not. Recording that commit beside the claim lets whoever dispatched the
-  # job answer "did it already see this change?" precisely, instead of guessing from clocks —
-  # a commit's timestamp says when it was authored elsewhere, not when it reached this tree.
+  # A queued job reads nothing until the pump claims it; at that moment its inputs are checked
+  # against the tree as it stands, so the commit the tree points at then is the tree the job's
+  # inputs were checked against, and the job reads them at or after this commit. Anything
+  # reachable from that commit is in what the job reads. Recording that commit beside the claim
+  # lets whoever dispatched the job answer "did it already see this change?" precisely, instead
+  # of guessing from clocks — a commit's timestamp says when it was authored elsewhere, not when
+  # it reached this tree.
 
   # guard: no resolvable HEAD — leave no marker rather than a misleading one
   if (head := _worktree_head(work_root)) is None:
@@ -1934,10 +1937,10 @@ def pump(repo: Path) -> dict:
       `error` mapping, and a `deferred` outcome are all held to the commit obligation; a first run on a freshly
       created branch (its retries included), a job that ran before its first attempt's answer was kept, and a
       config without the key are held to it too, unless the second exception applies.
-    - A job's `source/` and `context/` buckets only ever receive entries from inside the work tree; an entry
-      resolving outside it is refused and the job fails logically.
-    - A directory entry of those buckets lands under `<parent-directory-name>-<directory-name>`, never under its
-      bare name; a file entry lands under its basename.
+    - A job's declared `source` and `context` inputs only ever name paths inside the work tree; an entry
+      resolving outside it is refused and the job fails logically before any spawn. Nothing is ever copied into a
+      job's `source/` and `context/` buckets at claim; a job without the in-place mark fails logically at claim,
+      before any spawn.
     - For a provider-bound job, `CLAUDE_CODE_OAUTH_TOKEN`, `ANTHROPIC_API_KEY`, the variable named by
       `daemon.token_env`, and the daemon's own token digest marker are all absent from the spawn environment.
     - An envelope-violating response within the retry limit leaves the job re-queueable: `response.json` and the
@@ -2042,13 +2045,10 @@ def pump(repo: Path) -> dict:
   # config without the key MUST be held to it too, unless the second exception applies.
 
   # Contract:
-  # A job's `source/` and `context/` buckets MUST only ever receive entries from inside the work tree;
-  # an entry resolving outside it is refused, the job fails logically, and nothing is copied for it.
-
-  # Contract:
-  # A directory entry of a job's `source/` or `context/` bucket MUST land under
-  # `<parent-directory-name>-<directory-name>`, never under its bare name; a file entry lands under
-  # its basename.
+  # A job's declared `source` and `context` inputs MUST only ever name paths inside the work tree; an entry
+  # resolving outside it is refused and the job fails logically before any spawn. Nothing is ever copied into a
+  # job's `source/` and `context/` buckets at claim; a job without the in-place mark MUST fail logically at claim,
+  # before any spawn.
 
   # Contract:
   # For a provider-bound job, `CLAUDE_CODE_OAUTH_TOKEN`, `ANTHROPIC_API_KEY`, the variable named by
@@ -2437,216 +2437,145 @@ def _read_rejection(jdir: Path) -> str | None:
   )
 
 
-def _drop_earlier_copies(jdir: Path) -> str | None:
+def _check_entry(bucket: str, rel: object, work_root: Path) -> str | None:
   """
-  Remove from a job's buckets what an earlier claim of the same bundle copied into them.
+  Check one declared manifest entry against the work tree.
 
   Args:
-    jdir: Job bundle directory carrying the record of the earlier claim's copies.
+    bucket: Bucket name the entry was declared for, used in the message.
+    rel: The declared entry as `config.json` carries it.
+    work_root: Tree the entry is resolved in.
 
   Returns:
-    None when the earlier copies are gone or there were none, or a one-line message when the record exists but
-    cannot be read or parsed, in which case nothing is removed.
+    None when the entry is a string naming an existing path inside the work tree, or a one-line message naming
+    the entry and the fault.
   """
-  try:
-    record = json.loads((jdir / JobArtifact.CLAIM_COPIES).read_text(encoding = "utf-8"))
-  except FileNotFoundError:
-    # no record: no earlier claim copied anything
-    return None
-  except (OSError, ValueError) as error:
-    # a record that is there but cannot be read or parsed leaves the earlier copies unknown, which is never
-    # read as "no earlier claim"; `ValueError` covers both a JSON syntax error and bytes that are not UTF-8 text
-    return (
-      f"{JobArtifact.CLAIM_COPIES} cannot be read, so what the earlier claim copied is unknown: "
-      f"{type(error).__name__}: {error}"
-    )
+  # guard: an entry that is not a path string names no file, and joining it onto the work
+  # root would raise instead of failing this one job
+  if not isinstance(rel, str):
+    return f"{bucket}/: declared entry {rel!r} is not a repo-relative path string"
+  src = (work_root / rel).resolve()
 
-  # guard: a record of any other shape names no copies
-  if not isinstance(record, dict):
-    return None
-  for bucket in ( JobIODir.SOURCE, JobIODir.CONTEXT ):
-    names = record.get(bucket)
+  # guard: a `../`-bearing entry would hand the expert files from outside the checkout it runs in —
+  # the manifest arrives as JSON on stdin, so it is untrusted
+  if not src.is_relative_to(work_root.resolve()):
+    return f"{bucket}/: declared path {rel!r} escapes the work tree"
 
-    # guard: this bucket received no copies at the earlier claim
-    if not isinstance(names, list):
-      continue
-    for name in names:
-      # guard: a copy sits directly in its bucket under a plain name — anything else in the record would
-      # reach outside the bucket, and the record lies in a directory the expert can write to
-      if not isinstance(name, str) or not name or name == os.pardir or Path(name).name != name:
-        continue
-      copy = jdir / bucket / name
+  # guard: the entry vanished between dispatch and claim — deterministic, retry cannot help
+  if not src.exists():
+    return f"{bucket}/: declared path {rel!r} does not exist at claim time"
 
-      # a symlink is unlinked, never followed; a directory copy goes as a tree
-      if copy.is_symlink() or copy.is_file():
-        copy.unlink()
-      elif copy.is_dir():
-        shutil.rmtree(copy)
-
-  # every recorded copy is gone
+  # the entry names a path the expert can read
   return None
 
 
-def _write_claim_copies(jdir: Path, copied: dict[str, set[str]]) -> None:
+def _check_inputs(cfg: dict, work_root: Path) -> str | None:
   """
-  Record what a claim copied into a job's buckets, for the next claim of the same bundle to remove.
-
-  The record is written atomically, so a reader never sees a partial record; a write that fails leaves the
-  previous record as it was.
+  Check a claimed job's declared source and context inputs against the tree the expert reads them in.
 
   Args:
-    jdir: Job bundle directory the record is written into.
-    copied: Bucket name mapped to the names of the entries this claim copied into that bucket.
-  """
-  record_path = jdir / JobArtifact.CLAIM_COPIES
-
-  # guard: this claim copied nothing, and the earlier claim's copies are already gone — no record to keep
-  if not any(copied.values()):
-    record_path.unlink(missing_ok = True)
-    return
-
-  # the record sits beside the buckets, not inside one, so the expert never reads it as an input; it is
-  # written whole into a temp file in the same directory and renamed over the record, so a reader never
-  # sees a truncated record and a write that fails leaves the previous record as it was
-  record_tmp = jdir / _CLAIM_COPIES_TMP
-  try:
-    record_tmp.write_text(
-      json.dumps({ bucket: sorted(names) for bucket, names in copied.items() }, indent = 2), encoding = "utf-8",
-    )
-    os.replace(record_tmp, record_path)
-  except OSError:
-    # the half-written temp file is dropped; the failure itself goes up to the claim
-    record_tmp.unlink(missing_ok = True)
-    raise
-
-
-def _materialize_io(jdir: Path, cfg: dict, work_root: Path) -> str | None:
-  """
-  Copy a claimed job's declared source and context paths into its bundle directory.
-
-  A directory entry is copied whole under `<parent>-<name>`, so two asset folders that share a
-  slug across categories stay apart; a file entry lands directly in the bucket under its
-  basename. Entries of one claim that land under the same copy name merge. A job can be claimed more than once,
-  and the buckets carry the tree as it stands at the latest claim: a re-claim first removes exactly what the
-  previous claim of this bundle copied, which the bundle keeps a record of, so a file the tree no longer has does
-  not survive in the bucket. A claim record that exists but cannot be read refuses the re-claim: nothing is
-  removed or copied. Nothing else is removed, so the files written into the bucket at dispatch stay. A
-  bucket whose manifest is empty is not created. An entry resolving outside the work tree is rejected rather
-  than copied. A manifest that is not a list, an entry that is not a string, an entry naming a directory that
-  contains the job's own bundle, and a directory entry whose copy name is already a file in the bucket that no
-  claim created are rejected the same way; such a file is left untouched.
-
-  Args:
-    jdir: Job bundle directory the buckets are created under.
     cfg: Parsed `config.json` carrying the two manifests.
-    work_root: Tree the entries are read from — the job's linked worktree when it has one,
-      otherwise the repository checkout.
+    work_root: Tree the inputs are read in — the job's linked worktree when it has one, otherwise the
+      repository checkout.
 
   Returns:
-    None when every declared entry was copied, or a one-line message naming the first entry that was rejected,
-    including a directory entry whose copy name clashes with an existing file, or saying that the earlier claim's
-    record cannot be read.
+    None when every declared entry is a string naming an existing path inside the work tree, or a one-line
+    message naming the first entry that is not.
   """
-  # a job can be claimed more than once, and the buckets carry the tree as it stands at this claim: what an
-  # earlier claim copied goes first, once, so a file the tree no longer has does not survive. Only recorded
-  # copies are removed — the buckets also hold the files written at dispatch
-  refusal = _drop_earlier_copies(jdir)
-
-  # guard: the earlier claim's record is there but unreadable — which entries are its copies is unknown, so
-  # the re-claim is refused before anything is removed or copied, and the damaged record stays in place
-  if refusal is not None:
-    return refusal
-  copied: dict[str, set[str]] = { JobIODir.SOURCE: set(), JobIODir.CONTEXT: set() }
-
-  # the record is written for whatever landed, also when an entry is rejected or a copy raises midway —
-  # the next claim has to find every copy this one left
-  try:
-    return _copy_manifests(jdir, cfg, work_root, copied)
-  finally:
-    _write_claim_copies(jdir, copied)
-
-
-def _copy_manifests(jdir: Path, cfg: dict, work_root: Path, copied: dict[str, set[str]]) -> str | None:
-  """
-  Copy the entries of a job's two manifests into its buckets, merging entries that share a copy name.
-
-  Args:
-    jdir: Job bundle directory the buckets are created under.
-    cfg: Parsed `config.json` carrying the two manifests.
-    work_root: Tree the entries are read from.
-    copied: Bucket name mapped to the names copied so far; every entry copied here is added to it.
-
-  Returns:
-    None when every declared entry was copied, or a one-line message naming the first entry that was rejected.
-  """
-  # both buckets share one loop — the only difference is which manifest key feeds which dir
+  # both manifests share one loop — the only difference is which key feeds which bucket name
   for key, bucket in ( ( JobConfigKey.SOURCE_PATHS, JobIODir.SOURCE ),
                        ( JobConfigKey.CONTEXT_PATHS, JobIODir.CONTEXT ) ):
     manifest = cfg.get(key) or []
 
-    # guard: the manifest is caller-written JSON — anything but a list names no entries to copy
+    # guard: the manifest is caller-written JSON — anything but a list names no inputs
     if not isinstance(manifest, list):
       return f"{bucket}/: declared manifest {manifest!r} is not a list of paths"
     for rel in manifest:
-      # guard: an entry that is not a path string names no file, and joining it onto the work
-      # root would raise instead of failing this one job
-      if not isinstance(rel, str):
-        return f"{bucket}/: declared entry {rel!r} is not a repo-relative path string"
-      src = (work_root / rel).resolve()
+      # guard: the first faulty entry fails the claim
+      if (fault := _check_entry(bucket, rel, work_root)) is not None:
+        return fault
 
-      # guard: a `../`-bearing entry would stage files from outside the checkout into a bundle the
-      # expert reads and may commit — the manifest arrives as JSON on stdin, so it is untrusted
-      if not src.is_relative_to(work_root.resolve()):
-        return f"{bucket}/: declared path {rel!r} escapes the work tree"
-
-      # guard: the entry vanished between dispatch and claim — deterministic, retry cannot help
-      if not src.exists():
-        return f"{bucket}/: declared path {rel!r} does not exist at claim time"
-
-      # guard: a directory holding this very bundle would be copied into itself, level after
-      # level, until the path length runs out — and the bundle keeps what was copied
-      if jdir.resolve().is_relative_to(src):
-        return f"{bucket}/: declared path {rel!r} contains the job's own bundle"
-      dst_dir = jdir / bucket
-      dst_dir.mkdir(exist_ok = True)
-
-      # a directory arrives whole under `<parent>-<name>`: two asset folders declared from
-      # different categories share their own name and would otherwise merge into one; a file goes
-      # flat, which is the layout every protocol's per-kind subdir declaration already describes
-      if src.is_dir():
-        copy_dir = dst_dir / f"{src.parent.name}-{src.name}"
-
-        # guard: the copy name is taken by something that is not a directory — a file written at dispatch,
-        # or a file entry of this claim; it stays as it is, and the entry cannot be merged into it
-        if copy_dir.is_symlink() or (copy_dir.exists() and not copy_dir.is_dir()):
-          return f"{bucket}/: declared path {rel!r} cannot be copied, {copy_dir.name!r} is already a file there"
-
-        # the name joins the claim's list before the copy, so a copy that raises midway is still in the record
-        # the claim writes once its copies end; the record is not on disk while the copy runs, so a claim
-        # killed midway leaves its partial copy unrecorded. Two entries under one copy name merge
-        copied[bucket].add(copy_dir.name)
-        shutil.copytree(src, copy_dir, dirs_exist_ok = True)
-      else:
-        copied[bucket].add(src.name)
-        shutil.copy2(src, dst_dir / src.name)
-
-  # every declared entry landed — the caller may proceed to the spawn
+  # every declared input is there for the expert to read
   return None
 
 
-def _compose_user_prompt(jdir: Path, *, protocols: list, aspects: list, arguments: dict) -> str:
+def _claim_inputs(cfg: dict, work_root: Path) -> str | None:
+  """
+  Check that a claimed job's declared inputs are ready to be read where they stand.
+
+  A job queued before inputs were read in place carries no in-place mark and is refused, so its caller
+  dispatches it again.
+
+  Args:
+    cfg: Parsed `config.json` carrying the two manifests and the in-place mark.
+    work_root: Tree the inputs are read from — the job's linked worktree when it has one, otherwise the
+      repository checkout.
+
+  Returns:
+    None when the inputs are ready for the expert, otherwise a one-line message naming the first entry that is
+    not, or saying that the job was queued before inputs were read in place.
+  """
+
+  # Decision: fail a bundle without the in-place mark, not copy its inputs as before — its protocols would read
+  # copies nobody makes any more; the claim ends it as a logical error and its caller dispatches the work again.
+
+  # guard: a bundle queued before inputs were read in place never runs
+  if not cfg.get(JobConfigKey.INPUTS_IN_PLACE):
+    return _LEGACY_BUNDLE_FAILURE
+
+  # a marked job reads its inputs in the work tree, so they are only checked
+  return _check_inputs(cfg, work_root)
+
+
+def _input_lines(cfg: dict, work_root: Path) -> list[str]:
+  """
+  Return the prompt lines naming the inputs a job reads in place.
+
+  A job without the in-place mark is refused at claim and never reaches a prompt, so it gets no input lines.
+
+  Args:
+    cfg: Parsed `config.json` carrying the two manifests and the in-place mark.
+    work_root: The expert's working directory the inputs are relative to.
+
+  Returns:
+    One line per declared entry followed by the line saying where they are read, or an empty list when the job
+    lacks the in-place mark or declares no inputs.
+  """
+  # guard: a bundle without the in-place mark fails at claim, so its prompt names no inputs
+  if not cfg.get(JobConfigKey.INPUTS_IN_PLACE):
+    return []
+  lines = [ f"- source input:       {rel}" for rel in cfg.get(JobConfigKey.SOURCE_PATHS) or [] ]
+  lines.extend(f"- context input:      {rel}" for rel in cfg.get(JobConfigKey.CONTEXT_PATHS) or [])
+
+  # guard: a job without declared inputs needs no word on where to read them
+  if not lines:
+    return []
+  lines.append(
+    f"Input paths are relative to your working directory {work_root}; read them there as they stand now. "
+    "Never edit an input unless your protocol says so."
+  )
+  return lines
+
+
+def _compose_user_prompt(
+    jdir: Path, *, protocols: list, aspects: list, arguments: dict, work_root: Path, cfg: dict,
+) -> str:
   """
   Compose the user-facing prompt that drives the expert spawn.
 
   The prompt lists each resolved protocol, aspect, and argument as an explicit line,
-  points at the request/source/context/result directories under the job, and appends a
-  no-commit clause when the per-job config forbids commits inside the repository.
+  names the job's in-place inputs relative to the working directory, points at the
+  request/source/context/result directories under the job, and appends a no-commit clause when
+  the per-job config forbids commits inside the repository.
 
   Args:
     jdir: Path to the job directory the prompt addresses.
     protocols: Resolved protocol document paths to include in the prompt.
     aspects: Resolved aspect document paths to include in the prompt.
     arguments: Routine-supplied keyword arguments for the expert, serialized verbatim.
+    work_root: The expert's working directory the in-place inputs are named relative to.
+    cfg: Parsed `config.json` of the job, read for the in-place inputs and for whether the job may commit in
+      the repository.
 
   Returns:
     The composed multi-line prompt text.
@@ -2661,6 +2590,7 @@ def _compose_user_prompt(jdir: Path, *, protocols: list, aspects: list, argument
   for key in sorted(arguments):
     rendered = json.dumps(arguments[key], ensure_ascii = False, sort_keys = True)
     prompt_lines.append(f"- argument:           {key} = {rendered}")
+  prompt_lines.extend(_input_lines(cfg, work_root))
   prompt_lines.extend([
     f"- request.json:      {jdir}/request.json",
     f"- source/ dir:       {jdir}/source/",
@@ -2682,9 +2612,7 @@ def _compose_user_prompt(jdir: Path, *, protocols: list, aspects: list, argument
     prompt_lines.extend([ "", rejection ])
 
   # a job not allowed to commit in the repository carries the no-commit clause in its prompt
-  if not json.loads((jdir / JobFile.CONFIG).read_text(encoding = "utf-8")).get(
-    JobConfigKey.CAN_COMMIT_IN_REPO, False,
-  ):
+  if not cfg.get(JobConfigKey.CAN_COMMIT_IN_REPO, False):
     clause = (
       # waiver: filesystem path idiom, not a domain constant
       Path(__file__).parent.parent / "templates" / "expert-prompts" / "no-commit-clause.md"
@@ -3427,19 +3355,22 @@ def _process_one(repo: Path, expert_name: str, jdir: Path) -> None:
       # endpoint, token and tier aliases in; the operator's and the daemon's own credentials out
       apply_spawn_env(env, provider, token, daemon_token_env = daemon.get(DaemonKey.TOKEN_ENV))
 
-    # the buckets are filled now, not at dispatch — a job that waited in the queue starts from
-    # the tree as it stands at claim, which is what makes the serial queue safe against a
-    # stale snapshot
-    materialize_error = _materialize_io(jdir, cfg, worktree_dir or repo)
+    # the inputs are checked now, not at dispatch — a job that waited in the queue reads the tree as it
+    # stands when it runs, which is what makes the serial queue safe against a stale snapshot
+    work_root = worktree_dir or repo
+    input_error = _claim_inputs(cfg, work_root)
 
-    # guard: a declared path vanished or reaches outside the work tree — a logical fault the
-    # owning coordinator sorts out on its next wake
-    if materialize_error is not None:
-      _write_error(jdir, JobErrorCategory.LOGICAL, materialize_error)
+    # guard: a declared path vanished or reaches outside the work tree, or the job was queued before inputs were
+    # read in place — a logical fault the owning coordinator sorts out on its next wake
+    if input_error is not None:
+      _write_error(jdir, JobErrorCategory.LOGICAL, input_error)
       return
 
-    # the spawn's user prompt names every resolved protocol, aspect and argument the job carries
-    prompt = _compose_user_prompt(jdir, protocols = protocol_paths, aspects = aspect_paths, arguments = arguments)
+    # the spawn's user prompt names every resolved protocol, aspect, argument and input the job carries
+    prompt = _compose_user_prompt(
+      jdir, protocols = protocol_paths, aspects = aspect_paths, arguments = arguments, work_root = work_root,
+      cfg = cfg,
+    )
 
     # an isolated job carries its commit obligation in the prompt, worded by the branch as this attempt finds it —
     # an existing branch's commits are built on, never rewritten — while the commitless note follows the
@@ -3473,12 +3404,12 @@ def _process_one(repo: Path, expert_name: str, jdir: Path) -> None:
     # from active (PID file present, alive) from stuck (PID dead).
     (jdir / JobMarker.PID).write_text(f"{os.getpid()}\n", encoding = "utf-8")
 
-    # the commit the buckets above were copied from — the one fact that lets a consumer tell
+    # the commit the inputs above were checked against — the one fact that lets a consumer tell
     # a change this job already read from one that landed after it started. Reading it runs git:
     # when git itself cannot be run the fault is the host's, so the claim is undone and the job
     # goes back to the queue
     try:
-      _record_claim_head(jdir, worktree_dir or repo)
+      _record_claim_head(jdir, work_root)
     except OSError as error:
       (jdir / JobMarker.PID).unlink(missing_ok = True)
       raise _PumpEnvironmentError(f"the work tree's HEAD could not be read: {error}") from error

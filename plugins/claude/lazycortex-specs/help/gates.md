@@ -1,7 +1,7 @@
 ---
 chapter_type: block
 summary: Drive an asset's readiness gates and per-file doc stages from creation through release using a two-layer progression model.
-last_regen: 2026-11-30
+last_regen: 2026-12-03
 diagram_spec:
   anchor: "How the layers feed each other"
   request: "Show the two-layer progression model: per-file spec_stage transitions (empty→draft→approved) feeding into an asset's design-only gates (spec_design_done, then spec_released set by a release's Publish) and a release note's full six-gate ladder via spec.coordinator's auto-flips and human signals, with lazy-spec.set-stage, lazy-spec.flip-gate, and spec.coordinator as the labeled actors — lazy-spec.gate-tick is a pure poller and decides no gate, so it is not one of the actors."
@@ -10,8 +10,8 @@ source_skills:
   - lazy-spec.gate-tick
   - lazy-spec.set-stage
   - lazy-spec.coherence-checker
-source_sha: af27dc8cb2345a480c966e1a9176e084e24e4e69
-surface_sha: eb9498e9031c8e1fcea87b6334c6abafb27eed643d4939a07fac2841f7a12a29
+source_sha: f3fbeeeadd0cd95800146b4cddb346a8a991dc37
+surface_sha: 93563d7313ce023bcd22c7ce26ce0c9e75df90e0c58d6f93cade36f556cc134e
 ---
 # Gates — driving asset readiness from design to release
 

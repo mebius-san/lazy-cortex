@@ -1,0 +1,118 @@
+---
+chapter_type: block
+summary: Two path-scoped rules load on every data file and point at the reference canon for YAML, JSON, TOML, comments and checking.
+diagram_spec:
+  anchor: "How the layers connect"
+  request: "Flow showing a data file edit pulling in the two path-scoped rules, the rules pointing at the reference guidelines, project overlays refining them, and the chk-data verification steps that follow"
+source_skills:
+  - lazy-data.style
+  - lazy-data.comments
+  - lazy-data.yaml-guidelines
+  - lazy-data.json-guidelines
+  - lazy-data.toml-guidelines
+  - lazy-data.comment-guidelines
+  - lazy-data.checking-guidelines
+  - lazy-data.guidelines-index
+last_regen: 2026-12-03
+source_sha: 2a89f52dbbe1f7a37301735774505c2fc82a3482
+surface_sha: e6451f36bc4be4573c836ae46dcc54c99a89e28be9a5ff95247f26e37ff533db
+---
+
+# Data-file discipline
+
+Claude writes data files the way the project wants them only if the standard is in front of it at the moment it edits one. The discipline block is that standard: two short rules that load on their own whenever a data file is touched, and a set of reference guidelines behind them that hold the full canon for YAML, JSON, JSONC, JSON5, JSON Lines and TOML. You do not invoke anything. Open or edit a data file and the reminders are already in context.
+
+## What's in this block
+
+**`lazy-data.style`** is the layout-and-process rule. It loads for every `.yaml`, `.yml`, `.json`, `.jsonc`, `.json5`, `.jsonl` and `.toml` file. It carries the most-violated layout rules (two-space indentation, one member per line in multi-line JSON objects, one space on each side of `=` in TOML, `true` and `false` as the only YAML truth values, one blank line between blocks, exactly one newline at the end of a file), the rules about keys that carry nothing or repeat a value, the verification order, the cadence of the guideline review, and the hard prohibitions around checks. It tells Claude to read the full canon before a non-trivial change.
+
+**`lazy-data.comments`** is the comment rule. It loads only for the formats that can hold comments: YAML, TOML, JSONC and JSON5. It states which comment syntax each format uses, that a comment stands on lines of its own, that comments are English whatever language the values hold, and that every block after a blank line opens with a purpose comment. It lists the markers (`TODO:`, `TMP:`, `DBG:`, `ref:`, `opt:`, `limit:`, `Decision:`, `waiver:`), each of which needs a clause after the colon. It covers where a `waiver:` goes and how far it reaches, and the shape and placement of `Domain(<group>):` and `Contract:` knowledge blocks.
+
+**`lazy-data.yaml-guidelines`**, **`lazy-data.json-guidelines`** and **`lazy-data.toml-guidelines`** are the per-format canon. Each covers layout (indentation, line length, blank lines, whitespace), structure, and an "AI output contract" for files Claude writes. The JSON guideline also defines the variants: a `.json` file is strict JSON with no comments or trailing commas, and a file that needs comments is `.jsonc` or `.json5`. A JSON Lines file holds one value per line. The YAML guideline covers the syntax the `yml` phase enforces, such as truth values, octal numbers and flow-brace spacing. Rules are tagged with the check that enforces them; a rule with no tag is judged in review.
+
+**`lazy-data.comment-guidelines`** is the full comment canon behind the comments rule: which syntax to use, what a purpose comment must say, every marker, the waiver mechanism and its waivable findings, the `Domain(…):` and `Contract:` block formats, and the language rule.
+
+**`lazy-data.checking-guidelines`** documents the `chk-data` runner: the `dcf` and `yml` phases, every check, the verification order, the guideline review phase, configuration (`exclude`, `allowed_languages`, `max_line_length`) and the optional project runner.
+
+**`lazy-data.guidelines-index`** is the entry point. It lists the sub-files and says which to read for which job: writing YAML, writing JSON or JSONC, writing TOML, running checks, reviewing.
+
+## How they work together
+
+When Claude edits a data file, the path matches the `lazy-data.style` rule and, for a format with comments, `lazy-data.comments` as well. The rules are deliberately short: they restate the rules that are broken most often and name the reference file to read before a non-trivial change. The reference files are where the detail lives.
+
+Reach for the pieces like this:
+
+- **Writing or changing a YAML file** — read the YAML guideline and the comment guideline.
+- **Writing or changing JSON, JSONC, JSON5 or JSON Lines** — read the JSON guideline; for JSONC and JSON5 also the comment guideline.
+- **Writing or changing TOML** — read the TOML guideline and the comment guideline.
+- **Running or understanding checks** — read the checking guideline.
+- **Reviewing data files** — read the four format and comment files.
+
+The canon is split by what enforces it. The `dcf` phase of `chk-data` proves layout, parsing, duplicate keys and comment form. The `yml` phase runs yamllint with the canon's rule set. Rules that depend on meaning, such as whether a purpose comment states a purpose, whether a key says what its value is, or whether a waiver's reason holds, are judged in the guideline review, which `chk-data review` prepares for the `lazy-data.code-reviewer` agent.
+
+The verification order in `lazy-data.style` ties it together:
+
+1. After every task or fix, run `bash ./cli/chk-data all <file> -q` on the files edited, and bring each one fully clean, old findings included.
+2. When the implementation is complete, after each cycle of review and fixes, and before any commit, run `bash ./cli/chk-data all -q` over the whole project.
+3. At the end of a logical piece of work, and always at the end of a planned cycle, run `bash ./cli/chk-data review`, dispatch the named agent, and render its findings with `--render`. The command exits 2 while the review is pending, and a pending review is never left undecided.
+4. Once, when everything is finished, run the whole-project check again as the final gate.
+
+A project that keeps its own check aggregator declares it once, and that command replaces `chk-data` at every step.
+
+A few prohibitions are worth knowing as a user. Claude never runs yamllint directly, because the plugin applies its own rule set and waiver mechanism. It never disables or relaxes a check (an `exclude` entry, an extra allowed language, a higher line limit) without your explicit approval for that exact change; when the data is right and the check is wrong, it proposes a narrow waiver and asks. It never removes, rewords or moves a marker comment that is already in a file without your approval. It never writes a `Domain(…):` or `Contract:` block by hand: those go through the `lazy-data.domain-writer` and `lazy-data.contract-writer` agents. And only you close a review that has findings.
+
+## Where this fits
+
+Your project refines the canon with overlays: `docs/guidelines/data/yaml_guidelines.md`, `json_guidelines.md` and `toml_guidelines.md`. They are read after the canon and win on a conflict, but an overlay never switches a check off. The install step scaffolds them as stubs; see the overlay and install-and-audit chapters. The `chk-data` runner and its phases are described in the checkers chapter, the hook that runs `dcf` after every edit in the hook chapter, and the reviewer and writer agents in the agents chapter.
+
+## How the layers connect
+
+```mermaid
+%%{init: {'themeVariables':{'background':'transparent','lineColor':'#000','textColor':'#000','edgeLabelBackground':'#fff'},'themeCSS':'.edgeLabel{background-color:transparent!important}.edgeLabel p{background-color:transparent!important}','flowchart':{'diagramPadding':5,'useMaxWidth':true}}}%%
+flowchart LR
+  editDataFile["Claude edits a data file"]
+  styleRule["lazy-data.style rule loads"]
+  hasComments{"Format has comments?"}
+  commentsRule["lazy-data.comments rule loads"]
+  referenceGuidelines["Reference guidelines: yaml, json, toml, comment, checking"]
+  projectOverlays["Project overlays refine the guidelines"]
+  chkDataFile["chk-data all on the edited files"]
+  fileClean{"Edited files clean?"}
+  fixFindings["Fix findings"]
+  chkDataAll["chk-data all over the whole project"]
+  chkDataReview["chk-data review and code-reviewer agent"]
+  reviewDone["Review findings rendered"]
+
+  editDataFile -->|path matches| styleRule
+  styleRule -->|check format| hasComments
+  hasComments -->|yes| commentsRule
+  hasComments -->|no| referenceGuidelines
+  commentsRule -->|names reference file| referenceGuidelines
+  referenceGuidelines -->|refined by| projectOverlays
+  projectOverlays -->|edit done| chkDataFile
+  chkDataFile -->|report| fileClean
+  fileClean -->|no| fixFindings
+  fixFindings -->|re-run| chkDataFile
+  fileClean -->|yes| chkDataAll
+  chkDataAll -->|pass| chkDataReview
+  chkDataReview -->|render| reviewDone
+
+  classDef entry fill:#1e3a5f,stroke:#4a90e2,color:#fff
+  classDef guard fill:#5f4a1e,stroke:#e2a14a,color:#fff
+  classDef action fill:#1e5f3a,stroke:#4ae290,color:#fff
+  classDef sub fill:#2e2240,stroke:#7e63a8,color:#fff
+  classDef success fill:#0d4d2a,stroke:#4ae290,color:#fff,stroke-width:2px
+  classDef error fill:#5f1e1e,stroke:#e24a4a,color:#fff,stroke-width:2px
+  class editDataFile entry
+  class hasComments guard
+  class fileClean guard
+  class styleRule action
+  class commentsRule action
+  class referenceGuidelines action
+  class chkDataFile action
+  class chkDataAll action
+  class chkDataReview action
+  class projectOverlays sub
+  class fixFindings error
+  class reviewDone success
+```
