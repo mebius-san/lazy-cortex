@@ -748,7 +748,8 @@ Substitute `<repo-root>` with the absolute path of the current repo.
 The sources of the rebuild, and nothing else (`lazy-core.expert-runtime-schema.md` § Sandbox):
 
 - the repo root — read and write;
-- the daemon write root `${XDG_CACHE_HOME:-~/.cache}/lazy-runtime/<main checkout name>/` — read and write; the expert pump points every job's `TMPDIR` at `tmp/<job id>/` inside it and the tool caches at `cache/`, so no tool writes to the host's temporary directory or the operator's own caches;
+- the daemon write root `${XDG_CACHE_HOME:-~/.cache}/lazy-runtime/<main checkout name>/` — read and write; the expert pump points the tool caches of every job at `cache/` inside it, so no tool writes to the operator's own caches;
+- on macOS, the host's per-user temporary directory (`getconf DARWIN_USER_TEMP_DIR`, `/var/folders/…/T/`) in its spelled and its resolved form — read and write; `mktemp` without a template, `mktemp -t` and the system's other temp-file calls write there whatever `TMPDIR` says, so every tool a project adds may. No link inside it is followed;
 - the LazyCortex marketplace's cache root `~/.claude/plugins/cache/lazycortex` — read; ONE entry, never a versioned `<plugin>/<version>` directory and never another marketplace's directory;
 - the paths the local overlay `<repo-root>/.claude/lazy.settings.local.json` declares under `sandbox.filesystem.allowRead` (read) and `sandbox.filesystem.allowWrite` (write);
 - every location those reach through a symlink.

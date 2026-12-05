@@ -2,13 +2,14 @@
 Filesystem scope of the sandbox that confines expert spawns.
 
 The daemon-owned sandbox settings file is rebuilt from a fixed set of sources — the checkout,
-the daemon's write root outside it, the plugin cache, and the paths the operator names in the
-checkout's untracked local settings — never from what the file already records and never from
-anything a job can write. A confined spawn is checked against the path the operating system
-resolves, not the path the allowlist spells, so every source also contributes the locations it
-reaches through a symlink. The read-only audit reports how a recorded file falls short of what a
-rebuild would record, so a drifted symlink surfaces as a finding instead of as a run of jobs that
-fail on every write. Everything else the file carries — the network allowlist above all — the
+the daemon's write root outside it, the host's per-user temporary directory, the plugin cache,
+and the paths the operator names in the checkout's untracked local settings — never from what
+the file already records and never from anything a job can write. A confined spawn is checked
+against the path the operating system resolves, not the path the allowlist spells, so every
+source but the host's temporary directory also contributes the locations it reaches through a
+symlink; no link inside that directory is followed. The read-only audit reports how a recorded
+file falls short of what a rebuild would record, so a drifted symlink surfaces as a finding
+instead of as a run of jobs that fail on every write. Everything else the file carries — the network allowlist above all — the
 operator declares once in the `sandbox` section of the repository's settings, and the same sync
 lays that declaration over the file.
 """
@@ -16,6 +17,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 from pathlib import Path
 
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
@@ -43,6 +45,11 @@ if TYPE_CHECKING:
 _PLUGIN_CACHE_REL = ".claude/plugins/cache"
 # Marketplace directory under the plugin cache that holds the LazyCortex plugins
 _PLUGIN_CACHE_REGISTRY = "lazycortex"
+# The host on which tools keep a per-user temporary directory of their own, apart from TMPDIR
+_DARWIN_PLATFORM = "darwin"
+# The `confstr` name of that directory, `_CS_DARWIN_USER_TEMP_DIR` from macOS's `<unistd.h>`: Python's
+# `os.confstr_names` does not carry it, so the number is passed as is
+_CS_DARWIN_USER_TEMP_DIR = 65537
 # Repo-relative untracked settings files a confined spawn may never write: each could widen the next spawn's scope
 _DENIED_LOCAL_FILES = (SettingsFile.LOCAL_REL, ClaudeSettingsFile.LOCAL)
 # Path lists under the `filesystem` block the sync rebuilds on its own instead of taking from the declaration
@@ -159,6 +166,42 @@ def resolve_scope(entries: list[str]) -> list[str]:
 
   # the recorded entries first, then what they reach — order the caller records verbatim
   return scope
+
+
+def _query_host_temp_dirs() -> list[str]:
+  """
+  List the per-user temporary directories the host hands tools outside TMPDIR.
+
+  Returns:
+    On macOS, the per-user Darwin temporary directory in its literal form and, when they differ, its resolved form;
+    empty on any other host, or when the host reports no such directory.
+  """
+
+  # Domain(runtime.job-execution):
+  # # A job may write the host's own per-user temporary directory
+  # The confined session replaces the temporary directory a job's commands see with one of its own, and on macOS
+  # the system's temporary-file calls ignore that setting altogether and create their files in the user's own
+  # temporary directory of the host. Any tool a project adds may create temporary files that way, so no wrapper
+  # can redirect them all. The confinement therefore always grants the host's per-user temporary directory, in its
+  # spelled and its resolved location, but nothing a link inside it points at.
+
+  # guard: only macOS keeps a per-user temporary directory that its temp-file calls use instead of TMPDIR
+  if sys.platform != _DARWIN_PLATFORM:
+    return []
+
+  # the host may still decline to name one
+  try:
+    path = os.confstr(_CS_DARWIN_USER_TEMP_DIR)
+  except (OSError, ValueError):
+    return []
+
+  # guard: a host that names no directory grants nothing
+  if not path:
+    return []
+
+  # the spelled form, then the resolved one the confinement compares against; the directory's links stay unfollowed
+  expanded = _expand(path)
+  return list(dict.fromkeys([ expanded, os.path.realpath(expanded) ]))
 
 
 def settings_path(repo: Path | str) -> Path:
@@ -348,15 +391,16 @@ def _build_scope(repo: Path | str, read: list[str],
   # Domain(runtime.preflight):
   # # The sandbox grants only what the checkout's own sources name
   # The confinement of a job is rebuilt from scratch every time, from a short list of sources: the checkout
-  # itself, the one directory outside it where jobs keep their caches and temporary files, the plugins' own
-  # installed copies, the paths the operator names in the machine's own untracked settings, and every location
-  # those reach through a link. Nothing else survives a rebuild, so a grant added by hand or left over from an
-  # earlier setup disappears instead of staying forever. A job can write the tracked files of its checkout, so a
-  # path the tracked settings or a project file name is never a source: a job could otherwise widen its own
-  # confinement for the next run. For the same reason the two untracked settings files of the checkout are
-  # always closed to writing, even though the checkout around them is open.
+  # itself, the one directory outside it where jobs keep their caches and temporary files, the host's own per-user
+  # temporary directory, the plugins' own installed copies, the paths the operator names in the machine's own
+  # untracked settings, and every location those reach through a link. Nothing else survives a rebuild, so a grant
+  # added by hand or left over from an earlier setup disappears instead of staying forever. A job can write the
+  # tracked files of its checkout, so a path the tracked settings or a project file name is never a source: a job
+  # could otherwise widen its own confinement for the next run. For the same reason the two untracked settings
+  # files of the checkout are always closed to writing, even though the checkout around them is open.
 
-  # the checkout, the daemon's own write root, and the plugin cache are granted whatever the settings say
+  # the checkout, the daemon's own write root, the host's per-user temporary directory and the plugin cache are
+  # granted whatever the settings say
   root = _expand(Path(repo).absolute())
   write_root = _expand(DaemonWriteRoot.for_repo(repo).path)
   cache_root = _expand(Path.home() / _PLUGIN_CACHE_REL / _PLUGIN_CACHE_REGISTRY)
@@ -368,6 +412,11 @@ def _build_scope(repo: Path | str, read: list[str],
   # each allowlist is its sources plus every location they reach through a symlink; whatever is writable is readable
   wanted_write = resolve_scope([ root, write_root, *write, *local_write ])
   wanted_read = resolve_scope([ root, write_root, cache_root, *read, *local_read, *wanted_write ])
+
+  # the host's per-user temporary directory joins both lists last, its links never followed
+  host_temp = _query_host_temp_dirs()
+  wanted_write += [ entry for entry in host_temp if not any(_is_covered_by(entry, other) for other in wanted_write) ]
+  wanted_read += [ entry for entry in host_temp if not any(_is_covered_by(entry, other) for other in wanted_read) ]
 
   # the declared deny entries as written, then the two untracked settings files of the checkout
   forced_deny = [ os.path.join(root, rel) for rel in _DENIED_LOCAL_FILES ]
@@ -549,11 +598,13 @@ def sync(repo: Path | str, *, read: list[str] | None = None, write: list[str] | 
   Guarantees:
     - The repository root and the daemon write root are always included in both the read and the
       write allowlists, and the LazyCortex plugin cache in the read allowlist, whatever the
-      `read` / `write` arguments are.
+      `read` / `write` arguments are. On macOS the per-user Darwin temporary directory, in its
+      spelled and its resolved form, is in both allowlists too, and no link inside it is followed.
     - Every location included in the write allowlist is also included in the read allowlist.
-    - Each allowlist holds only the repository root, the daemon write root, the plugin cache, the
-      caller's paths, the local overlay's declared paths and the locations those reach through a
-      symlink; a recorded entry from no such source is dropped on the next call.
+    - Each allowlist holds only the repository root, the daemon write root, the host's per-user
+      temporary directory, the plugin cache, the caller's paths, the local overlay's declared
+      paths and the locations those reach through a symlink; a recorded entry from no such source
+      is dropped on the next call.
     - A path allowlist the tracked settings declare never reaches the file.
     - The local overlay and the Claude Code local settings file of the repository are always in the
       write-deny list.
@@ -584,15 +635,17 @@ def sync(repo: Path | str, *, read: list[str] | None = None, write: list[str] | 
   # Contract:
   # The repository root and the daemon write root are always included in both the read and the
   # write allowlists, and the LazyCortex plugin cache in the read allowlist, whatever the
-  # `read` / `write` arguments are.
+  # `read` / `write` arguments are. On macOS the per-user Darwin temporary directory, in its
+  # spelled and its resolved form, is in both allowlists too, and no link inside it is followed.
 
   # Contract:
   # Every location included in the write allowlist is also included in the read allowlist.
 
   # Contract:
-  # Each allowlist holds only the repository root, the daemon write root, the plugin cache, the
-  # caller's paths, the local overlay's declared paths and the locations those reach through a
-  # symlink; a recorded entry from no such source is dropped on the next call.
+  # Each allowlist holds only the repository root, the daemon write root, the host's per-user
+  # temporary directory, the plugin cache, the caller's paths, the local overlay's declared paths
+  # and the locations those reach through a symlink; a recorded entry from no such source is dropped
+  # on the next call.
 
   # Contract:
   # A path allowlist the tracked settings declare never reaches the file.

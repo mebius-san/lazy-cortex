@@ -11,8 +11,8 @@ source_skills:
   - lazy-expert.dispatch-job
   - lazy-expert.list-jobs
   - lazy-expert.collect-job
-source_sha: 23ae3b6c222e1796ea3197279b363ddad07b19d7
-surface_sha: 4b9d3bae1b0f6eb6c1c4a11e0038f17c92355e6ef51f42a42204094c719d3b90
+source_sha: c07b121d2fd458860886ad52554087bcef6f10dc
+surface_sha: 25f2bd1535a07eeb94fde813e3064dff1dd67617d669d1ecee4b6446ccd0f15a
 ---
 # Add a named expert and dispatch your first async job
 

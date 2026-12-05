@@ -11,13 +11,11 @@ import uuid
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 import sandbox_scope  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
-from constants import EnvVar  # pylint: disable=import-error
-# waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 from expert_pump import (  # pylint: disable=import-error
   build_expert_argv,
   build_work_dir_settings,
   load_spawn_settings,
-  redirect_job_writes,
+  prepare_job_env,
 )
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 from sandbox_denial import BashRun, find_denied_paths, parse_bash_runs  # pylint: disable=import-error
@@ -271,7 +269,7 @@ def _run_session(repo: Path, commands: list[str], env: dict[str, str], probe_tmp
   Args:
     repo: The checkout the session runs in.
     commands: The commands the session is to run.
-    env: The session's environment, already redirected like a job's.
+    env: The session's environment, already prepared through `prepare_job_env` like a job's.
     probe_tmp: The probe's own temporary directory.
 
   Returns:
@@ -316,7 +314,8 @@ def probe(repo: Path, *, commands: list[str] | None = None) -> dict:
     - A checkout with no sandbox settings file, or whose sandbox file, once rebuilt, has the confinement switched
       off, runs nothing and reports `sandbox: false`.
     - The session runs with the sandbox file rebuilt from its sources, the settings a job of the checkout gets, and
-      the environment the expert pump gives a job, its temporary directory and cache directory included.
+      the environment `prepare_job_env` gives a job in the expert pump: the subagent spawn depth pinned, the
+      plugins' tools in protected mode, and temporary files and tool caches redirected to the write root.
     - The probe's temporary directory is removed whatever the outcome.
     - A session that could not start reports why under `spawn_error`, with every command `not-run`.
 
@@ -349,9 +348,8 @@ def probe(repo: Path, *, commands: list[str] | None = None) -> dict:
   if not result[ProbeKey.SANDBOX] or not wanted:
     return result
 
-  # the job's own environment: protected tools, and temporary files and caches in the write root
+  # the job's own environment, built below by the same call the expert pump makes
   env = os.environ.copy()
-  env[EnvVar.PROTECTED] = EnvVar.PROTECTED_ON
   probe_tmp: Path | None = None
   stream = ""
   try:
@@ -363,7 +361,7 @@ def probe(repo: Path, *, commands: list[str] | None = None) -> dict:
       return result
 
     # the probe's own temporary directory, then the session in the job's environment
-    probe_tmp = redirect_job_writes(repo, f"{_PROBE_ID_PREFIX}{uuid.uuid4().hex[:12]}", env)
+    probe_tmp = prepare_job_env(repo, f"{_PROBE_ID_PREFIX}{uuid.uuid4().hex[:12]}", env)
     stream, result[ProbeKey.TIMED_OUT] = _run_session(repo, wanted, env, probe_tmp)
   except (OSError, ValueError) as error:
     result[ProbeKey.SPAWN_ERROR] = str(error)

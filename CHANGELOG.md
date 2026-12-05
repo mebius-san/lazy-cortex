@@ -4,6 +4,10 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 
 ## lazycortex-core
 
+### 13.0.1 — 2026-12-05 UTC
+
+- Expert jobs on macOS can now write to the per-user temp directory inside the job sandbox, so jobs that need temp files no longer fail on sandbox denials.
+
 ### 13.0.0 — 2026-12-05 UTC
 
 - **Breaking:** the daemon now reads its dangerous settings only from the local overlay `.claude/lazy.settings.local.json`, and a value left in the tracked `.claude/lazy.settings.json` is ignored. The keys are `sandbox.enabled`, `sandbox.allowUnsandboxedCommands`, `daemon.git.worktree_bootstrap_cmd`, the whole `daemon.supervisor` block, `daemon.token_env` and the whole `providers` section. On update, `/lazy-core.setup` copies each such value into the local overlay (and into the daemon checkout's overlay when `daemon.run_here` names one), never overwriting what an overlay already holds, then removes the keys from the tracked file of this checkout. Where the daemon runs on another machine, run `/lazy-core.setup` in that checkout on that host.

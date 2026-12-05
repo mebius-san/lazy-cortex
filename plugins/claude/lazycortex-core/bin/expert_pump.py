@@ -1767,8 +1767,8 @@ def redirect_job_writes(repo: Path, job_id: str, env: dict[str, str]) -> Path:
 
   # Domain(runtime.job-execution):
   # # A job writes its temporary files and tool caches only where the confinement allows
-  # The host's own temporary directory and the operator's caches lie outside the confinement of a job, so a tool
-  # that writes there fails with a refusal the job cannot tell from a defect. Every job therefore gets a temporary
+  # The operator's caches lie outside the confinement of a job, so a tool that writes there fails with a refusal
+  # the job cannot tell from a defect. Every job therefore gets a temporary
   # directory of its own and the checkout's shared cache directory, both inside the one directory the confinement
   # grants, and every tool reached through the usual variables writes there. The temporary directory lives only as
   # long as the job; the cache directory outlives it, so the next job reuses what the last one built. A job whose
@@ -1785,6 +1785,58 @@ def redirect_job_writes(repo: Path, job_id: str, env: dict[str, str]) -> Path:
   env[EnvVar.XDG_CACHE_HOME] = str(root.cache_dir)
   env[EnvVar.JOB_CACHE_DIR] = str(root.cache_dir)
   return job_tmp
+
+
+def prepare_job_env(repo: Path, job_id: str, env: dict[str, str]) -> Path:
+  """
+  Give a job's environment the settings every expert spawn runs with, creating the job's write directories first.
+
+  Guarantees:
+    - The subagent spawn depth is pinned and the plugins' tools run in protected mode, whatever the given
+      environment held.
+    - Temporary files and tool caches are pointed at the checkout's write root exactly as `redirect_job_writes` does.
+
+  Notes:
+    - Creates the checkout's shared cache directory and the job's own temporary directory on disk.
+    - Updates the given environment in place; the job's temporary directory is the caller's to remove.
+
+  Args:
+    repo: Repository root whose write root the job writes into.
+    job_id: The job's id, naming its own temporary directory.
+    env: The job's environment, updated in place.
+
+  Returns:
+    The job's own temporary directory, which exists when the call returns.
+
+  Raises:
+    OSError: If the cache directory or the job's temporary directory cannot be created.
+  """
+
+  # Contract:
+  # The spawn depth is pinned, the tools run protected and the write directories are redirected
+  # exactly as `redirect_job_writes` does, whatever the given environment held: the expert pump and
+  # the sandbox check probe build a job's environment through this one call.
+
+  # Decision: pin the subagent-spawn depth explicitly, not the `claude` CLI's own default — a
+  # future default change must never silently change how deep a headless expert's own
+  # subagents may nest. `plugin_dirs.set_plugin_dirs` pins the same value onto the
+  # daemon's own subprocess environment, for routines that spawn outside this function.
+
+  # pin it on this spawn's own env
+  env[EnvVar.MAX_SUBAGENT_SPAWN_DEPTH] = EnvVar.SUBAGENT_SPAWN_DEPTH_PIN
+
+  # Domain(runtime.job-execution):
+  # # A job never repairs its own environment
+  # An expert job works with the environment it was given. Every job runs the plugins' tools in a protected mode,
+  # however the daemon itself is run, and in that mode a tool that finds the environment missing or out of date
+  # fails with the cause and the job stops; it never installs, recreates or reconfigures anything itself. The
+  # operator brings the environment up to date and then continues or rebuilds the job.
+
+  # every spawn runs the plugins' tools in protected mode, whatever the daemon's own environment says
+  env[EnvVar.PROTECTED] = EnvVar.PROTECTED_ON
+
+  # the job's temporary files and tool caches go to the one directory its confinement grants outside the checkout
+  return redirect_job_writes(repo, job_id, env)
 
 
 def _warn_rate_limit_blind_spot(expert_name: str, jdir: Path, returncode: int, *, seen_frames: int,
@@ -3977,28 +4029,10 @@ def _process_one(repo: Path, expert_name: str, jdir: Path) -> None:
     # environment. Exporting here would let a queued job override the routine that dispatched it,
     # and would split the setting across two config surfaces again.
 
-    # Decision: pin the subagent-spawn depth explicitly, not the `claude` CLI's own default — a
-    # future default change must never silently change how deep a headless expert's own
-    # subagents may nest. `plugin_dirs.set_plugin_dirs` pins the same value onto the
-    # daemon's own subprocess environment, for routines that spawn outside this function.
-
-    # pin it on this spawn's own env
-    env[EnvVar.MAX_SUBAGENT_SPAWN_DEPTH] = EnvVar.SUBAGENT_SPAWN_DEPTH_PIN
-
-    # Domain(runtime.job-execution):
-    # # A job never repairs its own environment
-    # An expert job works with the environment it was given. Every job runs the plugins' tools in a protected mode,
-    # however the daemon itself is run, and in that mode a tool that finds the environment missing or out of date
-    # fails with the cause and the job stops; it never installs, recreates or reconfigures anything itself. The
-    # operator brings the environment up to date and then continues or rebuilds the job.
-
-    # every spawn runs the plugins' tools in protected mode, whatever the daemon's own environment says
-    env[EnvVar.PROTECTED] = EnvVar.PROTECTED_ON
-
-    # the job's temporary files and tool caches go to the one directory its confinement grants outside the checkout;
-    # a job whose directories cannot be made fails before anything of it runs
+    # the spawn depth, the protected tools and the write directories every job runs with; a job whose directories
+    # cannot be made fails before anything of it runs
     try:
-      job_tmp = redirect_job_writes(repo, jdir.name, env)
+      job_tmp = prepare_job_env(repo, jdir.name, env)
     except OSError as error:
       _write_error(jdir, JobErrorCategory.LOGICAL, f"job write directories could not be created: {error}")
       return
