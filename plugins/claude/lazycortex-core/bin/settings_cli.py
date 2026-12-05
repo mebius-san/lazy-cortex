@@ -14,7 +14,9 @@ the overlay alone and `--scope merged` the effective view. Writes go through
 `lazy_settings.save_section` (atomic, never touches the local overlay; a section is stamped only with
 the version the file's own section stands on, or the current one when the file does not carry it)
 or, with `--scope local`, `lazy_settings.save_local_section`. A slash-separated `--key` narrows
-either verb to one nested value inside the section. `--verbatim` makes `settings-get` print the
+either verb to one nested value inside the section. A tracked write that would set or change a key that counts only
+from the local overlay (`lazy_settings.LOCAL_ONLY_KEYS`) is refused with an `error` JSON naming `--scope local`.
+`--verbatim` makes `settings-get` print the
 tracked section exactly as stored (`null` when the file does not carry it, no stub, no overlay) and
 `settings-set` write the whole tracked section without any version stamp; it takes neither `--key`
 nor another `--scope`.
@@ -28,6 +30,7 @@ instead, where the daemon reads it; `--home` swaps the repo file for the user-sc
 from __future__ import annotations
 
 import argparse
+import copy
 import json
 import sys
 from pathlib import Path
@@ -36,8 +39,8 @@ from pathlib import Path
 from constants import SettingsFile, SettingsKey  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 from lazy_settings import (  # pylint: disable=import-error
-  load_local_only_section, load_section, load_tracked_section, load_verbatim_tracked_section, save_local_section,
-  save_section,
+  LOCAL_ONLY_KEYS, load_local_only_section, load_section, load_tracked_section, load_verbatim_tracked_section,
+  save_local_section, save_section,
 )
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 from plugin_locator import query_repo_root, query_settings_root  # pylint: disable=import-error
@@ -245,6 +248,41 @@ def _resolve_parent(section: dict[str, object], key: str, *, create: bool) -> tu
   return node, leaf
 
 
+
+def _refuse_tracked_local_only(section: str, before: dict[str, object], after: dict[str, object]) -> None:
+  """
+  Refuse a tracked write that would record a new value for a key that counts only from the local overlay.
+
+  Args:
+    section: The section being written.
+    before: The section as the tracked file holds it before the write.
+    after: The section the write would store.
+
+  Raises:
+    ValueError: If the write sets or changes a local-only key; removing one, or leaving it as it was, passes.
+  """
+  for key_path in LOCAL_ONLY_KEYS:
+    # guard: a key of another section is not this write's business
+    if key_path[0] != section:
+      continue
+
+    # a whole section compares without its version stamp, an empty one counting as absent; a nested key by its value
+    old: object
+    new: object
+    if len(key_path) == 1:
+      old = { key: value for key, value in before.items() if key != SettingsKey.VERSION }
+      new = { key: value for key, value in after.items() if key != SettingsKey.VERSION } or None
+    else:
+      old = _find_nested_value(before, "/".join(key_path[1:]))
+      new = _find_nested_value(after, "/".join(key_path[1:]))
+
+    # guard: a value set or changed in the tracked file would be ignored by every reader
+    if new is not None and new != old:
+      dotted = ".".join(key_path)
+      raise ValueError(f"{dotted} is read only from the local overlay .claude/lazy.settings.local.json — "
+                       f"write it with --scope local")
+
+
 def load_settings_section(section: str, *,
                           cwd: Path | str | None = None,
                           home: bool = False,
@@ -341,6 +379,9 @@ def settings_set(section: str,
   Guarantees:
     - Only the named section is written on the chosen layer; every other section there
       is preserved untouched and the other layer's file is never written.
+    - A repository tracked write never sets or changes a key that counts only from the local overlay; it is
+      refused with `ValueError` before anything is written. Removing such a key or keeping its value passes, and a
+      user-scope write is not checked.
 
   Args:
     section: Name of the top-level section to store under.
@@ -361,8 +402,9 @@ def settings_set(section: str,
 
   Raises:
     ValueError: If `value` is not a JSON object (dict) for a whole-section write, a
-      `key` path runs through a non-object segment, or `verbatim` is combined with `key` or
-      a scope other than `tracked`.
+      `key` path runs through a non-object segment, `verbatim` is combined with `key` or
+      a scope other than `tracked`, or a repository tracked write would set or change a key that counts only from
+      the local overlay.
     KeyError: If `scope` is not `tracked` or `local`.
     json.JSONDecodeError: If the existing settings file on the target layer is not valid JSON.
     OSError: If the target settings file or its parent directory cannot be written.
@@ -371,6 +413,11 @@ def settings_set(section: str,
   # Contract:
   # Only the named section is written on the chosen layer; every other section there
   # is preserved untouched and the other layer's file is never written.
+
+  # Contract:
+  # A repository tracked write MUST NOT set or change a key `LOCAL_ONLY_KEYS` names; it is refused with `ValueError`
+  # before anything is written. Removing such a key, or keeping its value unchanged, passes. A write to the
+  # user-scope file is not checked.
 
   # the file and the writer are fixed by the target scope before either branch touches them
   path = resolve_settings_path(cwd, home = home, section = section)
@@ -387,6 +434,10 @@ def settings_set(section: str,
       # waiver: naming the rejected JSON type in a CLI error message; no class registry exists here
       raise ValueError(f"section value must be a JSON object, got {type(value).__name__}")
 
+    # guard: the tracked layer never takes a new value of a key that counts only from the local overlay
+    if scope == _TRACKED and not home:
+      _refuse_tracked_local_only(section, load_tracked_section(path, section), value)
+
     # the whole section is replaced on the chosen layer and the write confirmed; a verbatim one is never stamped
     if verbatim:
       save_section(path, section, value, stamp = False)
@@ -396,6 +447,7 @@ def settings_set(section: str,
 
   # nested read-modify-write on the same layer the write lands on
   current = _READERS[scope](path, section)
+  before = copy.deepcopy(current)
   parent, leaf = _resolve_parent(current, key, create = not delete)
 
   # guard: deleting a key whose path is absent — nothing to remove, nothing to write
@@ -407,6 +459,10 @@ def settings_set(section: str,
     parent.pop(leaf, None)
   else:
     parent[leaf] = value
+
+  # guard: the tracked layer never takes a new value of a key that counts only from the local overlay
+  if scope == _TRACKED and not home:
+    _refuse_tracked_local_only(section, before, current)
 
   # write the section back on the same layer it was read from
   writer(path, section, current)
@@ -536,7 +592,8 @@ def cmd_settings_set(argv: list[str]) -> int:
 
   Returns:
     Process exit code: 0 on success, 1 on malformed / non-object input, on a value file that
-    cannot be read, or when the existing settings file on the target layer is not valid JSON.
+    cannot be read, when the existing settings file on the target layer is not valid JSON, or when a tracked write
+    would set or change a key that counts only from the local overlay.
 
   Raises:
     SystemExit: On an argument error, with exit code 2, raised by the argument parser; this

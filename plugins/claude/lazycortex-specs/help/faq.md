@@ -1,7 +1,7 @@
 ---
 chapter_type: faq
 summary: FAQ on products, assets, vision/design docs, gates, release specialists and build/test rules, requests, decisions, and lookups.
-last_regen: 2026-12-03
+last_regen: 2026-12-05
 no_diagram: true
 source_skills:
   - lazy-spec.install
@@ -31,8 +31,8 @@ source_skills:
   - lazy-spec.request-classify
   - lazy-spec.request-find-candidates
   - lazy-spec.resolve-dependency
-source_sha: f3fbeeeadd0cd95800146b4cddb346a8a991dc37
-surface_sha: 630c225bd168585ee747f1d181bb3cc6d10b0f7d5e9b1c77d4d5568048e27078
+source_sha: c349e055e18f18f8092804c7af0e5790e82e6eab
+surface_sha: 14b01be1d46bfe7c88b09bcf2e413c094a21203216a64f676db12a8aba9aa2b3
 ---
 # Frequently asked questions
 

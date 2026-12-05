@@ -8,9 +8,9 @@ source_skills:
   - lazy-data.install
   - chk
   - lazy-data.check-style
-last_regen: 2026-12-03
-source_sha: 1b62453c4ad8bc1505ed6d5a52d3757a589215a2
-surface_sha: 17a6ef97e87e0e9adc6b57dd0b6526815e8facffefb07d1839a646e76f34b4b6
+last_regen: 2026-12-05
+source_sha: e88861fe43b5319a6d284a2509097683d3deaa45
+surface_sha: 64d13e680183eeefefac1bcf9baaeb025ecc72255e56b28aade053bdbe6f73d0
 ---
 
 # Install and first check

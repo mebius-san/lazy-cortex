@@ -243,7 +243,8 @@ Every finding line names one of these checks. The canon files map their rules to
 
 ## pch (IDE inspections, optional)
 
-- Offline code inspections of a JetBrains IDE (WebStorm or PyCharm), run headless. It starts the IDE and needs it installed, so it is **not** part of `all`; run it by hand as `chk-js pch <path>`.
+- Offline code inspections of a JetBrains IDE (WebStorm or PyCharm), run headless. It starts the IDE and needs it installed, so it is **not** part of `all`; the operator runs it by hand as `chk-js pch <path>`.
+- An expert job never runs it. Inside a daemon job (`LAZYCORTEX_JOB_CACHE_DIR` set) the command does not start the IDE: it prints that IDE inspections run only by hand and exits `0`.
 - Opt-in per project: the phase runs only when `package.json` has a `"pch"` key under `"lazy-js"`. Without the key it prints that it was skipped and exits `0`.
 - Inside a git checkout a finding is kept only when its file is one git knows — tracked, or untracked and covered by no ignore rule — or is the file named as the target; outside a checkout every finding is kept. The `exclude` list under `"pch"` applies on top. Install seeds that list with `.obsidian/` as its last entry, so the plugin builds of an Obsidian vault yield no finding; a finding in a path that is named itself is still kept.
 

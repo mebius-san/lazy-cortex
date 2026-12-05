@@ -73,7 +73,7 @@ One review dispatch carries the entire guideline canon regardless of how many fi
 
 ## Hard prohibitions
 
-- **Never run `eslint` / `tsc` / `node --check` directly** — all style/type validation goes through `chk-js`, which runs the pipeline in order with shared config. (`pch` is a separate, slower manual check — `chk-js pch <file>` — not part of the `all` gate.)
+- **Never run `eslint` / `tsc` / `node --check` directly** — all style/type validation goes through `chk-js`, which runs the pipeline in order with shared config. `chk-js pch <file>` (JetBrains IDE inspections) is outside `all` and runs only by hand: an expert job never runs it.
 - **Never run `node --test` directly** — use `tst-js`. The wrapper verifies the environment, refuses an empty scope and prints a stable summary.
 - **Name only the project's runners when telling the user how to run tests or checks** — `chk-js` / `tst-js` or the runner `js.check_cmd` / `js.test_cmd` declares. No alternative suggestions, no environment-setup lines beside them.
 - **`-q` on `chk-js` / `tst-js`: accepted, changes nothing** — both runners are quiet by themselves; the flag keeps one command line across the language plugins.

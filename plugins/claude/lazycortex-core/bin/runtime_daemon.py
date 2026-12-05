@@ -2146,7 +2146,8 @@ def resolve_daemon_token(settings_path: Path, *, env_file: Path | None = None) -
 
   A daemon without an explicit token runs on whatever account the machine happens to be
   logged into — unpredictable, and it burns a usage window nobody chose. `daemon.token_env`
-  names the environment variable holding this daemon's token.
+  names the environment variable holding this daemon's token; it is read from the local settings overlay only,
+  and a value in the tracked settings file is ignored.
 
   Guarantees:
     - An operator-provided value of the named environment variable takes precedence over the env
@@ -2162,14 +2163,14 @@ def resolve_daemon_token(settings_path: Path, *, env_file: Path | None = None) -
       spawns and every routine started afterward inherit it.
 
   Args:
-    settings_path: The repository's `lazy.settings.json` path.
+    settings_path: The repository's `lazy.settings.json` path, whose local overlay supplies `daemon.token_env`.
     env_file: The env file consulted after the environment; defaults to `~/.claude/.env`.
 
   Returns:
     The variable name that was resolved.
 
   Raises:
-    SystemExit: When `daemon.token_env` is absent or blank, or the named variable resolves
+    SystemExit: When `daemon.token_env` is absent or blank in the local overlay, or the named variable resolves
       to no value in either source — the daemon must not run on the ambient login.
   """
 

@@ -67,7 +67,8 @@ USAGE = ("usage: lazycortex-core <subcommand> [args...]\n"
          "Subcommands: expert-pump-once, doctor-tick, runtime-tick, runtime, resume, memory-reflect-all, "
          "dispatch-job, collect-job, consume-job, retire-jobs, cancel-job, lookup-expert, scaffold, file-sync, "
          "ensure-dirs, move-file, "
-         "remote-mirror, safe-pull, error-record, error-list, settings-get, settings-set, resolve-language, "
+         "remote-mirror, safe-pull, error-record, error-list, settings-get, settings-set, settings-localize, "
+         "resolve-language, "
          "routine-ensure-filter, permission-allow, add-protocols, detect-scope, daemon-pause, daemon-resume, "
          "daemon-list, metrics-alloc-port, metrics-scrape-file, sandbox-sync, sandbox-audit, index-guard, "
          "history-append, reconcile-routine, plugin-root, resolve-ref, guidelines-resolve, external-dirs, "
@@ -117,6 +118,7 @@ class _Verb:
     METRICS_SCRAPE_FILE: Write the Prometheus scrape-targets file.
     SANDBOX_SYNC: Record a repo's expert-spawn sandbox scope.
     SANDBOX_AUDIT: Report what the recorded sandbox scope fails to grant.
+    SANDBOX_PROBE: Run the installed check and test commands confined as an expert job and judge each.
     HISTORY_APPEND: Append one bullet to a note's history section.
     RECONCILE_ROUTINE: Register or refresh one routine registration.
     RUNTIME_GC: Sweep the runtime garbage and print the summary.
@@ -176,6 +178,8 @@ class _Verb:
   SANDBOX_SYNC = "sandbox-sync"
   # Report what the recorded sandbox scope fails to grant.
   SANDBOX_AUDIT = "sandbox-audit"
+  # Run the installed check and test commands confined as an expert job and judge each.
+  SANDBOX_PROBE = "sandbox-probe"
   # Append one bullet to a note's history section.
   HISTORY_APPEND = "history-append"
   # Register or refresh one routine registration.
@@ -243,6 +247,7 @@ class _Arg:
     ALLOW_WRITE: Extra-writable-path flag of sandbox-sync.
     ALLOW_WRITE_HELP: Help of --allow-write.
     AUDIT_REPO_ROOT_HELP: Help of sandbox-audit's --repo-root.
+    PROBE_REPO_ROOT_HELP: Help of sandbox-probe's --repo-root.
     DRAIN: Drain flag of runtime-tick.
     FLAG_PREFIX: Prefix that marks a runtime-tick argument as a flag.
     MANAGED_SEP: Separator of reconcile-routine's --managed key list.
@@ -358,6 +363,7 @@ class _Arg:
   ALLOW_WRITE_HELP = "extra writable path (repeatable)"
   # Help of sandbox-audit's --repo-root.
   AUDIT_REPO_ROOT_HELP = "absolute path of the repo whose sandbox scope is audited"
+  PROBE_REPO_ROOT_HELP = "absolute path of the daemon checkout whose check and test commands are probed"
   # Drain flag of runtime-tick.
   DRAIN = "--drain"
   # Prefix that marks a runtime-tick argument as a flag.
@@ -790,6 +796,7 @@ _DELEGATED = {
   "safe-pull":             ( "safe_pull", "main" ),
   "settings-get":          ( "settings_cli", "cmd_settings_get" ),
   "settings-set":          ( "settings_cli", "cmd_settings_set" ),
+  "settings-localize":     ( "settings_localize", "cmd_settings_localize" ),
   _Verb.MIGRATE_PLAN:      ( "migration_cli", "cmd_migrate_plan" ),
   _Verb.MIGRATE_STAMP:     ( "migration_cli", "cmd_migrate_stamp" ),
   _Verb.MIGRATE_RELEASE:   ( "migration_cli", "cmd_migrate_release" ),
@@ -973,7 +980,9 @@ def _cmd_retire_jobs() -> int:
   finished earlier attempt stops answering `already-queued`.
 
   Guarantees:
-    - Only finished jobs (`DONE`, whatever their outcome) are retired; a queued or running job under the same key is
+    - Only finished jobs (`DONE`, whatever their outcome) are retired, except a blocked one: a job closed because
+      the daemon sandbox refused one of its checks keeps holding its key, so a later dispatch under that key still
+      answers `already-queued` until the operator cancels the job. A queued or running job under the same key is
       never touched, so a live job is never duplicated.
     - Idempotent: a second call finds nothing left to retire and prints an empty list.
 
@@ -985,7 +994,9 @@ def _cmd_retire_jobs() -> int:
 
   # Contract:
   # Only finished jobs (`DONE`, whatever their outcome) of the named expert whose dedup key matches are
-  # marked consumed; a queued or running job is NEVER touched, so retiring before a re-dispatch can never
+  # marked consumed, except a blocked one: a job closed because the daemon sandbox refused one of its checks
+  # keeps holding its key, so a later dispatch under that key still answers `already-queued` until the operator
+  # cancels the job. A queued or running job is NEVER touched, so retiring before a re-dispatch can never
   # duplicate a live job. A repeated call retires nothing and still succeeds.
 
   # guard: a request that is not JSON names no key
@@ -1934,21 +1945,26 @@ def _cmd_metrics_scrape_file(argv: list[str]) -> int:
 
 def _cmd_sandbox_sync(argv: list[str]) -> int:
   """
-  Record the expert-spawn sandbox scope for a repo and print the sync result.
+  Rebuild the expert-spawn sandbox scope for a repo and print the sync result.
 
-  The repo root is always granted read and write. Every entry (recorded, passed, or the root itself) also
-  contributes the location it resolves to through symlinks, plus the targets of the symlinks directly inside it:
-  macOS checks the resolved path, so an unresolved entry grants nothing where the data lives. The `sandbox` section
-  of the repo's `lazy.settings.json` (Claude Code's own `sandbox` shape, `network.allowedDomains` above all) becomes
-  the file's `sandbox` block; only `enabled`, `allowUnsandboxedCommands` and the two path allowlists survive
-  undeclared, and declared path entries fold into the recorded lists.
+  The two allowlists are rebuilt on every call, never appended to: the repo root and the daemon write root
+  (`${XDG_CACHE_HOME:-~/.cache}/lazy-runtime/<main checkout name>`) are granted read and write, the LazyCortex
+  plugin cache read, plus the passed grants and the paths the local overlay `.claude/lazy.settings.local.json`
+  declares under `sandbox.filesystem.allowRead` / `allowWrite`. Every such entry also contributes the location it
+  resolves to through symlinks, plus the targets of the symlinks directly inside it: macOS checks the resolved
+  path, so an unresolved entry grants nothing where the data lives. A recorded entry from no such source is
+  dropped, and path allowlists in the tracked `lazy.settings.json` are ignored. The two local settings files of
+  the repo always land in `filesystem.denyWrite`. The rest of the `sandbox` section of the repo's settings (Claude
+  Code's own `sandbox` shape, `network.allowedDomains` above all) becomes the file's `sandbox` block; only
+  `enabled`, `allowUnsandboxedCommands` and the managed path lists survive undeclared.
 
   Prints `{"path", "present", "enabled", "added_read", "added_write", "removed_read", "removed_write", "changed"}`.
-  `removed_read` and `removed_write` name any recorded grant for a plugin-cache version no longer on disk, pruned
-  from that allowlist.
+  `added_*` name what the rebuilt file grants that the previous one did not, `removed_*` what it recorded and the
+  rebuild dropped.
 
   Args:
-    argv: Argument tail: the required `--repo-root` and repeatable `--allow-read` and `--allow-write` grants.
+    argv: Argument tail: the required `--repo-root` and repeatable `--allow-read` and `--allow-write` grants, held
+      only until the next rebuild.
 
   Returns:
     Process exit code 0.
@@ -1971,12 +1987,13 @@ def _cmd_sandbox_sync(argv: list[str]) -> int:
 
 def _cmd_sandbox_audit(argv: list[str]) -> int:
   """
-  Report which resolved locations the recorded sandbox scope fails to grant.
+  Report how the recorded sandbox scope falls short of what `sandbox-sync` would rebuild.
 
   Read-only companion to `sandbox-sync`: prints
   `{"path", "present", "enabled", "allow_unsandboxed", "missing_read", "missing_write", "drift"}`. A non-empty
-  `missing_write` means confined spawns will fail every write through that symlink with `Operation not permitted`;
-  `drift` lists the dotted keys on which the settings' `sandbox` section and the file disagree.
+  `missing_write` names locations a rebuild grants that the file does not record, where confined spawns fail every
+  write with `Operation not permitted`; a recorded entry a rebuild would drop is never missing. `drift` lists the
+  dotted keys on which the settings' `sandbox` section and the file disagree.
 
   Args:
     argv: Argument tail with the required `--repo-root`.
@@ -1994,6 +2011,37 @@ def _cmd_sandbox_audit(argv: list[str]) -> int:
 
   # audit the scope
   print(json.dumps(audit(Path(args.repo_root)), ensure_ascii = False))
+  return 0
+
+
+def _cmd_sandbox_probe(argv: list[str]) -> int:
+  """
+  Run the checkout's check and test commands in a session confined as an expert job is, and print each verdict.
+
+  Prints `{"repo", "sandbox", "spawn_error", "timed_out", "commands"}`, one `commands` entry
+  `{"command", "status", "denied_paths", "output_tail"}` per installed `cli/chk-*` and `cli/tst-*` wrapper, `status`
+  one of `pass`, `fail`, `denied`, `not-run`. A checkout with no sandbox settings file probes nothing and reports
+  `sandbox: false`.
+
+  Notes:
+    - Spawns one `claude -p` session, which spends model tokens and runs every check and every test suite.
+
+  Args:
+    argv: Argument tail with the required `--repo-root`.
+
+  Returns:
+    Process exit code 0 on a completed run; the verdict travels in the JSON.
+  """
+  # waiver: lazy sibling import -- one broken subcommand module must not take the whole CLI down
+  from sandbox_check_probe import probe
+
+  # parse the repo root
+  parser = argparse.ArgumentParser(prog = f"{_PROG} {_Verb.SANDBOX_PROBE}")
+  parser.add_argument(_Arg.REPO_ROOT, required = True, help = _Arg.PROBE_REPO_ROOT_HELP)
+  args = parser.parse_args(argv)
+
+  # probe the commands
+  print(json.dumps(probe(Path(args.repo_root)), ensure_ascii = False))
   return 0
 
 
@@ -2127,6 +2175,7 @@ _LOCAL = {
   _Verb.METRICS_SCRAPE_FILE: _cmd_metrics_scrape_file,
   _Verb.SANDBOX_SYNC:        _cmd_sandbox_sync,
   _Verb.SANDBOX_AUDIT:       _cmd_sandbox_audit,
+  _Verb.SANDBOX_PROBE:       _cmd_sandbox_probe,
   _Verb.HISTORY_APPEND:      _cmd_history_append,
   _Verb.RECONCILE_ROUTINE:   _cmd_reconcile_routine,
   _Verb.RUNTIME_GC:          _cmd_runtime_gc,

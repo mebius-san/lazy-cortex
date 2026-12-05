@@ -125,9 +125,9 @@ Checks the agent performs:
   - `[INFO]` `settings.language-review-key` — a `review.language` key still present. It is inert: review no longer reads it. Finding: `review.language is present but no longer read | .claude/lazy.settings.json`; `fix: remove review.language`.
   - An absent key is never a finding — every chain has a fallback and a floor.
 
-- **Providers schema checks (project scope only)** — merge `providers` (tracked `.claude/lazy.settings.json[providers]` ∪ the gitignored local overlay's `providers` section, local wins — same merge `lazy-core.providers` Step 2 uses) with the merged `experts` section:
-  - `[FAIL]` `provider_unknown` — an `experts[*].provider` value that does not match any name in the merged `providers` block. Finding: `provider_unknown: expert <key> -> provider <name>`.
-  - **Per-entry validation** — for each entry in the merged `providers` block, call `provider_env.validate_entry` (the same disk-free function `resolve_provider` calls at dispatch time, so this check can never drift from the runtime's):
+- **Providers schema checks (project scope only)** — take `providers` from the gitignored local overlay alone (`settings-get providers --scope local`; the runtime ignores a tracked `providers` section, and `lazy-core.audit` D20 reports one) together with the merged `experts` section:
+  - `[FAIL]` `provider_unknown` — an `experts[*].provider` value that does not match any name in the local `providers` block. Finding: `provider_unknown: expert <key> -> provider <name>`.
+  - **Per-entry validation** — for each entry in the local `providers` block, call `provider_env.validate_entry` (the same disk-free function `resolve_provider` calls at dispatch time, so this check can never drift from the runtime's):
 
 ```
 Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-core" provider-validate '<name>' --entry '<entry-json>')
@@ -498,7 +498,7 @@ Any one signal is sufficient — doctor should not skip a delegated audit just b
 **11f. Expert runtime** — inline, via `lazy-core.audit` Agent D findings
 - *Availability*: always (expert-runtime checks are part of `lazycortex-core` itself — no separate plugin probe needed).
 - *Run condition*: `Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-core" settings-get experts --verbatim)` prints a non-empty section (more than `_version`) **or** `Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-core" settings-get external_dirs --key paths)` prints a non-empty list. Skip if neither is present (no expert runtime configured — silent skip, no report entry). Test the `external_dirs.paths` list, never the `external_dirs` section: a settings migration stamps a `{"_version": 1}` stub for every known section into every repo, so "non-empty section" would match everywhere and defeat the skip.
-- *On invoke*: run the Agent D sub-checks from `lazy-core.audit` inline (do NOT dispatch a separate skill — just execute the same D1–D18 logic described in `lazy-core.audit`'s Agent D section). Fold findings into a **Loop runtime** subsection. Retain all D-findings for Phase 4 fix-offer matching (see "Loop runtime fix offers" in Phase 4).
+- *On invoke*: run the Agent D sub-checks from `lazy-core.audit` inline (do NOT dispatch a separate skill — just execute the same D1–D20 logic described in `lazy-core.audit`'s Agent D section). Fold findings into a **Loop runtime** subsection. Retain all D-findings for Phase 4 fix-offer matching (see "Loop runtime fix offers" in Phase 4).
 
 **11g. Obsidian coverage** → `lazy-obsidian.audit`
 - *Availability*: `lazycortex-obsidian` meets the canonical signal set above.
@@ -556,6 +556,15 @@ Any one signal is sufficient — doctor should not skip a delegated audit just b
 - *Availability*: `lazycortex-data` meets the canonical signal set above.
 - *Run condition*: same as availability — plugin installation / enablement is the opt-in.
 - *On invoke*: fold audit findings into a **Data** subsection.
+
+**11q. Checks inside the daemon sandbox** — inline, via the core `sandbox-probe` and `error-list` verbs
+- *Availability*: always — the probe and the error ledger are `lazycortex-core`'s own.
+- *Run condition*: `Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-core" daemon-run-here --cwd "$PWD" check)` prints `run-here` — this checkout is the one the daemon runs its jobs in. Any other output → silent skip.
+- *On invoke*, in this order:
+  1. **Refused checks on record.** `Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-core" error-list --state open --kind job_error)` prints the open job incidents as a JSON list; each row whose `cause` is `sandbox_denied` is one `[FAIL]` quoting its `expert`, `job_id` and `detail` (the detail names the refused paths): a job was blocked because the sandbox refused one of its checks.
+  2. **The probe.** `Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-core" sandbox-probe --repo-root "$PWD")` runs every installed `cli/chk-<language>` and `cli/tst-<language>` command in one `claude -p` session confined exactly as an expert job, and prints `{repo, sandbox, spawn_error, timed_out, commands}`, one `{command, status, denied_paths, output_tail}` per command. It spends model tokens and runs every check and test suite. `sandbox: false` or empty `commands` → no finding. `spawn_error` → one `[FAIL]` quoting it. Each command with `status: denied` → one `[FAIL]` naming the command and every path of `denied_paths`; each `fail` → one `[WARN]` naming the command with its `output_tail`, labelled a failure of the check or tests themselves, not of the sandbox; each `not-run` → one `[WARN]` naming the command.
+- *Repair route*, carried by each refused-path finding (`report-only` — doctor never writes a grant): a tool cache or a temporary file needs no grant, the plugin's wrapper must send it into the job's cache directory or `TMPDIR`, so the finding names that plugin's wrapper as defective; a project path (a key file, a tool config directory, a working directory outside the tree) goes into the local overlay `.claude/lazy.settings.local.json` of the daemon's checkout, under `sandbox.filesystem.allowRead` for a path a job only reads and `allowWrite` for one it writes. A blocked job is continued or rebuilt by its pipeline once the cause is fixed.
+- Fold every finding into a **Daemon sandbox** subsection.
 
 ## Phase 4 — Present + fix + waive
 
@@ -733,22 +742,22 @@ Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-core"
 ```
 Report the receipt verbatim: `seeded`, `kept-local`, or `skipped-no-branch`. `kept-local` here means the block acquired content between the scan and the fix — re-run the audit rather than writing again.
 
-**Fix L7 — Sandbox scope misses a resolved location** (trigger: D13 FAIL / WARN)
+**Fix L7 — Sandbox scope misses a location its sources grant** (trigger: D13 FAIL / WARN)
 
 ```
 Context (print before asking):
 - Where: /lazy-core.doctor · Phase 4 — Fix L7 Sandbox scope; target the gitignored sandbox-scope state of `<repo>`
-- Found: D13 — <N> location(s) the expert-spawn allowlist resolves to lie outside the sandbox scope: <comma-joined paths>; and/or <M> declared sandbox key(s) the file does not record as declared: <comma-joined keys>
+- Found: D13 — <N> location(s) a rebuild of the expert-spawn sandbox grants are not recorded in it: <comma-joined paths>; and/or <M> declared sandbox key(s) the file does not record as declared: <comma-joined keys>
 - Why asking: confined spawns fail every write there with `Operation not permitted`; recording widens where spawned experts may write
-- Answers: `Record` — `sandbox_scope.sync` appends the missing locations now (receipt `changed=… added_write=…`), drops only dead version-pinned cache grants, nothing to commit; `Skip` — untouched, D13 reappears next run
-AskUserQuestion: header "Record sandbox paths", question "The expert-spawn sandbox of `<repo>` does not cover <N> location(s) its own allowlist resolves to (<comma-joined paths>). Confined spawns fail every write there with `Operation not permitted`. Record them?", options `Record` / `Skip` with the descriptions above.
+- Answers: `Record` — `sandbox_scope.sync` rebuilds the file from its sources now (receipt `changed=… added_write=… removed_write=…`), dropping every recorded entry no source names, nothing to commit; `Skip` — untouched, D13 reappears next run, and the expert pump rebuilds the file anyway before the next job
+AskUserQuestion: header "Record sandbox paths", question "The expert-spawn sandbox of `<repo>` does not record <N> location(s) its sources grant (<comma-joined paths>). Confined spawns fail every write there with `Operation not permitted`. Rebuild it?", options `Record` / `Skip` with the descriptions above.
 ```
 
 On Record:
 ```
 Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-core" sandbox-sync --repo-root "$PWD")
 ```
-The verb prints JSON `{path, present, enabled, added_read, added_write, removed_read, removed_write, changed}`; report the receipt as `changed=<changed> added_write=<added_write>` from those fields. The file is gitignored daemon state, so there is nothing to commit. The sync appends what is missing, lays the `sandbox` section of `lazy.settings.json` over the file, and drops exactly one class of entry: a version-pinned grant under the plugin cache root whose directory no longer exists, dropped from whichever allowlists record it (reported as `removed_read` / `removed_write`). Every other recorded entry survives, including one whose path is missing — a grant outside the cache may name a location the operator has yet to create.
+The verb prints JSON `{path, present, enabled, added_read, added_write, removed_read, removed_write, changed}`; report the receipt as `changed=<changed> added_write=<added_write> removed_write=<removed_write>` from those fields. The file is gitignored daemon state, so there is nothing to commit. The sync rebuilds both allowlists from their sources — the repo root and the daemon write root `${XDG_CACHE_HOME:-~/.cache}/lazy-runtime/<main checkout name>/` (read and write), the plugin cache `~/.claude/plugins/cache/lazycortex` (read), the paths the local overlay `.claude/lazy.settings.local.json` declares under `sandbox.filesystem.allowRead` / `allowWrite`, and every location those reach through a symlink — and lays the rest of the `sandbox` section of `lazy.settings.json` over the file, except the switches `enabled` and `allowUnsandboxedCommands`, which come only from the local overlay (`true` and `false` when it sets none). Every other recorded entry is dropped (reported as `removed_read` / `removed_write`); path allowlists in the tracked `lazy.settings.json` are ignored, and the two local settings files of the checkout stay in `denyWrite`. When `removed_*` names a path a job still needs, tell the operator where it belongs: the local overlay of the daemon's checkout, `sandbox.filesystem.allowRead` for a path a job only reads (a key file), `allowWrite` for one it writes (a working directory, a tool config directory); tool caches need no entry, the plugins' wrappers send them to the write root.
 
 For any finding surfaced by a delegated audit (Guard / Logging), direct the user to run that sibling skill for fixes. Doctor never auto-fixes issues owned by sibling audits.
 

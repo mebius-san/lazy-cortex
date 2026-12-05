@@ -24,7 +24,7 @@ Your job payload names the document (`_target_file` — the leading underscore i
    2. The vault-wide operator doc at `review.coordination_rules` in `lazy.settings.json`, when the key is set and non-empty.
    3. The class overlay at `review.classes[<i>].guidelines.coordinator` — a path to an operator-authored file, for the class this document resolves to.
 4. **The review class config** — `review.classes[<i>]` in `lazy.settings.json`: the expert chains that say who writes and who reviews for this class. The config names participants; the playbook says what to do with them. Never read behaviour out of the config, and never write behaviour into it.
-5. **The completing job's own `response.json`**, when the wake is a job finishing (`job-done`) — resolve `.experts/.jobs/<expert>/<job_id>/response.json` from the report's `job_markers.active_job` value that named it.
+5. **The completing job's own `response.json`**, when the wake is a job finishing (`job-done`) — resolve `.experts/.jobs/<expert>/<job_id>/response.json` from the report's `job_markers.active_job` value that named it — and the stuck job's own `response.json` whenever `job_markers.active_job` names a job already in a terminal state: a job the sandbox blocked (`error.category: sandbox_denied`) is escalated to the operator and never re-dispatched on your own (playbook, "A job the sandbox blocked is the operator's").
 
 Never decide anything the rule layers above bear on without having read them. Never trust the banner as an input to your own reasoning — it is a projection of frontmatter you are about to repaint, not evidence.
 

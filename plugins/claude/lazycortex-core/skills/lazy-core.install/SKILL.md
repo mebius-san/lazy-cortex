@@ -68,7 +68,7 @@ Sole exception: `lazy-core.scaffold.md` wraps a consumer-owned `## Registry` blo
 
 Files the consumer authors, where this skill contributes keys or sections: `settings.json`, `lazy.settings.json`, `.gitignore`, the sandbox and permission files, `pyproject.toml`-shaped config. Add what is missing, leave what is there byte-for-byte — except the values this plugin wrote itself, which the section below governs.
 
-A **genuine conflict** — an existing value that directly opposes a required one (e.g. `sandbox.enabled: false` against a required `true`) — is the only case that asks. The raising step prints the four context items before the call (`lazy-core.skill-writing` § 11): **where** — `/lazy-core.install · Step <N> — <title>` and the target file path; **found** — the conflicting region quoted, with a unified diff of local against shipped; **why asking** — the local value contradicts the required one and the skill cannot tell which should survive; **answers** — `merge-shipped` writes the required value into the file now, `keep-local` leaves the file untouched and the step states its conflict outcome; nothing beyond the file itself is persisted, so the question returns on the next run while the contradiction stands. The call: `header` a short label, `question` naming the file and the key, options `merge-shipped` / `keep-local`, each with a description of its effect. "Conflict" means you cannot determine what should survive, not merely that the bytes differ.
+A **genuine conflict** — an existing value that directly opposes a required one — is the only case that asks. The raising step prints the four context items before the call (`lazy-core.skill-writing` § 11): **where** — `/lazy-core.install · Step <N> — <title>` and the target file path; **found** — the conflicting region quoted, with a unified diff of local against shipped; **why asking** — the local value contradicts the required one and the skill cannot tell which should survive; **answers** — `merge-shipped` writes the required value into the file now, `keep-local` leaves the file untouched and the step states its conflict outcome; nothing beyond the file itself is persisted, so the question returns on the next run while the contradiction stands. The call: `header` a short label, `question` naming the file and the key, options `merge-shipped` / `keep-local`, each with a description of its effect. "Conflict" means you cannot determine what should survive, not merely that the bytes differ.
 
 ### Install-managed values — compare content, refresh on drift
 
@@ -737,16 +737,40 @@ Both writes are clean, non-contradictory merges — apply the File-sync policy *
 
 ### 13.5b. Sandbox scope (CLI) and the permission block
 
-The sandbox file is written by `"${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-core" sandbox-sync`, never by hand. The sandbox compares the **resolved** path, so an allowlist entry reached through a symlink grants nothing where the data actually lives — the CLI records the resolved location of every entry plus the targets of the symlinks directly inside it (an external-dirs `Data` / `-Inbox` slot), which is exactly what a hand-written allowlist misses.
+The sandbox file is written by `"${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-core" sandbox-sync`, never by hand: the verb rebuilds both allowlists from their sources on every call, and the expert pump runs the same rebuild before every job, so a hand edit of the file does not survive the next spawn. The sandbox compares the **resolved** path, so an allowlist entry reached through a symlink grants nothing where the data actually lives — the CLI records the resolved location of every source plus the targets of the symlinks directly inside it (an external-dirs `Data` / `-Inbox` slot), which is exactly what a hand-written allowlist misses.
 
-Substitute `<repo-root>` with the absolute path of the current repo. The plugin sources a spawn reads are granted through ONE entry, the LazyCortex marketplace's cache root `~/.claude/plugins/cache/lazycortex` — never a versioned `<plugin>/<version>` directory (it goes stale on every `/plugin update` and accumulates), and never another marketplace's or a third-party plugin's directory (those are not this skill's to grant). In dev-mode the in-repo `<repo-root>/plugins/claude/<plugin>/` sources are already covered by the repo root; the cache entry is still written, since a spawn loads the sibling plugins this repo does not author from the cache.
+Substitute `<repo-root>` with the absolute path of the current repo.
 
 ```bash
-"${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-core" sandbox-sync --repo-root <repo-root> \
-  --allow-read ~/.claude/plugins/cache/lazycortex
+"${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-core" sandbox-sync --repo-root <repo-root>
 ```
 
-The repo root is granted read+write implicitly. The call also lays the `sandbox` section of `lazy.settings.json` over the file — the operator's network allowlist above all, in Claude Code's own `sandbox` shape; the file's `sandbox` block becomes the declaration, only `enabled`, `allowUnsandboxedCommands` and the two path allowlists survive undeclared, and a declared path allowlist entry joins the recorded list (`lazy-core.expert-runtime-schema.md` § Sandbox). The call is idempotent: it appends only what is missing, never overwrites a recorded `enabled` or `allowUnsandboxedCommands` except with a declared value, and never drops or reorders a recorded entry — with one exception: a recorded grant, in either allowlist, that names a version-pinned `<plugin>/<version>` directory under the plugin cache root and whose directory no longer exists on disk (a dead pin left behind by a past `/plugin update`) is pruned from both lists, so every write entry stays a read entry too. An entry outside the plugin cache root stays even when its path is missing. An unrecorded `allowUnsandboxedCommands` is written `false`: Claude Code defaults it to `true`, under which a command the sandbox blocks is retried unsandboxed and only meets the permission check — which Block 2's bare `Bash` allow passes — so a confined spawn could still delete outside its write scope on the second try.
+The sources of the rebuild, and nothing else (`lazy-core.expert-runtime-schema.md` § Sandbox):
+
+- the repo root — read and write;
+- the daemon write root `${XDG_CACHE_HOME:-~/.cache}/lazy-runtime/<main checkout name>/` — read and write; the expert pump points every job's `TMPDIR` at `tmp/<job id>/` inside it and the tool caches at `cache/`, so no tool writes to the host's temporary directory or the operator's own caches;
+- the LazyCortex marketplace's cache root `~/.claude/plugins/cache/lazycortex` — read; ONE entry, never a versioned `<plugin>/<version>` directory and never another marketplace's directory;
+- the paths the local overlay `<repo-root>/.claude/lazy.settings.local.json` declares under `sandbox.filesystem.allowRead` (read) and `sandbox.filesystem.allowWrite` (write);
+- every location those reach through a symlink.
+
+A recorded entry from none of these sources is dropped — a shared home cache added by hand (`~/.cache/mypy`, `~/.cache/python-bytecode`, …) included. `sandbox.filesystem.allowRead` / `allowWrite` in the tracked `lazy.settings.json` are ignored: a job can write the tracked files of its checkout and would otherwise widen its own sandbox. For the same reason `<repo-root>/.claude/lazy.settings.local.json` and `<repo-root>/.claude/settings.local.json` always land in `sandbox.filesystem.denyWrite`.
+
+**Where project paths go.** A path a job needs outside the checkout and the write root — a service-account key file, a tool's own config directory (`CLOUDSDK_CONFIG`), a working directory a test plan writes to — is the operator's to declare, in the local overlay of the checkout the daemon runs from, split by access:
+
+```json
+{
+  "sandbox": {
+    "filesystem": {
+      "allowRead": ["<path a job only reads, e.g. a key file>"],
+      "allowWrite": ["<path a job writes, e.g. a working directory>"]
+    }
+  }
+}
+```
+
+Tool caches are not project paths: the plugins' wrappers already send them to the write root.
+
+The call also lays the rest of the `sandbox` section of `lazy.settings.json` over the file — the operator's network allowlist above all, in Claude Code's own `sandbox` shape; the file's `sandbox` block becomes the declaration, and the two switches `enabled` and `allowUnsandboxedCommands` come only from the local overlay `.claude/lazy.settings.local.json` (`sandbox.enabled`, `sandbox.allowUnsandboxedCommands`), `true` and `false` when it sets none; a switch in the tracked `lazy.settings.json` or recorded in the file itself is never kept, because a job can write both. A pass that changes nothing leaves the file untouched. `allowUnsandboxedCommands` defaults to `false` here because Claude Code defaults it to `true`, under which a command the sandbox blocks is retried unsandboxed and only meets the permission check — which Block 2's bare `Bash` allow passes — so a confined spawn could still delete outside its write scope on the second try.
 
 Block 2 — `<repo-root>/.claude/settings.local.json` (permission scope; loaded by every session in the checkout). Its source of truth is the `EXPERT_PERMISSION_BLOCK` constant in `${CLAUDE_PLUGIN_ROOT}/bin/lazy_install_phases.py`, and its only writer is the `install-phase permissions` verb (13.5c); the block below documents what the constant holds:
 
@@ -772,23 +796,9 @@ No `deny` list is seeded. What a spawn may reach on disk is the sandbox's busine
 Run the `sandbox-sync` call above and read its JSON result:
 
 1. `changed: true` and `present: false` → State **sandbox-created**.
-2. `changed: true` and `present: true` → State **sandbox-merged** (`added_read` / `added_write` name what was appended, `removed_read` / `removed_write` name any dead plugin-cache version pin pruned from each).
+2. `changed: true` and `present: true` → State **sandbox-merged** (`added_read` / `added_write` name what the rebuilt file grants that the previous one did not, `removed_read` / `removed_write` what the previous one recorded from no source and the rebuild dropped). When `removed_write` or `removed_read` is non-empty, carry one INFO line into Step 14 naming the dropped paths and that a path a job still needs belongs in the local overlay's `sandbox.filesystem` (13.5b).
 3. `changed: false` → State **sandbox-unchanged**.
-4. `enabled: false` → the checkout has confinement recorded as off, which contradicts the required `true`; the CLI left it alone. When the `sandbox` section of `lazy.settings.json` itself declares `enabled: false`, the file only mirrors that declaration and a write here would be undone by the next sync: do not ask, state **sandbox-conflict** and name the declaration as the place to flip it. Otherwise raise one `AskUserQuestion` per the consumer-owned-config policy and state **sandbox-conflict** when the operator keeps it off:
-
-```
-Context (print before asking):
-- Where: /lazy-core.install · Step 13.5 — Configure expert-spawn sandbox in .runtime/sandbox.settings.json; target <repo-root>/.runtime/sandbox.settings.json
-- Found: `sandbox.enabled` is `false` on record (region quoted, unified diff against the required `true`); `sandbox-sync` left it alone
-- Why asking: the local value contradicts the required one and the skill cannot tell which should survive — confinement may have been switched off on purpose
-- Answers: `merge-shipped` — writes `enabled: true` into the file now, expert spawns run confined; `keep-local` — file untouched, expert spawns on this checkout run unconfined, state **sandbox-conflict**; nothing beyond the file is persisted, so the question returns on the next run while the value stays `false`
-AskUserQuestion:
-  header: "Sandbox off"
-  question: "<repo-root>/.runtime/sandbox.settings.json records `enabled: false`, but expert spawns require `true`. Merge the shipped value or keep the local one?"
-  options:
-    - "merge-shipped" — "Writes `enabled: true`; expert spawns are confined."
-    - "keep-local" — "Leaves `false`; expert spawns on this checkout run unconfined (`sandbox-conflict`)."
-```
+4. `enabled: false` → confinement is off because the local overlay `<repo-root>/.claude/lazy.settings.local.json` sets `sandbox.enabled: false` — the only place the switch is read from, so the file only mirrors it and a write here would be undone by the next sync. Do not ask: state **sandbox-conflict** with a WARN line naming the overlay key as the place to flip it; expert spawns on this checkout run unconfined until the operator removes it.
 
 Then bring the permission file current with the verb — never by hand, never with `Write` or `Edit` (the file sits under protected `.claude/`):
 
@@ -838,11 +848,10 @@ The verb prints one JSON line with `state`, `host` and `path`. Branch on `state`
 1. The sandbox file, exactly as Step 13.5:
 
 ```bash
-"${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-core" sandbox-sync --repo-root <daemon-root> \
-  --allow-read ~/.claude/plugins/cache/lazycortex
+"${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-core" sandbox-sync --repo-root <daemon-root>
 ```
 
-   Read its JSON as 13.5c items 1–3 (**sandbox-created** / **sandbox-merged** / **sandbox-unchanged**). `enabled: false` → state **sandbox-conflict** with a WARN line naming `<daemon-root>/.runtime/sandbox.settings.json`; this step never asks about it — the operator flips it there, or in the `sandbox` declaration of `lazy.settings.json`.
+   Read its JSON as 13.5c items 1–3 (**sandbox-created** / **sandbox-merged** / **sandbox-unchanged**). `enabled: false` → state **sandbox-conflict** with a WARN line naming `<daemon-root>/.runtime/sandbox.settings.json`; this step never asks about it — the operator flips it with `sandbox.enabled` in that checkout's `.claude/lazy.settings.local.json`, the only place the switch is read from.
 
 2. The permission file:
 
@@ -858,7 +867,7 @@ Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-core"
 Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-core" daemon-unit sync --repo-root <daemon-root>)
 ```
 
-   The verb re-checks the gates (`daemon.enabled`, `daemon.run_here` naming this host and exactly `<daemon-root>`), renders the unit from the shipped template, writes it only when its bytes differ, and reloads the supervisor only when it wrote the unit or the unit is not loaded — a running daemon whose unit did not change is left alone. It writes no tracked file. Its one JSON line carries `state`: **launchd-installed** / **launchd-refreshed** / **launchd-unchanged** or the **systemd-** equivalents on exit 0, with **-reloaded** appended when `reloaded` is true; exit 1 with `state` **refused** or **failed** → that word as the sub-state and a WARN line carrying the verb's `reason`. A **failed** reload that left the daemon unloaded is also an open `daemon-unit:<repo_id>` incident in the error ledger.
+   The verb re-checks the gates (`daemon.enabled`, `daemon.run_here` naming this host and exactly `<daemon-root>`), renders the unit from the shipped template with the `daemon.supervisor` options of `<daemon-root>/.claude/lazy.settings.local.json` (the only place that block is read from), writes it only when its bytes differ, and reloads the supervisor only when it wrote the unit or the unit is not loaded — a running daemon whose unit did not change is left alone. It writes no tracked file. Its one JSON line carries `state`: **launchd-installed** / **launchd-refreshed** / **launchd-unchanged** or the **systemd-** equivalents on exit 0, with **-reloaded** appended when `reloaded` is true; exit 1 with `state` **refused** or **failed** → that word as the sub-state and a WARN line carrying the verb's `reason`. A **failed** reload that left the daemon unloaded is also an open `daemon-unit:<repo_id>` incident in the error ledger.
 
 Outcome: `daemon-disabled` / `driver-checkout` / `run-here-unset` / `daemon-elsewhere` / `daemon-checkout-missing` / `daemon-checkout-synced · <sandbox state> · <perms outcome> · <migration> · <unit state>`.
 

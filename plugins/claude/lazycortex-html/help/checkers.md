@@ -11,9 +11,9 @@ source_skills:
   - hcf.py
   - html_changed_files.py
   - html_review.py
-last_regen: 2026-12-03
-source_sha: bcbf35409a05e8ec42761163dbc70046e5205245
-surface_sha: e7110eab0731d967542961891002b26fefcbb1adae9133002cb546e676e51169
+last_regen: 2026-12-05
+source_sha: a1dbf486819ab2b19517f2a6bf1cdd1d16392911
+surface_sha: 8b10e454aba1e79e7f97efa56fdd1262f6400f2287f42612f4a7cf444bdb860b
 ---
 # Checking markup with one command
 

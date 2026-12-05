@@ -18,9 +18,9 @@ source_skills:
   - data_review.py
   - data_changed_files.py
   - lazy-data.check-style
-last_regen: 2026-12-03
-source_sha: 7abdbd09634edf616b32707f3bb36ecd8eb93b95
-surface_sha: 5647139ed2162d02be6211feee8231c77e4d897e345e68f008e077c7bf4ea8a8
+last_regen: 2026-12-05
+source_sha: e88861fe43b5319a6d284a2509097683d3deaa45
+surface_sha: 15e4a715c53967f83e17560d4e13f0ea8d268dc72737b46867a2981c10d08e48
 ---
 
 # Checkers

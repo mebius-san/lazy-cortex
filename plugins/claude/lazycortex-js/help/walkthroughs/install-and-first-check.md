@@ -10,9 +10,9 @@ source_skills:
   - tst
   - lazy-js.check-style
   - lazy-js.check-style.sh
-last_regen: 2026-12-03
-source_sha: 1b62453c4ad8bc1505ed6d5a52d3757a589215a2
-surface_sha: b12060482c53632a9db5946ff4b266cbbd431fd91231acb9819abfbeabccca6c
+last_regen: 2026-12-05
+source_sha: abaa0422eb6a3c9940d4b50e59ebd6f32bda45db
+surface_sha: bb489210be7eed3fcf8dcad370b0ad53dba9b3111ca9f5bb8991c0237a4ec5b1
 ---
 # Install the plugin and run your first check
 

@@ -6,7 +6,7 @@ allowed-tools: Read, Write, AskUserQuestion, Bash(mkdir -p *), Bash(date *), Bas
 ---
 # Provider Registry
 
-Manages the `providers` block: named LLM endpoints (base URL, token variable, four-tier model map) an expert-job spawn can be pointed at instead of Anthropic. Each entry is a machine fact — the endpoint and its credential name — not a shared team decision, so it lives only in the gitignored local overlay, never in the tracked settings file. Which expert uses which provider is a separate, content-level decision recorded on the expert's own entry and out of scope here. An expert bound to a provider reaches its models only through this tier map: its own `model` field, when set, must be one of the four tier aliases `fable` / `opus` / `sonnet` / `haiku` — any other value (a full model id, a provider-native name, `default`) is refused at dispatch and fails `/lazy-runtime.preflight`.
+Manages the `providers` block: named LLM endpoints (base URL, token variable, four-tier model map) an expert-job spawn can be pointed at instead of Anthropic. Each entry is a machine fact — the endpoint and its credential name — not a shared team decision, so it lives only in the gitignored local overlay, never in the tracked settings file, and the runtime reads it only from there: a tracked `providers` entry is ignored. Which expert uses which provider is a separate, content-level decision recorded on the expert's own entry and out of scope here. An expert bound to a provider reaches its models only through this tier map: its own `model` field, when set, must be one of the four tier aliases `fable` / `opus` / `sonnet` / `haiku` — any other value (a full model id, a provider-native name, `default`) is refused at dispatch and fails `/lazy-runtime.preflight`.
 
 ## Execution discipline (MANDATORY — read before any action)
 
@@ -41,7 +41,7 @@ Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-core"
 Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-core" settings-get providers --scope local)
 ```
 
-The first call prints the `tracked` view, the second the `local` overlay, each as the section's JSON. Keep both views distinct — the entries reported under `tracked` are a `WARN`: `providers` is a machine-fact section and a tracked entry means someone committed a base URL/token-variable name into shared config by hand. Build a merged-by-name map for Steps 4–6 (local wins over tracked per key, per the section's own merge rule), noting each key's source.
+The first call prints the `tracked` view, the second the `local` overlay, each as the section's JSON. Keep both views distinct — the entries reported under `tracked` are a `WARN`: the runtime never reads them, since a job can write the tracked file, and they are moved into the overlay by `/lazy-core.setup` (core migration step `001-local-only-daemon-keys`). The registry Steps 4–6 work on is the `local` view alone; a tracked entry is listed, never edited or removed here.
 
 Outcome: `loaded (N tracked, M local)`.
 
@@ -49,7 +49,7 @@ Outcome: `loaded (N tracked, M local)`.
 
 Only when mode = `list`.
 
-Render one line per provider: `<name>` — `<base_url>` (token_env=`<token_env>`, tiers: fable/opus/sonnet/haiku) `[tracked|local]`. Flag every `tracked`-sourced entry with a trailing `WARN: providers belong in the local overlay — see Step 7`. Empty registry → `no providers registered`.
+Render one line per provider: `<name>` — `<base_url>` (token_env=`<token_env>`, tiers: fable/opus/sonnet/haiku) `[tracked|local]`. Flag every `tracked`-sourced entry with a trailing `WARN: ignored — the runtime reads providers only from .claude/lazy.settings.local.json; run /lazy-core.setup to move it`. Empty registry → `no providers registered`.
 
 Stop here — do not proceed to Steps 4–6. Continue at Step 7 (skipped) → Step 8.
 
@@ -59,15 +59,15 @@ Outcome: `listed (N entries)` or `skipped — mode is <other>`.
 
 Only when mode = `remove`.
 
-1. If no name was given in Step 1, and the registry has more than one entry, ask which one to remove. Context (print before asking) — Where: `/lazy-core.providers · Step 4 — Mode: remove`, target `.claude/lazy.settings.local.json[providers]`; Found: the registry's entries, one line each `<name> — <base_url> [tracked|local]`; Why asking: `remove` was invoked without a name; Answers: one option per provider name — the chosen one goes to the confirmation in item 4, nothing written yet. `AskUserQuestion`: header "Which provider", question "Which provider should be removed from .claude/lazy.settings.local.json?", options = provider names, each described by its `base_url`. A single-entry registry with no name given is unambiguous — use it.
-2. Name not found in the merged map → FAIL: provider `<name>` is not registered.
+1. If no name was given in Step 1, and the registry has more than one entry, ask which one to remove. Context (print before asking) — Where: `/lazy-core.providers · Step 4 — Mode: remove`, target `.claude/lazy.settings.local.json[providers]`; Found: the registry's entries, one line each `<name> — <base_url>`; Why asking: `remove` was invoked without a name; Answers: one option per provider name — the chosen one goes to the confirmation in item 4, nothing written yet. `AskUserQuestion`: header "Which provider", question "Which provider should be removed from .claude/lazy.settings.local.json?", options = provider names, each described by its `base_url`. A single-entry registry with no name given is unambiguous — use it.
+2. Name not found in the local registry → FAIL: provider `<name>` is not registered.
 3. **Reference check** — load the merged `experts` section (`Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-core" settings-get experts --scope merged)`) and scan every entry's `provider` field for a match. Any hit is informational, never blocking: report `WARN: expert <key> still references provider <name>` for each (both placeholders substituted, not literal).
 4. Confirm:
 
 ```
 Context (print before asking):
 - Where: /lazy-core.providers · Step 4 — Mode: remove; target .claude/lazy.settings.local.json[providers.<name>]
-- Found: `<name>` — `<base_url>` (token_env=`<token_env>`) [<tracked|local>]; experts still referencing it: <list, or none>
+- Found: `<name>` — `<base_url>` (token_env=`<token_env>`); experts still referencing it: <list, or none>
 - Why asking: removing the entry breaks every expert still pointing at it at dispatch time
 - Answers: `remove` — entry dropped from the local overlay in Step 7, never re-asked; `cancel` — nothing written, run ends with outcome `aborted`
 AskUserQuestion: header "Remove provider", question "Remove provider `<name>` (`<base_url>`) from .claude/lazy.settings.local.json?", options with descriptions.
@@ -83,12 +83,12 @@ Outcome: `removal-confirmed`, `aborted`, or `skipped — mode is <other>`.
 Only when mode = `add` or `update`.
 
 1. If no name was given in Step 1, ask for it. Context (print before asking) — Where: `/lazy-core.providers · Step 5 — Mode: add/update wizard`, target `.claude/lazy.settings.local.json[providers]`; Found: registered names `<list, or none>`; Why asking: `<add|update>` was invoked without a name; Answers: free-form text becomes the entry key, validated in Step 6, written in Step 7. `AskUserQuestion`: header "Provider name", question "Which provider name should this `<add|update>` target in .claude/lazy.settings.local.json?" (free-form text).
-2. `add` with a name already in the merged map, or `update` with a name absent from it:
+2. `add` with a name already in the local registry, or `update` with a name absent from it:
 
 ```
 Context (print before asking):
 - Where: /lazy-core.providers · Step 5 — Mode: add/update wizard; target .claude/lazy.settings.local.json[providers.<name>]
-- Found: mode `<add|update>`, but `<name>` is <already registered — `<base_url>` [tracked|local] | not registered>
+- Found: mode `<add|update>`, but `<name>` is <already registered — `<base_url>` | not registered>
 - Why asking: the mode and the registry disagree — creating or overwriting silently would hide a typo
 - Answers: `<switch to update | register it as new>` — wizard continues in the other mode for `<name>` (fields pre-filled from the existing entry on update), nothing written yet; `pick a different name` — item 1 re-asked for a new name, nothing written yet
 AskUserQuestion: header "Name conflict", question "Provider `<name>` is <already registered | not registered> in .claude/lazy.settings.local.json — <switch to update | register it as new>, or pick a different name?", options with descriptions.
@@ -169,7 +169,7 @@ One line per step in the canonical list, with its outcome word. For `add`/`updat
 ## Failure modes
 
 - **"mode must be one of list|add|update|remove"** — first argument isn't a recognised mode → re-run with a valid one, or omit for `list`.
-- **"provider `<name>` is not registered"** — `remove` (or `update` used on a name that doesn't exist) named a provider not in the merged registry → check `/lazy-core.providers list` for the actual names.
+- **"provider `<name>` is not registered"** — `remove` (or `update` used on a name that doesn't exist) named a provider not in the local registry → check `/lazy-core.providers list` for the actual names.
 - **"`base_url` is required" / "`token_env` is required"** — the wizard left a mandatory field empty → re-run and answer both.
 - **"models must cover tiers [...]"** — one or more of `fable`/`opus`/`sonnet`/`haiku` is missing or blank → supply all four.
 - **"provider name 'claude' is reserved for the Claude subscription"** — `add` / `update` was given the name `claude` → pick another name; to run an expert on the subscription set its `provider` to `claude` instead.
@@ -197,5 +197,5 @@ One line per step in the canonical list, with its outcome word. For `add`/`updat
 
 ## Notes
 
-- **Local-only by design**: this skill never writes `.claude/lazy.settings.json` — only the gitignored local overlay. A `tracked`-sourced entry surfaced in Step 2/3 was written by hand outside this skill and is flagged, never auto-migrated.
+- **Local-only by design**: this skill never writes `.claude/lazy.settings.json` — only the gitignored local overlay. A `tracked`-sourced entry surfaced in Step 2/3 was written by hand outside this skill; the runtime ignores it, and `/lazy-core.setup` moves it into the overlay through its core migration step.
 - **Assigning a provider to an expert is out of scope** — that's the `provider` key on the expert's own `experts{}` entry, a content decision made where the expert is configured, not here.

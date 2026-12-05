@@ -1,7 +1,7 @@
 ---
 chapter_type: troubleshooting
 summary: Symptoms, causes, and fixes for lazycortex-python install, audit, style checks, the guideline-review gate, and writer agents.
-last_regen: 2026-12-03
+last_regen: 2026-12-05
 diagram_spec:
   - anchor: "Audit check failures"
     request: "Decision-tree routing /lazy-python.audit failures: branch splits on check number (check-crash, check1 drift, check2 broken-pointer, check3 artifact-missing, check4 placeholder, check10 invalid-json, check11 venv-degraded, domain-groups-dictionary-missing routed to lazy-wiki.audit and lazy-wiki.knowledge-sweep); each leaf names the fix action"
@@ -27,8 +27,8 @@ source_skills:
   - lazy-python.code-reviewer
   - lazy-python.domain-writer
   - lazy-python.contract-writer
-source_sha: 1b62453c4ad8bc1505ed6d5a52d3757a589215a2
-surface_sha: bc848f09fbad3f2be38abc05640d97e70b74647d245ace74b0cc497c064a117e
+source_sha: df92de1bb961decf1c28343f944c0a58fe222c41
+surface_sha: 4e2c59c1bad99826e87a9578048674aa19eec8d03e5553e5ed4becc2fa4d77bf
 ---
 # Troubleshooting
 
@@ -452,7 +452,7 @@ Re-run `chk-py all -q` after saving; the newly-declared config keys restore the 
 
 **Symptom**: Check 14 shows `WARN`. Either it says a daemon job would run without the project venv, or it says a relative venv path lies outside the checkout, or it says a settings file or `pyproject.toml` does not parse. Inside such a job `chk-py` and `tst-py` fail because the venv is missing.
 
-**Likely cause**: An expert with `workspace: branch` runs in a fresh git worktree that holds only tracked files. A project venv kept inside the checkout (`[tool.lazy-python].venv`, else `.venv`) is untracked, so it reaches the worktree only when it is listed among the paths every job worktree links from the checkout, or when the daemon's worktree bootstrap command names it. Neither is set for your venv. A venv at an absolute path outside the checkout needs nothing, because each worktree's own `pyproject.toml` points at it. A relative venv path that climbs out of the checkout (for example `../venvs/proj`) cannot be linked at all, since each worktree resolves it against its own root.
+**Likely cause**: An expert with `workspace: branch` runs in a fresh git worktree that holds only tracked files. A project venv kept inside the checkout (`[tool.lazy-python].venv`, else `.venv`) is untracked, so it reaches the worktree only when it is listed among the paths every job worktree links from the checkout, or when the daemon's worktree bootstrap command names it. The bootstrap command counts only when it sits in the local settings overlay (`.claude/lazy.settings.local.json`): the daemon ignores a value in the tracked settings file, so a tracked bootstrap command never reaches job worktrees and the check does not credit it either. Neither route is set for your venv. A venv at an absolute path outside the checkout needs nothing, because each worktree's own `pyproject.toml` points at it. A relative venv path that climbs out of the checkout (for example `../venvs/proj`) cannot be linked at all, since each worktree resolves it against its own root.
 
 **Fix**: For the missing link, re-run `/lazy-python.install` — Step 7.7 finds the venv and records it through the core worktree-links verb, with no hand edit of the settings file. For a relative path outside the checkout, make `[tool.lazy-python].venv` in `pyproject.toml` an absolute path. For a file that does not parse, repair that file, then re-run `/lazy-python.audit`; check 14 returns to `PASS`.
 

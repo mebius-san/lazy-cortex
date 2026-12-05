@@ -525,9 +525,12 @@ Under `experts` also add the key `spec.coherence-checker` if missing — the age
 ```yaml
 spec.coherence-checker:
   agent: lazycortex-specs:lazy-spec.coherence-checker
+  plugins: [ lazycortex-specs ]
 ```
 
 Both coordinators dispatch it through `coherence-dispatch` on every approval, and `lazy-spec.gate-tick` applies its result. It writes nothing but its own `result/conflicts.json` and never commits, so the entry carries no `can_commit_in_repo` and no `git_author`: the callouts it produces are committed by `coherence-apply` under the `lazy-spec.coherence` bot identity.
+
+`plugins: [ lazycortex-specs ]` keeps the checker's job to its own plugin and the core plugin: it calls no skill and no agent of any other plugin and writes no markdown into the vault, so every other plugin's skills, agents, rules and start-up hooks would only cost tokens on each turn. An existing entry without the key gets it: `Bash("${LAZYCORTEX_PYTHON:-python3}" <core-cli> settings-get experts --key 'spec.coherence-checker/plugins' --cwd <repo-root>)`, and on `null`, `Bash("${LAZYCORTEX_PYTHON:-python3}" <core-cli> settings-set experts --key 'spec.coherence-checker/plugins' --value '["lazycortex-specs"]' --cwd <repo-root>)`. A list already on record is the operator's and is never rewritten.
 
 The apply transition does NOT register an expert — its routine is `command:`-shape (the Python primitive). The bot identity for the apply commit is hardcoded as `lazy-spec.request-apply` / `lazy-spec.request-apply@bot.invalid` in the worker's CLI defaults. Override with `--author-name` / `--author-email` if a consumer needs a different identity.
 

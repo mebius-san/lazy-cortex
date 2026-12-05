@@ -12,9 +12,9 @@ source_skills:
   - lazy-js.help
   - lazy-js.install
   - lazy-js.test-writer
-last_regen: 2026-12-03
-source_sha: 1b62453c4ad8bc1505ed6d5a52d3757a589215a2
-surface_sha: be165fc5d5b139ebbd5e28e5cc923ed80486668eff83da335dce68efe3815f8a
+last_regen: 2026-12-05
+source_sha: 905fc9fd430d5916ccd39425a773f25c551f5983
+surface_sha: a73af619b8f32f3f61418bad84a3a138fc28d6dbfbfbd285b0b0b6f868ffd514
 ---
 
 # lazycortex-js FAQ
@@ -97,7 +97,7 @@ Node 24 or newer with npm for the runners, the format checker and the tests, and
 
 ## Why do daemon jobs fail on `node_modules`?
 
-A job that runs in an isolated git worktree holds only tracked files, so the gitignored `node_modules` is missing there. The install lists `node_modules` in the core worktree-links setting so job worktrees carry it, and `/lazy-js.audit` check 14 warns when an expert with `workspace: branch` exists and nothing makes the modules reach it. Re-run `/lazy-js.install` to fix it. A job never repairs its own environment, so `node_modules` must be current beforehand; the install does that for your checkout and for the checkout the daemon on this host runs in.
+A job that runs in an isolated git worktree holds only tracked files, so the gitignored `node_modules` is missing there. The install lists `node_modules` in the core worktree-links setting so job worktrees carry it, and `/lazy-js.audit` check 14 warns when an expert with `workspace: branch` exists and nothing makes the modules reach it. The modules count as reaching the worktree when `node_modules` is in the worktree-links setting, or when a worktree bootstrap command builds it there. Only a bootstrap command kept in the local overlay `.claude/lazy.settings.local.json` counts: the daemon ignores one in the tracked settings file, so the audit ignores it too. Re-run `/lazy-js.install` to fix it. A job never repairs its own environment, so `node_modules` must be current beforehand; the install does that for your checkout and for the checkout the daemon on this host runs in.
 
 ## Where do I get a quick reminder of what the plugin does?
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 import shutil
 import subprocess
@@ -82,6 +83,15 @@ _NEWLINE = "\n"
 # How many files one djLint call takes, and how long a call may run, in seconds.
 _BATCH_SIZE = 100
 _TIMEOUT_SEC = 600
+
+# The bytes of files djLint hands each of its worker processes, and the bytes one call stays under so that djLint
+# starts no second worker; a single file larger than that is a call of its own, which also runs in one process.
+_BYTES_PER_WORKER = 64 * 1024
+_BATCH_BYTES = 2 * _BYTES_PER_WORKER
+
+# The variable that sets the CPU count a Python 3.13 or later reports, and the count every djLint call is given.
+_CPU_COUNT_ENV = "PYTHON_CPU_COUNT"
+_SINGLE_CPU = "1"
 
 # The exit codes djLint ends a lint run with: nothing found, and findings printed.
 _DJLINT_EXITS = ( 0, 1 )
@@ -202,6 +212,7 @@ class DjlintRunner:
     Guarantees:
       - Every finding is attributed to the file it was found in, under that file's reported path.
       - A djLint run that fails, or that reports findings that cannot be read, raises instead of giving a result.
+      - Every djLint call runs in a single process; none starts a pool of worker processes.
 
     Notes:
       - Runs djLint as a subprocess, once per batch of files.
@@ -220,12 +231,60 @@ class DjlintRunner:
     # Contract:
     # Every finding is attributed to the file it was found in, under that file's reported path. A djLint
     # run that fails, or that reports findings that cannot be read, raises instead of giving a result.
+    # Every djLint call runs in a single process; none starts a pool of worker processes.
 
-    # the files go in batches, so a long list never overruns the command line
+    # the files go in batches, so a long list never overruns the command line and no call starts a process pool
     findings: list[Finding] = []
-    for first in range(0, len(targets), _BATCH_SIZE):
-      findings.extend(self._lint_batch(targets[first:first + _BATCH_SIZE]))
+    for batch in self._split_batches(targets):
+      findings.extend(self._lint_batch(batch))
     return findings
+
+  @staticmethod
+  def _split_batches(targets: list[TargetFile]) -> list[list[TargetFile]]:
+    """
+    Split the files of a run into the batches of one djLint call each, capped by file count and by total bytes.
+
+    Args:
+      targets: Files to lint.
+
+    Returns:
+      The batches, in the order of the files.
+    """
+
+    # Decision: batches capped by bytes as well as by count, not one call per file — djLint 1.54.2 starts a pool of
+    # one worker per 64 KiB of files, and a pool calls `sysconf(SC_SEM_NSEMS_MAX)`, which the daemon job's sandbox
+    # forbids; under two workers' worth it lints in its own process, and one call per file would pay a start-up
+    # per file. The CPU-count variable in `_run` covers the same on Python 3.13 and later.
+
+    # a batch closes before the file that would fill it past the count or the bytes; an empty batch takes any file
+    batches: list[list[TargetFile]] = []
+    size = 0
+    for target in targets:
+      weight = DjlintRunner._file_size(target)
+      if not batches or len(batches[-1]) >= _BATCH_SIZE or size + weight >= _BATCH_BYTES:
+        batches.append([])
+        size = 0
+      batches[-1].append(target)
+      size += weight
+    return batches
+
+  @staticmethod
+  def _file_size(target: TargetFile) -> int:
+    """
+    Measure a file the way djLint does when it sizes its worker pool.
+
+    Args:
+      target: File to measure.
+
+    Returns:
+      The size of the file in bytes, 0 when it cannot be read.
+    """
+
+    # djLint counts a file it cannot stat as empty
+    try:
+      return target.path.stat().st_size
+    except OSError:
+      return 0
 
   def _lint_batch(self, batch: list[TargetFile]) -> list[Finding]:
     """
@@ -278,7 +337,7 @@ class DjlintRunner:
     Run djLint over a batch and read its findings.
 
     Notes:
-      - Runs djLint as a subprocess.
+      - Runs djLint as a subprocess with `PYTHON_CPU_COUNT=1` added to the inherited environment.
 
     Args:
       batch: Files of the call.
@@ -291,9 +350,11 @@ class DjlintRunner:
         code, or reports findings and prints none that can be read.
     """
 
-    # one call over the whole batch
+    # one call over the whole batch, told it has one CPU, so djLint on Python 3.13 or later never starts a process
+    # pool, which the daemon job's sandbox forbids
     try:
       done = subprocess.run([ *self._command, *( str(target.path) for target in batch ) ],
+                            env = { **os.environ, _CPU_COUNT_ENV: _SINGLE_CPU },
                             capture_output = True, text = True, check = False, timeout = _TIMEOUT_SEC)
     except (OSError, subprocess.SubprocessError) as error:
       raise DjlintError(f"djLint could not be run: {error}") from error

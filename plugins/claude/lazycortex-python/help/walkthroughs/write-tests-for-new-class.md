@@ -1,7 +1,7 @@
 ---
 chapter_type: walkthrough
 summary: Dispatch lazy-python.test-writer against a new class and get a test file that covers all nine Paranoid-Testing categories, verified by tst-py.
-last_regen: 2026-12-03
+last_regen: 2026-12-05
 diagram_spec:
   anchor: "How test-writer walks a class"
   request: "Sequence diagram showing: user invokes lazy-python.test-writer for a target class; agent reads plugin canon (testing-guidelines + checking-guidelines) then project overlay (testing_guidelines.md, checking_guidelines.md, CLAUDE.md ## Testing section); agent identifies test targets (init paths, public methods, properties, documented guarantees, exceptions, operator overloads, Contract: blocks, Domain(...): blocks, opt: clauses); agent writes test file covering all 9 Paranoid-Testing categories; agent runs chk-py per file then chk-py all then tst-py on the module. Show the guideline read order (canon first, overlay second, CLAUDE.md ## Testing third) and the three-step toolchain verification."
@@ -9,8 +9,8 @@ source_skills:
   - lazy-python.test-writer
   - lazy-python.testing-guidelines
   - tst
-source_sha: 29c3ed9969d1d616236359a87ec5e6aed981edd6
-surface_sha: 4503e9d15372d6388e2699559ba2826816764ae73d3cffadc9e0214ef5cdae52
+source_sha: 24c3787d131abc2dba3c1ddd804ab9215ed58c63
+surface_sha: 76b1679e4acb8384d05e9a14f870b04ae18f01c8fdabc4d3877b89d39dbe0ce5
 ---
 # Generate tests that cover all nine Paranoid-Testing categories for a new class
 
@@ -161,10 +161,11 @@ Inside a git checkout, `tst-py` also never collects tests from a path git ignore
 
 Every `tst-py` run also loads a CPU-yield plugin. It lowers the priority of the whole pytest process tree (niceness on POSIX, the below-normal priority class on Windows) and caps the automatic worker count of `pytest-xdist` at all CPUs but two, so several test runs going at once — yours and the agent's, or a few agents' — leave the machine responsive. It needs no setting and changes no result, only how politely the run shares the machine.
 
-Two environment variables change how `tst-py` runs; with neither set, everything above applies unchanged:
+Three environment variables change how `tst-py` runs; with none of them set, everything above applies unchanged:
 
 - `LAZYCORTEX_TOOL_PYTEST` — the path to the pytest executable to use. The project-venv check is skipped, because you have chosen the environment, and that executable's directory goes first on `PATH` the way an activated venv would put it. A path that names no file is refused before anything runs.
 - `LAZYCORTEX_TST_PASSTHROUGH_PY` — set to anything but empty or `0`, it makes `tst-py` the thin endpoint of a project's own test runner that calls it. Every argument goes to pytest exactly as given: no module-name check, no added `-q`, no help shortcut, and the re-export dedup plugin is not loaded, so precisely the tests the caller selects run. Only the CPU-yield plugin is added. You will not need this for the walkthrough above; it matters only if your own runner wraps `tst-py`.
+- `LAZYCORTEX_JOB_CACHE_DIR` — you do not set this one: the daemon sets it on every expert job, which runs confined to its checkout and the daemon's write root. When it is non-empty, `tst-py` sends pytest's cache (through an added `-o cache_dir=<dir>/pytest` option that beats the project's own `cache_dir`) and the caches of the other wrapped tools (bytecode, mypy, ruff, pylint, uv) into subdirectories of that directory, so a test run inside a job never writes outside what the job may touch. `chk-py` honours the same variable. Outside a job it is absent and your project's own cache settings apply exactly as before.
 
 The agent's own verification runs `chk-py all` twice (Step 7) but never touches guideline review — `chk-py review` is not a step of `all`; it runs on its own cadence, mandatory at the end of a full unit of planned work and recommended after any subagent cycle that produced substantial Python (a new test file qualifies). Run it yourself once the dispatch is done: `chk-py review --base <ref>` naming the commit your work started from, so a multi-commit unit of work gets reviewed in full instead of only its tail. The command prints a manifest and exits `2` while the review is pending — dispatch `lazy-python.code-reviewer` against that manifest, then render its findings with `chk-py review --render <findings.json>`; a `FAIL` finding blocks the commit exactly like a `pcf` FAIL. Its checks reach categories no automated checker proves on the file the agent just wrote — docstring quality, contract consistency between the new tests and the production signatures they exercise, whether a changed `Contract:`, `Domain(…):`, or `opt:` block got a matching test change, and preservation of any `TODO:` / `TMP:` / `DBG:` / `ref:` markers. Skipping this step leaves the guideline layer — the rules no AST-based checker can prove, like naming semantics and your own overlay clauses — unchecked. `/lazy-python.check-style` (Steps 3–4) covers the same manual-review categories plus the automated `chk-py` gate for a batch of edits, but it does not run `chk-py review` either — that phase is invoked directly, on its own cadence, not through any wrapping skill.
 

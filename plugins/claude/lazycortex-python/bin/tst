@@ -18,7 +18,9 @@
 #   tst -q [<module>]    # -q is accepted as a no-op (per lazy-python.style.md mandate)
 #   tst --help           # print this usage
 #
-# Two environment variables change the run; with neither set it is as described above.
+# Two environment variables change the run; with neither set it is as described above. In a
+# daemon expert job, LAZYCORTEX_JOB_CACHE_DIR also sends pytest's cache and every other tool cache
+# into the job cache directory (see _job_cache.sh); outside a job it is absent and changes nothing.
 #
 #   LAZYCORTEX_TST_PASSTHROUGH_PY   set to anything but empty or `0`: passthrough mode, for a
 #       project's own test runner that calls this one. Every argument goes to pytest as given —
@@ -40,6 +42,9 @@ set -o pipefail
 
 # directory containing the script
 script_dir="$(cd "$(dirname "$0")" && pwd)"
+
+# in a daemon expert job, every tool cache goes to the job cache directory the pump names
+source "$script_dir/_job_cache.sh"
 
 function print_help() {
   echo "run Python tests via pytest"
@@ -128,7 +133,7 @@ export PYTHONPATH="${PYTHONPATH:+$PYTHONPATH:}$script_dir"
 
 # passthrough mode: the caller's arguments reach pytest as given, with only the CPU-yield plugin added
 if [ "$passthrough" -eq 1 ]; then
-  exec "$pytest_bin" -p _pytest_cpu_yield "$@"
+  exec "$pytest_bin" -p _pytest_cpu_yield ${_job_pytest_args[@]+"${_job_pytest_args[@]}"} "$@"
 fi
 
 # the suite is the one in the nearest directory holding tests/, from here up to the checkout root, and pytest runs
@@ -154,4 +159,5 @@ if [ ! -d "$target" ]; then
   exit 1
 fi
 
-exec "$pytest_bin" -q -p _pytest_dedup -p _pytest_cpu_yield -p _pytest_git_ignored "$target"
+exec "$pytest_bin" -q -p _pytest_dedup -p _pytest_cpu_yield -p _pytest_git_ignored \
+  ${_job_pytest_args[@]+"${_job_pytest_args[@]}"} "$target"

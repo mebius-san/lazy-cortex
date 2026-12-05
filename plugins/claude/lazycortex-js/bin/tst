@@ -73,6 +73,9 @@
 #       not checked — the caller has chosen its node — and the directory of that executable
 #       goes first on PATH. A path that names no file is refused.
 #
+# Inside a daemon expert job (LAZYCORTEX_JOB_CACHE_DIR set and non-empty) the node compile cache and
+# the helpers' bytecode go below that directory (_job_cache.sh); what runs stays the same.
+#
 # Runs standalone from a bare terminal — CLAUDE_PLUGIN_ROOT / CLAUDE_PLUGIN_DATA are not
 # read: the shared helpers (_cfg_modules.sh) derive the project root themselves, and the plugin
 # locator (js_locator.py) finds the directory holding tests/. Of those helpers tst uses the node
@@ -83,6 +86,9 @@ set -o pipefail
 
 # directory containing the script
 script_dir="$(cd "$(dirname "$0")" && pwd)"
+
+# inside a daemon expert job, send the tools' caches into the job's cache directory (_job_cache.sh)
+source "$script_dir/_job_cache.sh"
 
 # exit code of a run whose scope holds no test file
 no_tests_exit=5

@@ -1,7 +1,7 @@
 ---
 chapter_type: troubleshooting
 summary: Common failure modes across lazycortex-core skills — symptoms, likely causes, and fixes.
-last_regen: 2026-12-03
+last_regen: 2026-12-05
 diagram_spec:
   anchor: "Diagnostic flowchart"
   request: "Top-level router for the lazycortex-core troubleshooting entries: one root decision node asking which symptom group the reader is in, branching to ten group nodes and stopping there — no per-entry leaves. The groups are: install-or-setup (Python floor, plugin cache, settings writes, daemon supervisor and run_here map, scaffold registry, generic iteration loops, audit and doctor findings), agent-models (tier routing, scope flags, floor env, duplicate keys, seed data gaps), mcp-or-security (allow-mcp server resolution, mark-public gates, pre-commit hook), git-coordination (staging lock, pathspec discipline), expert-runtime (dispatch payloads, collect and cancel status, preflight validation, spawn timeouts, stream-idle watchdog re-spawns, unpinned models, plugin-path resolution, stale source paths at claim time), routines (register and unregister, name format, protocol offers), daemon-or-runtime (stale daemon, halts and recovery, remote-sync backoff, post-push hook), memory (persona marking, note frontmatter, index and reflect sources, worker import errors), log-clean (log dir resolution, commit recording), and migration (moving off the retired lazycortex-log plugin). Each group node names the section of this page the reader should jump to; the individual entry headings on the page are the leaves and are not repeated in the diagram."
@@ -42,8 +42,8 @@ source_skills:
   - lazy-runtime.preflight
   - lazy-runtime.recover
   - lazy-runtime.tick
-source_sha: dce517534c96cad23f7509bc0be76b98bcfbd761
-surface_sha: 7494f6ad02a4ffe175210b92c3989418a40ddfe67efe7386e4ca546b90b55084
+source_sha: 23ae3b6c222e1796ea3197279b363ddad07b19d7
+surface_sha: 09562e3d74ba52a6e2133752d4392be0aadcb57cdfa4a0b51317fdb225006ae8
 ---
 # Troubleshooting
 
@@ -219,9 +219,9 @@ Restart Claude Code, then re-run `/lazy-core.install`. For a cache problem, run 
 
 **Symptom**: The runtime daemon does not come up after `/lazy-core.daemon-setup` or a supervisor restart -- the process exits immediately with a message like "daemon.token_env is required -- name the environment variable (seeded in `~/.claude/.env`) holding this daemon's OAuth token" or "`daemon.token_env` names `<var>` but it is set neither in the environment nor in `~/.claude/.env`". A checkout whose daemon worked fine before an upgrade now refuses to start at all.
 
-**Likely cause**: The daemon now requires its own explicit OAuth token rather than running under whichever account the host happens to be logged into. `daemon.token_env`, in the tracked `.claude/lazy.settings.json[daemon]` block, names the environment variable that holds this daemon's token; without it, or with it pointing nowhere, the daemon refuses to start rather than silently spend under the machine's ambient login. This is a required field on every daemon-enabled checkout -- an existing daemon-enabled repo needs the field added once before its daemon can run again after upgrading.
+**Likely cause**: The daemon requires its own explicit OAuth token rather than running under whichever account the host happens to be logged into. `daemon.token_env` names the environment variable that holds this daemon's token; without it, or with it pointing nowhere, the daemon refuses to start rather than silently spend under the machine's ambient login. The daemon reads this key only from the gitignored local overlay `.claude/lazy.settings.local.json` of the checkout it runs in — a value left in the tracked `.claude/lazy.settings.json` is ignored, because the daemon runs outside the sandbox and a job can write the tracked file. A checkout that recorded the key in the tracked file therefore loses it on upgrade until the migration step has moved it (see the entry on local-only keys below). This is a required field on every daemon-enabled checkout.
 
-**Fix**: Add the token to `~/.claude/.env` (create the file if it doesn't exist yet) as `<YOUR_VAR_NAME>=<oauth-token>`, then set `daemon.token_env` to that variable's name in the tracked `.claude/lazy.settings.json[daemon]` block. Restart the supervisor to pick it up -- `launchctl kickstart -k gui/$UID/com.lazycortex.runtime.<repo-id>` on macOS, or `systemctl --user restart lazy-core-runtime-<repo-id>` on Linux. Each daemon-enabled checkout on a host can name a different variable, so multiple checkouts can spend under different accounts without contending over one shared login.
+**Fix**: If the key is still in the tracked file, run `/lazy-core.setup` — its migration step copies it into the local overlay of this checkout and of the daemon's checkout, then drops it from the tracked file. Otherwise add the token to `~/.claude/.env` (create the file if it doesn't exist yet) as `<YOUR_VAR_NAME>=<oauth-token>`, then set `daemon.token_env` to that variable's name in the `daemon` block of the daemon checkout's `.claude/lazy.settings.local.json`. Restart the supervisor to pick it up -- `launchctl kickstart -k gui/$UID/com.lazycortex.runtime.<repo-id>` on macOS, or `systemctl --user restart lazy-core-runtime-<repo-id>` on Linux. Each daemon-enabled checkout on a host can name a different variable, so multiple checkouts can spend under different accounts without contending over one shared login.
 
 ---
 
@@ -333,13 +333,13 @@ Restart Claude Code, then re-run `/lazy-core.install`. For a cache problem, run 
 
 **Likely cause (bad mode)**: The first argument passed is something other than `list` (the default when omitted), `add`, `update`, or `remove`.
 
-**Likely cause (provider not registered)**: `update` or `remove` named a provider that isn't in the merged registry — the tracked `providers` block plus the gitignored local overlay — usually a typo, or a provider that was already removed.
+**Likely cause (provider not registered)**: `update` or `remove` named a provider that isn't in the registry — usually a typo, or a provider that was already removed. The runtime reads providers only from the gitignored local overlay; an entry sitting in the tracked `providers` block is listed with a warning that it is ignored.
 
 **Likely cause (gitignore missing)**: `.claude/lazy.settings.local.json` was removed from `.gitignore`, or the line was never added. This skill only ever writes provider endpoints and token-variable names into that local overlay — never into the tracked settings file — and refuses to write a machine-local fact into a path git would track.
 
 **Fix (bad mode)**: Re-run with a valid mode — `list`, `add <name>`, `update <name>`, or `remove <name>`.
 
-**Fix (provider not registered)**: Run `/lazy-core.providers list` to see the actual registered names (each tagged `[tracked|local]`), then retry `update`/`remove` with the correct one — or use `add` if the provider genuinely doesn't exist yet.
+**Fix (provider not registered)**: Run `/lazy-core.providers list` to see the actual registered names (each tagged `[tracked|local]`; run `/lazy-core.setup` to move a tracked one into the local overlay), then retry `update`/`remove` with the correct one — or use `add` if the provider genuinely doesn't exist yet.
 
 **Fix (gitignore missing)**: Restore the `.gitignore` entry covering `.claude/lazy.settings.local.json`, then re-run `/lazy-core.providers`.
 
@@ -614,7 +614,7 @@ Restart Claude Code, then re-run `/lazy-core.install`. For a cache problem, run 
 
 **Likely cause**: An expert configured to work on its own branch runs each job in a fresh git worktree that holds tracked files only. Anything git-ignored — a virtual environment, for example — reaches the worktree only through the daemon's worktree link list or its bootstrap command, and neither is set.
 
-**Fix**: Re-run the install of the plugin that provides the environment (for Python projects, `/lazy-python.install`) — it adds its own links. If your environment comes from elsewhere, follow the `fix:` line the audit prints: list the git-ignored paths the jobs need in `daemon.git.worktree_links`, or set `daemon.git.worktree_bootstrap_cmd`. Re-run `/lazy-core.audit` to confirm the line is gone. Experts that do not work on their own branch never trigger this finding.
+**Fix**: Re-run the install of the plugin that provides the environment (for Python projects, `/lazy-python.install`) — it adds its own links. If your environment comes from elsewhere, follow the `fix:` line the audit prints: list the git-ignored paths the jobs need in `daemon.git.worktree_links`, or set `daemon.git.worktree_bootstrap_cmd`. The bootstrap command is read only from the local overlay `.claude/lazy.settings.local.json` of the daemon's checkout; a value in the tracked file is ignored. Re-run `/lazy-core.audit` to confirm the line is gone. Experts that do not work on their own branch never trigger this finding.
 
 ---
 
@@ -716,9 +716,9 @@ Restart Claude Code, then re-run `/lazy-core.install`. For a cache problem, run 
 
 **Symptom**: `/lazy-core.doctor` reports one of `provider_unknown`, `provider_endpoint_incomplete`, `provider_tier_gap`, `provider_claude_literal`, or `provider_reserved_route` against your project's provider configuration.
 
-**Likely cause**: This check merges the tracked `providers` block with its gitignored local overlay (local wins) and validates it with the same rules the runtime applies at expert-dispatch time, so a passing check here can never drift from what actually happens at spawn. `provider_unknown` means an expert's `provider` field names something absent from that merged block entirely — a typo, or a provider removed from this machine's local overlay while still assigned to an expert. The other four mirror `/lazy-core.providers`'s own field validation: `provider_endpoint_incomplete` (a blank `base_url` or `token_env`), `provider_tier_gap` (the four-tier `models` map is missing one of `fable`/`opus`/`sonnet`/`haiku`), `provider_claude_literal` (a tier value is a `claude-*` model name, which cannot route through a foreign endpoint or the local proxy), and `provider_reserved_route` (the `openai` provider's tiers must carry the `rt-openai/` prefix rather than the bare `openai/*` interactive-key route).
+**Likely cause**: This check takes the `providers` block from the gitignored local overlay alone — the runtime ignores a tracked `providers` section — and validates it with the same rules the runtime applies at expert-dispatch time, so a passing check here can never drift from what actually happens at spawn. `provider_unknown` means an expert's `provider` field names something absent from that block entirely — a typo, a provider removed from this machine's local overlay while still assigned to an expert, or a provider that is only recorded in the tracked file and is therefore ignored. The other four mirror `/lazy-core.providers`'s own field validation: `provider_endpoint_incomplete` (a blank `base_url` or `token_env`), `provider_tier_gap` (the four-tier `models` map is missing one of `fable`/`opus`/`sonnet`/`haiku`), `provider_claude_literal` (a tier value is a `claude-*` model name, which cannot route through a foreign endpoint or the local proxy), and `provider_reserved_route` (the `openai` provider's tiers must carry the `rt-openai/` prefix rather than the bare `openai/*` interactive-key route).
 
-**Fix**: For `provider_unknown`, either register the missing provider with `/lazy-core.providers add <name>` or point the expert's `provider` field at one that already exists. For the other four, run `/lazy-core.providers update <name>` and correct the field the finding names — the wizard re-validates before writing, so a corrected entry clears the finding on the next doctor run. `/lazy-core.doctor` only surfaces these findings; it does not write the fix for you.
+**Fix**: For `provider_unknown`, either register the missing provider with `/lazy-core.providers add <name>` (or run `/lazy-core.setup` if it is only in the tracked file) or point the expert's `provider` field at one that already exists. For the other four, run `/lazy-core.providers update <name>` and correct the field the finding names — the wizard re-validates before writing, so a corrected entry clears the finding on the next doctor run. `/lazy-core.doctor` only surfaces these findings; it does not write the fix for you.
 
 ---
 
@@ -1048,7 +1048,27 @@ Restart Claude Code, then re-run `/lazy-core.install`. For a cache problem, run 
 
 **Likely cause**: The sandbox allowlist that confines the expert's spawn names a directory reached through a symlink — commonly one of the external working directories `/lazy-core.install` links in at Step 12.5 — and confinement is checked against the resolved (real) path rather than the symlinked one, so the allowlist entry never actually matches what the spawn tries to reach.
 
-**Fix**: Run `/lazy-runtime.preflight` again — it now offers a `sandbox` fix for this case; accept it, or run `"${LAZYCORTEX_PYTHON:-python3}" <core-cli> sandbox-sync --repo-root "$PWD"` by hand to regenerate `.runtime/sandbox.settings.json` against resolved paths.
+**Fix**: Run `/lazy-runtime.preflight` again — it now offers a `sandbox` fix for this case; accept it, or run `"${LAZYCORTEX_PYTHON:-python3}" <core-cli> sandbox-sync --repo-root "$PWD"` by hand to regenerate `.runtime/sandbox.settings.json` against resolved paths. If the sync records the symlink target and the job still fails, the path is none of the sandbox's sources: a project path (a key file, a tool's config directory, a working directory outside the tree) is declared in the local overlay `.claude/lazy.settings.local.json` of the daemon's checkout, under `sandbox.filesystem.allowRead` for a path a job only reads and `allowWrite` for one it writes; the next job picks it up. A tool cache or temporary file needs no grant — the plugin's wrapper must send it into the job's cache directory or `TMPDIR`.
+
+---
+
+## A job ends `blocked` with `sandbox_denied`, and re-dispatching it answers `already-queued`
+
+**Symptom**: An expert job finishes with `outcome: error`, category `sandbox_denied`, and a message starting with `blocked:` that names refused paths and a check or test command. A `job_error` incident with cause `sandbox_denied` is open on the error ledger, and every re-dispatch of the same work answers `already-queued`. `/lazy-core.doctor` reports a FAIL quoting the expert, the job, and the paths; `/lazy-core.daemon-setup` states `checks-denied` for its Step 7 probe.
+
+**Likely cause**: The job ran a plugin's check or test wrapper (`chk-<language>`, `tst-<language>`) and the sandbox refused a write to an absolute path, outside what the sandbox grants. The runtime closes such a job as blocked instead of letting the expert carry on or retrying it. A blocked job waits for you: it is never retired automatically, so it keeps its dedup key and every re-dispatch under that key answers `already-queued`. A refusal the expert recovered from, or one a different command met, does not block the job.
+
+**Fix**: Read the refused paths in the message (or in the doctor finding). A tool cache or temporary file needs no grant — report it as a defect of the plugin whose wrapper wrote there. For a project path, declare it in the local overlay `.claude/lazy.settings.local.json` of the daemon's checkout under `sandbox.filesystem.allowRead` (read only) or `allowWrite`. Then release the blocked job with `/lazy-expert.cancel-job`, so its pipeline can dispatch the work again. To find such a gap before the first job does, run `/lazy-core.daemon-setup` or `/lazy-core.doctor`: each probes every installed check and test command inside the daemon sandbox exactly as a job would (this spends model tokens and runs every check and test suite, so it takes minutes). A probe result of `fail` is a failure of the check or the tests themselves, not of the sandbox.
+
+---
+
+## `/lazy-core.audit` warns that a key is "still in the tracked file, where it is ignored"
+
+**Symptom**: `/lazy-core.audit` reports a WARN like "`<key> is still in the tracked file, where it is ignored: the runtime reads it only from .claude/lazy.settings.local.json`", or, after an upgrade, a daemon refuses to start, a supervisor unit lost its login shell and env files, a worktree job lost its bootstrap, an expert bound to a provider fails at dispatch, or a sandbox you had switched off is on again.
+
+**Likely cause**: The daemon runs outside the sandbox and a job can write the tracked `.claude/lazy.settings.json`, so a few keys are read only from the gitignored local overlay `.claude/lazy.settings.local.json`: `sandbox.enabled`, `sandbox.allowUnsandboxedCommands`, `daemon.git.worktree_bootstrap_cmd`, the whole `daemon.supervisor` block, `daemon.token_env`, and the whole `providers` section. A tracked value of any of them is ignored, and a checkout that recorded one there loses it on upgrade until the migration step moves it.
+
+**Fix**: Run `/lazy-core.setup`. Its core migration step copies each such value into the local overlay of this checkout and, when `daemon.run_here` names another git checkout on this host, into that daemon checkout's overlay too, then removes it from this checkout's tracked file. A value the overlay already holds is never overwritten, and values are copied unchanged, so a sandbox switched off stays off. If the step reports the daemon's state as `missing` (`daemon.run_here` names a path on this host that is not a git checkout) or `not-this-host` (the daemon runs on another machine), run `/lazy-core.setup` in the daemon's checkout on that host so its overlay receives the values. The daemon checkout's own tracked file is never written by the step — the removal reaches it through git.
 
 ---
 
@@ -1058,7 +1078,7 @@ Restart Claude Code, then re-run `/lazy-core.install`. For a cache problem, run 
 
 **Likely cause**: Claude Code defaults `allowUnsandboxedCommands` to `true` when the key is absent from the sandbox file. Under that default, a command the sandbox blocks is silently retried without confinement, subject only to the ordinary permission check — which a bare `Bash` allow entry already passes — so a confined expert spawn could still write or delete outside its granted scope on the retry. `"${LAZYCORTEX_PYTHON:-python3}" <core-cli> sandbox-sync` now writes this key `false` whenever it is missing, but a checkout whose sandbox file predates this fix keeps the old absent (defaulting-to-`true`) state until the sync runs again.
 
-**Fix**: Run `"${LAZYCORTEX_PYTHON:-python3}" <core-cli> sandbox-sync --repo-root "$PWD"` — or accept the equivalent fix `/lazy-runtime.preflight` offers — to write `allowUnsandboxedCommands: false` into `.runtime/sandbox.settings.json`. If the finding persists because the key is recorded `true` on purpose, that is your own decision on record: the audit and preflight checks report it but never flip it back on your behalf — remove the key or set it to `false` yourself to clear the finding.
+**Fix**: Run `"${LAZYCORTEX_PYTHON:-python3}" <core-cli> sandbox-sync --repo-root "$PWD"` — or accept the equivalent fix `/lazy-runtime.preflight` offers — to write `allowUnsandboxedCommands: false` into `.runtime/sandbox.settings.json`. The switch is read only from the local overlay `.claude/lazy.settings.local.json` (`sandbox.allowUnsandboxedCommands`); a value in the tracked file is ignored. If the finding persists because the overlay records `true` on purpose, that is your own decision on record: the audit and preflight checks report it but never flip it back on your behalf — remove the key or set it to `false` in the overlay yourself to clear the finding. The same overlay-only rule holds for `sandbox.enabled`.
 
 ---
 

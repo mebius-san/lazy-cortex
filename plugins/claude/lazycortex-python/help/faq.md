@@ -1,7 +1,7 @@
 ---
 chapter_type: faq
 summary: Answers to common questions about installing, running, and customising lazycortex-python across style, docstrings, knowledge markers, tests, and the checker stack.
-last_regen: 2026-12-03
+last_regen: 2026-12-05
 no_diagram: true
 source_skills:
   - lazy-python.install
@@ -21,8 +21,8 @@ source_skills:
   - review.py
   - lazy-python.coding-guidelines
   - lazy-python.checking-guidelines
-source_sha: dbc97a13f89e480bb1863383b83b6c2e23ef8716
-surface_sha: c560362c1a62feb4a2a09d429604313d162a1363187be0de4c84ab63a0066163
+source_sha: df92de1bb961decf1c28343f944c0a58fe222c41
+surface_sha: 28e40a1e1e2d720c9ab7c2f3c4fffe922df4b625d175ba056365d40abe7ca87f
 ---
 # Frequently asked questions
 
@@ -336,7 +336,7 @@ An expert job with `workspace: branch` runs in a fresh git worktree that holds o
 
 ## `/lazy-python.audit` warns about job worktrees (Check 14). What does that mean?
 
-Check 14 fires when an expert with `workspace: branch` exists, your project venv lies inside the checkout, and the venv's path is neither in the list of paths carried into job worktrees nor named by the worktree bootstrap command. Without it, `chk-py` / `tst-py` break inside such a job. The fix is to re-run `/lazy-python.install`, whose Step 7.7 lists the venv. A relative `venv` path that climbs out of the checkout is the case install cannot fix: make `[tool.lazy-python] venv` an absolute path. A settings file or `pyproject.toml` that does not parse is also a finding; fix that file first. The check reports `PASS` when no `workspace: branch` expert exists or the venv sits at an absolute path outside the checkout.
+Check 14 fires when an expert with `workspace: branch` exists, your project venv lies inside the checkout, and the venv's path is neither in the list of paths carried into job worktrees nor named by the worktree bootstrap command. The bootstrap command counts only when it sits in the local overlay `.claude/lazy.settings.local.json`, because the runtime ignores one kept in the tracked settings file, so a tracked bootstrap command does not satisfy the check. Without it, `chk-py` / `tst-py` break inside such a job. The fix is to re-run `/lazy-python.install`, whose Step 7.7 lists the venv. A relative `venv` path that climbs out of the checkout is the case install cannot fix: make `[tool.lazy-python] venv` an absolute path. A settings file or `pyproject.toml` that does not parse is also a finding; fix that file first. The check reports `PASS` when no `workspace: branch` expert exists or the venv sits at an absolute path outside the checkout.
 
 ---
 

@@ -3869,13 +3869,17 @@ def dispatch_md_scan(repo: Path, name: str, cfg: dict) -> dict:
         # therefore never treated as proof the transition took effect: the routine releases that
         # attempt's claim on the file before dispatching again, so a candidate still matching the
         # filter on a later tick is retried rather than left stuck behind an old attempt's slot.
+        # The one exception is an attempt that ended blocked because the confinement refused one of
+        # its checks. That attempt waits for the operator, who grants the path and releases it, and
+        # is never retried automatically: a file that still matches the filter stays behind it.
 
         # retire this key's finished bundle first: md-scan never reads a
         # response back, so a prior attempt that completed (success or error)
         # would otherwise hold the dedup slot forever and block re-dispatch.
         # The candidate still matches the filter here, so the transition the
         # prior job was meant to drive did not take → retry. In-flight bundles
-        # are left intact so a live job is never duplicated.
+        # are left intact so a live job is never duplicated, and a bundle
+        # blocked by a sandbox denial is kept, so the file waits for the operator.
         expert_runtime.retire_completed_jobs(
           target_repo, expert, str(candidate),
         )

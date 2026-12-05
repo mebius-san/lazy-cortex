@@ -14,9 +14,9 @@ source_skills:
   - lazy-js.audit
   - lazy-js.check-style
   - lazy-js.install
-last_regen: 2026-12-03
-source_sha: 1b62453c4ad8bc1505ed6d5a52d3757a589215a2
-surface_sha: bf40095b2045fca1d39a2170ec19d8d98ca40ba961a8dc2199cacf98c5bf358f
+last_regen: 2026-12-05
+source_sha: 905fc9fd430d5916ccd39425a773f25c551f5983
+surface_sha: 8c863eef9cb88e142628001091b0b3527671fa8cf4a5a7c13d7bd492727e2687
 ---
 
 # Troubleshooting

@@ -14,6 +14,10 @@ Merge semantics on read mirror Claude Code's stack:
 - arrays: union + dedupe (tracked order first, novel local entries appended);
 - objects: recursive deep merge.
 
+A few keys count from the local overlay alone (`LOCAL_ONLY_KEYS`): the sandbox switches, the worktree bootstrap
+command, the supervisor block, the daemon's token variable and the whole `providers` section. The merged read ignores
+their tracked values; `find_tracked_local_only` names the ones the tracked file still records.
+
 The `_version` key is owned by tracked and never adopted from local — `migrate_all` walks every
 overlay section through its ladder: a stamped section from its own stamp, an unstamped one from the
 version the tracked file's same section sat on before the run, and it leaves unstamped sections unstamped.
@@ -48,7 +52,7 @@ from importlib import import_module
 from pathlib import Path
 
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
-from constants import SettingsKey  # pylint: disable=import-error
+from constants import DaemonKey, GitConfigKey, SandboxKey, SettingsKey  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 import runtime_state  # pylint: disable=import-error
 
@@ -82,6 +86,24 @@ RETIRED_SECTIONS = ( "repos", )
 # Sections whose every rung leaves data already in the current shape unchanged, so an overlay section of unknown
 # version may walk the whole ladder
 _REPLAYABLE_SECTIONS = frozenset({ "agent_models", "products", "spec", "terms" })
+
+# Marks a key a settings layer does not record, apart from one it records as null
+_ABSENT = object()
+
+# Decision: these keys come from the local overlay alone, never from the tracked file — the daemon runs outside the
+# sandbox and reads the tracked file of its checkout, which a job can write, and each key lets the daemon run code
+# outside the sandbox or hand a token away.
+
+# The keys read from the local overlay alone, each as its path of keys from the top of the file; a path of one key
+# is a whole section
+LOCAL_ONLY_KEYS: tuple[tuple[str, ...], ...] = (
+  ( SettingsKey.SANDBOX, SandboxKey.ENABLED ),
+  ( SettingsKey.SANDBOX, SandboxKey.ALLOW_UNSANDBOXED ),
+  ( SettingsKey.DAEMON, DaemonKey.GIT, GitConfigKey.WORKTREE_BOOTSTRAP_CMD ),
+  ( SettingsKey.DAEMON, DaemonKey.SUPERVISOR ),
+  ( SettingsKey.DAEMON, DaemonKey.TOKEN_ENV ),
+  ( SettingsKey.PROVIDERS, ),
+)
 
 
 def resolve_agent_model_tier(value: object) -> str | None:
@@ -458,6 +480,104 @@ def load_local_only_section(path: Path | str, section_key: str) -> dict:
   return _parse_layer(local_path).get(section_key, {}) or {}
 
 
+def strip_local_only(section_key: str, section: dict) -> dict:
+  """
+  Return a copy of a tracked section without the keys that count only from the local overlay.
+
+  Guarantees:
+    - The returned copy shares nothing with the input; the input is never mutated.
+    - A section `LOCAL_ONLY_KEYS` names whole keeps only its version stamp in the result.
+
+  Args:
+    section_key: Name of the section the dict was read from.
+    section: Section dict as the tracked layer holds it.
+
+  Returns:
+    A deep copy of the section without any key `LOCAL_ONLY_KEYS` names for it; a section named whole keeps only its
+    version stamp.
+  """
+
+  # Contract:
+  # The returned section is a fully independent deep copy; the input section is never mutated, and mutating the
+  # result never affects it.
+
+  # Contract:
+  # A section that `LOCAL_ONLY_KEYS` names whole keeps nothing in the result but its version stamp.
+
+  # Domain(settings.versioning):
+  # # Keys the shared settings can never set
+  # Some settings let the background daemon run code outside a job's confinement or hand a credential away: the
+  # confinement switches, the command that prepares a job's working copy, the options of the unit that starts the
+  # daemon, the variable naming the daemon's token, and the whole list of model providers. The daemon runs
+  # unconfined and reads the shared settings file of its checkout, which a job can write, so for these keys only the
+  # machine's own overlay counts. A value of one of them in the shared file is ignored as if absent; one explicit
+  # migration moves such values into the overlay.
+
+  stripped = copy.deepcopy(section)
+  for path in LOCAL_ONLY_KEYS:
+    # guard: a key of another section leaves this one as it is
+    if path[0] != section_key:
+      continue
+
+    # a section named whole keeps nothing but its version stamp
+    if len(path) == 1:
+      stripped = { key: value for key, value in stripped.items() if key == SettingsKey.VERSION }
+      continue
+
+    # walk down to the key's parent; a missing or non-object step means the key is absent
+    node: object = stripped
+    for part in path[1:-1]:
+      node = node.get(part) if isinstance(node, dict) else None
+    if isinstance(node, dict):
+      node.pop(path[-1], None)
+  return stripped
+
+
+def find_tracked_local_only(path: Path | str) -> list[tuple[str, ...]]:
+  """
+  Name the keys that count only from the local overlay but are still recorded in the tracked settings file.
+
+  Guarantees:
+    - Never writes to disk and never runs a migration ladder; this is a pure read of whatever is already on disk.
+
+  Args:
+    path: Path to the tracked settings file.
+
+  Returns:
+    Each `LOCAL_ONLY_KEYS` path the tracked file records, in that order; a section named whole counts when it holds
+    any key besides its version stamp. Empty when the file is missing.
+
+  Raises:
+    ValueError: If the tracked file is not valid JSON or its top level is not a JSON object.
+  """
+
+  # Contract:
+  # Never writes to disk and never runs a migration ladder; this function is a pure read of whatever is on disk.
+
+  path = Path(path)
+
+  # guard: no tracked file records nothing
+  if not path.exists():
+    return []
+  raw = _parse_layer(path)
+
+  # each key is recorded when every step down to it is an object holding the next step
+  found: list[tuple[str, ...]] = []
+  for key_path in LOCAL_ONLY_KEYS:
+    node: object = raw
+    for part in key_path:
+      node = node.get(part, _ABSENT) if isinstance(node, dict) else _ABSENT
+
+    # a whole section counts only when it records something besides its version stamp
+    if len(key_path) == 1:
+      recorded = isinstance(node, dict) and any(key != SettingsKey.VERSION for key in node)
+    else:
+      recorded = node is not _ABSENT
+    if recorded:
+      found.append(key_path)
+  return found
+
+
 def load_section(path: Path | str, section_key: str) -> dict:
   """
   Load one section with the local overlay deep-merged onto the tracked layer.
@@ -475,6 +595,7 @@ def load_section(path: Path | str, section_key: str) -> dict:
       whatever is already on disk.
     - A tracked or overlay file that is not valid JSON, or whose top level is not a JSON object, raises
       `ValueError`; neither layer is ever read as empty.
+    - A key `LOCAL_ONLY_KEYS` names comes from the local overlay alone; the tracked layer's value for it is ignored.
 
   Args:
     path: Path to the tracked settings file.
@@ -497,8 +618,13 @@ def load_section(path: Path | str, section_key: str) -> dict:
   # `ValueError`. Neither layer is ever read as empty: callers, such as the memory writer, treat the raise as
   # "unreadable" and must not mistake it for a layer that declares nothing.
 
+  # Contract:
+  # A key `LOCAL_ONLY_KEYS` names is taken from the local overlay alone: the value the tracked layer records for it
+  # never reaches the returned view.
+
+  # the tracked layer without the keys that count only from the overlay
   path = Path(path)
-  tracked = load_tracked_section(path, section_key)
+  tracked = strip_local_only(section_key, load_tracked_section(path, section_key))
   local_section = load_local_only_section(path, section_key)
 
   # guard: no local-overlay content — tracked view is already the effective view

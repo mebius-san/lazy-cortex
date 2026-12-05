@@ -1,7 +1,7 @@
 ---
 chapter_type: faq
 summary: Answers to common questions about setting up scopes, running relinks, mirroring foreign repos, querying the wiki, the terms dictionary, the structure map, the domain-spec tree, the tag-values canon, and the wiki's own writing language.
-last_regen: 2026-12-03
+last_regen: 2026-12-05
 no_diagram: true
 source_skills:
   - lazy-wiki.install
@@ -21,8 +21,8 @@ source_skills:
   - lazy-wiki.structure-curator
   - lazy-wiki.tag-curator
   - lazy-wiki.terms-curator
-source_sha: 6f809ac8f6bebe1d681659ad80ec86d8c8bad471
-surface_sha: 508f1b5f092394f94a9779080e183123e2b6d70142c5152a8f92495b40ff3444
+source_sha: da0fffbeb8ca6fbaabb34b81b20674cc84033ee0
+surface_sha: 827e69b1cac3a0b8d4f5f1d37987a43783752fba85b6a027aa667bb9729c0a9f
 ---
 # Frequently asked questions
 
@@ -206,7 +206,7 @@ Mirror bodies are overwritten on every sync, so a hand-edit to a mirrored node's
 
 ## Is it safe to re-run `/lazy-wiki.install` on a project that is already set up?
 
-Yes. `/lazy-wiki.install` is idempotent, but "idempotent" means different things for different pieces of what it writes. Settings sections (`wiki`, `structure`, `terms`) and agent model overrides are seeded only when absent, reporting `seeded` or `already-present`; expert definitions are the same shape, reporting `seeded` or `kept-local` — none of these four is ever replaced once it exists, with one narrow addition for experts: an existing wiki expert entry that carries no `priority` key gets one (`500`, which queues the wiki experts behind every other expert's ready jobs), reported as `experts.<expert-key>/priority: seeded`, one line per existing entry. A `priority` you already have on record is yours and is reported `kept`, never rewritten. Routine entries are not absent-only: registration is a reconcile, so a routine already on record still has its plugin-managed keys (things like `git_author`, `command`, and the request/filter shape) corrected on every run, while cadence knobs you've tuned by hand (`interval_sec`, `timeout_sec`, `priority`, `hooks_enabled`) are left alone. Each routine reports `registered` (newly created), `refreshed` (managed keys corrected), or `unchanged`. On every run install also brings the three structure-scan routines' `path_filter` current without a question — it is derived from the `structure` section and from the dictionary directories of your terms scopes (which the map never describes), so a routine registered before a terms scope named its directory is healed on the next install. Routines that only apply when you've configured the matching feature — the domain pair, and a scope's mirror-sync routine — report `skipped-no-domains` or `skipped-no-mirrors` instead when that feature isn't set up. The one interactive prompt you may still see is around a genuine conflict — an existing `lazy.settings.json` value that contradicts a value the install requires; when nothing in your settings contradicts what's shipped, install proceeds without asking.
+Yes. `/lazy-wiki.install` is idempotent, but "idempotent" means different things for different pieces of what it writes. Settings sections (`wiki`, `structure`, `terms`) and agent model overrides are seeded only when absent, reporting `seeded` or `already-present`; expert definitions are the same shape, reporting `seeded` or `kept-local` — none of these four is ever replaced once it exists, with two narrow additions for experts: an existing wiki expert entry that carries no `priority` key gets one (`500`, which queues the wiki experts behind every other expert's ready jobs), reported as `experts.<expert-key>/priority: seeded`, one line per existing entry; and an existing entry that carries no `plugins` key gets the list of plugins that expert's work names (so a job loads only those plugins' skills, agents, and rules instead of every enabled plugin's), reported as `experts.<expert-key>/plugins: seeded`. A `priority` or `plugins` list you already have on record is yours and is reported `kept`, never rewritten. Routine entries are not absent-only: registration is a reconcile, so a routine already on record still has its plugin-managed keys (things like `git_author`, `command`, and the request/filter shape) corrected on every run, while cadence knobs you've tuned by hand (`interval_sec`, `timeout_sec`, `priority`, `hooks_enabled`) are left alone. Each routine reports `registered` (newly created), `refreshed` (managed keys corrected), or `unchanged`. On every run install also brings the three structure-scan routines' `path_filter` current without a question — it is derived from the `structure` section and from the dictionary directories of your terms scopes (which the map never describes), so a routine registered before a terms scope named its directory is healed on the next install. Routines that only apply when you've configured the matching feature — the domain pair, and a scope's mirror-sync routine — report `skipped-no-domains` or `skipped-no-mirrors` instead when that feature isn't set up. The one interactive prompt you may still see is around a genuine conflict — an existing `lazy.settings.json` value that contradicts a value the install requires; when nothing in your settings contradicts what's shipped, install proceeds without asking.
 
 ---
 

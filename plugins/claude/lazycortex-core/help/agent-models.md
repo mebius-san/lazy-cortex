@@ -1,14 +1,14 @@
 ---
 chapter_type: block
 summary: Assign model tiers to every agent, prune dead entries, and register non-Anthropic provider endpoints for expert jobs to spawn against.
-last_regen: 2026-12-02
+last_regen: 2026-12-05
 no_diagram: true
 source_skills:
   - lazy-core.agent-models
   - lazy-core.agent-models-seed
   - lazy-core.providers
-source_sha: 0c7216861187fb2b5e6ee5e26c4ac3278dee9c7e
-surface_sha: f632d13015cafc223ae5434e3c61c35d9ec390dc695ae4ec8a26e943647554e6
+source_sha: 23ae3b6c222e1796ea3197279b363ddad07b19d7
+surface_sha: 53fc2b3e92d85c93ea632e8fbfb326fed5b0628b54d0d05d34349ba818a07f61
 ---
 # Per-agent model routing
 
@@ -16,7 +16,7 @@ Every `Agent` call in Claude Code spins up a subagent. By default they all run o
 
 This block gives you two things: an interactive wizard that assigns each agent a tier once, and a runtime hook that enforces those assignments automatically on every subsequent dispatch. Run `/lazy-core.agent-models`, walk through the batched prompts, and from that point on every `Agent` call gets the right model without per-call flags or per-session reminders.
 
-A related registry sits next to the wizard. `/lazy-core.providers` manages named LLM endpoints — a base URL, a credential variable name, and the same four-tier (fable/opus/sonnet/haiku) model map the wizard assigns per-agent — that an expert job can spawn against instead of Anthropic. Because an endpoint and its credential name are machine facts rather than a shared team decision, the registry lives only in the gitignored `.claude/lazy.settings.local.json`, never in the tracked settings file the wizard writes to.
+A related registry sits next to the wizard. `/lazy-core.providers` manages named LLM endpoints — a base URL, a credential variable name, and the same four-tier (fable/opus/sonnet/haiku) model map the wizard assigns per-agent — that an expert job can spawn against instead of Anthropic. Because an endpoint and its credential name are machine facts rather than a shared team decision, the registry lives only in the gitignored `.claude/lazy.settings.local.json`, never in the tracked settings file the wizard writes to. The runtime reads providers only from that local overlay: a `providers` entry found in the tracked file is ignored.
 
 ## When you'd use this
 
@@ -55,7 +55,7 @@ When this wizard runs without you at the keyboard — for example when `lazy-cor
 
 `/lazy-core.providers` manages the `providers` block in `.claude/lazy.settings.local.json` — a set of named LLM endpoints an expert job's `provider` field can point at instead of the default Anthropic dispatch. Each entry records a `base_url`, a `token_env` (the name of the environment variable holding the credential — never the credential itself), and a model name for each of the four tiers (`fable`, `opus`, `sonnet`, `haiku`).
 
-Run `/lazy-core.providers` (or `/lazy-core.providers list`) to see every registered endpoint, its base URL, its token variable name, and whether it came from the local overlay or — flagged as a warning — was hand-written into the tracked settings file, where a machine-local fact doesn't belong. `/lazy-core.providers add <name>` walks you through the fields one at a time; `/lazy-core.providers update <name>` re-asks the same fields pre-filled with the current values; `/lazy-core.providers remove <name>` deletes an entry, warning you first if any expert's `provider` field still points at it.
+Run `/lazy-core.providers` (or `/lazy-core.providers list`) to see every registered endpoint, its base URL, its token variable name, and whether it came from the local overlay or was found in the tracked settings file. A tracked entry is flagged with a warning: the runtime ignores it, because a job can write the tracked file, and only the local overlay is trusted. Run `/lazy-core.setup` and its core migration step moves such an entry into the overlay for you. `list` only reports a tracked entry; `add`, `update` and `remove` work on the local overlay alone. `/lazy-core.providers add <name>` walks you through the fields one at a time; `/lazy-core.providers update <name>` re-asks the same fields pre-filled with the current values; `/lazy-core.providers remove <name>` deletes an entry, warning you first if any expert's `provider` field still points at it.
 
 If the mode and the registry disagree — `add` with a name that is already registered, or `update` with a name that is not — the skill asks whether to switch modes or pick a different name, so a typo never silently overwrites or creates an entry. `remove` run without a name asks which provider to drop (a registry with a single entry needs no answer).
 
@@ -132,6 +132,8 @@ A bare string is treated as your pin with one exception: a seed written before s
 **`/lazy-core.providers` fails: "provider name 'claude' is reserved for the Claude subscription".** `add` or `update` was given the name `claude`. Choose another name. To run an expert on the subscription, set that expert's `provider` to `claude` instead of registering anything.
 
 **Provider-bound jobs stop running and the runtime shows a `rate_limit` halt.** The provider kept answering 429 (balance exhausted, quota, suspended key), so the runtime paused for 30 minutes with the job's attempt unspent. It retries one job when the halt ends and resumes by itself once the provider answers. If the provider keeps refusing, refill the balance or point the expert at the Claude subscription by setting its `provider` to `claude`.
+
+**`/lazy-core.providers list` warns that an entry is ignored, or an expert cannot find its provider.** The entry sits in the tracked `.claude/lazy.settings.json`, and the runtime reads providers only from the local overlay. Run `/lazy-core.setup`; its migration step moves the entry into `.claude/lazy.settings.local.json`. Or re-register it with `/lazy-core.providers add <name>`.
 
 **An expert bound to a provider fails at dispatch or in preflight with "model must be one of the tier aliases".** The expert's own `model` field holds something other than `fable`, `opus`, `sonnet` or `haiku`. Change it to a tier alias (or drop it), and keep the provider's own model names in the registry's tier map.
 

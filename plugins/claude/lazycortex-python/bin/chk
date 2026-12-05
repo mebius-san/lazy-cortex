@@ -18,7 +18,8 @@
 #   mypy       run mypy type checks
 #   rf         run ruff checks
 #   pylint     run pylint checks
-#   pch        PyCharm offline inspections (shipped: bin/pch.py) — standalone, NOT in `all`; skipped unless [tool.pch] is in the nearest pyproject.toml
+#   pch        PyCharm offline inspections (shipped: bin/pch.py) — standalone, NOT in `all`; skipped unless [tool.pch] is in the nearest pyproject.toml;
+#              manual only — skipped with exit 0 inside a daemon expert job (LAZYCORTEX_JOB_CACHE_DIR set)
 #
 # Usage:
 #   chk <subcommand> [module ...]
@@ -27,12 +28,18 @@
 # are not read: the venv resolver (_ensure_venv.sh) derives the project root itself, and
 # configures a missing or stale project venv from pyproject.toml the way `cfg` (cfg-py)
 # does — never in protected mode (LAZYCORTEX_PROTECTED), where it only verifies.
+#
+# In a daemon expert job, LAZYCORTEX_JOB_CACHE_DIR sends every checker cache into the job cache
+# directory (see _job_cache.sh); outside a job it is absent and changes nothing.
 set -e
 set -u
 set -o pipefail
 
 # directory containing the script
 script_dir="$(cd "$(dirname "$0")" && pwd)"
+
+# in a daemon expert job, every tool cache goes to the job cache directory the pump names
+source "$script_dir/_job_cache.sh"
 
 # verify (and, when allowed, configure) the project venv; exports PATH with venv/bin first.
 # _ensure_venv.sh early-returns on a probe hit — wrapping it in its own function
@@ -109,7 +116,8 @@ function print_help()
   echo "  mypy       run mypy type checks"
   echo "  rf         run ruff checks"
   echo "  pylint     run pylint checks"
-  echo "  pch        run PyCharm offline inspections (standalone, not in 'all'; skipped unless [tool.pch] in the nearest pyproject.toml)"
+  echo "  pch        run PyCharm offline inspections (manual only, not in 'all'; skipped unless [tool.pch] in the nearest pyproject.toml,"
+  echo "             and always skipped inside a daemon expert job)"
   echo
   echo "options:"
   echo "  module...  one or more target paths (e.g., src/ pkg/foo.py; default: .)"
@@ -238,7 +246,7 @@ elif [ "$cmd" = "rf" ]; then
   ensure_venv
   # ruff walks a directory itself and leaves out what git ignores when asked to; the flag
   # holds even where the project config turns that off, and a file named explicitly is checked
-  ruff check --respect-gitignore "${mods[@]}"
+  ruff check --respect-gitignore ${_job_ruff_args[@]+"${_job_ruff_args[@]}"} "${mods[@]}"
 
 # Python code format check
 elif [ "$cmd" = "pcf" ]; then
@@ -271,6 +279,11 @@ elif [ "$cmd" = "review" ]; then
 # the nearest pyproject.toml at or above the cwd within the checkout — the same file
 # pch.py reads its configuration from — so a run from a subdirectory sees it.
 elif [ "$cmd" = "pch" ]; then
+  # a daemon expert job never starts the IDE: inspections run only by hand (LAZYCORTEX_JOB_CACHE_DIR marks the job)
+  if [ -n "${LAZYCORTEX_JOB_CACHE_DIR:-}" ]; then
+    echo "pch: skipped — JetBrains IDE inspections run only by hand, never inside a daemon job"
+    exit 0
+  fi
   # the locator answers "none found" with exit 1 and one `error: no directory at or above` line; that alone means
   # the phase is not configured, and any other failure leaves the check undecided, so it fails loudly instead
   pch_status=0

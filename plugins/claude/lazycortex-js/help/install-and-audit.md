@@ -7,9 +7,9 @@ diagram_spec:
 source_skills:
   - lazy-js.install
   - lazy-js.audit
-last_regen: 2026-12-03
-source_sha: 1b62453c4ad8bc1505ed6d5a52d3757a589215a2
-surface_sha: 599193addf8e1f9205febea25c3c87e9f0f670fef42b35aaf68dc794d5f8c8d9
+last_regen: 2026-12-05
+source_sha: 905fc9fd430d5916ccd39425a773f25c551f5983
+surface_sha: 09fb46210cd5a2894839e037b322f7ab42050814e068b9fa6d42553fd98d947e
 ---
 # Install and audit the JavaScript tooling
 
@@ -42,7 +42,7 @@ The check-style hook is not part of the install. It registers itself from the pl
 - **What the install put in your repo.** The rule mirrors match the plugin byte for byte. The `cli/` wrappers and base-config mirrors exist and are current. `package.json` carries the `lazy-js` settings, the checker tools, a stated Node requirement and every seeded checker setting. `eslint.config.mjs` and `tsconfig.json` point at the mirrored bases. The four overlay files exist and open with the expected header. The scaffold templates are registered. `node_modules` is gitignored by a line of its own, spelled `node_modules` or `/node_modules`; a directory-only spelling (`node_modules/` or `/node_modules/`) does not pass, because it leaves the symbolic link a job worktree receives untracked, and the install rewrites it to the slash-less form.
 - **Whether the runners can run.** Node 24 or newer is on `PATH`, and `node_modules` is usable. An absent `node_modules` is fine while `package.json` and npm exist, because the first run creates it. A stale install stamp is only `INFO`, since the runners use any `node_modules` that meets the declared requirements. If `js.env_source` names a script that is not a file, that is a `FAIL`: the runners abort before any check when that happens.
 - **Optional extras.** The JetBrains `inspect.sh` is `WARN` when missing, because only `chk-js pch` depends on it. A `lazy-js` mention in your `CLAUDE.md` is `INFO` either way. The per-user wrappers in `~/.local/bin` never report above `INFO`.
-- **Dispatch readiness.** The `js.code-reviewer` expert is registered with current managed fields, every dispatchable agent of the plugin has a model tier, and job worktrees can reach `node_modules`.
+- **Dispatch readiness.** The `js.code-reviewer` expert is registered with current managed fields, every dispatchable agent of the plugin has a model tier, and job worktrees can reach `node_modules`. The job-worktree check merges your tracked settings with the local overlay (`.claude/lazy.settings.local.json`) the way the runtime does, with one exception: the worktree bootstrap command is read from the local overlay alone, because the runtime ignores a value in the tracked file. A bootstrap command that builds `node_modules` but sits only in tracked settings therefore does not count, and the check warns as if there were none.
 
 The audit never writes, never asks and never fixes. A check that crashes or prints nothing is reported as not run, with its stderr, rather than given an invented severity.
 
@@ -55,6 +55,7 @@ After a plugin update, run `/lazy-js.install` again. Rule mirrors, wrappers, bas
 When something seems off, run `/lazy-js.audit`. Its report has one line per check in a fixed order, each shaped as the severity, the check's title, what is wrong and the repair route, and it ends with a summary of the form `audit: <verdict> (<n> findings)`, the verdict being the highest severity found. Read the repair route at the end of each line:
 
 - Most routes say to run `/lazy-js.install`. A missing rule, a stale mirror, an absent wrapper, a missing or directory-only `node_modules` `.gitignore` line, an unregistered expert, a missing agent tier and an incomplete `package.json` all go this way.
+- Where the job-worktree check warns although your tracked settings carry a bootstrap command that builds `node_modules`, the runtime never reads that tracked value. Re-run `/lazy-js.install`: it lists `node_modules` among the paths job worktrees carry over, which satisfies the check without any bootstrap command. If you want the bootstrap command itself, it has to live in the local overlay, not in the tracked file.
 - Where a file of yours cannot be read as expected, for example a `package.json` that is not a JSON object, the route is to fix that file by hand and then re-run the install.
 - Where the plugin tree itself is incomplete, the route is `/plugin update lazycortex-js@lazycortex`, then the install.
 - Where Node or npm is missing, install them, then run `cfg-js` from an interactive session. In protected mode (`LAZYCORTEX_PROTECTED=1`) nothing installs, so the runners fail on a missing or unusable `node_modules` until you do.

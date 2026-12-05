@@ -164,6 +164,8 @@ def validate(repo: Path, *, expert: str | None = None) -> None:
 
   Notes:
     - Reads the settings file of `repo` and writes nothing.
+    - The provider names that may be limited are the ones declared in the `providers` section of the local settings
+      overlay; providers listed in the tracked settings file do not count.
 
   Args:
     repo: Repository root whose settings hold the block.

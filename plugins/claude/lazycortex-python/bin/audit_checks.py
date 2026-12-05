@@ -255,12 +255,13 @@ def merge_overlay(base: JsonValue, overlay: JsonValue) -> JsonValue:
   return overlay
 
 
-def read_settings(consumer_dir: Path) -> dict:
+def read_settings(consumer_dir: Path, *, local_only: bool = False) -> dict:
   """
-  Read the consumer's tracked settings file with its local overlay merged on top.
+  Read the consumer's tracked settings file with its local overlay merged on top, or the local overlay alone.
 
   Args:
     consumer_dir: Absolute path to the consumer repository root.
+    local_only: Read only the local overlay, for the keys the runtime takes from it alone.
 
   Returns:
     The effective settings; an empty mapping when neither file exists.
@@ -269,7 +270,7 @@ def read_settings(consumer_dir: Path) -> dict:
     UnreadableFileError: A layer exists and cannot be opened, is not UTF-8 text, or is not valid JSON.
   """
   merged: JsonValue = {}
-  for rel in ( SETTINGS_REL, SETTINGS_LOCAL_REL ):
+  for rel in ( SETTINGS_LOCAL_REL, ) if local_only else ( SETTINGS_REL, SETTINGS_LOCAL_REL ):
     path = consumer_dir / rel
 
     # guard: an absent layer declares nothing
@@ -1175,7 +1176,8 @@ class Check14WorktreeVenv:
 
     A venv given as a relative path outside the checkout is reported with the fix of making it absolute; a venv
     inside the checkout is reported unless a shared link carries it or a shell word of the bootstrap command, once
-    normalised, equals its relative or absolute path.
+    normalised, equals its relative or absolute path. The bootstrap command counts only from the local settings
+    overlay; one in the tracked settings file is ignored.
 
     Returns:
       Finding with severity PASS or WARN: WARN when a worktree cannot reach the venv, or when a settings layer or
@@ -1223,14 +1225,18 @@ class Check14WorktreeVenv:
     if link is None:
       return make_finding(Severity.PASS, f"project venv {spec.target_venv()} lies outside the checkout")
 
-    # the effective git block: its links, and its bootstrap command
+    # the effective git block's links
     daemon = settings.get("daemon")
     git = daemon.get("git") if isinstance(daemon, dict) else None
     git = git if isinstance(git, dict) else {}
     entries = git.get("worktree_links")
     links = {Path(entry).as_posix() for entry in entries if isinstance(entry, str) and entry} \
       if isinstance(entries, list) else set()
-    cmd = git.get("worktree_bootstrap_cmd")
+
+    # the bootstrap command counts only from the local overlay: the runtime ignores a tracked one
+    local_daemon = read_settings(self.consumer_dir, local_only = True).get("daemon")
+    local_git = local_daemon.get("git") if isinstance(local_daemon, dict) else None
+    cmd = local_git.get("worktree_bootstrap_cmd") if isinstance(local_git, dict) else None
 
     # the bootstrap command names the venv only by a shell word that is the venv path itself
     named = isinstance(cmd, str) and self._has_path_word(cmd, link, spec.target_venv())

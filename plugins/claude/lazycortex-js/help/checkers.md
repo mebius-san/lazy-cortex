@@ -17,9 +17,9 @@ source_skills:
   - jscf.cjs
   - modules_check.py
   - modules_spec.py
-last_regen: 2026-12-03
-source_sha: 27f8e6f6c0165137d0182134fb01b6339651aeb6
-surface_sha: 3ee603054c3103da7b75effd3053712ca44a34bf4caf36da967e2b9a4d3694ee
+last_regen: 2026-12-05
+source_sha: abaa0422eb6a3c9940d4b50e59ebd6f32bda45db
+surface_sha: 01faf3cf91e8702fd01723f9c7fb02df26dd42884c66f60c0746a30ac20f8b0d
 ---
 # Checkers: one gate for format, syntax, types, lint and tests
 
@@ -39,7 +39,7 @@ Inside a git checkout, a directory you name stands for the files git knows below
 Two phases are standalone. They are deliberately not part of `all`:
 
 - `chk-js review` is the guideline review. It resolves its scope: the current diff plus untracked files, explicit paths, or `--base <ref>` to cover everything since a work-start ref. It writes a manifest and names the `lazy-js.code-reviewer` agent to run against it. It never calls an LLM itself, and it exits 2 while the review is pending. You dispatch the agent, then render its findings with `chk-js review --render <findings.json>`. A FAIL finding blocks the commit like any checker failure; a WARN does not. A scope identical to an earlier review is not manifested again, and its stored findings are rendered. Setting `CHK_REVIEW=headless` makes the command run the agent itself, which suits CI.
-- `chk-js pch <file>` runs JetBrains offline inspections through WebStorm or PyCharm. It starts a headless IDE, so it is slow. It is skipped with exit 0 unless the project enables it with a `pch` entry in its `lazy-js` settings, which `/lazy-js.install` sets when it finds a JetBrains IDE.
+- `chk-js pch <file>` runs JetBrains offline inspections through WebStorm or PyCharm. It starts a headless IDE, so it is slow. It is skipped with exit 0 unless the project enables it with a `pch` entry in its `lazy-js` settings, which `/lazy-js.install` sets when it finds a JetBrains IDE. It is also skipped with exit 0 inside a daemon expert job, whatever the project settings say: the command prints that IDE inspections run only by hand and never starts the IDE. Inside such a job the checker tools also keep their caches in the job's own cache directory; the checks themselves run the same.
 
 **`tst-js`** runs the `node:test` suites. `tst-js` and `tst-js all` run every `*.test.js`, `*.test.mjs` and `*.test.cjs` file under `tests/`. `tst-js <module>` runs only `tests/<module>/`. It needs Node and Python, and nothing else: Python (`LAZYCORTEX_PYTHON`, default `python3`) only finds the directory that holds your tests, and `tst-js` never reads `package.json` or `node_modules` and never installs anything. The suite it runs is the one in the nearest directory, from where you start upward, that holds a `tests/` folder, never above the root of the checkout. Started from a subdirectory of a project it runs that project's suite, and started inside a nested subproject that has its own `tests/` it runs the subproject's suite, not the root's. With no `tests/` folder in reach it refuses and names where it looked. Output is quiet. Passing tests print nothing, each failure prints in full, and one summary line follows, such as `1 failed, 14 passed in 0.42s`. Tests slower than half a second are listed as `SLOW` lines after it, for information only. A scope with no test file, or test files that define no test, exits 5 instead of passing silently. An unknown module is refused, and the message lists the modules that exist. The run lowers its own priority and leaves two CPUs free, so several concurrent runs do not freeze the machine.
 

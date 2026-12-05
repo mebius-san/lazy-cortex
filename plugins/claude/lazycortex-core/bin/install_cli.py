@@ -404,7 +404,7 @@ def evaluate_run_here(root: Path) -> str:
   )
 
 
-def _read_run_here_entry(root: Path) -> tuple[str | None, str | None]:
+def read_run_here_entry(root: Path) -> tuple[str | None, str | None]:
   """
   Read the `daemon.run_here` entry that names where the daemon of this repository runs.
 
@@ -417,7 +417,8 @@ def _read_run_here_entry(root: Path) -> tuple[str | None, str | None]:
     `(None, None)` when the gate is missing, not a mapping, or holds no usable entry.
 
   Raises:
-    json.JSONDecodeError: If the tracked settings file is not valid JSON.
+    ValueError: If the tracked or the local overlay settings file is not valid JSON or its top level is not a JSON
+      object.
   """
   gate = load_section(root / SettingsFile.REL, SettingsKey.DAEMON).get(DaemonKey.RUN_HERE)
 
@@ -516,7 +517,7 @@ def cmd_daemon_run_here(argv: list[str]) -> int:
   # waiver: action name is this verb's own vocabulary, matched against the argparse choices above
   if args.action == "check":
     state = evaluate_run_here(root)
-    host, path = _read_run_here_entry(root) if args.json else ( None, None )
+    host, path = read_run_here_entry(root) if args.json else ( None, None )
     # waiver: CLI outcome fields read by the calling plugin, not reusable domain keys
     print(json.dumps({ "state": state, "host": host, "path": path }) if args.json else state)
     return 0

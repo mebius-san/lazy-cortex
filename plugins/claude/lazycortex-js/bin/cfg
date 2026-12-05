@@ -27,12 +27,18 @@
 # version and what is required), a pin file that cannot be read, no package.json, a read-only
 # project directory, npm failing, a checker tool absent after the install — each with one line
 # on stderr naming the cause.
+#
+# Inside a daemon expert job (LAZYCORTEX_JOB_CACHE_DIR set and non-empty) the helpers' caches go below
+# that directory (_job_cache.sh); a job runs in protected mode, so cfg refuses there anyway.
 set -e
 set -u
 set -o pipefail
 
 # directory containing the script
 script_dir="$(cd "$(dirname "$0")" && pwd)"
+
+# inside a daemon expert job, send the tools' caches into the job's cache directory (_job_cache.sh)
+source "$script_dir/_job_cache.sh"
 
 function print_help() {
   echo "install or update the project's node_modules from package.json"

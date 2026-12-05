@@ -211,10 +211,12 @@ def validate_expert_model(name: str, model: object) -> None:
 
 def resolve_provider(repo: Path, name: str) -> dict:
   """
-  Resolve and validate the named provider entry from project settings.
+  Resolve and validate the named provider entry from the local settings overlay.
+
+  The providers registry is read from the local overlay only; entries in the tracked settings file are ignored.
 
   Args:
-    repo: Absolute path to the repository whose settings hold the providers registry.
+    repo: Absolute path to the repository whose local settings overlay holds the providers registry.
     name: Provider key to look up in the registry.
 
   Returns:
@@ -223,7 +225,7 @@ def resolve_provider(repo: Path, name: str) -> dict:
 
   Raises:
     ProviderConfigError: Under the same conditions as `validate_entry`, including when
-      `name` is not declared in settings.
+      `name` is not declared in the local overlay.
   """
   # the merged providers registry is the single source of truth for endpoints
   providers = load_section(Path(repo) / SettingsFile.REL, SettingsKey.PROVIDERS)
@@ -240,7 +242,7 @@ def resolve_expert_provider(repo: Path, entry: dict) -> dict | None:
     - A named provider is resolved only after the entry's own `model` passed `validate_expert_model`.
 
   Args:
-    repo: Absolute path to the repository whose settings hold the providers registry.
+    repo: Absolute path to the repository whose local settings overlay holds the providers registry.
     entry: The `experts[<expert>]` settings block.
 
   Returns:

@@ -297,14 +297,15 @@ class SupervisorUnit:
       - Dev mode is never derived from the checkout's contents.
 
     Notes:
-      - Reads only the checkout's settings file; writes nothing.
+      - Reads the supervisor options from the checkout's local settings overlay only; a value in the tracked
+        settings file is ignored. Writes nothing.
 
     Returns:
       Whether a login shell is requested, the environment files in order, and whether dev mode is on.
 
     Raises:
-      OSError: If the settings file cannot be read.
-      ValueError: If the settings file is not valid JSON.
+      OSError: If a settings file cannot be read.
+      ValueError: If a settings file is not valid JSON.
     """
     # the operator's supervisor block; a malformed value is off or empty
     block = self.read_block(self.root)
@@ -320,17 +321,18 @@ class SupervisorUnit:
     Read the checkout's `daemon.supervisor` settings block.
 
     Notes:
-      - Reads only the checkout's settings file; writes nothing.
+      - Reads the block from the checkout's local settings overlay only; a block in the tracked settings file is
+        ignored. Writes nothing.
 
     Args:
-      root: Checkout root whose settings file is read.
+      root: Checkout root whose local settings overlay is read.
 
     Returns:
       The supervisor block; empty when it is absent or is not an object.
 
     Raises:
-      OSError: If the settings file cannot be read.
-      ValueError: If the settings file is not valid JSON.
+      OSError: If a settings file cannot be read.
+      ValueError: If a settings file is not valid JSON.
     """
     # a missing block, or one that is not an object, holds no options
     block = load_section(root / SettingsFile.REL, SettingsKey.DAEMON).get(DaemonKey.SUPERVISOR)
@@ -347,17 +349,18 @@ class SupervisorUnit:
       - Dev mode is never derived from the checkout's contents.
 
     Notes:
-      - Reads only the checkout's settings file; writes nothing.
+      - Reads the switch from the checkout's local settings overlay only; a value in the tracked settings file is
+        ignored. Writes nothing.
 
     Args:
-      root: Checkout root whose settings file is read.
+      root: Checkout root whose local settings overlay is read.
 
     Returns:
       True when dev mode is on.
 
     Raises:
-      OSError: If the settings file cannot be read.
-      ValueError: If the settings file is not valid JSON.
+      OSError: If a settings file cannot be read.
+      ValueError: If a settings file is not valid JSON.
     """
 
     # Contract:

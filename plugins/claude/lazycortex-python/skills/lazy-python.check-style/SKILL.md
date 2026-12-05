@@ -83,7 +83,7 @@ Run the canonical aggregator. Path: `<repo>/cli/chk-py` (wrapper installed by `/
 
 Always pass `-q` — without it, desktop notifications fire and per-file output overflows the context window.
 
-Aggregate every violation reported by `pcf` / `toi` / `pch` / `mypy` / `pylint`. Group them by file for the fix pass.
+Aggregate every violation reported by `pcf` / `toi` / `cmp` / `mypy` / `ruff` / `pylint`. Never run `chk-py pch` here: JetBrains IDE inspections run only by hand, at the operator's request. Group them by file for the fix pass.
 
 Outcome: `<N>-violations-from-chk` or `chk-clean`.
 

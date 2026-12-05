@@ -43,7 +43,7 @@ from seeded_value import check_seeded  # pylint: disable=import-error
 from constants import (  # pylint: disable=import-error
   BOT_EMAIL_DOMAIN, DEFAULT_TIMEOUT_SEC, JOBS_BASE, PUMP_ROUTINE, ROUTINE_PROTOCOLS_ENV, ROUTINE_PROTOCOLS_SEP,
   HookName, IncidentActor, IncidentKey, IncidentKind, IncidentPhase, JobCollectKey, JobConfigKey,
-  JobFile,
+  JobErrorCategory, JobFile,
   JobIODir, JobMarker, JobRequestKey, JobResponseKey, JobStatus,
   RepoDir, RoutineKey, RuntimeFile, SettingsFile, SettingsKey, WorkspaceMode,
 )
@@ -677,6 +677,9 @@ def dispatch_job(repo: Path,
     # setting sources the spawn loads. None → pump applies the project,local
     # default, so operator user-scope plugins/hooks never load headless.
     JobConfigKey.SETTING_SOURCES:   expert_entry.get(JobConfigKey.SETTING_SOURCES),
+    # Per-expert plugin set: the plugins the session keeps besides its agent's plugin and the core plugin.
+    # None → the pump keeps every `lazycortex-*` plugin the project enables.
+    JobConfigKey.PLUGINS:           expert_entry.get(JobConfigKey.PLUGINS),
     # Per-expert workspace mode (`main`/`branch`): owner reads its own settings per
     # `dev.plugin-boundaries.md` § 3, same as every other operational key above. `main`
     # (the default) is today's behavior — the pump enforces nothing further.
@@ -1535,6 +1538,21 @@ def _write_unpushed_consumes(repo: Path, entries: list[str]) -> None:
   )
 
 
+def _is_blocked(jdir: Path) -> bool:
+  """
+  Tell whether a finished job was closed as blocked because the sandbox refused one of its checks.
+
+  Args:
+    jdir: The job's bundle directory.
+
+  Returns:
+    True when the job's response reports an error of the sandbox-denied category; False for every other response,
+    a missing one included.
+  """
+  error = read_response(jdir).get(JobResponseKey.ERROR)
+  return isinstance(error, dict) and error.get(JobResponseKey.CATEGORY) == JobErrorCategory.SANDBOX_DENIED
+
+
 def retire_completed_jobs(repo: Path, expert: str, dedup_key: str) -> list[str]:
   """
   Retire every completed job bundle that shares the given dedup key.
@@ -1543,8 +1561,14 @@ def retire_completed_jobs(repo: Path, expert: str, dedup_key: str) -> list[str]:
   same key is no longer refused as already-queued. A fire-and-forget
   dispatcher whose jobs no other party consumes calls this before it
   re-dispatches, so a finished prior attempt stops blocking the retry.
-  In-flight bundles, bundles already retired, and bundles marked dead are
-  left untouched.
+  In-flight bundles, bundles already retired, bundles marked dead, and
+  blocked bundles are left untouched.
+
+  Guarantees:
+    - A blocked bundle, a finished job whose response reports an error of the sandbox-denied category, is never
+      retired: it waits for the operator and keeps holding its dedup key, so a later dispatch under that key still
+      answers `already-queued` until the operator cancels the job.
+    - Every other finished job under the key is retired.
 
   Notes:
     - An expert queue folder that cannot be listed is named on stderr and read as empty.
@@ -1561,6 +1585,13 @@ def retire_completed_jobs(repo: Path, expert: str, dedup_key: str) -> list[str]:
     OSError: If a job's consume cannot be recorded; the jobs before it are already retired, that job and
       the ones after it are not.
   """
+
+  # Contract:
+  # A finished job whose response reports an error of the sandbox-denied category is blocked and MUST NEVER be
+  # retired: it waits for the operator, keeps holding its dedup key, and a later dispatch under that key still
+  # answers `already-queued` until the operator cancels the job. Every other finished job under the key is retired.
+
+  # the ids retired by this pass, collected in directory-iteration order
   retired: list[str] = []
   edir = Path(repo) / JOBS_BASE / expert
 
@@ -1582,6 +1613,10 @@ def retire_completed_jobs(repo: Path, expert: str, dedup_key: str) -> list[str]:
 
     # guard: dead bundles are the dead-job collector's responsibility
     if (jdir / JobMarker.DEAD).exists():
+      continue
+
+    # guard: a job the sandbox blocked waits for the operator, so it keeps holding its key against a re-run
+    if _is_blocked(jdir):
       continue
     req_file = jdir / JobFile.REQUEST
 

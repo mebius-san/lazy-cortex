@@ -63,14 +63,26 @@ A **versioned** section is a flat top-level key whose dict carries an `_version:
 
 Sections are **owned by individual plugins** and migrate independently. There is no global settings version — the root `version` field is legacy (written by pre-A1 code). `load_section` is a pure read and never migrates: it returns the section exactly as it sits on disk, a stale `_version` or a legacy root `version` included. Migration is an explicit install / doctor-side step — `migrate_all`, reached through the `lazy_settings.py migrate` subcommand that `/lazy-core.setup` runs as its Step 0 — and it is there that a root `version` is pushed down to per-section `_version` on all existing sections and the root key removed. The daemon's read path never migrates or writes the settings file.
 
+**Keys read from the local overlay alone.** A few keys let the daemon, which runs outside the sandbox, run code or hand a token away, and a job can write the tracked file of the daemon's checkout. These keys are read only from the local overlay `.claude/lazy.settings.local.json`; `load_section` drops their tracked values before it merges, and `settings-set` refuses a tracked write that sets or changes one (`--scope local` writes it):
+
+| Key | What it controls |
+|---|---|
+| `sandbox.enabled`, `sandbox.allowUnsandboxedCommands` | whether a job runs confined, and whether a refused command is retried unconfined |
+| `daemon.git.worktree_bootstrap_cmd` | the shell command the pump runs in a fresh job worktree |
+| `daemon.supervisor` (the whole block) | how the supervisor unit starts the daemon (`dev_mode`, `login_shell`, `env_files`, …) |
+| `daemon.token_env` | the variable holding the daemon's OAuth token |
+| `providers` (the whole section) | the endpoints and token variables expert jobs spawn against |
+
+The list is `LOCAL_ONLY_KEYS` in `bin/lazy_settings.py`. A value of one of them still recorded in the tracked file is ignored; `"${LAZYCORTEX_PYTHON:-python3}" <core-cli> settings-localize --cwd <repo-root>` moves it into the local overlay of the checkout and of the daemon checkout `daemon.run_here` names for this host, never overwriting a value an overlay holds, and then removes it from the tracked file of this checkout only (core migration step `001-local-only-daemon-keys`, run by `/lazy-core.setup`). `settings-localize --check` prints `{"tracked": [...]}` and exits 0 while any such key is recorded, 1 when none is; `/lazy-core.audit` D20 reports each one.
+
 **Which sections are versioned.** Only the keys listed in `CURRENT_VERSIONS` (`bin/lazy_settings.py`) — `migrate_all` iterates that constant and nothing else, so a key absent from it is never stamped with an `_version` on disk and can never acquire a migration ladder. `load_section` itself is indifferent: it reads and merges any top-level key it is handed, versioned or not. Three live sections are read that way without appearing in the constant:
 
 | Key | Read by | Shape |
 |---|---|---|
-| `providers` | `provider_env.resolve_provider` | `{<name>: {base_url, token_env, models}}` — see `lazy-core.expert-runtime-schema` § Providers |
+| `providers` | `provider_env.resolve_provider` | `{<name>: {base_url, token_env, models}}`, read only from the local overlay — see `lazy-core.expert-runtime-schema` § Providers |
 | `hooks` | `hook_gate` | `{disabled: [<hook short name>, ...]}` — see `lazy-core.expert-runtime-schema` § Lazycortex hooks |
 | `models` | `model_limits.validate`, `model_limits.resolve_max_budget_usd` | `{max_budget_usd, providers: {<name>: {max_budget_usd, tiers: {<tier>: {max_budget_usd}}}}}` — see **The `models` section** below |
-| `sandbox` | `sandbox_scope.load_declared` | Claude Code's own `sandbox` object (`network.allowedDomains` above all), laid over the expert-spawn sandbox file — see `lazy-core.expert-runtime-schema` § Sandbox |
+| `sandbox` | `sandbox_scope.load_declared` | Claude Code's own `sandbox` object (`network.allowedDomains` above all), laid over the expert-spawn sandbox file; `filesystem.allowRead` / `allowWrite` and the switches `enabled` / `allowUnsandboxedCommands` count only from the local overlay — see `lazy-core.expert-runtime-schema` § Sandbox |
 
 **The `provider` field of an expert.** `experts.<expert>.provider` is read through `provider_env.resolve_expert_provider` only:
 

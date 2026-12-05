@@ -274,12 +274,13 @@ def merge_overlay(base: JsonValue, overlay: JsonValue) -> JsonValue:
   return overlay
 
 
-def read_settings(consumer_dir: Path) -> dict:
+def read_settings(consumer_dir: Path, *, local_only: bool = False) -> dict:
   """
-  Read the consumer's tracked settings file with its local overlay merged on top.
+  Read the consumer's tracked settings file with its local overlay merged on top, or the local overlay alone.
 
   Args:
     consumer_dir: Absolute path to the consumer repository root.
+    local_only: Read only the local overlay, for the keys the runtime takes from it alone.
 
   Returns:
     The effective settings; an empty mapping when neither file exists.
@@ -288,7 +289,7 @@ def read_settings(consumer_dir: Path) -> dict:
     UnreadableFileError: A layer exists and cannot be opened, is not UTF-8 text, or is not valid JSON.
   """
   merged: JsonValue = {}
-  for rel in ( SETTINGS_REL, SETTINGS_LOCAL_REL ):
+  for rel in ( SETTINGS_LOCAL_REL, ) if local_only else ( SETTINGS_REL, SETTINGS_LOCAL_REL ):
     path = consumer_dir / rel
 
     # guard: an absent layer declares nothing
@@ -502,7 +503,7 @@ class Check3ArtifactsPresent:
     "bin/js_review.py", "bin/js_install_phases.py", "bin/js_audit_checks.py", "bin/js_check_style_hook.py",
     "bin/js_blocks.py", "bin/js-blocks-parse.cjs", "bin/js_locator.py", "bin/source-tree.cjs",
     "bin/js_pch.py", "bin/lazycortex-js", "bin/js_changed_files.py", "bin/modules_spec.py", "bin/modules_check.py",
-    "bin/_cfg_modules.sh", "bin/_ensure_modules.sh", "bin/_ensure_env.sh",
+    "bin/_cfg_modules.sh", "bin/_ensure_modules.sh", "bin/_ensure_env.sh", "bin/_job_cache.sh",
     "bin/tst-reporter.mjs", "bin/tst-cpu-yield.mjs", "bin/vendor/acorn/acorn.js", "bin/vendor/acorn/LICENSE",
     "bin/vendor/acorn/AUTHORS", "bin/vendor/acorn/VENDOR.md", "bin/vendor/acorn/acorn.d.ts",
     "hooks/hooks.json", "hooks/lazy-js.check-style.sh",
@@ -1279,6 +1280,8 @@ class Check14WorktreeModules:
     """
     Report whether a branch expert's worktrees miss the project's `node_modules`.
 
+    The bootstrap command counts only from the local settings overlay; one in the tracked settings file is ignored.
+
     Returns:
       Finding with severity PASS or WARN.
     """
@@ -1312,14 +1315,18 @@ class Check14WorktreeModules:
     spec = load_spec(self.consumer_dir)
     link = spec.worktree_link()
 
-    # the effective git block: its links, and its bootstrap command
+    # the effective git block's links
     daemon = settings.get(self.DAEMON_KEY)
     git = daemon.get(self.GIT_KEY) if isinstance(daemon, dict) else None
     git = git if isinstance(git, dict) else {}
     entries = git.get(self.LINKS_KEY)
     links = { Path(entry).as_posix() for entry in entries if isinstance(entry, str) and entry } \
       if isinstance(entries, list) else set()
-    cmd = git.get(self.BOOTSTRAP_KEY)
+
+    # the bootstrap command counts only from the local overlay: the runtime ignores a tracked one
+    local_daemon = read_settings(self.consumer_dir, local_only = True).get(self.DAEMON_KEY)
+    local_git = local_daemon.get(self.GIT_KEY) if isinstance(local_daemon, dict) else None
+    cmd = local_git.get(self.BOOTSTRAP_KEY) if isinstance(local_git, dict) else None
 
     # the modules are carried as a link, or the bootstrap command builds them
     if link in links or ( isinstance(cmd, str) and self._is_built_by(cmd, link, spec.modules_dir) ):

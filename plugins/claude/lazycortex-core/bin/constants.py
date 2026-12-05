@@ -520,6 +520,8 @@ class JobConfigKey:
       Written only by a dispatcher whose continuation may legitimately have nothing to commit.
     MCP_CONFIG: Explicit MCP-config path(s) the spawn loads under strict mode, or unset for none.
     SETTING_SOURCES: Setting scopes the spawn loads (`user`/`project`/`local`), or unset for the hermetic default.
+    PLUGINS: The plugins the expert's session keeps besides its agent's plugin and the core plugin, or unset for
+      every `lazycortex-*` plugin the project enables.
     WORKSPACE: The workspace mode (`main`/`branch`) the pump enforces before and after the spawn.
     SOURCE_PATHS: The `source_paths` key — repo-relative paths of the job's source inputs, checked by the pump
       when it claims the job and read by the expert in its working directory.
@@ -555,6 +557,9 @@ class JobConfigKey:
   MCP_CONFIG = "mcp_config"
   # Setting scopes the spawn loads (`user`/`project`/`local`), or unset for the hermetic default.
   SETTING_SOURCES = "setting_sources"
+  # The plugins the expert's session keeps besides its agent's plugin and the core plugin, or unset for every
+  # `lazycortex-*` plugin the project enables.
+  PLUGINS = "plugins"
   # The workspace mode (`main`/`branch`) the pump enforces before and after the spawn.
   WORKSPACE = "workspace"
   # The `source_paths` key — repo-relative paths of the job's source inputs, checked by the pump when it claims
@@ -772,7 +777,7 @@ class HookKey:
 class EnvVar:
   """
   Environment-variable names the runtime sets on a spawn (and the values it pins for them),
-  read back by the hooks or by the spawned `claude` CLI itself.
+  read back by the hooks, by the tools a job runs, or by the spawned `claude` CLI itself.
 
   Attributes:
     HOOKS_ALLOW_LIST: The comma-separated allow-list of hook short names that may run. Its
@@ -794,6 +799,11 @@ class EnvVar:
     GIT_EXCLUDES_FILE: The git config key naming the excludes file read after a repository's own ignore files.
     DAEMON_TOKEN_MARK: The marker the daemon exports beside a token it sourced itself — a SHA-256
       digest of that token, never the token.
+    TMPDIR: The temporary-directory variable every tool reads; a job's points at its own temporary directory.
+    XDG_CACHE_HOME: The cache-home variable tools that follow the XDG layout read; a job's points at the
+      checkout's job cache directory.
+    JOB_CACHE_DIR: The variable naming the job cache directory of the checkout to the plugins' tool wrappers,
+      set on every expert job spawn and absent everywhere else.
   """
 
   # The comma-separated allow-list of hook short names that may run. Its presence (even empty) puts every lazycortex
@@ -826,6 +836,14 @@ class EnvVar:
   # The marker the daemon exports beside a token it sourced itself — a SHA-256 digest of that token, never the
   # token.
   DAEMON_TOKEN_MARK = "LAZYCORTEX_DAEMON_TOKEN_SHA256"
+  # The temporary-directory variable every tool reads; a job's points at its own temporary directory.
+  TMPDIR = "TMPDIR"
+  # The cache-home variable tools that follow the XDG layout read; a job's points at the checkout's job cache
+  # directory.
+  XDG_CACHE_HOME = "XDG_CACHE_HOME"
+  # The variable naming the job cache directory of the checkout to the plugins' tool wrappers, set on every expert
+  # job spawn and absent everywhere else.
+  JOB_CACHE_DIR = "LAZYCORTEX_JOB_CACHE_DIR"
 
 
 # ----------------------------------------------------------------------------------------
@@ -1165,14 +1183,17 @@ class SessionResultFrame:
 # ----------------------------------------------------------------------------------------
 class SettingsFile:
   """
-  Repository-relative path of the tracked runtime settings file.
+  Repository-relative paths of the tracked runtime settings file and its local overlay.
 
   Attributes:
     REL: The repo-relative location of `lazy.settings.json`.
+    LOCAL_REL: The repo-relative location of its gitignored local overlay `lazy.settings.local.json`.
   """
 
   # The repo-relative location of `lazy.settings.json`.
   REL = ".claude/lazy.settings.json"
+  # The repo-relative location of its gitignored local overlay `lazy.settings.local.json`.
+  LOCAL_REL = ".claude/lazy.settings.local.json"
 
 
 # ----------------------------------------------------------------------------------------
@@ -1197,17 +1218,48 @@ class ClaudeSettingsFile:
 # ----------------------------------------------------------------------------------------
 class ClaudeSettingsKey:
   """
-  Keys of a Claude Code settings document the runtime reads or rewrites.
+  Keys of a Claude Code settings document the runtime handles.
 
   Attributes:
     PERMISSIONS: The top-level permissions block.
     ADDITIONAL_DIRECTORIES: The list of extra working directories inside the permissions block.
+    CLAUDE_MD_EXCLUDES: The list of instruction-file paths a session leaves unloaded.
+    ENABLED_PLUGINS: The map of `<plugin>@<marketplace>` keys to whether the session loads that plugin.
+    AUTO_MEMORY_ENABLED: Whether the session loads and writes Claude Code's own per-project memory.
   """
 
   # The top-level permissions block.
   PERMISSIONS = "permissions"
   # The list of extra working directories inside the permissions block.
   ADDITIONAL_DIRECTORIES = "additionalDirectories"
+  # The list of instruction-file paths a session leaves unloaded.
+  CLAUDE_MD_EXCLUDES = "claudeMdExcludes"
+  # The map of `<plugin>@<marketplace>` keys to whether the session loads that plugin.
+  ENABLED_PLUGINS = "enabledPlugins"
+  # Whether the session loads and writes Claude Code's own per-project memory.
+  AUTO_MEMORY_ENABLED = "autoMemoryEnabled"
+
+
+# ----------------------------------------------------------------------------------------
+class ProjectInstructionFile:
+  """
+  Paths, relative to a job's working directory, of the instruction files a project carries for sessions.
+
+  Attributes:
+    EXPERTS: The project's instructions written for expert jobs.
+    ROOT: The project's instructions for the operator's sessions at the project root.
+    DOT_CLAUDE: The project's instructions for the operator's sessions under `.claude/`.
+    LOCAL: The operator's own untracked project instructions.
+  """
+
+  # The project's instructions written for expert jobs.
+  EXPERTS = ".claude/EXPERTS.md"
+  # The project's instructions for the operator's sessions at the project root.
+  ROOT = "CLAUDE.md"
+  # The project's instructions for the operator's sessions under `.claude/`.
+  DOT_CLAUDE = ".claude/CLAUDE.md"
+  # The operator's own untracked project instructions.
+  LOCAL = "CLAUDE.local.md"
 
 
 # ----------------------------------------------------------------------------------------
@@ -1362,6 +1414,7 @@ class SandboxKey:
     FILESYSTEM: The block holding the path allowlists.
     ALLOW_READ: The allowlist of paths a confined spawn may read.
     ALLOW_WRITE: The allowlist of paths a confined spawn may write.
+    DENY_WRITE: The list of paths a confined spawn may never write, even inside a writable path.
   """
 
   # The top-level block that confines an expert spawn.
@@ -1376,6 +1429,8 @@ class SandboxKey:
   ALLOW_READ = "allowRead"
   # The allowlist of paths a confined spawn may write.
   ALLOW_WRITE = "allowWrite"
+  # The list of paths a confined spawn may never write, even inside a writable path.
+  DENY_WRITE = "denyWrite"
 
 
 # ----------------------------------------------------------------------------------------
@@ -1388,14 +1443,14 @@ class SandboxSyncKey:
     PRESENT: Whether that file existed before the call.
     ENABLED: The confinement switch as recorded in the file, or null when unrecorded.
     ALLOW_UNSANDBOXED: The unsandboxed-retry switch as recorded in the file, or null when unrecorded.
-    ADDED_READ: Read-allowlist entries the sync appended.
-    ADDED_WRITE: Write-allowlist entries the sync appended.
-    REMOVED_READ: Read-allowlist entries the sync pruned as dead plugin-cache versions.
-    REMOVED_WRITE: Write-allowlist entries the sync pruned as dead plugin-cache versions.
-    MISSING_READ: Resolved read targets no recorded entry covers.
-    MISSING_WRITE: Resolved write targets no recorded entry covers.
+    ADDED_READ: Read-allowlist entries the rebuilt file grants and the previous file did not.
+    ADDED_WRITE: Write-allowlist entries the rebuilt file grants and the previous file did not.
+    REMOVED_READ: Read-allowlist entries the previous file recorded and the rebuild dropped.
+    REMOVED_WRITE: Write-allowlist entries the previous file recorded and the rebuild dropped.
+    MISSING_READ: Read locations a rebuild would grant that the file does not record.
+    MISSING_WRITE: Write locations a rebuild would grant that the file does not record.
     DRIFT: Dotted sandbox keys on which the settings' declaration and the file disagree; an undeclared
-      switch and a recorded path allowlist entry are never drift.
+      switch is never drift.
     CHANGED: Whether the sync rewrote the file.
   """
 
@@ -1407,20 +1462,20 @@ class SandboxSyncKey:
   ENABLED = "enabled"
   # The unsandboxed-retry switch as recorded in the file, or null when unrecorded.
   ALLOW_UNSANDBOXED = "allow_unsandboxed"
-  # Read-allowlist entries the sync appended.
+  # Read-allowlist entries the rebuilt file grants and the previous file did not.
   ADDED_READ = "added_read"
-  # Write-allowlist entries the sync appended.
+  # Write-allowlist entries the rebuilt file grants and the previous file did not.
   ADDED_WRITE = "added_write"
-  # Read-allowlist entries the sync pruned as dead plugin-cache versions.
+  # Read-allowlist entries the previous file recorded and the rebuild dropped.
   REMOVED_READ = "removed_read"
-  # Write-allowlist entries the sync pruned as dead plugin-cache versions.
+  # Write-allowlist entries the previous file recorded and the rebuild dropped.
   REMOVED_WRITE = "removed_write"
-  # Resolved read targets no recorded entry covers.
+  # Read locations a rebuild would grant that the file does not record.
   MISSING_READ = "missing_read"
-  # Resolved write targets no recorded entry covers.
+  # Write locations a rebuild would grant that the file does not record.
   MISSING_WRITE = "missing_write"
-  # Dotted sandbox keys on which the settings' declaration and the file disagree; an undeclared switch and a recorded
-  # path allowlist entry are never drift.
+  # Dotted sandbox keys on which the settings' declaration and the file disagree; an undeclared switch is never
+  # drift.
   DRIFT = "drift"
   # Whether the sync rewrote the file.
   CHANGED = "changed"
@@ -1429,7 +1484,7 @@ class SandboxSyncKey:
 # ----------------------------------------------------------------------------------------
 class JobArtifact:
   """
-  Per-attempt forensic and claim-record filenames written inside a job bundle directory.
+  Filenames the runtime writes inside a job bundle directory over the job's attempts.
 
   Attributes:
     DEAD_JSON: The forensic payload describing a job marked dead.
@@ -1456,6 +1511,10 @@ class JobArtifact:
       session left in its worktree; `attempt` is the number of the job's earlier claims.
     TRANSIENT_RESPONSE: The name template under which a claim keeps the transient-error response an earlier attempt
       left; `attempt` is the number of the job's earlier claims.
+    SPAWN_SETTINGS: The Claude Code settings file the pump writes before each spawn of the job and names on its
+      command line.
+    SPAWN_PROMPT: The system-prompt file the pump writes before each spawn of a job whose project carries expert
+      instructions: the runtime contract followed by those instructions.
   """
 
   # The forensic payload describing a job marked dead.
@@ -1498,6 +1557,11 @@ class JobArtifact:
   # The name template under which a claim keeps the transient-error response an earlier attempt left; `attempt` is
   # the number of the job's earlier claims.
   TRANSIENT_RESPONSE = "response.transient-{attempt}.json"
+  # The Claude Code settings file the pump writes before each spawn of the job and names on its command line.
+  SPAWN_SETTINGS = "spawn.settings.json"
+  # The system-prompt file the pump writes before each spawn of a job whose project carries expert instructions: the
+  # runtime contract followed by those instructions.
+  SPAWN_PROMPT = "spawn.prompt.md"
 
 
 # ----------------------------------------------------------------------------------------
@@ -1577,6 +1641,8 @@ class JobErrorCategory:
     LOGICAL: A config-level fault the pump can attribute deterministically.
     TRANSIENT: A spawn-level fault that may succeed on a later retry.
     UNCOMMITTED_CHANGES: A clean exit that left the working tree dirty.
+    SANDBOX_DENIED: A run in which the sandbox refused a write of a plugin's check or test command; the job is
+      blocked, never retried.
   """
 
   # A config-level fault the pump can attribute deterministically.
@@ -1585,6 +1651,9 @@ class JobErrorCategory:
   TRANSIENT = "transient"
   # A clean exit that left the working tree dirty.
   UNCOMMITTED_CHANGES = "uncommitted_changes"
+  # A run in which the sandbox refused a write of a plugin's check or test command; the job is blocked, never
+  # retried.
+  SANDBOX_DENIED = "sandbox_denied"
 
 
 # ----------------------------------------------------------------------------------------

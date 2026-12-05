@@ -10,9 +10,9 @@ source_skills:
   - lazy-data.code-reviewer
   - lazy-data.domain-writer
   - lazy-data.contract-writer
-last_regen: 2026-12-03
-source_sha: 1b62453c4ad8bc1505ed6d5a52d3757a589215a2
-surface_sha: 484c8c3dd25c16ac31097bda958300e81bce4cc418b16c8f922e2c6a7de59baf
+last_regen: 2026-12-05
+source_sha: 70ceec221590033e97fd538268beeafd23b34949
+surface_sha: 54da4ff2bcb656d3c1e6b80dc4cb87ccaebfc73ad09791b2a3d285fa865857e8
 ---
 
 # Frequently asked questions

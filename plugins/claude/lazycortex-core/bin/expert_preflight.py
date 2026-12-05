@@ -12,9 +12,10 @@ fast instead of eating a live routine's wall timeout. Alongside the
 per-expert verdicts it reports the checkout-level conditions that make a launch
 harmful rather than broken: an inbox already driven by another daemon on this
 host, a sandbox whose unsandboxed-retry switch is not recorded closed (fail),
-and a sandbox allowlist that does not cover a location its own entries
-resolve to (fail for write, warn for read) — a confined spawn is checked
-against the resolved path, so every write through such a symlink fails. It also reports a
+and a sandbox allowlist that does not record a location its rebuild would grant
+(fail for write, warn for read) — the checkout, the daemon write root, the local
+overlay's paths, or a location one of them reaches through a symlink, which a
+confined spawn is checked against. It also reports a
 `permissions.additionalDirectories` entry under a macOS TCC-gated location in the tracked
 `.claude/settings.json` (fail) or in the local overlay `.claude/settings.local.json` (warn),
 either of those files failing to parse (fail), and, per expert whose `setting_sources` includes
@@ -38,7 +39,7 @@ from pathlib import Path
 
 from typing import TYPE_CHECKING
 if TYPE_CHECKING:
-  pass
+  from collections.abc import Mapping
 
 
 _BIN = Path(__file__).resolve().parent
@@ -49,14 +50,22 @@ if str(_BIN) not in sys.path:
 # sys.path
 # pylint: disable-next=import-error,wrong-import-position
 from expert_pump import (  # noqa: E402
+  build_work_dir_settings,
+  load_spawn_prompt,
+  CORE_PLUGIN,
   build_expert_argv,
+  load_spawn_settings,
   DEFAULT_EXPERT_PRIORITY,
   EXPERT_PRIORITY_KEY,
   filter_tcc_protected,
   get_additional_dirs,
   is_expert_priority,
   normalize_mcp_config,
+  normalize_plugins,
+  parse_agent_plugin,
   normalize_setting_sources,
+  resolve_user_instructions_file,
+  USER_SETTING_SOURCE,
   VALID_SETTING_SOURCES,
 )
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
@@ -103,6 +112,7 @@ from constants import (  # noqa: E402
   HaltReason,
   InboxGuardKey,
   JobConfigKey,
+  ProjectInstructionFile,
   RateLimitGuardKey,
   RoutineKey,
   RoutineType,
@@ -146,6 +156,65 @@ _MCP_TIMEOUT_MS = "15000"
 # without doing any of the expert's real work.
 _PROBE_PROMPT = "Reply with exactly PREFLIGHT_OK and use no tools."
 _PROBE_OK_TOKEN = "PREFLIGHT_OK"
+# The name prefix of the temporary system-prompt file a probe writes when the checkout carries expert instructions.
+_PROBE_PROMPT_PREFIX = "lazy_preflight_prompt_"
+# The size above which a project's expert instructions file earns a warning: every job request carries it.
+_EXPERTS_FILE_WARN_BYTES = 4096
+# The tail of the path of Claude Code's per-project memory file under its projects directory.
+_MEMORY_FILE_SUFFIX = f"{os.sep}memory{os.sep}MEMORY.md"
+
+
+# ----------------------------------------------------------------------------------------
+class _SessionKey:
+  """
+  Names Claude Code uses in a session's stream-json frames and in the session record it keeps on disk.
+
+  Attributes:
+    PROJECTS_DIR: The directory under the user config directory that holds one folder of session records per
+      project.
+    RECORD_SUFFIX: The suffix of a session record file named after its session id.
+    TYPE: Key naming the kind of a frame or record entry.
+    SUBTYPE: Key naming the sub-kind of a frame.
+    SYSTEM: The `type` value of a system frame.
+    INIT: The `subtype` value of the frame a session opens with.
+    SESSION_ID: Key holding the session id in a frame.
+    ASSISTANT: The `type` value of the first model reply, which ends the session's start-up entries.
+    ATTACHMENT: Key holding an entry's attachment.
+    INSTRUCTIONS: The `type` value of the attachment that lists the loaded instruction files.
+    FILES: Key holding the list of loaded instruction files.
+    PATH: Key holding one loaded file's path.
+    PLUGINS: Key holding the plugins a session loaded, in its opening frame.
+    NAME: Key holding one loaded plugin's name.
+  """
+
+  # The directory under the user config directory that holds one folder of session records per project.
+  PROJECTS_DIR = "projects"
+  # The suffix of a session record file named after its session id.
+  RECORD_SUFFIX = ".jsonl"
+  # Key naming the kind of a frame or record entry.
+  TYPE = "type"
+  # Key naming the sub-kind of a frame.
+  SUBTYPE = "subtype"
+  # The `type` value of a system frame.
+  SYSTEM = "system"
+  # The `subtype` value of the frame a session opens with.
+  INIT = "init"
+  # Key holding the session id in a frame.
+  SESSION_ID = "session_id"
+  # The `type` value of the first model reply, which ends the session's start-up entries.
+  ASSISTANT = "assistant"
+  # Key holding an entry's attachment.
+  ATTACHMENT = "attachment"
+  # The `type` value of the attachment that lists the loaded instruction files.
+  INSTRUCTIONS = "instructions"
+  # Key holding the list of loaded instruction files.
+  FILES = "files"
+  # Key holding one loaded file's path.
+  PATH = "path"
+  # Key holding the plugins a session loaded, in its opening frame.
+  PLUGINS = "plugins"
+  # Key holding one loaded plugin's name.
+  NAME = "name"
 
 
 # ----------------------------------------------------------------------------------------
@@ -219,6 +288,13 @@ class ResultKey:
     AGENT_RESOLVED: Whether the probe resolved the agent (vs. the default assistant).
     SERVERS: The per-server classification list of the probe.
     BEST_EFFORT_PLUGIN_DIRS: Whether plugin-dir resolution was left best-effort.
+    MISSING_PLUGINS: The plugins the expert needs that the probe session did not load, or null when that could not
+      be read.
+    PROJECT_INSTRUCTIONS_LEAKED: Whether the probe loaded the project's operator instructions although the project
+      carries expert ones, or null when the project has none or that could not be read.
+    USER_INSTRUCTIONS_LEAKED: Whether the probe loaded the operator's user-scope `CLAUDE.md` or Claude Code's
+      per-project memory file although the expert does not opt into the user scope, or null when that could not be
+      read or the expert opts in.
     STATUS: A server's MCP-init status.
     DETAIL: A short human-readable detail line.
     KIND: The fix-proposal kind.
@@ -263,6 +339,14 @@ class ResultKey:
   SERVERS = "servers"
   # Whether plugin-dir resolution was left best-effort.
   BEST_EFFORT_PLUGIN_DIRS = "best_effort_plugin_dirs"
+  # Whether the probe loaded the operator's user-scope `CLAUDE.md` or Claude Code's per-project memory file although
+  # the expert does not opt into the user scope, or null when that could not be read or the expert opts in.
+  USER_INSTRUCTIONS_LEAKED = "user_instructions_leaked"
+  # The plugins the expert needs that the probe session did not load, or null when that could not be read.
+  MISSING_PLUGINS = "missing_plugins"
+  # Whether the probe loaded the project's operator instructions although the project carries expert ones, or null
+  # when the project has none or that could not be read.
+  PROJECT_INSTRUCTIONS_LEAKED = "project_instructions_leaked"
   # A server's MCP-init status.
   STATUS = "status"
   # A short human-readable detail line.
@@ -559,7 +643,7 @@ def _repo_checks(repo: Path) -> list[dict]:
 
   Launchability is not only a property of one expert's config: a checkout whose inbox is already
   driven by another daemon on this host dispatches every file twice, a checkout whose sandbox
-  allowlist does not cover a location it is meant to reach fails every write through it silently,
+  allowlist does not record a location its rebuild would grant fails every write there silently,
   and a checkout whose Claude settings files carry gated directories breaks every spawn that loads
   them. These conditions apply to every expert dispatched from this checkout, so they belong in the
   same verdict document rather than in any one expert's per-expert findings.
@@ -588,7 +672,8 @@ def _repo_checks(repo: Path) -> list[dict]:
   return [
     _build_finding(Level.FAIL, f"inbox ownership: {finding[InboxGuardKey.DETAIL]}")
     for finding in check_inbox_collision(repo)
-  ] + _sandbox_checks(repo) + _settings_scope_checks(repo) + _checkout_limit_checks(repo)
+  ] + _sandbox_checks(repo) + _settings_scope_checks(repo) + _checkout_limit_checks(repo) \
+    + _experts_file_checks(repo)
 
 
 def _read_settings_doc(path: Path) -> tuple[object, str | None]:
@@ -702,13 +787,14 @@ def _user_scope_checks() -> list[dict]:
 
 def _sandbox_checks(repo: Path) -> list[dict]:
   """
-  Validate that the sandbox scope of a checkout grants what its allowlist entries reach and
-  records what its settings declare.
+  Validate that the sandbox scope of a checkout records what a rebuild from its sources would
+  grant and what its settings declare.
 
-  A confined spawn is checked against the location the operating system resolves, so an
-  entry reached through a symlink permits nothing where the data actually lives: every
-  write lands as `Operation not permitted` and every job dispatched into that directory
-  fails, one after another, with nothing in the config looking wrong. A checkout with no
+  A confined spawn is checked against the location the operating system resolves, so a
+  location the file does not record — the daemon write root, a path the local overlay names,
+  or the target of a symlink one of them holds — permits nothing: every write lands as
+  `Operation not permitted` and every job dispatched into that directory fails, one after
+  another, with nothing in the config looking wrong. A checkout with no
   sandbox file spawns unconfined and has nothing to report — unless its settings declare
   sandbox keys, which then reach no spawn at all.
 
@@ -718,9 +804,9 @@ def _sandbox_checks(repo: Path) -> list[dict]:
   Returns:
     One `fail` finding when sandbox keys are declared but no file records them, one `warn` per
     sandbox key on which the file and the declaration disagree, one `fail` when the unsandboxed-retry switch is
-    not recorded closed, one `fail` per uncovered write location and one `warn` per uncovered
-    read location; empty when the recorded scope reaches everything with the retry closed and
-    nothing drifts, when confinement is recorded as off, or when nothing is recorded or declared.
+    not recorded closed, one `fail` per write location a rebuild would grant that the file does not record and one
+    `warn` per such read location; empty when the recorded scope holds everything a rebuild grants with the retry
+    closed and nothing drifts, when confinement is recorded as off, or when nothing is recorded or declared.
 
   Raises:
     json.JSONDecodeError: If the tracked `lazy.settings.json` or its local overlay is not valid JSON.
@@ -750,19 +836,23 @@ def _sandbox_checks(repo: Path) -> list[dict]:
     for key in result[SandboxSyncKey.DRIFT]
   ]
 
-  # the retry hatch is a finding whenever it is not recorded closed — Claude Code defaults it to open;
-  # then one finding per uncovered write location and one per uncovered read location
+  # the retry hatch is a finding whenever it is not recorded closed — Claude Code defaults it to open, and only the
+  # local overlay can have opened it;
+  # then one finding per write location and one per read location the file lacks
   return drift + ([] if result[SandboxSyncKey.ALLOW_UNSANDBOXED] is False else [
     _build_finding(Level.FAIL, f"sandbox {SandboxKey.ALLOW_UNSANDBOXED} is not recorded as false — a command the "
                                f"sandbox blocks is retried unsandboxed and only meets the permission check, so a "
-                               f"confined spawn can still write outside its scope on the second try; {remedy}")
+                               f"confined spawn can still write outside its scope on the second try; the switch is "
+                               f"read only from `.claude/lazy.settings.local.json`, so drop a `true` there, then "
+                               f"{remedy}")
   ]) + [
-    _build_finding(Level.FAIL, f"sandbox allowWrite does not cover '{location}' — a confined spawn is checked "
-                               f"against the resolved path, so every write through that symlink fails; {remedy}")
+    _build_finding(Level.FAIL, f"sandbox allowWrite does not record '{location}', which its sources grant — a "
+                               f"confined spawn is checked against the resolved path, so every write there fails; "
+                               f"{remedy}")
     for location in result[SandboxSyncKey.MISSING_WRITE]
   ] + [
-    _build_finding(Level.WARN, f"sandbox allowRead does not cover '{location}' — a confined spawn cannot read "
-                               f"through that symlink; {remedy}")
+    _build_finding(Level.WARN, f"sandbox allowRead does not record '{location}', which its sources grant — a "
+                               f"confined spawn cannot read there; {remedy}")
     for location in result[SandboxSyncKey.MISSING_READ]
   ]
 
@@ -870,6 +960,7 @@ def _static_checks(repo: Path, expert: str, entry: dict | None) -> list[dict]:
   # delegate the two structured settings blocks to their own checkers
   findings.extend(_mcp_config_checks(repo, entry.get(JobConfigKey.MCP_CONFIG)))
   findings.extend(_setting_sources_checks(entry.get(JobConfigKey.SETTING_SOURCES)))
+  findings.extend(_validate_plugins(entry.get(JobConfigKey.PLUGINS)))
   findings.extend(_priority_checks(entry))
   findings.extend(_limit_checks(repo, expert))
 
@@ -918,6 +1009,8 @@ def _static_checks(repo: Path, expert: str, entry: dict | None) -> list[dict]:
   return findings
 
 
+# waiver: `object` is the honest type — the value comes from a settings or JSON document as written and is
+# narrowed with isinstance inside
 def _mcp_config_checks(repo: Path, mcp_config: object) -> list[dict]:
   """
   Validate that each declared `mcp_config` path exists and parses as JSON.
@@ -969,6 +1062,8 @@ def _mcp_config_checks(repo: Path, mcp_config: object) -> list[dict]:
   return findings
 
 
+# waiver: `object` is the honest type — the value comes from a settings or JSON document as written and is
+# narrowed with isinstance inside
 def _setting_sources_checks(setting_sources: object) -> list[dict]:
   """
   Flag any declared `setting_sources` value outside the recognized scope set.
@@ -1006,6 +1101,38 @@ def _setting_sources_checks(setting_sources: object) -> list[dict]:
 
   # one warning per unrecognized scope
   return findings
+
+
+# waiver: `object` is the honest type — the value comes from a settings or JSON document as written and is
+# narrowed with isinstance inside
+def _validate_plugins(value: object) -> list[dict]:
+  """
+  Flag a declared `plugins` value the runtime cannot use as written.
+
+  Args:
+    value: The expert's `plugins` value, or None when it declares none.
+
+  Returns:
+    One `warn` finding when the value is not a list, or is a list holding an item that is not a non-empty string;
+    empty otherwise.
+  """
+
+  # guard: no declared list — the job keeps the default set
+  if value is None:
+    return []
+
+  # a value that is not a list falls back to the default set, so the operator is told it is ignored
+  if not isinstance(value, list):
+    # waiver: one-off human-facing message
+    return [ _build_finding(Level.WARN, "plugins must be a list of plugin names; the value is ignored") ]
+
+  # an item that names no plugin is dropped from the list, so the operator is told
+  if any(not isinstance(item, str) or not item for item in value):
+    # waiver: one-off human-facing message
+    return [ _build_finding(Level.WARN, "plugins carries an item that is not a plugin name; the item is dropped") ]
+
+  # a list of names is clean
+  return []
 
 
 def _priority_checks(entry: dict) -> list[dict]:
@@ -1070,12 +1197,45 @@ def _limit_checks(repo: Path, expert: str) -> list[dict]:
   return findings
 
 
+def _experts_file_checks(repo: Path) -> list[dict]:
+  """
+  Flag a project's expert instructions file grown past the size every job request can carry cheaply.
+
+  Args:
+    repo: Repository root whose `.claude/EXPERTS.md` is measured.
+
+  Returns:
+    One `warn` finding when the file is larger than the threshold; empty when it is smaller or absent.
+  """
+
+  # Domain(runtime.preflight):
+  # # A large expert instructions file is reported, never refused
+  # A project's expert instructions ride in every request of every job of the project, so each extra kilobyte is
+  # paid many times a day. A file above four kilobytes is therefore reported as a warning, so the operator sees the
+  # cost; the expert still launches, because a long file is a cost, not a fault.
+
+  # guard: an absent or unreadable file has no size to judge
+  try:
+    size = (repo / ProjectInstructionFile.EXPERTS).stat().st_size
+  except OSError:
+    return []
+
+  # the file rides in every request of every job, so its size is reported, never refused
+  if size <= _EXPERTS_FILE_WARN_BYTES:
+    return []
+  return [ _build_finding(
+    Level.WARN, f"{ProjectInstructionFile.EXPERTS} is {size} bytes, above {_EXPERTS_FILE_WARN_BYTES}: "
+    "every request of every job of this project carries it",
+  ) ]
+
+
 def _checkout_limit_checks(repo: Path) -> list[dict]:
   """
   Flag the checkout-wide spend-limit block and provider registry entries every expert's job would meet.
 
   Args:
-    repo: Repository root whose settings hold the `models` block and the providers registry.
+    repo: Repository root whose settings hold the `models` block and whose local settings overlay holds the
+      providers registry.
 
   Returns:
     A `fail` finding for a malformed `models` block and a `warn` finding for a `providers` entry under the
@@ -1140,6 +1300,8 @@ def _is_known_model(repo: Path, model: str) -> bool:
   return False
 
 
+# waiver: `object` is the honest type — the value comes from a settings or JSON document as written and is
+# narrowed with isinstance inside
 def _read_config_servers(repo: Path, mcp_config: object) -> list[str]:
   """
   List the server names declared across an expert's MCP-config files.
@@ -1309,6 +1471,251 @@ def _classify_servers(debug_text: str, declared_servers: list[str], *, timed_out
   return servers
 
 
+def _parse_probe_init_frame(stdout: str) -> dict | None:
+  """
+  Read the opening frame of a probe's stream-json output.
+
+  Args:
+    stdout: The probe's captured standard output.
+
+  Returns:
+    The opening frame, or None when the session never opened.
+  """
+
+  # the opening system frame describes the session; every other line is skipped
+  for line in stdout.splitlines():
+    # guard: a line that is not JSON is no frame
+    try:
+      frame = json.loads(line)
+    except json.JSONDecodeError:
+      continue
+
+    # the first opening frame is the session's own
+    if isinstance(frame, dict) and frame.get(_SessionKey.TYPE) == _SessionKey.SYSTEM \
+        and frame.get(_SessionKey.SUBTYPE) == _SessionKey.INIT:
+      return frame
+
+  # no opening frame: the session never started
+  return None
+
+
+def _parse_probe_session_id(stdout: str) -> str | None:
+  """
+  Read the session id off the opening frame of a probe's stream-json output.
+
+  Args:
+    stdout: The probe's captured standard output.
+
+  Returns:
+    The session id, or None when no opening frame carries one.
+  """
+
+  # guard: a session that never opened has no id
+  if (frame := _parse_probe_init_frame(stdout)) is None:
+    return None
+
+  # the id is a non-empty string or nothing
+  session_id = frame.get(_SessionKey.SESSION_ID)
+  return session_id if isinstance(session_id, str) and session_id else None
+
+
+def _parse_probe_plugins(stdout: str) -> set[str] | None:
+  """
+  Read the names of the plugins a probe session loaded off its opening frame.
+
+  Args:
+    stdout: The probe's captured standard output.
+
+  Returns:
+    The loaded plugin names, empty when the frame's list is empty, or None when the session never opened or its
+    frame carries no plugin list.
+  """
+
+  # the opening frame carries the session's plugin list
+  frame = _parse_probe_init_frame(stdout)
+  plugins = frame.get(_SessionKey.PLUGINS) if frame is not None else None
+
+  # guard: no plugin list — nothing is known
+  if not isinstance(plugins, list):
+    return None
+
+  # each entry names one loaded plugin
+  return {
+    item[_SessionKey.NAME] for item in plugins
+    if isinstance(item, dict) and isinstance(item.get(_SessionKey.NAME), str)
+  }
+
+
+def _find_all_missing_plugins(stdout: str, entry: dict) -> list[str] | None:
+  """
+  List the plugins an expert needs that its probe session did not load.
+
+  Args:
+    stdout: The probe's captured standard output.
+    entry: The `experts[<expert>]` settings block.
+
+  Returns:
+    The needed plugins the session lacks, sorted; empty when it has them all, and None when the session's plugin
+    list could not be read.
+  """
+
+  # guard: no plugin list from the session — nothing is known
+  if (loaded := _parse_probe_plugins(stdout)) is None:
+    return None
+
+  # the expert needs its agent's plugin, the core plugin and every plugin it names
+  listed = normalize_plugins(entry.get(JobConfigKey.PLUGINS)) or []
+  needed = { CORE_PLUGIN, parse_agent_plugin(entry.get(JobConfigKey.AGENT) or ""), *listed }
+  return sorted(name for name in needed if isinstance(name, str) and name and name not in loaded)
+
+
+def _read_instruction_files(record: Path) -> list[str] | None:
+  """
+  List the instruction files a session record says were loaded before the first model reply.
+
+  Args:
+    record: The session record file.
+
+  Returns:
+    The loaded files' paths as the record spells them, or None when the record cannot be read.
+  """
+
+  # guard: an unreadable record proves nothing either way
+  try:
+    # waiver: stdlib encoding idiom
+    lines = record.read_text(
+      encoding = "utf-8",
+      # waiver: stdlib decode-error mode, not a domain constant
+      errors = "replace",
+    ).splitlines()
+  except OSError:
+    return None
+
+  # the start-up entries end at the first model reply; every instructions attachment before it counts
+  files: list[str] = []
+  for line in lines:
+    # guard: a line that is not JSON is no entry
+    try:
+      entry = json.loads(line)
+    except json.JSONDecodeError:
+      continue
+
+    # guard: a line that is not an entry carries nothing
+    if not isinstance(entry, dict):
+      continue
+
+    # the first model reply closes the start-up entries, so the scan stops there
+    if entry.get(_SessionKey.TYPE) == _SessionKey.ASSISTANT:
+      break
+
+    # an instructions attachment lists the loaded files by path
+    attachment = entry.get(_SessionKey.ATTACHMENT)
+    if isinstance(attachment, dict) and attachment.get(_SessionKey.TYPE) == _SessionKey.INSTRUCTIONS:
+      files.extend(
+        item[_SessionKey.PATH] for item in attachment.get(_SessionKey.FILES) or []
+        if isinstance(item, dict) and isinstance(item.get(_SessionKey.PATH), str)
+      )
+  return files
+
+
+def _read_probe_instruction_files(stdout: str, env: Mapping[str, str]) -> list[str] | None:
+  """
+  List the instruction files the probe session loaded, from the session record Claude Code kept.
+
+  Args:
+    stdout: The probe's captured standard output.
+    env: The environment the probe ran with; read for Claude Code's config-directory override.
+
+  Returns:
+    The loaded files' paths, or None when the session or its record cannot be found.
+  """
+  # guard: a probe that never opened a session left no record
+  if (session_id := _parse_probe_session_id(stdout)) is None:
+    return None
+
+  # the session records live under the user config directory, one folder per project
+  projects = resolve_user_instructions_file(env).parent / _SessionKey.PROJECTS_DIR
+
+  # guard: no records directory — nothing to read
+  try:
+    folders = os.listdir(projects)
+  except OSError:
+    return None
+
+  # the record sits in the folder of the project the probe ran in, named after the session
+  for folder in folders:
+    record = projects / folder / f"{session_id}{_SessionKey.RECORD_SUFFIX}"
+    if record.is_file():
+      return _read_instruction_files(record)
+
+  # no folder holds the session's record
+  return None
+
+
+def _write_probe_prompt(repo: Path, contract_path: Path) -> tuple[Path, str | None]:
+  """
+  Write the system prompt a probe spawn appends, the way the pump would compose it for a job of this checkout.
+
+  Notes:
+    - Writes a temporary file when the checkout carries expert instructions; `_remove_probe_prompt` removes it.
+    - A temporary file that could not be filled is removed before the reason is returned.
+
+  Args:
+    repo: Repository root the probe runs in.
+    contract_path: The expert runtime contract file.
+
+  Returns:
+    The prompt file to append and None, or the contract file and the reason when the prompt could not be composed
+    or its temporary file could not be written.
+  """
+  # guard: a prompt that cannot be composed or written is a refusal the pump would meet too
+  try:
+    text = load_spawn_prompt(contract_path, repo)
+
+    # guard: without expert instructions the contract is the whole prompt, as it is for a job
+    if text is None:
+      return contract_path, None
+
+    # the composed prompt lands in a temp file a probe removes once the session is over; a failed write
+    # removes the file before the failure is reported
+    # waiver: temp-file naming idiom, not a domain constant
+    handle, path = tempfile.mkstemp(prefix = _PROBE_PROMPT_PREFIX, suffix = ".md")
+    try:
+      os.write(handle, text.encode("utf-8"))
+    except OSError:
+      _remove_probe_prompt(Path(path))
+      raise
+    finally:
+      os.close(handle)
+  except (OSError, UnicodeDecodeError) as error:
+    return contract_path, f"spawn prompt could not be composed: {error}"
+
+  # the written prompt is what the probe appends
+  return Path(path), None
+
+
+def _remove_probe_prompt(path: Path) -> None:
+  """
+  Remove a prompt file the probe wrote for itself, leaving any other file alone.
+
+  Notes:
+    - Deletes the file when its name carries the probe's own prefix; a failed removal is ignored.
+
+  Args:
+    path: The prompt file the probe appended.
+  """
+
+  # guard: the shipped contract is never the probe's to remove
+  if not path.name.startswith(_PROBE_PROMPT_PREFIX):
+    return
+
+  # a leftover temp file is harmless, so a failed removal is not reported
+  try:
+    path.unlink()
+  except OSError:
+    pass
+
+
 def _read_and_unlink_debug_file(debug_file: str) -> str:
   """
   Read and then remove a probe's temporary debug-log file.
@@ -1348,9 +1755,11 @@ def _apply_provider_probe(repo: Path, entry: dict,
 
   Notes:
     - Rewrites `env` in place when the provider resolves and its token is found.
+    - The providers registry and the daemon's token variable name come from the local settings overlay only.
 
   Args:
-    repo: Repository root whose settings hold the providers registry and the agent tiers.
+    repo: Repository root whose local settings overlay holds the providers registry and whose settings hold the
+      agent tiers.
     entry: The `experts[<expert>]` settings block; carries a `provider` key.
     env: Probe spawn environment to rewrite.
 
@@ -1420,6 +1829,12 @@ def _run_probe(repo: Path, entry: dict, *, expert: str | None = None) -> dict:
       is left untouched.
     - May record the shared rate-limit flag when a probe frame trips the guard; a failed write is
       reported on stderr and never fails the probe.
+    - Reads the repository's sandbox settings file, the project, local and, when the expert opts in, user settings
+      files, and the rules directories of the plugins the job leaves out, to compose the settings the probe spawn
+      runs with.
+    - Reads the session record Claude Code keeps for the probe session under the user config directory.
+    - When the checkout carries expert instructions, writes a temporary prompt file for the probe session and
+      removes it once the session is over.
 
   Args:
     repo: Repository root the probe spawn runs inside.
@@ -1428,10 +1843,15 @@ def _run_probe(repo: Path, entry: dict, *, expert: str | None = None) -> dict:
 
   Returns:
     A dynamic-result dict with `exit`, `duration_s`, `timed_out`, `spawn_error` (the message, or
-    `None` when the spawn started; carries the refusal message when the provider is refused
-    or the `models` block is malformed),
-    `agent_resolved`, a per-server `servers` list, and a
-    `best_effort_plugin_dirs` flag.
+    `None` when the spawn started; carries the refusal message when the provider is refused,
+    the `models` block is malformed, or the sandbox settings file or a loaded settings file cannot be read or
+    parsed),
+    `agent_resolved`, a per-server `servers` list, a `best_effort_plugin_dirs` flag,
+    `missing_plugins` (the plugins the expert needs that the session did not load; `None` when that is unknown),
+    `user_instructions_leaked` (whether the session loaded the operator's user-scope `CLAUDE.md` or Claude Code's
+    per-project `MEMORY.md` although the expert does not opt into the user scope; `None` when that is unknown),
+    and `project_instructions_leaked` (true when the checkout carries `.claude/EXPERTS.md` and the session loaded
+    its `CLAUDE.md`, `.claude/CLAUDE.md` or `CLAUDE.local.md`; `None` when there is no such file or it is unknown).
 
   Raises:
     json.JSONDecodeError: If the tracked `lazy.settings.json` or its local overlay is not valid JSON.
@@ -1456,11 +1876,27 @@ def _run_probe(repo: Path, entry: dict, *, expert: str | None = None) -> dict:
     except ModelLimitsConfigError as error:
       spawn_error = str(error)
 
+  # the spawn settings the pump would write into the job's bundle travel inline: a probe has no bundle; a sandbox
+  # file the pump could not read is a refusal it would meet too, so nothing is launched
+  settings: dict = {}
+  try:
+    loaded_settings = load_spawn_settings(
+      repo, env, setting_sources = entry.get(JobConfigKey.SETTING_SOURCES),
+      agent_ref = entry.get(JobConfigKey.AGENT) or "", plugins = entry.get(JobConfigKey.PLUGINS),
+    )
+    settings = build_work_dir_settings(loaded_settings, repo, repo = repo)
+  except (OSError, ValueError) as error:
+    spawn_error = spawn_error or f"spawn settings could not be composed: {error}"
+
+  # the system prompt the pump would write: the contract alone, or followed by the project's expert instructions
+  prompt_path, prompt_error = _write_probe_prompt(repo, _resolve_contract_path())
+  spawn_error = spawn_error or prompt_error
+
   # build the same command line the pump would spawn, then bolt on MCP debug output
   argv = build_expert_argv(
     repo, env,
-    contract_path = _resolve_contract_path(), model = model, mcp_config = mcp_config,
-    agent_ref = entry.get(JobConfigKey.AGENT) or "", prompt = _PROBE_PROMPT,
+    contract_path = prompt_path, model = model, mcp_config = mcp_config,
+    agent_ref = entry.get(JobConfigKey.AGENT) or "", prompt = _PROBE_PROMPT, settings = json.dumps(settings),
     setting_sources = entry.get(JobConfigKey.SETTING_SOURCES), max_budget_usd = max_budget_usd,
   )
 
@@ -1482,7 +1918,7 @@ def _run_probe(repo: Path, entry: dict, *, expert: str | None = None) -> dict:
   # run the probe spawn under a bounded timeout — an overrun counts as hung, not failed, and a
   # spawn the host refuses (binary not on PATH) counts as a spawn error the verdict reports
   try:
-    # spawn only when no provider refusal already settled the verdict — a refused provider is never probed
+    # spawn only when no refusal already settled the verdict — a refused provider or unreadable settings never probe
     if spawn_error is None:
       proc = subprocess.run(
         argv, cwd = repo, env = env,
@@ -1514,6 +1950,9 @@ def _run_probe(repo: Path, entry: dict, *, expert: str | None = None) -> dict:
   except OSError as error:
     sys.stderr.write(f"rate-limit guard: probe cannot write flag: {error}\n")
 
+  # a composed prompt the probe wrote for itself goes once the session is over
+  _remove_probe_prompt(prompt_path)
+
   # turn the raw run into per-server statuses plus the agent-resolution verdict
   return {
     ResultKey.EXIT: exit_code,
@@ -1525,7 +1964,73 @@ def _run_probe(repo: Path, entry: dict, *, expert: str | None = None) -> dict:
       _read_and_unlink_debug_file(debug_file), _read_config_servers(repo, mcp_config), timed_out = timed_out,
     ),
     ResultKey.BEST_EFFORT_PLUGIN_DIRS: best_effort,
+    ResultKey.MISSING_PLUGINS: _find_all_missing_plugins(stdout, entry),
+    ResultKey.USER_INSTRUCTIONS_LEAKED: _check_user_instructions_leak(
+      stdout, env, entry.get(JobConfigKey.SETTING_SOURCES),
+    ),
+    ResultKey.PROJECT_INSTRUCTIONS_LEAKED: _check_project_instructions_leak(stdout, env, repo),
   }
+
+
+def _check_user_instructions_leak(stdout: str, env: Mapping[str, str],
+                                  setting_sources: str | list[str] | None) -> bool | None:
+  """
+  Tell whether a probe session loaded the operator's user-scope instructions it should have left out.
+
+  Args:
+    stdout: The probe's captured standard output.
+    env: The environment the probe ran with.
+    setting_sources: The expert's declared setting scopes.
+
+  Returns:
+    True when the user-scope `CLAUDE.md` or Claude Code's per-project memory file was loaded although the expert
+    does not opt into the user scope, False when both were left out, and None when the expert opts in or the
+    session record could not be read.
+  """
+
+  # guard: an expert in the user scope gets the operator's instructions on purpose
+  if USER_SETTING_SOURCE in normalize_setting_sources(setting_sources):
+    return None
+
+  # guard: no readable session record — nothing is known
+  if (loaded := _read_probe_instruction_files(stdout, env)) is None:
+    return None
+
+  # the leak is the user-scope file among the loaded ones, compared by its literal path, or any project's memory file
+  memory_root = f"{resolve_user_instructions_file(env).parent / _SessionKey.PROJECTS_DIR}{os.sep}"
+  return str(resolve_user_instructions_file(env)) in loaded or any(
+    path.startswith(memory_root) and path.endswith(_MEMORY_FILE_SUFFIX) for path in loaded
+  )
+
+
+def _check_project_instructions_leak(stdout: str, env: Mapping[str, str], repo: Path) -> bool | None:
+  """
+  Tell whether a probe session loaded the project's operator instructions although the project has expert ones.
+
+  Args:
+    stdout: The probe's captured standard output.
+    env: The environment the probe ran with.
+    repo: Repository root the probe ran in.
+
+  Returns:
+    True when the project carries `.claude/EXPERTS.md` and the session loaded its `CLAUDE.md`, `.claude/CLAUDE.md`
+    or `CLAUDE.local.md`; False when it loaded none of them; None when the project has no expert instructions or
+    the session record could not be read.
+  """
+
+  # guard: a project without expert instructions keeps its operator instructions on purpose
+  if not (repo / ProjectInstructionFile.EXPERTS).is_file():
+    return None
+
+  # guard: no readable session record — nothing is known
+  if (loaded := _read_probe_instruction_files(stdout, env)) is None:
+    return None
+
+  # the leak is any of the three operator instruction files of this checkout among the loaded ones
+  operator_files = { str(repo / rel) for rel in (
+    ProjectInstructionFile.ROOT, ProjectInstructionFile.DOT_CLAUDE, ProjectInstructionFile.LOCAL,
+  ) }
+  return any(path in operator_files for path in loaded)
 
 
 def _propose_fixes(expert: str, static: list[dict], dynamic: dict | None) -> list[dict]:
@@ -1623,7 +2128,10 @@ def _compute_verdict(static: list[dict], dynamic: dict | None) -> str:
 
   Returns:
     `fail` when any static finding is `fail` or the probe reported a spawn error, a hang, a
-    non-zero exit with an unresolved agent, or a bad server status; `ok` otherwise.
+    non-zero exit with an unresolved agent, a bad server status, loaded user instructions the expert
+    did not opt into (the user-scope `CLAUDE.md` or the user-scope memory file), a missing plugin the
+    expert needs, or a session that loaded the project's operator instructions
+    (`project_instructions_leaked` true); `ok` otherwise.
   """
 
   # Domain(runtime.preflight):
@@ -1636,7 +2144,10 @@ def _compute_verdict(static: list[dict], dynamic: dict | None) -> str:
   # probe the runtime did try to run but the host refused to launch at all is a different case: an
   # expert that cannot be started cannot serve, so a refused launch fails it just as a probe that ran
   # and went wrong does. A probe that did run fails the expert on a wall-clock hang, an agent that
-  # never proved it resolved, or any declared server landing in an unhealthy state.
+  # never proved it resolved, any declared server landing in an unhealthy state, a session that
+  # loaded the operator's personal instructions or memory although the expert never opted into
+  # them, a session that lacks a plugin the expert works with, or a session that loaded the
+  # project's operator instructions although the project wrote instructions for its experts.
 
   # any hard static failure fails the expert regardless of the probe
   if any(finding.get(ResultKey.LEVEL) == Level.FAIL for finding in static):
@@ -1664,6 +2175,18 @@ def _compute_verdict(static: list[dict], dynamic: dict | None) -> str:
 
   # any declared server hit a bad init status
   if any(srv.get(ResultKey.STATUS) in _BAD_STATUSES for srv in dynamic.get(ResultKey.SERVERS, [])):
+    return Verdict.FAIL
+
+  # the spawn loaded the operator's personal instructions a job must never see
+  if dynamic.get(ResultKey.USER_INSTRUCTIONS_LEAKED):
+    return Verdict.FAIL
+
+  # the spawn lacks a plugin whose skills or agents the expert works with
+  if dynamic.get(ResultKey.MISSING_PLUGINS):
+    return Verdict.FAIL
+
+  # the spawn loaded the project's operator instructions although the project wrote expert ones
+  if dynamic.get(ResultKey.PROJECT_INSTRUCTIONS_LEAKED):
     return Verdict.FAIL
 
   # a probe that ran clean on a clean static pass

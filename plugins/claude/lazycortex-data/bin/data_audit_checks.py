@@ -99,6 +99,7 @@ ARTIFACTS = (
   "references/lazy-data.checking-guidelines.md",
   "bin/lazycortex-data",
   "bin/chk",
+  "bin/_job_cache.sh",
   "bin/dcf.py",
   "bin/yml.py",
   "bin/data_blocks.py",

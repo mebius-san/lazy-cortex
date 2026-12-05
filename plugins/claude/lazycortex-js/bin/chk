@@ -33,7 +33,8 @@
 #              --render; --base <ref> widens the scope from the last commit to a work-start ref;
 #              exits 2 while the review is pending
 #   pch        WebStorm / PyCharm offline inspections (shipped: bin/js_pch.py) — standalone, NOT in
-#              `all`; skipped with exit 0 unless package.json has "lazy-js": { "pch": ... }
+#              `all`; skipped with exit 0 unless package.json has "lazy-js": { "pch": ... }; manual
+#              only — skipped with exit 0 inside a daemon expert job (LAZYCORTEX_JOB_CACHE_DIR set)
 #
 # Usage:
 #   chk <subcommand> [path ...] [-q]      (default path: `.`; -q is accepted as a no-op)
@@ -43,7 +44,8 @@
 #   tsc, eslint and pch need the project's node_modules, which the modules resolver
 #   (_ensure_modules.sh) verifies and — outside protected mode (LAZYCORTEX_PROTECTED) —
 #   configures from package.json the way `cfg` (cfg-js) does; review is pure Python
-#   (LAZYCORTEX_PYTHON, default python3).
+#   (LAZYCORTEX_PYTHON, default python3). With LAZYCORTEX_JOB_CACHE_DIR set and non-empty (a daemon
+#   expert job) the tools' caches go below it (_job_cache.sh); unset, nothing changes.
 #
 # Exit codes: 0 the phase passed (or pch was skipped); non-zero the checker's own failure code,
 # 1 for a missing subcommand, an unknown one, a missing tsconfig.json / eslint.config.mjs, or
@@ -58,6 +60,9 @@ set -o pipefail
 
 # directory containing the script
 script_dir="$(cd "$(dirname "$0")" && pwd)"
+
+# inside a daemon expert job, send the tools' caches into the job's cache directory (_job_cache.sh)
+source "$script_dir/_job_cache.sh"
 
 # settle the node executable (no node_modules needed), then source the optional project-env
 # bootstrap (js.env_source)
@@ -141,7 +146,8 @@ function print_help()
   echo "  review     guideline review of the current diff (standalone, not in 'all')"
   echo "             --base <ref> scopes the diff to a ref instead of the last commit"
   echo "             --render <findings.json> renders findings the reviewer agent produced"
-  echo "  pch        run WebStorm/PyCharm offline inspections (standalone, not in 'all'; skipped unless \"lazy-js\".\"pch\" is in package.json)"
+  echo "  pch        run WebStorm/PyCharm offline inspections (manual only, not in 'all'; skipped unless \"lazy-js\".\"pch\" is in package.json,"
+  echo "             and always skipped inside a daemon expert job)"
   echo
   echo "options:"
   echo "  path...    one or more target paths (e.g., src/ lib/foo.js; default: .)"
@@ -313,6 +319,11 @@ elif [ "$cmd" = "review" ]; then
 # installed, so it stays off by default. No key → skip cleanly (exit 0) instead of running /
 # erroring; an unreadable package.json is an error, never a skip.
 elif [ "$cmd" = "pch" ]; then
+  # a daemon expert job never starts the IDE: inspections run only by hand (LAZYCORTEX_JOB_CACHE_DIR marks the job)
+  if [ -n "${LAZYCORTEX_JOB_CACHE_DIR:-}" ]; then
+    echo "pch: skipped — JetBrains IDE inspections run only by hand, never inside a daemon job"
+    exit 0
+  fi
   source "$script_dir/_cfg_modules.sh"
   pch_setting="$(_modules_spec setting --key pch)" || exit 1
   if [ -z "$pch_setting" ]; then

@@ -102,6 +102,7 @@ ARTIFACTS = (
   "references/lazy-html.checking-guidelines.md",
   "bin/lazycortex-html",
   "bin/chk",
+  "bin/_job_cache.sh",
   "bin/hcf.py",
   "bin/djl.py",
   "bin/html_blocks.py",

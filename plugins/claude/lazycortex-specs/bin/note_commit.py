@@ -48,6 +48,12 @@ _RENAME_CODES = frozenset({ "R", "C" })
 # How the bytes of a path name that is not UTF-8 are spelled when the name is only shown: each as a backslash escape.
 _ESCAPE_ERRORS = "backslashreplace"
 
+# The namespace and suffix of this plugin's checkpoint files in the tracked state corner, which ride in a note's
+# commit, and a file name used only to locate that corner.
+_OWN_PREFIX = "lazy-spec."
+_JSON_SUFFIX = ".json"
+_STATE_PROBE = f"{_OWN_PREFIX}probe{_JSON_SUFFIX}"
+
 # The width of a porcelain v1 entry's status field plus its separating space.
 _STATUS_WIDTH = 3
 
@@ -230,6 +236,22 @@ def commit_paths(repo: Path, paths: list[str], *,
   )
 
 
+def _is_own_checkpoint(path: Path, state_dir: Path) -> bool:
+  """
+  Tell whether a path is one of this plugin's own checkpoint files.
+
+  A checkpoint file is a `lazy-spec.<name>.json` file directly in the tracked state corner.
+
+  Args:
+    path: The resolved path named for the commit.
+    state_dir: The resolved tracked state corner of the settings root.
+
+  Returns:
+    True when the path is a checkpoint file of this plugin, otherwise False.
+  """
+  return path.parent == state_dir and path.name.startswith(_OWN_PREFIX) and path.name.endswith(_JSON_SUFFIX)
+
+
 def _refusal(reason: str) -> dict[str, object]:
   """
   Build the verb's output for a refused commit.
@@ -248,7 +270,9 @@ def main(argv: list[str]) -> int:
   """
   Run the `commit-note` verb and print its outcome as one JSON line.
 
-  The note always leads the commit's pathspec, and a path outside the spec content root refuses the commit.
+  The note always leads the commit's pathspec. A path outside the spec content root refuses the commit, unless it is
+  one of this plugin's own checkpoint files: a file named `lazy-spec.<name>.json` directly in the tracked state
+  corner `.state/` of the settings root, such as a release's build registry.
 
   Args:
     argv: The command-line arguments after the verb name.
@@ -276,10 +300,13 @@ def main(argv: list[str]) -> int:
   # the note leads the pathspec, every named path resolved against the current directory
   note = args.note.resolve()
   paths = list(dict.fromkeys([ note, *( path.resolve() for path in args.path ) ]))
-  content_root = spec_paths.spec_content_root(spec_paths.find_settings_root(note.parent)).resolve()
-  outside = [ str(path) for path in paths if not path.is_relative_to(content_root) ]
+  settings_root = spec_paths.find_settings_root(note.parent)
+  content_root = spec_paths.spec_content_root(settings_root).resolve()
+  state_dir = spec_paths.state_file(settings_root, _STATE_PROBE).resolve().parent
+  outside = [ str(path) for path in paths
+              if not path.is_relative_to(content_root) and not _is_own_checkpoint(path, state_dir) ]
 
-  # guard: the verb commits spec-catalog files only, never a path outside the catalog
+  # guard: the verb commits spec-catalog files and the plugin's own checkpoints only, never another outside path
   if outside:
     print(json.dumps(_refusal(f"path outside the spec catalog {content_root}: {', '.join(outside)}"),
                      ensure_ascii = False))

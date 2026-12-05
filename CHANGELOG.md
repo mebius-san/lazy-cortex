@@ -4,6 +4,15 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 
 ## lazycortex-core
 
+### 13.0.0 — 2026-12-05 UTC
+
+- **Breaking:** the daemon now reads its dangerous settings only from the local overlay `.claude/lazy.settings.local.json`, and a value left in the tracked `.claude/lazy.settings.json` is ignored. The keys are `sandbox.enabled`, `sandbox.allowUnsandboxedCommands`, `daemon.git.worktree_bootstrap_cmd`, the whole `daemon.supervisor` block, `daemon.token_env` and the whole `providers` section. On update, `/lazy-core.setup` copies each such value into the local overlay (and into the daemon checkout's overlay when `daemon.run_here` names one), never overwriting what an overlay already holds, then removes the keys from the tracked file of this checkout. Where the daemon runs on another machine, run `/lazy-core.setup` in that checkout on that host.
+- A check the daemon sandbox refuses now blocks the job as `sandbox_denied` instead of failing obscurely. A blocked job is never retired for a re-run, and the message tells the operator to release it with `cancel-job`. Refused paths containing spaces, colons or quotes are handled too, and `daemon-setup` and `doctor` probe every check inside the sandbox.
+- Daemon jobs write temp files and tool caches to a write root core computes, and every sandbox sync rebuilds the allowlists from fixed sources.
+- A project's `.claude/EXPERTS.md` now replaces its operator instructions in expert jobs, and jobs run without auto memory.
+- Expert jobs load only the lazycortex plugins their expert works with.
+- Expert jobs no longer start with the operator's user-scope `CLAUDE.md`.
+
 ### 12.5.0 — 2026-12-03 UTC
 
 - Expert jobs now read their inputs in place from the working directory instead of copying them into the job bundle. The pump checks that the inputs exist when it claims a job.
@@ -921,6 +930,12 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 - `lazy-log.audit` verifies the logging rule is installed and coherent.
 
 ## lazycortex-specs
+
+### 17.1.0 — 2026-12-05 UTC
+
+- The install now limits the spec coherence checker's jobs to the specs plugin, so they no longer load other plugins' skills, agents and rules on every turn. Re-running the install adds this to an existing entry and never rewrites a list you already set.
+- A release's build registry file now travels in the coordinator's own commit on each wake, instead of being left uncommitted in the working tree.
+- `lazy-spec.drive` now reads `daemon.supervisor.dev_mode` from the local settings overlay, the only place the daemon reads it.
 
 ### 17.0.5 — 2026-12-03 UTC
 
@@ -1912,6 +1927,10 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 
 ## lazycortex-review
 
+### 6.17.5 — 2026-12-05 UTC
+
+- When the sandbox blocks a review job, the coordinator now reports it to the operator instead of re-dispatching it on its own.
+
 ### 6.17.4 — 2026-12-03 UTC
 
 - Review writers and the coordinator now read repository inputs in place instead of from copies, so guidelines that share a basename no longer cause a refusal.
@@ -2717,6 +2736,12 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 
 ## lazycortex-python
 
+### 8.0.1 — 2026-12-05 UTC
+
+- `chk-py` and `tst-py` send every tool cache into the daemon job's cache directory when `LAZYCORTEX_JOB_CACHE_DIR` is set.
+- `chk-py pch` no longer starts the IDE inside a daemon job; JetBrains inspections run only when started by hand.
+- `lazy-python.audit` check 14 reads the worktree bootstrap command from the local overlay only, matching what the daemon reads.
+
 ### 8.0.0 — 2026-12-03 UTC
 
 - **Breaking:** the plugin locator now lives at `cli/cortex/lazy_python_locator.py`, and the `cfg-py`, `chk-py` and `tst-py` wrappers and the mypy shim run it from there. Install never deletes files, so the old `cli/lazy_python_locator.py` stays behind unused; `/lazy-core.setup` removes it.
@@ -3092,6 +3117,10 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 
 ## lazycortex-wiki
 
+### 5.3.0 — 2026-12-05 UTC
+
+- Wiki expert jobs now load only the plugins they work with (wiki, obsidian, and diagram for the two writers) instead of every installed one, cutting per-turn overhead. Re-running the install adds the list to existing expert entries and never overwrites one you already set.
+
 ### 5.2.2 — 2026-12-03 UTC
 
 - The wiki curator now reads the node in place instead of a copy placed in its job, so classification and linking always see the current file.
@@ -3442,6 +3471,12 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 
 ## lazycortex-js
 
+### 1.0.1 — 2026-12-05 UTC
+
+- `chk-js pch` no longer starts the IDE inside a daemon job; JetBrains inspections run only when you start them by hand.
+- Inside a daemon job, the Node compile cache and helper bytecode now go to the job's own cache directory instead of the shared one.
+- `lazy-js.audit` check 14 reads the worktree bootstrap command from the local overlay only, matching what the daemon reads.
+
 ### 1.0.0 — 2026-12-03 UTC
 
 - **Breaking:** install now deploys the plugin locator to `cli/cortex/lazy_js_locator.py` instead of `cli/lazy_js_locator.py`, and the `cfg-js`, `chk-js` and `tst-js` wrappers run it from there. The old copy in `cli/` is never updated again, so `/lazy-core.setup` removes it once the new copy is in place.
@@ -3471,6 +3506,10 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 - Initial scaffold. JavaScript coding discipline as a plugin: rules, reference guidelines, check and test runners, and the JavaScript language provider for other lazycortex plugins.
 
 ## lazycortex-html
+
+### 2.0.1 — 2026-12-05 UTC
+
+- `chk-html` now runs inside a daemon job's sandbox: djLint lints in a single process and its caches go to the job's cache directory.
 
 ### 2.0.0 — 2026-12-03 UTC
 
@@ -3502,6 +3541,10 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 - Initial scaffold. HTML and template markup discipline as a plugin: rules, reference guidelines, a markup checker, and the HTML language provider for other lazycortex plugins.
 
 ## lazycortex-data
+
+### 0.1.1 — 2026-12-05 UTC
+
+- Data checks run inside a daemon job now write Python bytecode and `uvx` caches to the job's own cache directory, not to shared locations.
 
 ### 0.1.0 — 2026-12-03 UTC
 

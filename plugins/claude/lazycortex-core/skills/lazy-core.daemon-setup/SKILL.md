@@ -10,7 +10,7 @@ Decide whether a background daemon drives this project and from which checkout, 
 
 ## Execution discipline (MANDATORY — read before any action)
 
-This skill has 7 ordered steps. The executing agent MUST NOT skip, merge, reorder, or silently omit any step. To make dropped steps structurally impossible:
+This skill has 8 ordered steps. The executing agent MUST NOT skip, merge, reorder, or silently omit any step. To make dropped steps structurally impossible:
 
 1. **Before calling any other tool**, write out the step ledger — one line per step below, each marked `pending` — no merging, no abbreviation, no renaming. The canonical list (use these titles verbatim):
    - `Step 1 — Resolve the repo`
@@ -19,6 +19,7 @@ This skill has 7 ordered steps. The executing agent MUST NOT skip, merge, reorde
    - `Step 4 — Inbox ownership guard`
    - `Step 5 — Supervisor install or teardown`
    - `Step 6 — Provision metrics`
+   - `Step 7 — Checks inside the daemon sandbox`
    - `Report`
 2. **Re-emit the ledger line for each step — `in_progress` on enter, `completed` on exit.** "Completed" means "I executed the step's logic AND produced an outcome word for it". No-ops count only if they emit an explicit outcome (`asserted`, `unchanged`, `skipped-per-user-choice`, …).
 3. **Do not reach the Report step until the ledger shows every prior task `completed` or explicitly `skipped` with an outcome.** A still-`pending` task is a bug — stop and execute it first.
@@ -36,9 +37,11 @@ Everything derivable is derived, not asked: supervisor kind (from platform), the
 
 One key is the operator's alone and this skill neither asks nor writes it: `daemon.supervisor.dev_mode`. The operator sets it to `true` to run the daemon from the checkout's plugin sources; absent, or any other value, the daemon runs from the installed plugins.
 
+The whole `daemon.supervisor` block, `daemon.token_env`, `daemon.git.worktree_bootstrap_cmd`, the `providers` section and the switches `sandbox.enabled` / `sandbox.allowUnsandboxedCommands` are read only from the local overlay `.claude/lazy.settings.local.json` of the daemon's checkout: the daemon runs outside the sandbox and a job can write the tracked `lazy.settings.json`, so a tracked value of these keys is ignored. Every read of them below uses `--scope local`.
+
 ## Step 1 — Resolve the repo
 
-`Bash(git rev-parse --show-toplevel)` in cwd. Failure → print `Not inside a git repository — run /lazy-core.install from inside the project first.`, state **not-in-git-repo**, mark Steps 2–6 `skipped-not-in-git-repo`, go to Report.
+`Bash(git rev-parse --show-toplevel)` in cwd. Failure → print `Not inside a git repository — run /lazy-core.install from inside the project first.`, state **not-in-git-repo**, mark Steps 2–7 `skipped-not-in-git-repo`, go to Report.
 
 Hold the path as `<repo-root>`. Then confirm `/lazy-core.install` has run here:
 
@@ -46,7 +49,7 @@ Hold the path as `<repo-root>`. Then confirm `/lazy-core.install` has run here:
 Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-core" settings-get daemon --cwd <repo-root>)
 ```
 
-Output `null` → the runtime layer was never installed; print `No daemon section in .claude/lazy.settings.json — run /lazy-core.install first.`, state **core-not-installed**, mark Steps 2–6 `skipped-core-not-installed`, go to Report. Otherwise state **resolved**.
+Output `null` → the runtime layer was never installed; print `No daemon section in .claude/lazy.settings.json — run /lazy-core.install first.`, state **core-not-installed**, mark Steps 2–7 `skipped-core-not-installed`, go to Report. Otherwise state **resolved**.
 
 ## Step 2 — Daemon enabled gate
 
@@ -72,7 +75,7 @@ AskUserQuestion:
 ```
 
   - `Yes` → `Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-core" settings-set daemon --key enabled --value true --cwd <repo-root>)`; state **enabled-now** and continue with Step 3.
-  - `No` → state **daemon-disabled**, mark Steps 3–6 `skipped-daemon-disabled`, go to Report.
+  - `No` → state **daemon-disabled**, mark Steps 3–7 `skipped-daemon-disabled`, go to Report.
 
 ## Step 3 — Run-here gate
 
@@ -126,7 +129,7 @@ Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-core"
 The verb prints a JSON list of collisions (each with a `detail`) and exits 1 when it is non-empty.
 
 - Empty list → state **inbox-ok**.
-- Any row → a refusal, not a warning. State **inbox-conflict**, print each row's `detail` verbatim, and tell the operator that the two projects' `daemon.run_here` maps must not both name a checkout on this host (the other checkout is named in the finding). Mark Steps 5–6 `skipped-inbox-conflict` and go to Report. Which checkout drives a shared inbox is the operator's decision — never resolve it here.
+- Any row → a refusal, not a warning. State **inbox-conflict**, print each row's `detail` verbatim, and tell the operator that the two projects' `daemon.run_here` maps must not both name a checkout on this host (the other checkout is named in the finding). Mark Steps 5–7 `skipped-inbox-conflict` and go to Report. Which checkout drives a shared inbox is the operator's decision — never resolve it here.
 
 ## Step 5 — Supervisor install or teardown
 
@@ -141,7 +144,7 @@ Pick the branch from Step 3's outcome:
 `daemon.supervisor.dev_mode` is the operator's key: `true` runs the daemon from the checkout's plugin sources, absent or any other value runs it from the installed plugins. Never derive it, never ask about it, never write it — whatever the checkout contains. Read it only to report it:
 
 ```bash
-Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-core" settings-get daemon --key supervisor/dev_mode --cwd <repo-root>)
+Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-core" settings-get daemon --key supervisor/dev_mode --scope local --cwd <repo-root>)
 ```
 
 Output `true` → state **dev-mode-on**; anything else → state **dev-mode-off**. The unit verb in 5b reads the same key itself.
@@ -154,7 +157,7 @@ The unit is rendered, compared and loaded by the core verb, never by hand:
 Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-core" daemon-unit sync --repo-root <repo-root>)
 ```
 
-The verb derives everything itself, read-only: the supervisor kind from the platform (launchd on macOS, systemd on Linux), the per-checkout `<REPO_ID>`, the interpreter the unit exports as `LAZYCORTEX_PYTHON` (the operator's `LAZYCORTEX_PYTHON` pin from `.claude/settings.local.json` while it resolves, else the version-neutral `python3` when it is the running interpreter outside a virtualenv, else the running interpreter), the `login_shell` / `env_files` / `dev_mode` options from the `daemon.supervisor` block, where only the literal `true` turns `login_shell` or `dev_mode` on. It renders the shipped template with the shim flags, removes this checkout's legacy basename-only unit, writes the unit only when its bytes differ, and reloads the supervisor only when it wrote the unit or the unit is not loaded — a running daemon whose unit did not change is never restarted. It never writes a tracked file.
+The verb derives everything itself, read-only: the supervisor kind from the platform (launchd on macOS, systemd on Linux), the per-checkout `<REPO_ID>`, the interpreter the unit exports as `LAZYCORTEX_PYTHON` (the operator's `LAZYCORTEX_PYTHON` pin from `.claude/settings.local.json` while it resolves, else the version-neutral `python3` when it is the running interpreter outside a virtualenv, else the running interpreter), the `login_shell` / `env_files` / `dev_mode` options from the `daemon.supervisor` block of the local overlay (a tracked block is ignored), where only the literal `true` turns `login_shell` or `dev_mode` on. It renders the shipped template with the shim flags, removes this checkout's legacy basename-only unit, writes the unit only when its bytes differ, and reloads the supervisor only when it wrote the unit or the unit is not loaded — a running daemon whose unit did not change is never restarted. It never writes a tracked file.
 
 It prints one JSON line — `state`, `unit`, `repo_id`, `login_shell`, `env_files`, `dev_mode`, `legacy_removed`, `reloaded`:
 
@@ -237,6 +240,26 @@ Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-core"
 
 State `metrics-enabled port=<port> label=<label> scrape-targets=<count>`, with ` tracked-port-leaked=<port>` appended when sub-step 2 found one.
 
+## Step 7 — Checks inside the daemon sandbox
+
+Reached only when Step 5b exited 0; otherwise state **skipped-not-run-here**. A job runs every check inside the sandbox of this checkout, and a missing permission surfaces as a failed job; this step finds it before the first job does, by running every installed check and test command exactly as a job would:
+
+```bash
+Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-core" sandbox-probe --repo-root <repo-root>)
+```
+
+The verb starts one `claude -p` session confined exactly as an expert job (the sandbox file of this checkout, a job's settings, a job's environment), runs `bash ./cli/chk-<language> all` and `bash ./cli/tst-<language>` for every wrapper installed under `cli/`, and prints `{repo, sandbox, spawn_error, timed_out, commands}`, one `{command, status, denied_paths, output_tail}` per command. It spends model tokens and runs every check and test suite, so it takes minutes. Read the answer:
+
+- `sandbox` false → state **no-sandbox**; tell the operator `/lazy-core.install` writes the sandbox file, or, when the file exists, that `sandbox.enabled: false` in `.claude/lazy.settings.local.json` switches the confinement off.
+- `commands` empty → state **no-checks** (no language plugin installed its wrappers here).
+- `spawn_error` set → print it verbatim; state **probe-failed**.
+- Otherwise one line per command, `<status> <command>`, and:
+  - `denied` → print each path of `denied_paths`. A tool cache or a temporary file needs no grant: the plugin's wrapper must send it into the job's cache directory or `TMPDIR`, so report it as a defect of that plugin. A project path (a key file, a tool config directory, a working directory outside the tree) goes into the local overlay `.claude/lazy.settings.local.json` of this checkout, under `sandbox.filesystem.allowRead` for a path a job only reads and `allowWrite` for one it writes; the next job picks it up. Never write the grant yourself.
+  - `fail` → print `output_tail`; this is a failure of the check or the tests themselves, not a sandbox problem — say so.
+  - `not-run` → the session never ran the command; print it so the operator reruns the step.
+  - `timed_out` true → append that the session overran its wall time.
+  State **checks-pass** when every command is `pass`, else **checks-denied** when any is `denied`, else **checks-failed**.
+
 ## Report
 
 One line per task in the canonical list, with its outcome word. A missing line is a bug. When any step wrote the tracked `<repo-root>/.claude/lazy.settings.json`, end with one line telling the operator to commit it — it carries the gates to every clone.
@@ -251,4 +274,5 @@ One line per task in the canonical list, with its outcome word. A missing line i
 - **The daemon exits at once with `refuses to start: … inside a Dropbox folder`** — the checkout `run_here` names sits under a Dropbox folder → clone the project with git outside Dropbox (for example `~/lazy-runtime/<repo>`), point this host's entry at the clone, and re-run from the clone.
 - **A second machine or checkout started its own daemon for the same project** — the map is a boolean or a bare host list left by an older install → replace it with a hostname-to-path map naming the one driving checkout, and re-run on the others; each removes its stray unit.
 - **Step 4 reports `inbox-conflict` and no supervisor is installed** — another checkout on this host drives an inbox that resolves to the same physical directory → point that project's `daemon.run_here` at a checkout on another machine, or empty it to `{}`, then re-run.
+- **Step 7 states `checks-denied`** — a check or test command wrote outside what the daemon's sandbox grants → a project path goes into `sandbox.filesystem.allowRead` / `allowWrite` of this checkout's `.claude/lazy.settings.local.json`; a tool cache or temporary file is the wrapper's defect, reported to its plugin, never granted. Re-run `/lazy-core.daemon-setup` to probe again.
 - **Both checkouts' daemons are halted with `inbox_collision`** — the halt is symmetric and permanent by design and only a dirty-tree halt auto-clears → take one checkout out of its project's `daemon.run_here`, then run `/lazy-runtime.recover` in the survivor.

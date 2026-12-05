@@ -233,6 +233,7 @@ Every expert entry below is read and written by its own key, never as the whole 
 "wiki.curator": {
   "agent": "lazycortex-wiki:lazy-wiki.curator",
   "aspects": [],
+  "plugins": [ "lazycortex-wiki", "lazycortex-diagram", "lazycortex-obsidian" ],
   "git_author": {
     "name": "Wiki Curator",
     "email": "wiki.curator@bot.invalid"
@@ -250,6 +251,7 @@ The `wiki.terms-curator` **expert** is registered on the same terms — dispatch
 "wiki.terms-curator": {
   "agent": "lazycortex-wiki:lazy-wiki.terms-curator",
   "aspects": [],
+  "plugins": [ "lazycortex-wiki", "lazycortex-obsidian" ],
   "git_author": {
     "name": "Wiki Terms Curator",
     "email": "wiki.terms-curator@bot.invalid"
@@ -271,6 +273,7 @@ The `wiki.structure-curator` **expert** is registered on the same terms — disp
 "wiki.structure-curator": {
   "agent": "lazycortex-wiki:lazy-wiki.structure-curator",
   "aspects": [],
+  "plugins": [ "lazycortex-wiki", "lazycortex-obsidian" ],
   "git_author": {
     "name": "Wiki Structure Curator",
     "email": "wiki.structure-curator@bot.invalid"
@@ -290,6 +293,7 @@ The `wiki.tag-curator` **expert** is registered on the same terms — dispatch-r
 "wiki.tag-curator": {
   "agent": "lazycortex-wiki:lazy-wiki.tag-curator",
   "aspects": [],
+  "plugins": [ "lazycortex-wiki", "lazycortex-obsidian" ],
   "git_author": {
     "name": "Tag Curator",
     "email": "wiki.tag-curator@bot.invalid"
@@ -304,6 +308,8 @@ The `wiki.tag-curator` **expert** is registered on the same terms — dispatch-r
 State `experts.wiki.tag-curator: <seeded|kept-local>`.
 
 **Every wiki expert queues behind the rest.** The pump serves READY jobs by the expert's `priority`, lower first, an absent key counting as 100. The wiki experts keep generated files in step with documents someone else just changed, so their jobs wait until no other expert has a job ready; `500` is the shipped value on all five (the four curators above and `wiki.domain-writer` below). An entry on record that carries no `priority` key gets it: for each of the five keys whose entry exists, `Bash("${LAZYCORTEX_PYTHON:-python3}" <core-cli> settings-get experts --key '<expert-key>/priority' --cwd <daemon-root>)`, and on `null`, `Bash("${LAZYCORTEX_PYTHON:-python3}" <core-cli> settings-set experts --key '<expert-key>/priority' --value '500' --cwd <daemon-root>)`. A `priority` already on record is the operator's and is never rewritten. State `experts.<expert-key>/priority: <seeded|kept>` per existing entry.
+
+**Every wiki expert runs with only the plugins its work names.** A job loads the skills, agents, rules and start-up hooks of every plugin it keeps, and pays for them on each turn. The `plugins` list in each entry above names the plugins whose skills, agents or rules the expert's own texts use: the wiki plugin for its CLI and navigation rules, the obsidian plugin for vault-safe markdown, and, for the two writers that follow the markdown-style protocol, the diagram plugin. An entry on record that carries no `plugins` key gets it: for each of the five keys whose entry exists, `Bash("${LAZYCORTEX_PYTHON:-python3}" <core-cli> settings-get experts --key '<expert-key>/plugins' --cwd <daemon-root>)`, and on `null`, `Bash("${LAZYCORTEX_PYTHON:-python3}" <core-cli> settings-set experts --key '<expert-key>/plugins' --value '<list-json>' --cwd <daemon-root>)` with the list shipped for that key above. A `plugins` list already on record is the operator's and is never rewritten. State `experts.<expert-key>/plugins: <seeded|kept>` per existing entry.
 
 ### Routines
 
@@ -410,6 +416,7 @@ Bash("${LAZYCORTEX_PYTHON:-python3}" <core-cli> reconcile-routine <name> --cfg-j
 "wiki.domain-writer": {
   "agent": "lazycortex-wiki:lazy-wiki.domain-spec-writer",
   "aspects": [],
+  "plugins": [ "lazycortex-wiki", "lazycortex-diagram", "lazycortex-obsidian" ],
   "git_author": {
     "name": "Domain Writer",
     "email": "wiki.domain-writer@bot.invalid"
@@ -418,7 +425,7 @@ Bash("${LAZYCORTEX_PYTHON:-python3}" <core-cli> reconcile-routine <name> --cfg-j
 }
 ```
 
-An existing entry without `priority` gets the key as the paragraph on queue order above says.
+An existing entry without `priority` or `plugins` gets the key as the paragraphs on queue order and on the plugin set above say.
 
 No `can_commit_in_repo` here, unlike the curators: the writer returns its files through the job's `result/` and never touches the working tree, so the pump's no-commit clause is exactly its contract. The `lazy-wiki.domain-collect` routine below lands the files, refreshes the index, and commits.
 

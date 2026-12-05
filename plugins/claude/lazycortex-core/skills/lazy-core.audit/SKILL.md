@@ -25,7 +25,7 @@ Severity is the shared vocabulary of `lazy-core.audit-contract.md` and nothing e
 
 Resolution says what kind of change the finding implies, and `/lazy-core.checkup` reads it to decide whether to offer a fix-flow at all:
 
-- **`mechanical`** — the repair follows unambiguously from what the check already read; there is no second defensible answer. Checks: L1 consumer-scope copy absent, L2, L3; Agent B scaffold-registry `plugin_root_var`, path hygiene, Python runtime FAIL, rule-writing 3 (inline-array `paths:`) and 9 (missing template pointer), model routing 4 (orphans) and 5 (gaps), audit-shape S4 (contract not named); Agent D D3, D4, D10 index desync, D11 rows other than `not_a_symlink` / `source_missing`, D13.
+- **`mechanical`** — the repair follows unambiguously from what the check already read; there is no second defensible answer. Checks: L1 consumer-scope copy absent, L2, L3; Agent B scaffold-registry `plugin_root_var`, path hygiene, Python runtime FAIL, rule-writing 3 (inline-array `paths:`) and 9 (missing template pointer), model routing 4 (orphans) and 5 (gaps), audit-shape S4 (contract not named); Agent D D3, D4, D10 index desync, D11 rows other than `not_a_symlink` / `source_missing`, D13, D20.
 - **`selective`** — a repair exists, but which one is right is the operator's call. Checks: L1 missing plugin-source `description:`, L4, L6; Agent A oversize rule, oversize `MEMORY.md`, and every non-`PASS` description grade; Agent B MCP enablement, scaffold-registry `parse_error` / `bad_shape` / `glob_overlap` / `missing_template` / `orphan_key`, naming hygiene, every skill-writing, agent-writing and rule-writing check not listed as mechanical above, dirty-tree write-without-commit, reference-writing 11 and 12, audit-shape S1–S3; Agent D D1, D2, D5, D7, D8, D9, D11 `not_a_symlink` / `source_missing`, D12, D14, D15, D16, D17, D18, D19 `[WARN]`.
 - **`report-only`** — a measurement or an observation with no change expected. Checks: every sizing row, the `total_kb` and `descriptions_total` lines from Agents A and B, the Python-runtime `[INFO]` line, model routing 1 (`_version` provenance), 3 (merged entries) and 7 (env var), every visible-waiver `[INFO]` (execution-discipline, `size-waiver:`, dirty-tree), Agent C H1 and H2 (both clear at the next publish bump — there is no manual route), D1's experts-count line, D3's absent-section lines, D10's persona-but-empty line, and D19's not-scanned `[INFO]` lines.
 
@@ -282,7 +282,7 @@ Scope: `lazy.settings.json[experts]`, the flat `lazy.settings.json[daemon]` and 
 
 **Path layout constant**: plugin cache lives under `$HOME/.claude/plugins/cache/<registry>/<plugin>/<version>/bin/<plugin>`.
 
-Perform these 19 sub-checks in order:
+Perform these 20 sub-checks in order:
 
 **D1 — `lazy.settings.json[experts]` schema**
 
@@ -440,7 +440,7 @@ The verb prints a JSON list of collisions (exit 1 when non-empty). It reports no
 
 - `[FAIL]` kind `inbox_collision` — `<detail>`; `fix: daemon.run_here is a {hostname: checkout-path} map, not a boolean — in the checkout that should NOT run the daemon, point this host's entry at the OTHER checkout's path (or drop this host's key entirely) so the runtime's own start-gate refuses it here` (never auto-applied — which checkout drives it is the operator's decision).
 
-**D13 — Sandbox scope resolves**
+**D13 — Sandbox scope matches its sources**
 
 Run:
 
@@ -450,12 +450,12 @@ Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-core"
 
 The verb prints `{path, present, enabled, allow_unsandboxed, missing_read, missing_write, drift}`. `present: false` → emit nothing (no sandbox file, so expert spawns run unconfined) unless `drift` is non-empty: then `[FAIL]` `sandbox settings are declared (<comma-joined drift>) but no sandbox file records them | .claude/lazy.settings.json`; `fix: run "${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-core" sandbox-sync --repo-root "$PWD"`. `enabled: false` → emit nothing (confinement is off; the allowlist neither grants nor denies). Otherwise:
 
-- `[FAIL]` `allow_unsandboxed` is not `false` — `sandbox allowUnsandboxedCommands is not recorded false, so a command the sandbox blocks is retried unsandboxed | .runtime/sandbox.settings.json`; `fix: run "${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-core" sandbox-sync --repo-root "$PWD"` when the key is absent (a recorded `true` is the operator's decision — report it, never flip it).
-- `[FAIL]` each entry of `missing_write` — `sandbox allowWrite does not cover <path>, which its own entries resolve to | .runtime/sandbox.settings.json`; `fix: run "${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-core" sandbox-sync --repo-root "$PWD"`.
-- `[WARN]` each entry of `missing_read` — `sandbox allowRead does not cover <path> | .runtime/sandbox.settings.json`; same fix.
-- `[WARN]` each entry of `drift` — `sandbox <key> is declared in lazy.settings.json but the sandbox file records it differently | .runtime/sandbox.settings.json`; same fix (the expert pump re-derives the file before the next spawn on its own).
+- `[FAIL]` `allow_unsandboxed` is not `false` — `sandbox allowUnsandboxedCommands is not recorded false, so a command the sandbox blocks is retried unsandboxed | .runtime/sandbox.settings.json`; `fix: run "${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-core" sandbox-sync --repo-root "$PWD"` when the local overlay `.claude/lazy.settings.local.json` sets no `sandbox.allowUnsandboxedCommands` (the only place the switch is read from; a `true` there is the operator's decision — report it, never flip it).
+- `[FAIL]` each entry of `missing_write` — `sandbox allowWrite does not record <path>, which its sources grant | .runtime/sandbox.settings.json`; `fix: run "${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-core" sandbox-sync --repo-root "$PWD"`.
+- `[WARN]` each entry of `missing_read` — `sandbox allowRead does not record <path>, which its sources grant | .runtime/sandbox.settings.json`; same fix.
+- `[WARN]` each entry of `drift` — `sandbox <key> is declared in lazy.settings.json but the sandbox file records it differently | .runtime/sandbox.settings.json` (for `enabled` and `allowUnsandboxedCommands`: the file records a value other than the one the local overlay `.claude/lazy.settings.local.json` sets, or its default `true` / `false`; a tracked value of either switch is ignored); same fix (the expert pump re-derives the file before the next spawn on its own).
 
-The confinement is checked against the resolved path, so an allowlist entry naming a directory reached through a symlink grants nothing where the data lives: every write there fails with `Operation not permitted` while the recorded config still reads as correct. The sync appends only what is missing and drops nothing.
+The sync rebuilds both allowlists from their sources — the checkout and the daemon write root `${XDG_CACHE_HOME:-~/.cache}/lazy-runtime/<main checkout name>/` (read and write), the plugin cache (read), the paths the local overlay `.claude/lazy.settings.local.json` declares under `sandbox.filesystem`, and every location those reach through a symlink — and drops every recorded entry no source names; `missing_*` therefore never names an entry the rebuild would drop. The confinement is checked against the resolved path, so a source reached through a symlink grants nothing where the data lives until its target is recorded: every write there fails with `Operation not permitted` while the recorded config still reads as correct.
 
 **D14 — Protocol response envelope**
 
@@ -521,6 +521,19 @@ The verb prints `{findings, scanned, skipped}` (exit 1 with an `error` when the 
 - `[WARN]` each `findings` entry — `<path>:<line> — <detail> (<kind>) | <path>`; `fix: <fix>`. `<kind>` is `swallowed_failure` (a caught error is printed or logged and the code goes on as a success), `private_error_file` (errors written into a file of the code's own) or `own_notification` (the code sends a notification of its own). A stderr line next to a non-zero exit is not a finding.
 - `[INFO]` each `skipped` entry with reason `not_scanned` — `routine <routine> runs <path>, which the check does not read (not Python or shell, or it does not parse) | <path>`; no route.
 - `skipped` entries with reason `plugin_cli` or `unresolved` → emit nothing (an unresolved plugin is D4's finding).
+
+**D20 — Local-only keys still in the tracked file**
+
+The daemon runs outside the sandbox and reads the tracked `lazy.settings.json` of its checkout, which a job can write, so a few keys are read only from the local overlay `.claude/lazy.settings.local.json`: `sandbox.enabled`, `sandbox.allowUnsandboxedCommands`, `daemon.git.worktree_bootstrap_cmd`, the whole `daemon.supervisor` block, `daemon.token_env`, and the whole `providers` section. A tracked value of any of them is ignored. Run:
+
+```
+Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-core" settings-localize --check --cwd "$PWD")
+```
+
+The verb prints `{"tracked": [<dotted key>, ...]}` and exits 0 when the list is non-empty, 1 when it is empty; exit 2 with one stderr line means a settings file does not parse — that is D3's `[FAIL]`, emit nothing here.
+
+- `[WARN]` each entry of `tracked` — `<key> is still in the tracked file, where it is ignored: the runtime reads it only from .claude/lazy.settings.local.json | .claude/lazy.settings.json`; `fix: run /lazy-core.setup — its core migration step 001-local-only-daemon-keys moves the value into the local overlay of this checkout and of the daemon checkout, then drops it from the tracked file`.
+- Empty `tracked` → emit nothing.
 
 ### Structured report shape (Agents A, B, C — unchanged)
 
@@ -618,11 +631,14 @@ plugins_scanned: <n>  warn: <m>
 - [WARN] <path>:<line> — <detail> (<kind>) | <path>
 - [INFO] routine <routine> runs <path>, which the check does not read | <path>
 
+### local_only_keys
+- [WARN] <key> is still in the tracked file, where it is ignored: the runtime reads it only from .claude/lazy.settings.local.json | .claude/lazy.settings.json
+
 ### summary
 pass: <n>  warn: <n>  fail: <n>
 ```
 
-The `aspect_conflicts`, `external_dirs`, `inbox_ownership`, `worktree_environment` and `error_ledger` groups are omitted entirely when they carry no findings — a repo that declares no external directories is the common case.
+The `aspect_conflicts`, `external_dirs`, `inbox_ownership`, `worktree_environment`, `error_ledger` and `local_only_keys` groups are omitted entirely when they carry no findings — a repo that declares no external directories is the common case.
 
 ## Phase 3 — Render
 
@@ -788,7 +804,9 @@ Render Agent D findings, grouped by sub-check. Omit any sub-check whose findings
 
 **Error-ledger bypass** — one line per `[WARN]` from D19, each naming file and line and carrying its `fix:` route: exit non-zero, or report through the core `error-record` verb with a cause from a constant — which one fits is the operator's call. Then one line per D19 `[INFO]`. Omit the section when D19 produced no findings.
 
-**Expert runtime summary**: `PASS: <n> | WARN: <n> | FAIL: <n>` (count across all D1–D19 findings).
+**Local-only keys** — one line per `[WARN]` from D20, with its `fix:` route (`/lazy-core.setup`, whose core migration step moves the value). Omit the section when D20 produced no findings.
+
+**Expert runtime summary**: `PASS: <n> | WARN: <n> | FAIL: <n>` (count across all D1–D20 findings).
 
 ### Logging compliance
 

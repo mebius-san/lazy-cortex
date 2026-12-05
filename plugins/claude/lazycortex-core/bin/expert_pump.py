@@ -66,14 +66,20 @@ import recover  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 import sandbox_scope  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
+from daemon_write_root import DaemonWriteRoot  # pylint: disable=import-error
+# waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
+from sandbox_denial import find_check_denials  # pylint: disable=import-error
+# waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 import spawn_teardown  # pylint: disable=import-error
+# waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
+from plugin_locator import PluginNotFoundError, plugin_root  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 from constants import (  # pylint: disable=import-error
   JOBS_BASE, PUMP_ROUTINE, BaseMergeKey, ClaudeSettingsFile, ClaudeSettingsKey,
   DaemonKey, EnvVar, GitConfigKey, HaltKey, HaltReason, IncidentActor, IncidentKey, IncidentKind, IncidentPhase,
   IncidentSeverity, JobArtifact, JobConfigKey, JobErrorCategory, JobFile, JobIODir, JobLogOutcome, JobMarker,
-  JobOutcome, JobRequestKey, JobResponseKey, JobStatus, RateLimitGuardKey, RateLimitRecordKey, RuntimeFile,
-  SessionResultFrame, SettingsFile, SettingsKey, WorkspaceMode,
+  JobOutcome, JobRequestKey, JobResponseKey, JobStatus, ProjectInstructionFile, RateLimitGuardKey,
+  RateLimitRecordKey, RuntimeFile, SessionResultFrame, SettingsFile, SettingsKey, WorkspaceMode,
 )
 
 from typing import TYPE_CHECKING
@@ -196,6 +202,30 @@ VALID_SETTING_SOURCES = ( "user", "project", "local" )
 # blocks a headless spawn on every tool call) never load, while keeping the
 # project's own skills / agents / plugins. Mirrors always-on `--strict-mcp-config`.
 _DEFAULT_SETTING_SOURCES = ( "project", "local" )
+# The setting source that opts an expert into the operator's user-scope settings and instructions.
+USER_SETTING_SOURCE = "user"
+# The setting source of the project's tracked settings file.
+_PROJECT_SETTING_SOURCE = "project"
+# The setting source of the project's gitignored local settings file.
+_LOCAL_SETTING_SOURCE = "local"
+# The name prefix of the plugin family a job keeps; plugins outside it never reach a job.
+_PLUGIN_FAMILY_PREFIX = "lazycortex-"
+# The plugin every job keeps whatever its expert lists.
+CORE_PLUGIN = "lazycortex-core"
+# The marketplace name Claude Code gives a plugin loaded from a `--plugin-dir` development directory.
+_INLINE_MARKETPLACE = "inline"
+# The directory of a plugin that holds the rules its install copies into a project.
+_PLUGIN_RULES_DIR = "rules"
+# The suffix of a rule file.
+_RULE_SUFFIX = ".md"
+# The pattern prefix that matches a rule file in the `.claude/rules/` of any checkout.
+_RULES_GLOB_PREFIX = "**/.claude/rules/"
+# Claude Code's environment override of its user config directory.
+_CLAUDE_CONFIG_DIR_ENV = "CLAUDE_CONFIG_DIR"
+# The user config directory under the home directory when no override is set.
+_USER_CONFIG_DIR = ".claude"
+# The name of the user-scope instructions file inside the user config directory.
+_USER_INSTRUCTIONS_NAME = "CLAUDE.md"
 # The `experts[<expert-key>]` field that orders the expert's jobs in the queue; lower is served first.
 EXPERT_PRIORITY_KEY = "priority"
 # The queue priority of an expert whose entry sets none, or sets a value that is not an integer;
@@ -1713,6 +1743,161 @@ def _remove_job_worktree(jdir: Path, mgr: WorktreeTaskManager | None, worktree_d
   mgr.remove(worktree_dir)
 
 
+def redirect_job_writes(repo: Path, job_id: str, env: dict[str, str]) -> Path:
+  """
+  Point a job's temporary files and tool caches at the checkout's write root, creating the directories first.
+
+  Notes:
+    - Creates the checkout's shared cache directory and the job's own temporary directory on disk.
+    - Updates the given environment in place; the shared cache directory outlives the job, the temporary one is the
+      caller's to remove.
+
+  Args:
+    repo: Repository root whose write root the job writes into.
+    job_id: The job's id, naming its own temporary directory.
+    env: The job's environment, updated in place.
+
+  Returns:
+    The job's own temporary directory, which exists when the call returns.
+
+  Raises:
+    OSError: If the cache directory or the job's temporary directory cannot be created; the environment is then
+      left as it was.
+  """
+
+  # Domain(runtime.job-execution):
+  # # A job writes its temporary files and tool caches only where the confinement allows
+  # The host's own temporary directory and the operator's caches lie outside the confinement of a job, so a tool
+  # that writes there fails with a refusal the job cannot tell from a defect. Every job therefore gets a temporary
+  # directory of its own and the checkout's shared cache directory, both inside the one directory the confinement
+  # grants, and every tool reached through the usual variables writes there. The temporary directory lives only as
+  # long as the job; the cache directory outlives it, so the next job reuses what the last one built. A job whose
+  # directories cannot be made fails before it starts.
+
+  # both directories exist before the job is pointed at them; the job's own one comes last, so a failure leaves none
+  root = DaemonWriteRoot.for_repo(repo)
+  root.cache_dir.mkdir(parents = True, exist_ok = True)
+  job_tmp = root.job_tmp_dir(job_id)
+  job_tmp.mkdir(parents = True, exist_ok = True)
+
+  # the job's temporary files, the caches of tools that follow the XDG layout, and the plugins' own wrappers
+  env[EnvVar.TMPDIR] = str(job_tmp)
+  env[EnvVar.XDG_CACHE_HOME] = str(root.cache_dir)
+  env[EnvVar.JOB_CACHE_DIR] = str(root.cache_dir)
+  return job_tmp
+
+
+def _warn_rate_limit_blind_spot(expert_name: str, jdir: Path, returncode: int, *, seen_frames: int,
+                                provider: dict | None) -> None:
+  """
+  Warn on stderr when a subscription run carried no rate-limit frame.
+
+  Args:
+    expert_name: The expert whose run is reported.
+    jdir: The job's bundle directory, named in the warning.
+    returncode: The run's exit code, named in the warning.
+    seen_frames: How many rate-limit frames the run carried.
+    provider: The job's resolved provider entry, or None for the operator's subscription.
+  """
+
+  # a foreign provider sends no rate-limit frames, so only a silent subscription run is a blind spot
+  if seen_frames == 0 and not provider:
+    sys.stderr.write(RATE_LIMIT_BLIND_TEMPLATE.format(expert = expert_name, job = jdir.name, exit = returncode))
+
+
+def _find_sandbox_denial(repo: Path, stdout: str, worktree_dir: Path | None) -> str | None:
+  """
+  Name the check of a finished run whose writes the sandbox refused, as the text the blocked job reports.
+
+  Args:
+    repo: Repository root whose sandbox settings file holds the write allowlist the run had.
+    stdout: The run's stream-json transcript.
+    worktree_dir: The job's own worktree, which the run could write as well; None for a job on the checkout.
+
+  Returns:
+    One line naming the refused locations and the check that met them, with the operator's remedy; None when the run
+    was not confined (no recorded sandbox file, or the confinement switched off) or no check of the run was refused.
+  """
+
+  # guard: an unconfined run met no sandbox, so no refusal it printed is the sandbox's
+  if not sandbox_scope.is_confining(repo):
+    return None
+
+  # the locations the run could write: the recorded allowlist, plus the job's own worktree
+  granted = sandbox_scope.load_granted_write(repo)
+  if worktree_dir is not None:
+    granted.append(str(worktree_dir))
+
+  # guard: no check of the run met a refusal
+  denials = find_check_denials(stdout, granted)
+  if not denials:
+    return None
+
+  # the refused locations lead, since the incident keeps only the head of the text
+  paths = list(dict.fromkeys(path for denial in denials for path in denial.paths))
+  return (f"blocked: the sandbox refused {', '.join(paths)} while the check `{denials[0].command}` ran; a project "
+          f"path goes into sandbox.filesystem.allowRead / allowWrite of the daemon checkout's "
+          f".claude/lazy.settings.local.json, a tool cache is the plugin wrapper's to move into the job's cache "
+          f"directory; once the path is granted, release this blocked job with the core cancel-job verb or "
+          f"/lazy-expert.cancel-job so its pipeline can dispatch the work again")
+
+
+def _apply_provider_env(jdir: Path, env: dict[str, str], provider: dict, daemon: dict) -> bool:
+  """
+  Point a provider-bound job's environment at its provider, or fail the job when the provider's token is missing.
+
+  Args:
+    jdir: Job bundle directory the error is written into.
+    env: The job's environment, updated in place.
+    provider: The job's resolved provider entry.
+    daemon: The checkout's `daemon` settings section.
+
+  Returns:
+    True when the environment now talks to the provider; False when the token was found nowhere and the job
+    error has been written.
+  """
+  # a provider-bound job talks to its own endpoint: remap the base URL, swap the
+  # auth token, and pin every tier alias to the provider's model names so nothing
+  # inside the harness leaks a Claude alias to a foreign server
+  token = resolve_token(provider[ProviderKey.TOKEN_ENV])
+
+  # guard: no token — fail the job before the spawn, with the variable named
+  if token is None:
+    _write_error(
+      jdir, JobErrorCategory.LOGICAL,
+      f"provider {provider[ProviderKey.NAME]!r}: token variable "
+      f"{provider[ProviderKey.TOKEN_ENV]!r} is set neither in the environment nor in ~/.claude/.env",
+    )
+    return False
+
+  # endpoint, token and tier aliases in; the operator's and the daemon's own credentials out
+  apply_spawn_env(env, provider, token, daemon_token_env = daemon.get(DaemonKey.TOKEN_ENV))
+  return True
+
+
+def _remove_job_tmp(jdir: Path, job_tmp: Path | None) -> None:
+  """
+  Remove a job's own temporary directory, reporting a failure instead of raising it.
+
+  Notes:
+    - A failure to remove is reported in one line on stderr naming the job, never raised.
+
+  Args:
+    jdir: Job bundle directory, named in the report.
+    job_tmp: The job's temporary directory, or None when none was made for it.
+  """
+  # guard: a job that failed before its temporary directory was made has nothing to remove
+  if job_tmp is None:
+    return
+
+  # the removal runs while another exception may be in flight, so its own failure is reported, never raised over it
+  try:
+    shutil.rmtree(job_tmp)
+  except OSError as error:
+    sys.stderr.write(f"pump: job {jdir.parent.name}/{jdir.name}: temporary directory {job_tmp} "
+                     f"could not be removed: {error}\n")
+
+
 def _isolation_git_env(worktree: Path, base: Mapping[str, str]) -> dict[str, str]:
   """
   Return a copy of an environment under which git in an isolated job's worktree ignores the recorded byproducts.
@@ -2437,6 +2622,8 @@ def _read_rejection(jdir: Path) -> str | None:
   )
 
 
+# waiver: `object` is the honest type — the value comes from a settings or JSON document as written and is
+# narrowed with isinstance inside
 def _check_entry(bucket: str, rel: object, work_root: Path) -> str | None:
   """
   Check one declared manifest entry against the work tree.
@@ -2682,6 +2869,8 @@ def filter_tcc_protected(entries: list[object]) -> list[str]:
   return flagged
 
 
+# waiver: `object` is the honest type — the value comes from a settings or JSON document as written and is
+# narrowed with isinstance inside
 def get_additional_dirs(doc: object) -> list[object]:
   """
   Read the `permissions.additionalDirectories` list out of a parsed Claude settings document.
@@ -2746,23 +2935,475 @@ def _sanitize_local_settings(repo: Path) -> list[str]:
   return removed
 
 
-def _spawn_settings_argv(repo: Path) -> list[str]:
+def resolve_user_instructions_file(env: Mapping[str, str]) -> Path:
   """
-  Build the `--settings` argv fragment for an expert spawn.
+  Locate the operator's user-scope instructions file a `claude` session would load.
+
+  Guarantees:
+    - The path is spelled literally and never resolved through symlinks, because Claude Code matches an exclusion
+      against the literal path and records the loaded file under it.
 
   Args:
-    repo: Repository root the spawn runs inside.
+    env: Environment mapping the session inherits; read for Claude Code's config-directory override.
 
   Returns:
-    A two-element `["--settings", <path>]` list when the sandbox settings file exists,
-    otherwise an empty list.
+    The absolute path of `CLAUDE.md` in the user's Claude config directory, whether or not the file exists.
   """
-  settings_file = repo / RuntimeFile.SANDBOX_SETTINGS
 
-  # guard: sandbox settings file absent (`/lazy-core.install` never ran its sandbox step here) — spawn unsandboxed
-  if not settings_file.is_file():
+  # Contract:
+  # The returned path MUST be spelled literally and never resolved through symlinks: Claude Code
+  # matches a `claudeMdExcludes` entry against the literal path and records the loaded file under
+  # it, so a resolved path would neither exclude the file nor recognise it as loaded.
+
+  # Claude Code's own config-directory override wins over the home directory's `.claude/`
+  override = env.get(_CLAUDE_CONFIG_DIR_ENV)
+  return (Path(override) if override else Path.home() / _USER_CONFIG_DIR) / _USER_INSTRUCTIONS_NAME
+
+
+# waiver: `object` is the honest type — the value comes from a settings or JSON document as written and is
+# narrowed with isinstance inside
+def normalize_plugins(value: object) -> list[str] | None:
+  """
+  Resolve an expert's `plugins` setting into the list of plugins its job keeps.
+
+  Guarantees:
+    - A list yields its non-empty string items in their first-seen order, without repeats; a list holding none
+      yields an empty list.
+    - Any value that is not a list yields None, the default set, so a malformed setting never narrows a job.
+
+  Args:
+    value: The `plugins` value from the job's `config.json`, as written.
+
+  Returns:
+    The plugin names, or None for every `lazycortex-*` plugin the project enables.
+  """
+
+  # Contract:
+  # A list yields its non-empty string items in first-seen order without repeats, and an empty list
+  # when it holds none. Any other value yields None, so a malformed setting never narrows a job.
+
+  # guard: only a list names plugins; anything else falls back to the default set
+  if not isinstance(value, list):
+    return None
+
+  # each valid name is kept once, in the order it was first written
+  return list(dict.fromkeys(item for item in value if isinstance(item, str) and item))
+
+
+def _read_enabled_plugins(repo: Path, env: Mapping[str, str], setting_sources: list[str]) -> dict[str, bool]:
+  """
+  Read which plugins the settings scopes a spawn loads switch on or off.
+
+  Args:
+    repo: Repository root whose project and local settings files are read.
+    env: Environment mapping the spawn inherits; read for Claude Code's config-directory override.
+    setting_sources: The resolved setting scopes the spawn loads.
+
+  Returns:
+    Every `<plugin>@<marketplace>` key a loaded scope names, mapped to whether the narrowest scope naming it
+    switches it on.
+
+  Raises:
+    OSError: If a settings file exists but cannot be read.
+    ValueError: If a settings file is not valid JSON.
+  """
+
+  # the scopes apply from the widest to the narrowest, so a later file overrides an earlier one
+  files = {
+    USER_SETTING_SOURCE: resolve_user_instructions_file(env).parent / Path(ClaudeSettingsFile.USER).name,
+    _PROJECT_SETTING_SOURCE: repo / ClaudeSettingsFile.PROJECT,
+    _LOCAL_SETTING_SOURCE: repo / ClaudeSettingsFile.LOCAL,
+  }
+  enabled: dict[str, bool] = {}
+  for source, path in files.items():
+    # guard: a scope the spawn does not load, or a file it does not have, switches nothing
+    if source not in setting_sources or not path.is_file():
+      continue
+
+    # a narrower scope's switch overrides what a wider one said
+    doc = json.loads(path.read_text(encoding = "utf-8"))
+    plugins = doc.get(ClaudeSettingsKey.ENABLED_PLUGINS) if isinstance(doc, dict) else None
+    if isinstance(plugins, dict):
+      enabled.update({ key: bool(value) for key, value in plugins.items() if isinstance(key, str) })
+  return enabled
+
+
+def parse_agent_plugin(agent_ref: str) -> str | None:
+  """
+  Read the plugin an agent reference points into.
+
+  Guarantees:
+    - A `<plugin>:<name>` reference yields `<plugin>`; a bare reference, an empty one and a `user:<name>` reference
+      yield None, since no plugin holds those agents.
+
+  Args:
+    agent_ref: The agent reference as the expert entry writes it.
+
+  Returns:
+    The plugin name, or None when the reference names no plugin.
+  """
+
+  # Contract:
+  # A `<plugin>:<name>` reference yields `<plugin>`; a bare reference, an empty one and a
+  # `user:<name>` reference yield None, because no plugin holds those agents.
+
+  # the scope is what stands before the first colon
+  scope, sep, _name = agent_ref.partition(":")
+
+  # guard: a reference without a scope names a repo-local agent
+  if not sep or not scope:
+    return None
+
+  # the user scope is the operator's own agents directory, not a plugin
+  return None if scope == USER_SETTING_SOURCE else scope
+
+
+def _filter_dropped_plugins(enabled: dict[str, bool], *, agent_ref: str, plugins: list[str] | None) -> list[str]:
+  """
+  Pick the switched-on plugins an expert's session leaves out.
+
+  Args:
+    enabled: Plugin keys mapped to whether the loaded settings switch them on.
+    agent_ref: The scoped reference of the expert's agent.
+    plugins: The expert's own plugin list, or None for the default set.
+
+  Returns:
+    The `<plugin>@<marketplace>` keys to switch off, in the order the settings name them.
+  """
+
+  # Domain(runtime.job-execution):
+  # # A job loads only the plugins its expert works with
+  # Every plugin a session loads adds its skills, its agents, its rules and its start-up hooks to the job's first
+  # request, and that request is paid again on every turn of the job. A job therefore keeps only the project's
+  # own plugin family: plugins from other publishers are written for the operator's live sessions and never
+  # reach a job. An expert whose work needs fewer plugins names them; its job then keeps those, its agent's
+  # plugin and the core plugin, and leaves out every other plugin of the family. A plugin the project does not
+  # switch on is never switched on for a job.
+
+  # the agent's own plugin and the core plugin are always kept; an expert without a list keeps the whole family
+  kept = None if plugins is None else { *plugins, CORE_PLUGIN, parse_agent_plugin(agent_ref) }
+  dropped: list[str] = []
+  for key, is_on in enabled.items():
+    name = key.split("@", 1)[0]
+
+    # a plugin the settings already switch off needs no second switch
+    if not is_on:
+      continue
+
+    # a plugin outside the family, or outside the expert's own list, is left out of the job
+    if not name.startswith(_PLUGIN_FAMILY_PREFIX) or (kept is not None and name not in kept):
+      dropped.append(key)
+  return dropped
+
+
+def _read_plugin_rule_globs(name: str, repo: Path) -> list[str]:
+  """
+  List the exclusion patterns that cover the rules a plugin installs into a project.
+
+  Args:
+    name: Plugin name, with or without its marketplace suffix.
+    repo: Repository root the plugin is located from.
+
+  Returns:
+    One pattern per rule file the plugin ships, matching that file in any checkout's `.claude/rules/`; empty when
+    the plugin cannot be located or ships no rules.
+  """
+
+  # guard: a plugin no stage can locate has no rule list to read, so its rules stay
+  try:
+    root, _stage = plugin_root(name, repo)
+  except PluginNotFoundError:
     return []
-  return [ "--settings", str(settings_file) ]
+
+  # guard: a plugin without a rules directory installs no rules
+  try:
+    entries = os.listdir(root / _PLUGIN_RULES_DIR)
+  except OSError:
+    return []
+
+  # a worktree job loads the rules of its own checkout, so the pattern names the file under any root
+  return [ f"{_RULES_GLOB_PREFIX}{entry}" for entry in sorted(entries) if entry.endswith(_RULE_SUFFIX) ]
+
+
+# waiver: `object` is the honest type — the value comes from a settings or JSON document as written and is
+# narrowed with isinstance inside
+def load_spawn_settings(repo: Path, env: Mapping[str, str], *, setting_sources: str | list[str] | None,
+                        agent_ref: str, plugins: object) -> dict:
+  """
+  Compose the Claude Code settings document an expert spawn is started with.
+
+  Guarantees:
+    - When the repository's sandbox settings file exists, every key it carries is in the result unchanged, except
+      `claudeMdExcludes`, `enabledPlugins` and `autoMemoryEnabled` when the runtime sets them; when the file is
+      absent, the result carries no sandbox key and the spawn runs unconfined.
+    - `enabledPlugins` switches off every plugin the loaded scopes switch on that the job leaves out: every plugin
+      outside the `lazycortex-*` family and, when the expert names its plugins, every family plugin besides those,
+      its agent's plugin and `lazycortex-core`, each under its own key and under `<plugin>@inline`, the key a
+      plugin loaded from a development directory carries. The key is set only when something is switched off.
+    - `claudeMdExcludes` names the operator's user-scope `CLAUDE.md` by its absolute path unless the setting
+      sources include `user`, and one pattern per rule file of each switched-off family plugin that can be
+      located; a plugin no stage locates adds no pattern, so its installed rules stay. The key is set only when
+      it names something.
+    - `autoMemoryEnabled` is false unless the setting sources include `user`; with `user` the key is left as the
+      file has it.
+
+  Args:
+    repo: Repository root whose sandbox and project settings files are read.
+    env: Environment mapping the spawn inherits; read for Claude Code's config-directory override.
+    setting_sources: Per-expert setting scopes, or None for the hermetic `project,local` default.
+    agent_ref: The scoped reference of the expert's agent.
+    plugins: The expert's own plugin list as written; anything but a list means every `lazycortex-*` plugin the
+      project enables.
+
+  Returns:
+    The settings document, ready to be written as JSON.
+
+  Raises:
+    OSError: If the sandbox settings file or a loaded settings file exists but cannot be read.
+    ValueError: If the sandbox settings file is not a JSON object, or a loaded settings file is not valid JSON.
+  """
+
+  # Contract:
+  # Every key of an existing sandbox settings file reaches the result unchanged, except
+  # `claudeMdExcludes`, `enabledPlugins` and `autoMemoryEnabled` when the runtime sets them, and an
+  # absent file adds nothing. `enabledPlugins` is set only when a plugin is switched off: exactly the
+  # switched-on plugins outside the `lazycortex-*` family and, with an expert list, the family
+  # plugins outside that list, the agent's plugin and `lazycortex-core`, each under its own key and
+  # under `<plugin>@inline`. `claudeMdExcludes` is set only when it names a file: the user-scope
+  # `CLAUDE.md` unless the sources include `user`, and the rule files of every switched-off family
+  # plugin that can be located; one that cannot adds nothing, so its installed rules stay.
+  # `autoMemoryEnabled` is false unless the sources include `user`, and left as the file has it then.
+
+  # Domain(runtime.job-execution):
+  # # A job never sees the operator's personal instructions
+  # The operator keeps rules for a live conversation in the personal instructions file: stop and wait for an
+  # answer, ask before acting. A job has nobody to answer, so these rules would fight the expert's own contract,
+  # and they would cost tokens on every request of every job. A job therefore starts without that file; which of
+  # the project's own instructions it gets is decided by whether the project wrote instructions for its experts.
+  # An expert that opts into the operator's user-level settings gets the personal instructions back with them.
+
+  # the sandbox file carries the confinement as the operator declared it; without it the spawn runs unconfined
+  settings: dict = {}
+  sandbox_file = repo / RuntimeFile.SANDBOX_SETTINGS
+  if sandbox_file.is_file():
+    loaded = json.loads(sandbox_file.read_text(encoding = "utf-8"))
+
+    # guard: a settings document is a JSON object; anything else cannot be extended
+    if not isinstance(loaded, dict):
+      raise ValueError(f"{sandbox_file} is not a JSON object")
+    settings = loaded
+
+  # the plugins the job leaves out are switched off, and the rules those of the family installed go with them;
+  # the user-scope instructions stay out unless the expert opted into the user scope
+  sources = normalize_setting_sources(setting_sources)
+  dropped = _filter_dropped_plugins(_read_enabled_plugins(repo, env, sources), agent_ref = agent_ref,
+                                    plugins = normalize_plugins(plugins))
+  excludes = [] if USER_SETTING_SOURCE in sources else [ str(resolve_user_instructions_file(env)) ]
+
+  # Domain(runtime.job-execution):
+  # # A plugin left out of a job takes its rules with it
+  # A plugin of the family installs rules into the project, and those rules point at its own skills and
+  # agents. When a job leaves the plugin out, its rules would tell the expert to use tools the job no longer
+  # has, and they would still cost tokens on every turn. The rules a left-out plugin installed are therefore
+  # left out with it, while every other project rule stays. A plugin that cannot be found at all leaves its
+  # rules in place, since nothing says which files are its own.
+
+  # each left-out family plugin adds the patterns of the rules it installed
+  for key in dropped:
+    if key.startswith(_PLUGIN_FAMILY_PREFIX):
+      excludes.extend(_read_plugin_rule_globs(key, repo))
+
+  # each key is written only when it names something, so a job that drops nothing keeps the file's own values
+  if dropped:
+    # a plugin the daemon hands over as a development directory loads under the `inline` marketplace, so each
+    # left-out plugin is switched off under that key too
+    inline = [ f"{key.split('@', 1)[0]}@{_INLINE_MARKETPLACE}" for key in dropped ]
+    settings[ClaudeSettingsKey.ENABLED_PLUGINS] = dict.fromkeys([ *dropped, *inline ], False)
+  if excludes:
+    settings[ClaudeSettingsKey.CLAUDE_MD_EXCLUDES] = excludes
+
+  # Domain(runtime.job-execution):
+  # # A job keeps no memory of the operator's sessions
+  # Claude Code keeps a memory file per project that the operator's sessions write and every later session of the
+  # project reads. It holds what the operator decided in conversation, written for those conversations, and it
+  # costs tokens on every turn. A job therefore runs with that memory switched off: it neither reads it nor writes
+  # to it. Experts keep their own memory in the project's expert memory, which stays untouched. An expert that
+  # opts into the operator's user-level settings gets the operator's memory back with them.
+
+  # the operator's per-project memory stays out unless the expert opted into the user scope
+  if USER_SETTING_SOURCE not in sources:
+    settings[ClaudeSettingsKey.AUTO_MEMORY_ENABLED] = False
+  return settings
+
+
+def build_work_dir_settings(settings: dict, work_dir: Path, *, repo: Path) -> dict:
+  """
+  Return the settings document a job needs in a working directory, leaving the given settings unchanged.
+
+  A project with expert instructions keeps its operator instruction files out of the job.
+
+  Guarantees:
+    - When `<work_dir>/.claude/EXPERTS.md` is a file, the result's `claudeMdExcludes` holds every entry the given
+      settings carried plus `CLAUDE.md`, `.claude/CLAUDE.md` and `CLAUDE.local.md` of `work_dir` and of `repo`, by
+      absolute path, each once: a job in a worktree inside the checkout also loads the checkout's files.
+    - Without that file the result equals the given settings.
+    - The given settings are never changed.
+
+  Args:
+    settings: The spawn's settings document.
+    work_dir: The directory the job runs in: the checkout, or the job's own worktree.
+    repo: The checkout the job belongs to, whose operator instruction files a worktree job also loads.
+
+  Returns:
+    The settings document for this working directory.
+  """
+
+  # Contract:
+  # With `<work_dir>/.claude/EXPERTS.md` present, `claudeMdExcludes` gains `CLAUDE.md`,
+  # `.claude/CLAUDE.md` and `CLAUDE.local.md` of `work_dir` and of `repo` by absolute path, each
+  # once, keeping every entry it had; without the file the result equals the input. The input
+  # document is never changed.
+
+  # Domain(runtime.job-execution):
+  # # A project's expert instructions replace its operator instructions
+  # A project may write instructions for its experts apart from the instructions it keeps for the operator's own
+  # sessions, which talk to a person and would mislead a job that has nobody to answer. Where a project has
+  # expert instructions, a job receives them with the runtime contract and leaves every operator instruction file
+  # of the project out. A project without expert instructions keeps loading its operator instructions as before.
+
+  # guard: a project without expert instructions keeps its operator instructions in the job
+  if not (work_dir / ProjectInstructionFile.EXPERTS).is_file():
+    return settings
+
+  # the three places the operator's project instructions load from, in the working directory and in the checkout
+  # above a worktree, since a session also loads the instruction files of every directory above it
+  excludes = list(settings.get(ClaudeSettingsKey.CLAUDE_MD_EXCLUDES) or [])
+  for root in dict.fromkeys([ work_dir, repo ]):
+    excludes.extend(str(root / rel) for rel in (
+      ProjectInstructionFile.ROOT, ProjectInstructionFile.DOT_CLAUDE, ProjectInstructionFile.LOCAL,
+    ))
+  return { **settings, ClaudeSettingsKey.CLAUDE_MD_EXCLUDES: excludes }
+
+
+def load_spawn_prompt(contract_path: Path, work_dir: Path) -> str | None:
+  """
+  Read the runtime contract and the project's expert instructions to build the system prompt a job gets.
+
+  Guarantees:
+    - When `<work_dir>/.claude/EXPERTS.md` is a file, the result is the contract text first and the instructions
+      text after it, separated by a blank line.
+    - When that file is not a file, the result is None and nothing is read.
+
+  Args:
+    contract_path: The expert runtime contract file.
+    work_dir: The directory the job runs in: the checkout, or the job's own worktree.
+
+  Returns:
+    The contract text followed by the text of `<work_dir>/.claude/EXPERTS.md`, or None when that file is absent.
+
+  Raises:
+    OSError: If the contract or the instructions file cannot be read.
+    UnicodeDecodeError: If the contract or the instructions file is not valid UTF-8.
+  """
+
+  # Contract:
+  # When `<work_dir>/.claude/EXPERTS.md` is a file, the result is the contract text first and the
+  # instructions text after it, separated by a blank line; otherwise the result is None and nothing
+  # is read.
+
+  # guard: a working directory without an expert instructions file has no prompt to build
+  experts = work_dir / ProjectInstructionFile.EXPERTS
+  if not experts.is_file():
+    return None
+
+  # the contract leads and the project's instructions follow it, the way Claude Code takes one appended prompt
+  contract = contract_path.read_text(encoding = "utf-8").rstrip()
+  return f"{contract}\n\n{experts.read_text(encoding = 'utf-8').strip()}\n"
+
+
+def _write_spawn_prompt(jdir: Path, contract_path: Path, work_dir: Path) -> Path:
+  """
+  Write the system-prompt file of one spawn into the job's bundle when the project carries expert instructions.
+
+  Notes:
+    - Overwrites any copy an earlier spawn left, so a spawn never starts from a file the expert could have changed.
+
+  Args:
+    jdir: The claimed job's bundle directory.
+    contract_path: The expert runtime contract file.
+    work_dir: The directory the job runs in: the checkout, or the job's own worktree.
+
+  Returns:
+    The written file, or the contract file itself when the project carries no expert instructions.
+
+  Raises:
+    OSError: If a file cannot be read or written.
+    UnicodeDecodeError: If the contract or the instructions file is not valid UTF-8.
+  """
+
+  # guard: without expert instructions the spawn appends the contract as it ships
+  if (text := load_spawn_prompt(contract_path, work_dir)) is None:
+    return contract_path
+
+  # a fresh copy on every spawn: the expert can write into its own bundle between attempts
+  path = jdir / JobArtifact.SPAWN_PROMPT
+  path.write_text(text, encoding = "utf-8")
+  return path
+
+
+# waiver: `object` is the honest type — the value comes from a settings or JSON document as written and is
+# narrowed with isinstance inside
+def _load_checkout_spawn_settings(repo: Path, *, setting_sources: str | list[str] | None, agent_ref: str,
+                                  plugins: object) -> dict:
+  """
+  Compose a job's spawn settings, charging any failure to the checkout rather than to the job.
+
+  Args:
+    repo: Repository root whose sandbox and project settings files are read.
+    setting_sources: Per-expert setting scopes, or None for the hermetic `project,local` default.
+    agent_ref: The scoped reference of the expert's agent.
+    plugins: The expert's own plugin list as written; anything but a list means every `lazycortex-*` plugin the
+      project enables.
+
+  Returns:
+    The settings document for the spawn.
+
+  Raises:
+    _PumpEnvironmentError: If the checkout's sandbox settings file or a loaded settings file cannot be read, the
+      sandbox settings file is not a JSON object, or a loaded settings file is not valid JSON.
+  """
+
+  # the settings files are the checkout's: a fault reading them would fail every job alike, so the job stays queued
+  try:
+    return load_spawn_settings(repo, os.environ, setting_sources = setting_sources, agent_ref = agent_ref,
+                               plugins = plugins)
+  except (OSError, ValueError) as error:
+    raise _PumpEnvironmentError(f"spawn settings could not be composed: {error}") from error
+
+
+def _write_spawn_settings(jdir: Path, settings: dict) -> Path:
+  """
+  Write the settings document of one spawn into the job's bundle.
+
+  Notes:
+    - Overwrites any copy an earlier attempt left, so the spawn never starts from a file the expert could have
+      changed.
+
+  Args:
+    jdir: The claimed job's bundle directory.
+    settings: The composed settings document.
+
+  Returns:
+    The path of the written file.
+
+  Raises:
+    OSError: If the file cannot be written.
+  """
+
+  # a fresh copy on every spawn: the expert can write into its own bundle between attempts
+  path = jdir / JobArtifact.SPAWN_SETTINGS
+  path.write_text(json.dumps(settings, indent = 2) + "\n", encoding = "utf-8")
+  return path
 
 
 def normalize_mcp_config(mcp_config: str | list[str] | None, repo: Path) -> list[str]:
@@ -2794,6 +3435,8 @@ def normalize_mcp_config(mcp_config: str | list[str] | None, repo: Path) -> list
   return out
 
 
+# waiver: `object` is the honest type — the value comes from a settings or JSON document as written and is
+# narrowed with isinstance inside
 def is_expert_priority(value: object) -> TypeGuard[int]:
   """
   Report whether a settings value is a usable expert queue priority.
@@ -2889,7 +3532,7 @@ def _resolve_spawn_target(repo: Path, expert_name: str, cfg: dict) -> tuple[str 
 
 def build_expert_argv(repo: Path, env: dict[str, str], *, contract_path: Path,
                       model: str | None, mcp_config: str | list[str] | None,
-                      agent_ref: str, prompt: str,
+                      agent_ref: str | None, prompt: str, settings: str,
                       setting_sources: str | list[str] | None = None,
                       max_budget_usd: float | None = None) -> list[str]:
   """
@@ -2917,6 +3560,7 @@ def build_expert_argv(repo: Path, env: dict[str, str], *, contract_path: Path,
     - The assembled command line always includes `--setting-sources`, defaulting to
       `project,local` when the expert declares none, so operator user-scope settings never load
       unless the expert explicitly opts into `user` scope.
+    - The assembled command line always includes exactly one `--settings`, carrying the given settings.
     - The assembled command line includes `--max-budget-usd <n>` before `--agent` exactly when
       `max_budget_usd` is not None, with `n` in `%g` form (for example `27` or `12.5`); when it
       is None the flag never appears.
@@ -2927,8 +3571,10 @@ def build_expert_argv(repo: Path, env: dict[str, str], *, contract_path: Path,
     contract_path: Path to the expert-runtime contract appended as a system prompt.
     model: Model tier pin, or None to inherit the CLI default.
     mcp_config: Per-expert MCP-config path(s), or None for a hermetic spawn.
-    agent_ref: Scoped agent reference the spawn resolves.
-    prompt: The user prompt passed to `claude -p`.
+    agent_ref: Scoped agent reference the spawn resolves, or None for a session of the default assistant, which
+      carries no `--agent`.
+    prompt: The user prompt passed to `claude -p`, always the last argument.
+    settings: The spawn's settings, as a file path or an inline JSON document, passed with `--settings`.
     setting_sources: Per-expert setting scopes, or None for the hermetic `project,local` default.
     max_budget_usd: Per-session spend limit in dollars, or None for a session without a limit.
 
@@ -2945,6 +3591,10 @@ def build_expert_argv(repo: Path, env: dict[str, str], *, contract_path: Path,
   # The assembled command line MUST always include `--setting-sources`, defaulting to
   # `project,local` when the expert declares none. Operator user-scope settings NEVER load in
   # the spawn unless the expert explicitly opts into `user` scope.
+
+  # Contract:
+  # The assembled command line MUST include exactly one `--settings`, carrying the given settings:
+  # Claude Code honours only the last `--settings` it is given, so a second one would drop the first.
 
   # Contract:
   # When `max_budget_usd` is not None, the assembled command line MUST include
@@ -2971,7 +3621,7 @@ def build_expert_argv(repo: Path, env: dict[str, str], *, contract_path: Path,
     # the plugin twice; only dev source trees need the flag
     if plugin_dir and not is_cache_root(Path(plugin_dir)):
       argv.extend([ "--plugin-dir", plugin_dir ])
-  argv.extend(_spawn_settings_argv(repo))
+  argv.extend([ "--settings", settings ])
   if model:
     argv.extend([ "--model", model ])
 
@@ -2981,7 +3631,10 @@ def build_expert_argv(repo: Path, env: dict[str, str], *, contract_path: Path,
 
   # `--agent` resolves by NAME (scoped `<plugin>:<name>`), never by file path — a
   # path or de-scoped name silently falls back to the body-less default assistant.
-  argv.extend([ "--agent", agent_ref, prompt ])
+  # a session that stands for no expert (a sandbox probe) runs the default assistant
+  if agent_ref is not None:
+    argv.extend([ "--agent", agent_ref ])
+  argv.append(prompt)
   return argv
 
 
@@ -3054,6 +3707,12 @@ def _process_one(repo: Path, expert_name: str, jdir: Path) -> None:
     - Moves a transient-error `response.json` aside inside the bundle and writes any worktree-leftover patch there;
       neither is ever written over an existing file.
     - Counts each spend-limit or time-limit stop in a counter file of its own inside the bundle.
+    - Writes the job's `spawn.settings.json` into the bundle before every spawn, the first and each stall
+      re-spawn, replacing any copy an earlier spawn left; the settings file excludes the operator instruction
+      files of the working directory when it carries `.claude/EXPERTS.md`.
+    - Writes the job's `spawn.prompt.md` into the bundle before every spawn, the first and each stall re-spawn,
+      when the working directory carries `.claude/EXPERTS.md`: the runtime contract followed by those
+      instructions, replacing any copy an earlier spawn left.
 
   Args:
     repo: Repository root the spawn runs inside.
@@ -3066,8 +3725,10 @@ def _process_one(repo: Path, expert_name: str, jdir: Path) -> None:
       checkout; the job has been closed as a logical error and the daemon-wide halt has been raised.
     _PumpEnvironmentError: When the daemon stream settings are not numbers, the checkout's settings files,
       including `.claude/settings.local.json`, cannot be prepared, or the `models` settings block is malformed (all
-      three before anything of the job is read), or when the expert binary is missing from PATH at spawn time, in
-      which case the claim is undone; in all four the job is left queued, unclaimed. Also when git cannot be run
+      three before anything of the job is read), when the checkout's sandbox settings file cannot be read or is not
+      a JSON object (before the claim writes anything into the bundle), or when the expert binary is missing from
+      PATH at spawn time, in which case the claim is undone; in all five the job is left queued, unclaimed. Also
+      when git cannot be run
       to record the claim's head commit, in which case the claim is undone (the PID marker is removed, attempts are
       not incremented) and the job is left queued. Also when the work-tree check after a finished run could not be
       made, in which case the job keeps its own finished response, which is left as it is.
@@ -3077,7 +3738,12 @@ def _process_one(repo: Path, expert_name: str, jdir: Path) -> None:
       propagates. Also when the bundle cannot hold the record of the base merge, in which case the merge is taken
       back off the branch, or the error says it could not be, and the worktree is removed; and when git cannot be
       run during the base merge, in which case the worktree is removed too. Also when the job tree cannot be read
-      while the claim records the orphans it overlaps.
+      while the claim records the orphans it overlaps. Also when the bundle cannot hold the job's
+      `spawn.settings.json`, written before the first spawn and before every stall re-spawn. Also when the
+      runtime contract or the working directory's `.claude/EXPERTS.md` cannot be read, or the bundle cannot hold
+      the job's `spawn.prompt.md`, at the same points.
+    UnicodeDecodeError: When the runtime contract or the working directory's `.claude/EXPERTS.md` is not valid
+      UTF-8, before the first spawn or a stall re-spawn.
   """
   # the session's time limit counts from the moment the job is taken, so the work before the spawn counts against it
   taken_at = time.monotonic()
@@ -3181,6 +3847,11 @@ def _process_one(repo: Path, expert_name: str, jdir: Path) -> None:
   except (ReferenceError, ProviderConfigError) as error:
     _write_error(jdir, JobErrorCategory.LOGICAL, str(error))
     return
+
+  # the spawn's settings are composed before the claim writes anything into the bundle
+  spawn_settings = _load_checkout_spawn_settings(
+    repo, setting_sources = setting_sources, agent_ref = agent_ref, plugins = cfg.get(JobConfigKey.PLUGINS),
+  )
 
   # `workspace: branch` enforcement — runtime-owned, invisible to the expert (it never
   # runs git worktree commands itself; see lazy-core.expert-runtime-contract.md "What you
@@ -3290,6 +3961,7 @@ def _process_one(repo: Path, expert_name: str, jdir: Path) -> None:
   # opens right here, before the git-author dict access below, so a malformed `git_author` in a
   # job's config.json (a string where a dict is expected) can't strand the worktree either.
   keep_leftover = False
+  job_tmp: Path | None = None
   try:
     # the expert commits under its own identity, passed down through the environment
     git_author = cfg.get(JobConfigKey.GIT_AUTHOR) or {}
@@ -3323,6 +3995,14 @@ def _process_one(repo: Path, expert_name: str, jdir: Path) -> None:
     # every spawn runs the plugins' tools in protected mode, whatever the daemon's own environment says
     env[EnvVar.PROTECTED] = EnvVar.PROTECTED_ON
 
+    # the job's temporary files and tool caches go to the one directory its confinement grants outside the checkout;
+    # a job whose directories cannot be made fails before anything of it runs
+    try:
+      job_tmp = redirect_job_writes(repo, jdir.name, env)
+    except OSError as error:
+      _write_error(jdir, JobErrorCategory.LOGICAL, f"job write directories could not be created: {error}")
+      return
+
     # Domain(runtime.protocols):
     # # Protocol inheritance along a job chain
     # A job's protocols carry over to every job it dispatches from inside its own run, the same
@@ -3337,23 +4017,10 @@ def _process_one(repo: Path, expert_name: str, jdir: Path) -> None:
     # hand the job's protocol list to the spawn
     env.update(build_protocols_env(protocols_refs))
 
-    # a provider-bound job talks to its own endpoint: remap the base URL, swap the
-    # auth token, and pin every tier alias to the provider's model names so nothing
-    # inside the harness leaks a Claude alias to a foreign server
-    if provider:
-      token = resolve_token(provider[ProviderKey.TOKEN_ENV])
-
-      # guard: no token — fail the job before the spawn, with the variable named
-      if token is None:
-        _write_error(
-          jdir, JobErrorCategory.LOGICAL,
-          f"provider {provider[ProviderKey.NAME]!r}: token variable "
-          f"{provider[ProviderKey.TOKEN_ENV]!r} is set neither in the environment nor in ~/.claude/.env",
-        )
-        return
-
-      # endpoint, token and tier aliases in; the operator's and the daemon's own credentials out
-      apply_spawn_env(env, provider, token, daemon_token_env = daemon.get(DaemonKey.TOKEN_ENV))
+    # a provider-bound job talks to its own endpoint; one whose token cannot be found fails before the spawn
+    # guard: the provider's token is missing — the job error is already written
+    if provider and not _apply_provider_env(jdir, env, provider, daemon):
+      return
 
     # the inputs are checked now, not at dispatch — a job that waited in the queue reads the tree as it
     # stands when it runs, which is what makes the serial queue safe against a stale snapshot
@@ -3428,19 +4095,6 @@ def _process_one(repo: Path, expert_name: str, jdir: Path) -> None:
       attempts = 0
     attempts_file.write_text(f"{attempts + 1}\n", encoding = "utf-8")
 
-    # the spawn command line — permission mode, hermetic `--strict-mcp-config` +
-    # any per-expert `--mcp-config`, hermetic `--setting-sources`, plugin dirs,
-    # `--settings` sandbox, model, and `--agent` — is assembled by
-    # `build_expert_argv`, shared with the `lazy-runtime.preflight` launchability
-    # probe so the probe matches the real spawn.
-    # (`agent_path` is still resolved above and used for the read-only check below.)
-    claude_argv = build_expert_argv(
-      repo, env,
-      contract_path = contract_path, model = model, mcp_config = mcp_config,
-      agent_ref = agent_ref, prompt = prompt,
-      setting_sources = setting_sources, max_budget_usd = max_budget_usd,
-    )
-
     # idle-watchdog + bounded re-spawn. A `claude -p` stream can freeze (no first token,
     # or mid-response silence) while the API/network hiccups; a single blocking wait would
     # burn the whole routine timeout on a transient. Each spawn runs under an idle-stdout
@@ -3493,6 +4147,21 @@ def _process_one(repo: Path, expert_name: str, jdir: Path) -> None:
     # one deadline, counted from the moment the job was taken, spans every stall re-spawn of the job
     deadline = taken_at + session_limit_sec
     for stall_attempt in range(max_stall_retries + 1):
+      # the spawn command line — permission mode, hermetic `--strict-mcp-config` + any per-expert
+      # `--mcp-config`, hermetic `--setting-sources`, plugin dirs, `--settings` with the job's own
+      # settings file, model, and `--agent` — is assembled by `build_expert_argv`, shared with the
+      # `lazy-runtime.preflight` launchability probe so the probe matches the real spawn. Every
+      # session starts from a freshly written settings file: a stalled one may have rewritten its copy
+      work_settings = build_work_dir_settings(spawn_settings, work_root, repo = repo)
+      claude_argv = build_expert_argv(
+        repo, env,
+        contract_path = _write_spawn_prompt(jdir, contract_path, work_root), model = model,
+        mcp_config = mcp_config, agent_ref = agent_ref, prompt = prompt,
+        settings = str(_write_spawn_settings(jdir, work_settings)),
+        setting_sources = setting_sources, max_budget_usd = max_budget_usd,
+      )
+
+      # the session runs under the idle watchdog and the job's one deadline
       try:
         returncode, stdout, stderr, stalled, timed_out = _spawn_within_deadline(
           # an isolated job's agent works inside its worktree; every other job on the checkout
@@ -3587,11 +4256,23 @@ def _process_one(repo: Path, expert_name: str, jdir: Path) -> None:
     # has degraded. A run stopped for a commit it was barred from never reaches this check.
     # A provider-bound run is exempt — a foreign endpoint sends no such frames, so silence there
     # is expected, not a blind spot.
-    if seen_frames == 0 and not provider:
-      sys.stderr.write(RATE_LIMIT_BLIND_TEMPLATE.format(expert = expert_name, job = jdir.name, exit = returncode))
+    _warn_rate_limit_blind_spot(expert_name, jdir, returncode, seen_frames = seen_frames, provider = provider)
 
     # persist the transcript — best-effort, never block DONE on a write failure.
     _persist_transcript(jdir, stdout)
+
+    # Domain(runtime.job-execution):
+    # # A check the confinement refused blocks the job
+    # A check that the confinement stopped from writing never verified the work, whatever the job reports about it,
+    # and the job cannot widen its own confinement. Such a job closes as blocked, naming the refused place, and is
+    # never retried, since a retry would meet the same wall. The block replaces whatever the job reported, success
+    # and failure alike, so a pipeline never moves on past unverified work, and the failure reaches the error ledger
+    # under a cause of its own.
+
+    # guard: a run whose check the sandbox refused is blocked whatever its exit; a retry would meet the same refusal
+    if (denial := _find_sandbox_denial(repo, stdout or "", worktree_dir)) is not None:
+      _write_error(jdir, JobErrorCategory.SANDBOX_DENIED, denial)
+      return
 
     # a clean exit still needs a usable response.json before this job can reach DONE
     if returncode == 0:
@@ -3709,7 +4390,9 @@ def _process_one(repo: Path, expert_name: str, jdir: Path) -> None:
   finally:
     # the worktree is removed on EVERY exit — success, failure, and exception alike; the branch
     # is the durable product, and uncommitted dirt goes with the directory (operator decision) unless the session
-    # was stopped before it could finish, whose dirt is kept in the bundle first
+    # was stopped before it could finish, whose dirt is kept in the bundle first; the job's temporary directory goes
+    # first, since its removal never raises
+    _remove_job_tmp(jdir, job_tmp)
     _remove_job_worktree(jdir, mgr, worktree_dir, keep_leftover = keep_leftover)
 
 

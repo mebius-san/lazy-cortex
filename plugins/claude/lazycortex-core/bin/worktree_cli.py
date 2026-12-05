@@ -147,6 +147,10 @@ def read_worktree_env(*, cwd: Path | str | None = None) -> WorktreeEnvRecord:
   """
   Tell whether experts that run in job worktrees get neither carried links nor a bootstrap command there.
 
+  Notes:
+    - The bootstrap command counts only from the local settings overlay; a command in the tracked settings file is
+      ignored. The links merge both layers.
+
   Args:
     cwd: Directory inside the repository, or `None` for `LAZY_REPO_ROOT`, else the process working directory; the
       settings file is the `.claude/lazy.settings.json` at the root of the checkout that directory sits in, where
