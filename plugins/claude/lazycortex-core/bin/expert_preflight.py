@@ -54,6 +54,7 @@ from expert_pump import (  # noqa: E402
   load_spawn_prompt,
   CORE_PLUGIN,
   build_expert_argv,
+  collect_plugin_closure,
   load_spawn_settings,
   DEFAULT_EXPERT_PRIORITY,
   EXPERT_PRIORITY_KEY,
@@ -1546,27 +1547,36 @@ def _parse_probe_plugins(stdout: str) -> set[str] | None:
   }
 
 
-def _find_all_missing_plugins(stdout: str, entry: dict) -> list[str] | None:
+def _find_all_missing_plugins(stdout: str, entry: dict, repo: Path) -> list[str] | None:
   """
   List the plugins an expert needs that its probe session did not load.
 
   Args:
     stdout: The probe's captured standard output.
     entry: The `experts[<expert>]` settings block.
+    repo: Repository root the needed plugins are located from.
 
   Returns:
-    The needed plugins the session lacks, sorted; empty when it has them all, and None when the session's plugin
-    list could not be read.
+    The needed plugins the session lacks, sorted; empty when it has them all. The needed plugins are the expert's
+    agent plugin, the core plugin, the plugins the expert names and every plugin those depend on. None when the
+    session's plugin list could not be read or a needed plugin's manifest could not be read.
   """
 
   # guard: no plugin list from the session — nothing is known
   if (loaded := _parse_probe_plugins(stdout)) is None:
     return None
 
-  # the expert needs its agent's plugin, the core plugin and every plugin it names
+  # the expert needs its agent's plugin, the core plugin, every plugin it names and every plugin those depend on
   listed = normalize_plugins(entry.get(JobConfigKey.PLUGINS)) or []
-  needed = { CORE_PLUGIN, parse_agent_plugin(entry.get(JobConfigKey.AGENT) or ""), *listed }
-  return sorted(name for name in needed if isinstance(name, str) and name and name not in loaded)
+  agent_plugin = parse_agent_plugin(entry.get(JobConfigKey.AGENT) or "")
+  seeds = [ CORE_PLUGIN, *([ agent_plugin ] if agent_plugin else []), *listed ]
+
+  # guard: a manifest that cannot be read leaves the needed plugins unknown
+  try:
+    needed = collect_plugin_closure(seeds, repo)
+  except (OSError, ValueError):
+    return None
+  return sorted(name for name in needed if name not in loaded)
 
 
 def _read_instruction_files(record: Path) -> list[str] | None:
@@ -1964,7 +1974,7 @@ def _run_probe(repo: Path, entry: dict, *, expert: str | None = None) -> dict:
       _read_and_unlink_debug_file(debug_file), _read_config_servers(repo, mcp_config), timed_out = timed_out,
     ),
     ResultKey.BEST_EFFORT_PLUGIN_DIRS: best_effort,
-    ResultKey.MISSING_PLUGINS: _find_all_missing_plugins(stdout, entry),
+    ResultKey.MISSING_PLUGINS: _find_all_missing_plugins(stdout, entry, repo),
     ResultKey.USER_INSTRUCTIONS_LEAKED: _check_user_instructions_leak(
       stdout, env, entry.get(JobConfigKey.SETTING_SOURCES),
     ),

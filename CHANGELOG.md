@@ -4,6 +4,10 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 
 ## lazycortex-core
 
+### 14.0.1 — 2026-12-06 UTC
+
+- Fixed expert jobs failing to load their agent: a job now also keeps enabled every plugin that its kept plugins depend on, so Claude Code can find the expert's agent.
+
 ### 14.0.0 — 2026-12-06 UTC
 
 - **Breaking:** The `lazy-core.markdown-style` reference is removed and split into form-only parts (`lazy-core.markdown-dispatcher-callouts`, `lazy-core.markdown-expert-signals`, `lazy-core.markdown-prose`, `lazy-core.markdown-edit-markers` with one file per marker style, and `lazy-core.markdown-registry`). Any `protocols` list in `.claude/lazy.settings.json` or `.claude/lazy.settings.local.json` that still names the old reference would fail when its job is queued. `/lazy-core.setup` rewrites those lists in place: review classes and routines get the parts they need, the coordinator routines drop the old name because dispatch now adds the callouts part itself, and nothing else in the files changes.

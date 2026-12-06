@@ -86,7 +86,7 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
   from typing import IO, TypeGuard
 
-  from collections.abc import Mapping
+  from collections.abc import Iterable, Mapping
 
 
 # The message of the error a session killed at its time limit raises; the job's own error names the limit.
@@ -218,6 +218,14 @@ _INLINE_MARKETPLACE = "inline"
 _PLUGIN_RULES_DIR = "rules"
 # The suffix of a rule file.
 _RULE_SUFFIX = ".md"
+# A plugin's manifest, relative to its root.
+_PLUGIN_MANIFEST = Path(".claude-plugin") / "plugin.json"
+# The manifest key listing the plugins a plugin depends on.
+_MANIFEST_DEPENDENCIES_KEY = "dependencies"
+# The key naming the plugin in the object form of a dependency entry.
+_DEPENDENCY_NAME_KEY = "name"
+# The separator between a plugin name and its marketplace.
+_MARKETPLACE_SEP = "@"
 # The pattern prefix that matches a rule file in the `.claude/rules/` of any checkout.
 _RULES_GLOB_PREFIX = "**/.claude/rules/"
 # Claude Code's environment override of its user config directory.
@@ -3129,8 +3137,9 @@ def _filter_dropped_plugins(enabled: dict[str, bool], *, agent_ref: str, plugins
   # request, and that request is paid again on every turn of the job. A job therefore keeps only the project's
   # own plugin family: plugins from other publishers are written for the operator's live sessions and never
   # reach a job. An expert whose work needs fewer plugins names them; its job then keeps those, its agent's
-  # plugin and the core plugin, and leaves out every other plugin of the family. A plugin the project does not
-  # switch on is never switched on for a job.
+  # plugin and the core plugin, together with the plugins those depend on, and leaves out the rest of the family.
+  # Which plugins a kept plugin pulls in follows the rule that a kept plugin keeps its dependencies. A plugin the
+  # project does not switch on is never switched on for a job.
 
   # the agent's own plugin and the core plugin are always kept; an expert without a list keeps the whole family
   kept = None if plugins is None else { *plugins, CORE_PLUGIN, parse_agent_plugin(agent_ref) }
@@ -3177,6 +3186,116 @@ def _read_plugin_rule_globs(name: str, repo: Path) -> list[str]:
   return [ f"{_RULES_GLOB_PREFIX}{entry}" for entry in sorted(entries) if entry.endswith(_RULE_SUFFIX) ]
 
 
+def _read_plugin_dependencies(name: str, repo: Path) -> list[str]:
+  """
+  List the plugins a plugin's manifest declares as dependencies.
+
+  Args:
+    name: Plugin name, with or without its marketplace suffix.
+    repo: Repository root the plugin is located from.
+
+  Returns:
+    The declared dependencies' names without any marketplace suffix, in manifest order; empty when the plugin
+    cannot be located or declares none.
+
+  Raises:
+    OSError: If the located plugin's manifest is missing or cannot be read.
+    ValueError: If the manifest is not valid JSON, not a JSON object, carries a `dependencies` value that is not
+      a list, or lists an entry that names no plugin.
+  """
+
+  # guard: a plugin no stage locates is not installed, so it loads nothing and needs nothing
+  try:
+    root, _stage = plugin_root(name, repo)
+  except PluginNotFoundError:
+    return []
+
+  # the manifest is read as written; a missing or unreadable file raises, so nothing is switched off blind
+  manifest = root / _PLUGIN_MANIFEST
+  try:
+    doc = json.loads(manifest.read_text(encoding = "utf-8"))
+  except json.JSONDecodeError as error:
+    raise ValueError(f"{manifest} is not valid JSON: {error}") from error
+
+  # guard: only a JSON object is a manifest
+  if not isinstance(doc, dict):
+    raise ValueError(f"{manifest} is not a JSON object")
+
+  # guard: a manifest that declares no dependencies needs no other plugin
+  entries = doc.get(_MANIFEST_DEPENDENCIES_KEY)
+  if entries is None:
+    return []
+
+  # guard: dependencies are a list, or nothing can be said about them
+  if not isinstance(entries, list):
+    raise ValueError(f"{manifest}: `{_MANIFEST_DEPENDENCIES_KEY}` is not a list")
+
+  # each entry is a name, a `name@marketplace` string, or an object carrying the name
+  names: list[str] = []
+  for entry in entries:
+    dependency = entry.get(_DEPENDENCY_NAME_KEY) if isinstance(entry, dict) else entry
+
+    # guard: an entry that names no plugin leaves the closure unknown
+    if not isinstance(dependency, str) or not dependency:
+      raise ValueError(f"{manifest}: dependency entry {entry!r} names no plugin")
+    names.append(dependency.split(_MARKETPLACE_SEP, 1)[0])
+  return names
+
+
+def collect_plugin_closure(names: Iterable[str], repo: Path) -> set[str]:
+  """
+  Collect the given plugins together with every plugin they depend on.
+
+  Guarantees:
+    - The result holds every given name, with a `@marketplace` suffix stripped, and every plugin they depend on
+      through any chain of dependencies; a dependency cycle ends.
+    - A plugin no locator stage finds stays in the result and adds no dependencies.
+    - A located plugin whose manifest is missing or unreadable raises `OSError`; one whose manifest is not valid
+      JSON, not a JSON object, carries a `dependencies` value that is not a list, or lists an entry that names
+      no plugin raises `ValueError`.
+
+  Args:
+    names: Plugin names, each with or without its marketplace suffix.
+    repo: Repository root the plugins are located from.
+
+  Returns:
+    The names of the given plugins and of all their direct and indirect dependencies, without marketplace
+    suffixes.
+
+  Raises:
+    OSError: If the manifest of a located plugin in the closure is missing or cannot be read.
+    ValueError: If such a manifest is not a valid JSON object, carries a `dependencies` value that is not a list,
+      or lists an entry that names no plugin.
+  """
+
+  # Contract:
+  # The result holds every given name, with a `@marketplace` suffix stripped, and every plugin they
+  # depend on through any chain of dependencies; a dependency cycle ends. A plugin no locator stage
+  # finds stays in the result and adds no dependencies. A located plugin whose manifest is missing or
+  # unreadable raises `OSError`; one whose manifest is not valid JSON, not a JSON object, carries a
+  # `dependencies` value that is not a list, or lists an entry that names no plugin raises `ValueError`.
+
+  # Domain(runtime.job-execution):
+  # # A kept plugin keeps the plugins it depends on
+  # A plugin a job keeps also keeps every plugin it depends on, along the whole chain of dependencies, because
+  # Claude Code does not load a plugin when one of its dependencies is switched off: dropping a dependency would
+  # silently lose the plugin that needs it. A plugin that is not installed adds no dependencies. A kept plugin
+  # whose dependency list cannot be read stops the job rather than silently losing plugins.
+
+  # every plugin is read once, so a dependency cycle ends
+  pending = [ name.split(_MARKETPLACE_SEP, 1)[0] for name in names ]
+  closure: set[str] = set()
+  while pending:
+    name = pending.pop()
+
+    # a plugin already in the closure has had its dependencies queued, so it is skipped
+    if name in closure:
+      continue
+    closure.add(name)
+    pending.extend(_read_plugin_dependencies(name, repo))
+  return closure
+
+
 # waiver: `object` is the honest type — the value comes from a settings or JSON document as written and is
 # narrowed with isinstance inside
 def load_spawn_settings(repo: Path, env: Mapping[str, str], *, setting_sources: str | list[str] | None,
@@ -3190,8 +3309,11 @@ def load_spawn_settings(repo: Path, env: Mapping[str, str], *, setting_sources: 
       absent, the result carries no sandbox key and the spawn runs unconfined.
     - `enabledPlugins` switches off every plugin the loaded scopes switch on that the job leaves out: every plugin
       outside the `lazycortex-*` family and, when the expert names its plugins, every family plugin besides those,
-      its agent's plugin and `lazycortex-core`, each under its own key and under `<plugin>@inline`, the key a
-      plugin loaded from a development directory carries. The key is set only when something is switched off.
+      each under its own key and under `<plugin>@inline`, the key a plugin loaded from a development directory
+      carries. The key is set only when something is switched off.
+    - A plugin in the dependency closure of the kept `lazycortex-*` plugins is never switched off, under any key,
+      and its rules are never excluded. The kept plugins are the expert's listed family plugins, or without a list
+      every switched-on family plugin, plus its agent's plugin when that is a family plugin, plus `lazycortex-core`.
     - `claudeMdExcludes` names the operator's user-scope `CLAUDE.md` by its absolute path unless the setting
       sources include `user`, and one pattern per rule file of each switched-off family plugin that can be
       located; a plugin no stage locates adds no pattern, so its installed rules stay. The key is set only when
@@ -3211,8 +3333,11 @@ def load_spawn_settings(repo: Path, env: Mapping[str, str], *, setting_sources: 
     The settings document, ready to be written as JSON.
 
   Raises:
-    OSError: If the sandbox settings file or a loaded settings file exists but cannot be read.
-    ValueError: If the sandbox settings file is not a JSON object, or a loaded settings file is not valid JSON.
+    OSError: If the sandbox settings file or a loaded settings file exists but cannot be read, or the manifest of
+      an installed plugin in the kept plugins' dependency closure is missing or cannot be read.
+    ValueError: If the sandbox settings file is not a JSON object, or a loaded settings file is not valid JSON, or
+      such a manifest is not a valid JSON object, carries a `dependencies` value that is not a list, or lists an
+      entry that names no plugin.
   """
 
   # Contract:
@@ -3220,8 +3345,12 @@ def load_spawn_settings(repo: Path, env: Mapping[str, str], *, setting_sources: 
   # `claudeMdExcludes`, `enabledPlugins` and `autoMemoryEnabled` when the runtime sets them, and an
   # absent file adds nothing. `enabledPlugins` is set only when a plugin is switched off: exactly the
   # switched-on plugins outside the `lazycortex-*` family and, with an expert list, the family
-  # plugins outside that list, the agent's plugin and `lazycortex-core`, each under its own key and
-  # under `<plugin>@inline`. `claudeMdExcludes` is set only when it names a file: the user-scope
+  # plugins outside that list, each under its own key and under `<plugin>@inline`. A plugin that lies
+  # in the dependency closure of the kept `lazycortex-*` plugins is never switched off, under any
+  # key, and its rules are never excluded; the kept plugins are the expert's listed family plugins
+  # (without a list, every switched-on family plugin), its agent's plugin when that is a family
+  # plugin, and `lazycortex-core`. A plugin manifest that cannot be read raises `OSError` or
+  # `ValueError`. `claudeMdExcludes` is set only when it names a file: the user-scope
   # `CLAUDE.md` unless the sources include `user`, and the rule files of every switched-off family
   # plugin that can be located; one that cannot adds nothing, so its installed rules stay.
   # `autoMemoryEnabled` is false unless the sources include `user`, and left as the file has it then.
@@ -3245,12 +3374,19 @@ def load_spawn_settings(repo: Path, env: Mapping[str, str], *, setting_sources: 
       raise ValueError(f"{sandbox_file} is not a JSON object")
     settings = loaded
 
-  # the plugins the job leaves out are switched off, and the rules those of the family installed go with them;
-  # the user-scope instructions stay out unless the expert opted into the user scope
+  # the plugins the job leaves out are switched off, and the rules those of the family installed go with them
   sources = normalize_setting_sources(setting_sources)
-  dropped = _filter_dropped_plugins(_read_enabled_plugins(repo, env, sources), agent_ref = agent_ref,
-                                    plugins = normalize_plugins(plugins))
-  excludes = [] if USER_SETTING_SOURCE in sources else [ str(resolve_user_instructions_file(env)) ]
+  enabled = _read_enabled_plugins(repo, env, sources)
+  listed = normalize_plugins(plugins)
+  dropped = _filter_dropped_plugins(enabled, agent_ref = agent_ref, plugins = listed)
+
+  # the family plugins the job keeps hold on to every plugin they depend on, so none of those is switched off
+  kept = listed if listed is not None else [ key for key, is_on in enabled.items() if is_on ]
+  seeds = [ name for name in (*kept, CORE_PLUGIN, parse_agent_plugin(agent_ref)) if name ]
+  closure = collect_plugin_closure(
+    [ name for name in seeds if name.startswith(_PLUGIN_FAMILY_PREFIX) ], repo,
+  )
+  dropped = [ key for key in dropped if key.split(_MARKETPLACE_SEP, 1)[0] not in closure ]
 
   # Domain(runtime.job-execution):
   # # A plugin left out of a job takes its rules with it
@@ -3259,6 +3395,9 @@ def load_spawn_settings(repo: Path, env: Mapping[str, str], *, setting_sources: 
   # has, and they would still cost tokens on every turn. The rules a left-out plugin installed are therefore
   # left out with it, while every other project rule stays. A plugin that cannot be found at all leaves its
   # rules in place, since nothing says which files are its own.
+
+  # the user-scope instructions stay out unless the expert opted into the user scope
+  excludes = [] if USER_SETTING_SOURCE in sources else [ str(resolve_user_instructions_file(env)) ]
 
   # each left-out family plugin adds the patterns of the rules it installed
   for key in dropped:
@@ -3422,7 +3561,9 @@ def _load_checkout_spawn_settings(repo: Path, *, setting_sources: str | list[str
 
   Raises:
     _PumpEnvironmentError: If the checkout's sandbox settings file or a loaded settings file cannot be read, the
-      sandbox settings file is not a JSON object, or a loaded settings file is not valid JSON.
+      sandbox settings file is not a JSON object, a loaded settings file is not valid JSON, or the manifest of an
+      installed plugin in the kept plugins' dependency closure is missing or cannot be read, is not a valid JSON
+      object, carries a `dependencies` value that is not a list, or lists an entry that names no plugin.
   """
 
   # the settings files are the checkout's: a fault reading them would fail every job alike, so the job stays queued

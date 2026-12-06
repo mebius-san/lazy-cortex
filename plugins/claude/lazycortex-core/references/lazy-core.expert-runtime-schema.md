@@ -104,6 +104,7 @@ Every plugin a job loads adds its skills, agents, rules and `SessionStart` hooks
 
 - **No `plugins` key** — the job keeps every `lazycortex-*` plugin the loaded setting scopes switch on; every other plugin (another publisher's, written for the operator's live sessions) is switched off. This applies to every expert without configuration and is a deliberate change of behaviour, not a migration.
 - **`plugins: [<name>, …]`** — the job keeps the listed plugins, its agent's plugin and `lazycortex-core`; every other plugin is switched off. Names carry no `@<marketplace>`. An empty list keeps only the agent's plugin and core.
+- A kept plugin keeps every plugin its `.claude-plugin/plugin.json` `dependencies` names, transitively (a bare name, `name@marketplace`, or an object's `name`): Claude Code does not load a plugin whose dependency is switched off. A kept plugin whose manifest cannot be read fails the spawn settings; a plugin that is not installed adds no dependencies.
 - A plugin the project does not switch on is never switched on for a job.
 - A switched-off plugin is also switched off as `<plugin>@inline`, the key Claude Code gives a plugin loaded from a `--plugin-dir` development directory, so the set holds when the daemon runs from plugin sources.
 - The rules a switched-off `lazycortex-*` plugin installs into `.claude/rules/` are left out with it, through one `claudeMdExcludes` pattern per rule file the plugin ships.
@@ -114,7 +115,7 @@ experts:
     plugins: [lazycortex-wiki, lazycortex-obsidian]
 ```
 
-A list names the plugins whose skills, agents or rules the expert's own texts use — its agent body, protocols, aspects and the rules that govern its output — never only those its recent runs happened to call. `/lazy-runtime.preflight` fails an expert whose probe session lacks its agent's plugin, core, or a listed plugin.
+A list names the plugins whose skills, agents or rules the expert's own texts use — its agent body, protocols, aspects and the rules that govern its output — never only those its recent runs happened to call. `/lazy-runtime.preflight` fails an expert whose probe session lacks its agent's plugin, core, a listed plugin, or a plugin one of those depends on.
 
 ### Session spend limit
 
