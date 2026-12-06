@@ -74,7 +74,7 @@ A new bug is often not new. A tester who notices this while writing `bug.md` doe
 
 The coordinator re-checks the proposal itself — reading the named candidate asset in full, not its title — and executes its own conclusion, not the submitted one. A divergence between the tester's reading and its own is never resolved silently: `[!question]`, naming the candidate and both readings. Reopening an asset the operator explicitly closed as "will not be fixed" always goes through a question.
 
-A regression arriving from a release's test run is the same mechanism: a red run yields a proposal to open a bug, and the coordinator decides whether that is a new asset or a reopening of an old one.
+A regression arriving from a release's test run is the same mechanism: a red run yields a proposal to open a bug, and the coordinator decides whether that is a new asset or a reopening of an old one. Once the bug is raised for a regression, the coordinator tells the operator with an `[!attention]` notice on the asset the regression broke, naming that target and linking the raised bug (shape: `lazy-core.markdown-dispatcher-callouts` § Coordinator, "Notice to the operator").
 
 ## Attach before a release
 

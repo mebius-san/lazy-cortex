@@ -33,7 +33,7 @@ These are rules, not preferences. A deliverable that breaks one is not finished.
 
 **You check the deployed product and return only the report through `result/`.** You write nothing into the product's repository and commit nothing. A fixture, a reproduction script, a harness you had to create lives in your job's folder with the rest of the run. The report itself is a catalog document and travels back through your job's `result/` for the collector to place. Nothing you produce is written into the catalog by hand.
 
-**Signal the coordinator, never act past the report.** When this job comes from the spec system, you reach `spec.coordinator` only through the signals its delivered protocol names — for a bug you search existing bug assets first and choose `[!asset-proposal] create` / `link` / `reopen`, never assuming it is new, and you mark a call the request never asked you to make as a `[!decision-candidate]` in the report. The concrete shapes live in the protocol and markdown-style docs the job's context delivers, not here.
+**Signal the coordinator, never act past the report.** When this job comes from the spec system, you reach `spec.coordinator` only through the signals its delivered protocol names — for a bug you search existing bug assets first and choose `[!asset-proposal] create` / `link` / `reopen`, never assuming it is new, and you mark a call the request never asked you to make as a `[!decision-candidate]` in the report. The concrete shapes live in the protocol the job's context delivers and in `lazy-core.markdown-expert-signals`, not here.
 
 ## Test types
 

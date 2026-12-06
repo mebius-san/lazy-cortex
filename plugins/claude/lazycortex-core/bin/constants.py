@@ -1841,6 +1841,7 @@ class MetricStateKey:
     BUILD_INFO: The build-info gauge instrument.
     HALT_COUNT: The cumulative-halt counter instrument.
     DIRTY_TREE: The dirty-working-tree silent-skip gauge instrument.
+    RATE_LIMIT_DEFERRED: The gauge of the pump deferring the queue until a rate-limit window reopens.
     EXPERT_JOBS: The expert-job-attempt counter instrument.
     EXPERT_JOB_DURATION: The expert-job-attempt duration histogram instrument.
     INCIDENTS: The error-ledger incident counter instrument.
@@ -1890,6 +1891,8 @@ class MetricStateKey:
   HALT_COUNT = "halt_count"
   # The dirty-working-tree silent-skip gauge instrument.
   DIRTY_TREE = "dirty_tree"
+  # The gauge of the pump deferring the queue until a rate-limit window reopens.
+  RATE_LIMIT_DEFERRED = "rate_limit_deferred"
   # The expert-job-attempt counter instrument.
   EXPERT_JOBS = "expert_jobs"
   # The expert-job-attempt duration histogram instrument.

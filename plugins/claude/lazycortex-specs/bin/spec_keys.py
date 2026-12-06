@@ -580,7 +580,8 @@ class Section:
       persistent constraints the coordinator reads before every decision.
     COORD_COMMANDS: The `# Coordinator commands` heading carrying operator
       instructions the coordinator executes and clears; the coordinator
-      locks progress marks into it and moves the finished block to History.
+      locks progress marks into it and, once a command ends, lands one History line
+      and clears the block.
     HISTORY: The `# History` heading carrying gate/stage-change log lines.
   """
 
@@ -598,7 +599,7 @@ class Section:
   # every decision.
   COORD_RULES = "# Coordinator rules"
   # The `# Coordinator commands` heading carrying operator instructions the coordinator executes and clears; the
-  # coordinator locks progress marks into it and moves the finished block to History.
+  # coordinator locks progress marks into it and, once the command ends, lands one History line and clears it.
   COORD_COMMANDS = "# Coordinator commands"
   # The `# History` heading carrying gate/stage-change log lines.
   HISTORY = "# History"
@@ -1362,6 +1363,29 @@ class CoordinatorTrigger:
   # `tick-pending` was raised; the fallback trigger when redeeming that flag resolves nothing more specific. A job
   # carrying it never raises the flag again on its own retirement.
   TICK_PENDING = "tick-pending"
+
+
+# ----------------------------------------------------------------------------------------
+class CoordinatorPlaybook:
+  """
+  Playbook references a dispatched coordinator job carries.
+
+  Attributes:
+    COORDINATION_PLAYBOOK: The coordinators' common playbook, carried by every coordinator job.
+    JOB_RESULT_PLAYBOOK: The playbook slice for a `job-done` wake, carried beside the common playbook.
+    COHERENCE_PLAYBOOK: The playbook slice for a `doc-transition` wake, carried beside the common playbook.
+    DISPATCHER_CALLOUTS: The core markdown part of the operator <-> dispatcher channel, carried by every coordinator
+      job.
+  """
+
+  # The coordinators' common playbook, carried by every coordinator job.
+  COORDINATION_PLAYBOOK = "lazycortex-specs:lazy-spec.coordination-playbook"
+  # The playbook slice for a `job-done` wake, carried beside the common playbook.
+  JOB_RESULT_PLAYBOOK = "lazycortex-specs:lazy-spec.job-result-playbook"
+  # The playbook slice for a `doc-transition` wake, carried beside the common playbook.
+  COHERENCE_PLAYBOOK = "lazycortex-specs:lazy-spec.coherence-playbook"
+  # The core markdown part of the operator <-> dispatcher channel, carried by every coordinator job.
+  DISPATCHER_CALLOUTS = "lazycortex-core:lazy-core.markdown-dispatcher-callouts"
 
 
 # ----------------------------------------------------------------------------------------

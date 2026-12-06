@@ -1,15 +1,15 @@
 ---
 chapter_type: block
 summary: The PostToolUse hook that runs `pcf.py` on every `.py` edit and surfaces style violations inline in the next turn — zero install steps, zero config writes.
-last_regen: 2026-12-05
+last_regen: 2026-12-06
 no_diagram: true
 source_skills:
   - lazy-python.check-style
   - lazy-python.check-style.sh
   - hooks.json
   - pcf.py
-source_sha: 064fc5c39e0e88346ec5474b74bd56c0bb8ad226
-surface_sha: 716589e2bbc13d8e646506451bb61a89c54b8061b698a9e576e5816d34740626
+source_sha: 59120c3af865c12f4822d93082045d62e461f49d
+surface_sha: 13a353b520b558e4c11d0ecc9a6b5c9369778434bd5f62fcbed8d4e7a46e6b30
 ---
 # Inline style feedback on every Python edit
 

@@ -19,7 +19,7 @@ spec_source_docs: []
 <!-- What the feature is. A few sentences of prose that open with a link to the sibling vision. Why it exists, its goals and its value live in the vision and are not restated here. -->
 
 ## Design
-<!-- What the feature is made of and why it is shaped this way. Prose, decision by decision: the alternative chosen, the alternatives rejected, and the grounds. How the feature behaves at runtime lives in Behavior. -->
+<!-- What the feature is made of and why it is shaped this way. Prose, decision by decision: the alternative chosen and the grounds it holds on; a genuine fork carries a `[!decision]` callout — no list of alternatives. How the feature behaves at runtime lives in Behavior. -->
 
 ## Behavior
 <!-- How the feature behaves at runtime: the scenarios its parts run through and the interactions between them. One scenario per subsection, in the order a user meets them; the flow diagram anchors here. Why the parts are shaped this way lives in Design. -->

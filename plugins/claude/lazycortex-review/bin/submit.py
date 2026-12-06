@@ -7,8 +7,8 @@ Same bootstrap as `start` (`review_active: true`, `review_round: 1`,
 plus a skip-seed: `review_main_done` is pre-filled with every main
 writer of the document, `review_round` advances by that count, and
 `review_phase` lands on `awaiting-operator` — the coordinator's own
-bootstrap-on-`review-entry` (`lazy-review.coordination-playbook.md` §
-"Opening the loop") sees an already-settled main round and the
+bootstrap-on-`review-entry` (`lazy-review.entry-playbook.md` §
+"The entry wake") sees an already-settled main round and the
 document goes straight to the operator's Ready banner. A document that carries a non-empty
 `[!todo] #review/command` callout is not leapfrogged: it lands on `review_phase: main` with an
 empty `review_main_done` and an unadvanced round, so the writer round runs on the command first. A document of a
@@ -172,7 +172,7 @@ def open_submit(
   Normally leaves the document with every main writer already marked done, the round counter advanced past
   them, and the banner showing the operator's Ready state. This is the exact state the coordinator's own
   bootstrap-on-`review-entry` produces when every main writer of the round has already spoken
-  (`lazy-review.coordination-playbook.md` § "Opening the loop").
+  (`lazy-review.entry-playbook.md` § "The entry wake").
 
   This matches the lazy-review.submit contract: the operator hands a document whose body diffs are already
   pre-authored (a machine writer wrote them outside the review loop), and submit lands the document on the

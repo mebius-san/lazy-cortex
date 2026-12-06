@@ -1,5 +1,5 @@
 ---
-description: How a document-authoring expert adds a diagram to the document it is writing — when a diagram earns its place, how to request one through the lazy-diagram.draw engine, and how to react to each outcome. Companion to lazy-core.markdown-style (prose shape) for the visual half of the document.
+description: How a document-authoring expert adds a diagram to the document it is writing — when a diagram earns its place, how to request one through the lazy-diagram.draw engine, and how to react to each outcome. Companion to lazy-core.markdown-prose (prose shape; its § Figures is the drawing mechanism) for the visual half of the document.
 routine_protocol_candidate: true
 ---
 # Diagram authoring (for writers)

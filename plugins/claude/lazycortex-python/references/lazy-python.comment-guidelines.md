@@ -27,6 +27,7 @@ check is judged in review. `lazy-python.checking-guidelines.md` lists every chec
 - Do not comment on self-explanatory code (e.g. library imports or simple assignments).
 - Prefer meaningful explanations to repeating code in words.
 - A comment states a rule; it never grounds the rule in an example from another module. Phrases such as `following the same pattern X follows in path/to/module.py`, `as Y does`, `see Z for the model` are forbidden — the cited code can change or go away, it was never written to be a norm, and a reader who follows it inherits its mistakes. A `# ref:` line is a citation of related code, not an example, and stays.
+- A comment or docstring never points at a spec file by its path (`docs/specs/<name>-design.md`). A spec is renamed, split or deleted while the path in the code stays, and the pointer carries the history of a decision into the code instead of the rule itself: state the rule. A `Decision:` marker's `<path>#D-NNN` token is the one allowed link, because it names a decision record (check `spec-link`, on only when `[tool.pcf] spec_link_paths` names the project's spec directories).
 - Each member of the class must have a comment explaining its purpose.
 - Capitalization follows position:
   - A comment on a declaration — a class-level attribute, a constant, a module-level name — starts with a capital letter.

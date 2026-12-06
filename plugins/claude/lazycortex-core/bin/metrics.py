@@ -32,7 +32,7 @@ import error_ledger  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 from constants import (  # pylint: disable=import-error
   HaltReason, IncidentKey, IncidentKind, IncidentPhase, IncidentState, JobLogOutcome, JobMarker, JobStatus,
-  MetricLabel, MetricStateKey,
+  MetricLabel, MetricStateKey, RateLimitRecordKey, RuntimeFile,
 )
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 from job_response import classify_response, is_job_bundle, read_response  # pylint: disable=import-error
@@ -523,6 +523,13 @@ def init(repo_label: str, version: str, daemon_name: str) -> None:
     "1 while the daemon skips routine dispatch because the working tree has uncommitted changes.",
     ("repo",),
   )
+  _state[MetricStateKey.RATE_LIMIT_DEFERRED] = _Gauge(
+    # waiver: external Prometheus metric name, not a domain constant
+    "lazycortex_runtime_rate_limit_deferred",
+    # waiver: external Prometheus HELP text, not a domain constant
+    "1 while the expert pump defers the queue until a closed rate-limit window reopens, 0 otherwise.",
+    ("repo",),
+  )
   _state[MetricStateKey.EXPERT_JOBS] = _Counter(
     # waiver: external Prometheus metric name, not a domain constant
     "lazycortex_runtime_expert_jobs_total",
@@ -802,6 +809,45 @@ def set_dirty_tree_gauge(dirty: bool) -> None:
     _state[MetricStateKey.DIRTY_TREE].set({ MetricLabel.REPO: repo }, 1 if dirty else 0)
 
 
+def set_rate_limit_deferred_from_marker(repo_root: Path) -> None:
+  """
+  Reflect whether the expert pump is deferring the queue until a closed rate-limit window reopens.
+
+  The pump checks the host's rate-limit records before it spawns a job; while a window is closed
+  it spawns nothing and writes the window's reopening time to its deferral marker. Only the daemon
+  whose own job hit the limit records a rate-limit halt, so the marker is the one trace of the
+  other daemons of the same account waiting on that window.
+
+  Guarantees:
+    - The gauge reads 1 only while the marker exists and names a reopening time still in the future.
+    - A missing, unreadable or malformed marker, or one whose window has already reopened, reads 0.
+
+  Notes:
+    - No-op when the metrics module has not been initialized.
+
+  Args:
+    repo_root: Absolute path to the repository root.
+  """
+  # guard: metrics are off — reading the marker is wasted work
+  if not is_enabled():
+    return
+
+  # the pump keeps the marker only while it defers; its reopening time bounds a marker left behind
+  deferred = False
+  try:
+    # waiver: stdlib encoding idiom
+    marker = json.loads((repo_root / RuntimeFile.RATE_LIMIT_DEFERRED).read_text(encoding = "utf-8"))
+    resets = float(marker[RateLimitRecordKey.RESETS_AT])
+    deferred = resets > time.time()
+  except (OSError, ValueError, TypeError, KeyError):
+    pass
+
+  # publish the flag for this repo
+  with _state[MetricStateKey.LOCK]:
+    repo = _state[MetricStateKey.REPO]
+    _state[MetricStateKey.RATE_LIMIT_DEFERRED].set({ MetricLabel.REPO: repo }, 1 if deferred else 0)
+
+
 # --- Render + HTTP -----------------------------------------------------------
 
 CONTENT_TYPE = "text/plain; version=0.0.4; charset=utf-8"
@@ -832,7 +878,7 @@ def render() -> bytes:
       MetricStateKey.QUEUE_DEPTH, MetricStateKey.EXPERT_JOBS, MetricStateKey.EXPERT_JOB_DURATION,
       MetricStateKey.INCIDENTS, MetricStateKey.OPEN_INCIDENTS, MetricStateKey.OPEN_INCIDENTS_LAST,
       MetricStateKey.DAEMON_HALTED, MetricStateKey.DAEMON_PAUSED, MetricStateKey.HALT_COUNT,
-      MetricStateKey.DIRTY_TREE,
+      MetricStateKey.DIRTY_TREE, MetricStateKey.RATE_LIMIT_DEFERRED,
     ):
       metric = _state.get(key)
 

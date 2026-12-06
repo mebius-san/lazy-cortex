@@ -16,9 +16,9 @@ source_skills:
   - lazy-data.audit
   - data_install_phases.py
   - data_audit_checks.py
-last_regen: 2026-12-05
-source_sha: e88861fe43b5319a6d284a2509097683d3deaa45
-surface_sha: cfe52ceced86d15ef89380ae75be0d01dafd039703454054105aaf1bc5cd615c
+last_regen: 2026-12-06
+source_sha: 5799f8c41b79ed9ce83f765682fc5f6d4a482d18
+surface_sha: 01ac4036acdb5deb70050f7430e4b9a8c9b7b18173b4dd22cff6bff2ee971f9e
 ---
 
 # Install and audit

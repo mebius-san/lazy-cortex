@@ -1461,7 +1461,7 @@ def promote(doc_path: Path, *, today: str | None = None) -> dict:
 
     # the block's own lines are replaced in-place with a self-describing reference line — the
     # record link plus the visible thesis: this code cannot judge which prose owns the decision,
-    # so the line must read on its own until the writer weaves it in (markdown-style canon)
+    # so the line must read on its own until the writer weaves it in (markdown-expert-signals canon)
     tail = "" if thesis.endswith(( ".", "!", "?", "…" )) else "."
     lines = [*lines[:blk[_K.START]],
              f"{_self_link(decisions_path, record_id, thesis, settings_root)} — {thesis}{tail}",

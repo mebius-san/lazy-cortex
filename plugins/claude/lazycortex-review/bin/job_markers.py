@@ -10,7 +10,7 @@ Store shape — `<repo>/.runtime/lazy-review.jobs.json`, keyed by the document's
 POSIX path:
 
     {
-      "specs/proposal.md": {
+      "docs/proposal.md": {
         "coordinator_job": "<job id>" | null,
         "active_job":      "<job id>" | null,
         "pending_wake":    "job-done" | null,

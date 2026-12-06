@@ -55,6 +55,7 @@ LOG_DIR_MAC = Path.home() / "Library" / "Logs" / "lazycortex-observe"
 
 TEMPLATE_DIR = Path(__file__).resolve().parent.parent / "templates"
 DASHBOARD_DIR = Path(__file__).resolve().parent.parent / "dashboards"
+GRAFANA_ALERT_RULES = Path(__file__).resolve().parent.parent / "alerts" / "lazycortex-runtime.grafana.yaml"
 
 # Lowercase key-name fragments that mark credential material; a key containing any is refused
 _SECRET_KEY_FRAGMENTS = ("token", "secret", "password", "passwd", "key")
@@ -143,6 +144,51 @@ _ANSWER_KEY_DASHBOARD_DIR = "grafana_dashboards_dir"
 _PS_TIMEOUT_SEC = 5
 # File suffix of a shipped dashboard
 _JSON_SUFFIX = ".json"
+# External Grafana provisioning-tree layout name of the alert-rule directory
+_GRAFANA_ALERTING_SUBDIR = "alerting"
+# External Grafana provisioning-tree layout name of the data-source directory
+_GRAFANA_DATASOURCES_SUBDIR = "datasources"
+# Name of the one alert-rule file the plugin owns in the alerting directory
+_ALERT_RULES_FILE = "lazycortex-runtime.yaml"
+# Placeholder the shipped alert-rule file carries where the data-source UID goes
+_DATASOURCE_UID_TOKEN = "__LAZYCORTEX_DATASOURCE_UID__"
+# Answer-file key of the operator's alerting-directory override
+_ANSWER_KEY_ALERTING_DIR = "grafana_alerting_dir"
+# Answer-file key of the operator's data-source UID override
+_ANSWER_KEY_DATASOURCE_UID = "grafana_datasource_uid"
+# External Grafana data-source type the alert rules query
+_PROMETHEUS_DATASOURCE_TYPE = "prometheus"
+# File suffixes of a Grafana data-source provisioning file
+_YAML_SUFFIXES = (".yml", ".yaml")
+# External top-level key of a Grafana data-source provisioning file that lists the data sources
+_DATASOURCES_KEY = "datasources"
+# External data-source key naming the data-source type
+_DATASOURCE_TYPE_KEY = "type"
+# External data-source key naming the data-source UID
+_DATASOURCE_UID_KEY = "uid"
+# External data-source key marking the default data source
+_DATASOURCE_DEFAULT_KEY = "isDefault"
+# External data-source keys read from a provisioning file; nothing else in it is kept
+_DATASOURCE_KEYS = ("name", _DATASOURCE_TYPE_KEY, _DATASOURCE_UID_KEY, _DATASOURCE_DEFAULT_KEY)
+# External YAML literal of a data source marked as the default one
+_YAML_TRUE = "true"
+# Grafana organisation the plugin's alert rules belong to
+_GRAFANA_ORG_ID = 1
+# A rule entry of the shipped alert-rule file; group 1 is the rule UID
+_RULE_UID_RE = re.compile(r"^\s+(?:-\s+)?uid:\s*(\S+)\s*$", re.MULTILINE)
+# A top-level key line of a YAML file; group 1 is the key
+_YAML_TOP_KEY_RE = re.compile(r"^([A-Za-z_][\w-]*):")
+# A list-item line; group 1 is the indent before the dash, group 2 the rest of the line
+_YAML_ITEM_RE = re.compile(r"^(\s*)-\s+(.*)$")
+# A `key: value` pair; group 1 is the key, group 2 the raw value
+_YAML_PAIR_RE = re.compile(r"^([A-Za-z_][\w-]*):\s*(.*)$")
+# A trailing YAML comment after whitespace
+_YAML_COMMENT_RE = re.compile(r"\s+#.*$")
+# Reason the alert-rule step gives when no data-source UID can be found
+NO_DATASOURCE_REASON = (
+  "no single Prometheus data source with a uid was found in {dir}; "
+  "record its uid as grafana_datasource_uid in the answer file and re-run"
+)
 
 # Launchd label of the shipper's user agent, fixed by the service-unit template contract
 _LAUNCHD_LABEL = "com.lazycortex.observe"
@@ -1329,13 +1375,30 @@ def detect_grafana_dashboards_dir() -> Path | None:
   # homepath, never against the working directory of the calling process, matching Grafana's own
   # resolution rule.
 
+  # the first probed config whose dashboards directory exists on this host
+  return _probe_provisioning_subdir(_GRAFANA_DASHBOARDS_SUBDIR)
+
+
+def _probe_provisioning_subdir(subdir: str) -> Path | None:
+  """
+  Find a directory of the host Grafana's provisioning tree.
+
+  The running server's config outranks the packaged `grafana.ini` locations.
+
+  Args:
+    subdir: Name of the directory under the provisioning root, such as `dashboards` or `alerting`.
+
+  Returns:
+    The first existing `<provisioning>/<subdir>` among the running server's config and the packaged
+    `grafana.ini` locations, in that order, or `None` when no candidate carries one.
+  """
   # build the config candidates, the running instance's own outranking the packaged locations
   running_config, homepath = _read_grafana_process_config()
   candidates = ([ running_config ] if running_config else []) + [
     candidate for candidate in _GRAFANA_CONFIG_CANDIDATES if candidate != running_config
   ]
 
-  # take the first candidate that resolves to a dashboards directory this host carries
+  # take the first candidate that resolves to the directory on this host
   for candidate in candidates:
     # guard: reject candidates absent from this host
     if not candidate.is_file():
@@ -1345,11 +1408,11 @@ def detect_grafana_dashboards_dir() -> Path | None:
     if (provisioning := _resolve_provisioning_dir(candidate, homepath)) is None:
       continue
 
-    # the first candidate whose dashboards directory exists on this host is the answer
-    if (dashboards := provisioning / _GRAFANA_DASHBOARDS_SUBDIR).is_dir():
-      return dashboards
+    # the first candidate whose directory exists on this host is the answer
+    if (found := provisioning / subdir).is_dir():
+      return found
 
-  # no candidate carried a dashboards directory
+  # no candidate carried the directory
   return None
 
 
@@ -1437,6 +1500,417 @@ def deploy_dashboards() -> dict[str, object]:
     "dir": str(target), "written": written, "unchanged": unchanged,
   }
 
+
+
+# ----------------------------------------------------------------------------------------
+# Grafana alert-rule provisioning
+def detect_grafana_alerting_dir() -> Path | None:
+  """
+  Locate the host's Grafana alert-rule provisioning directory.
+
+  Guarantees:
+    - A recorded operator override is authoritative and terminal: its directory, or `None` when it
+      does not exist, is returned without running any further probe.
+
+  Notes:
+    - Reads the host's running process list to look for a live Grafana server; if that read fails,
+      detection falls back to the packaged config candidates instead of raising.
+
+  Returns:
+    The directory a recorded `grafana_alerting_dir` answer names, or `None` when that directory does not
+    exist; without a recorded answer, the first existing `<provisioning>/alerting` among the running
+    Grafana server's config and the packaged `grafana.ini` locations, or `None` when none carries one.
+
+  Raises:
+    OSError: If the answer file exists but cannot be read.
+  """
+
+  # Domain(observe.install-state):
+  # # Alert-rule provisioning directory is found by the same discovery order
+  # A host's dashboard-rendering tool also keeps a directory it automatically loads alert rules from, and this
+  # installer discovers it rather than assuming a fixed location. An operator's own recorded answer for this
+  # host is authoritative and stops the search at once. Absent that, the configuration of a currently running
+  # instance of the tool is tried first, then the locations the tool's own packaging conventionally installs
+  # its configuration to, and the first of them that carries an alert-rule directory wins. This is the same
+  # order as for the dashboards directory, but it is applied separately: each directory takes the first
+  # configuration that carries it, and the operator's recorded answers are independent too. The two
+  # directories can therefore come from different installations of the tool, for instance when the running
+  # instance's configuration carries dashboards but no alert-rule directory.
+
+  # Contract:
+  # A recorded operator override is authoritative and terminal: its resolved directory,
+  # or `None` when it is not an existing directory, is returned without running any probe.
+
+  # a recorded operator override is authoritative and terminal; no probe runs after it
+  if recorded := read_answer_file().get(_ANSWER_KEY_ALERTING_DIR):
+    override = Path(os.path.expanduser(str(recorded)))
+    return override if override.is_dir() else None
+
+  # the probes run in the same order as for the dashboards directory
+  return _probe_provisioning_subdir(_GRAFANA_ALERTING_SUBDIR)
+
+
+def _parse_yaml_scalar(raw: str) -> str:
+  """
+  Return a plain YAML scalar without its trailing comment and surrounding quotes.
+
+  Args:
+    raw: The value text after the colon of a `key: value` line.
+
+  Returns:
+    The bare value.
+  """
+  # drop a trailing comment, then one pair of matching quotes
+  value = _YAML_COMMENT_RE.sub("", raw).strip()
+  if len(value) >= 2 and value[0] == value[-1] and value[0] in "'\"":
+    return value[1:-1]
+
+  # an unquoted value is already bare
+  return value
+
+
+def _parse_datasource_entries(text: str) -> list[dict[str, str]]:
+  """
+  Read the identity keys of every data source listed in one Grafana data-source provisioning file.
+
+  Args:
+    text: Content of the provisioning file.
+
+  Returns:
+    One mapping per data source under the top-level `datasources` key, holding only the keys among
+    `name`, `type`, `uid` and `isDefault` the entry carries; every other key, secrets included, is dropped.
+  """
+  entries: list[dict[str, str]] = []
+  inside = False
+  item_indent: int | None = None
+
+  # walk the lines, tracking the top-level section and the data-source item a key belongs to
+  for line in text.splitlines():
+    # a top-level key opens a new section; only the data-source list is read
+    if top := _YAML_TOP_KEY_RE.match(line):
+      inside = top.group(1) == _DATASOURCES_KEY
+      item_indent = None
+      continue
+
+    # guard: skip lines outside the data-source list
+    if not inside:
+      continue
+
+    # a dash at the list's own indent opens the next data source, whose first key sits on the same line
+    if (item := _YAML_ITEM_RE.match(line)) and item_indent in (None, len(item.group(1))):
+      item_indent = len(item.group(1))
+      entries.append({})
+      rest, key_indent = item.group(2), item_indent + 2
+    # any other line is a key of the current data source only at the item's key indent
+    else:
+      stripped = line.lstrip()
+      rest, key_indent = stripped, len(line) - len(stripped)
+
+    # guard: keep only the identity keys at the item's own level, never nested or secret ones
+    if not entries or item_indent is None or key_indent != item_indent + 2:
+      continue
+
+    # record an identity key of the current data source
+    if (pair := _YAML_PAIR_RE.match(rest)) and pair.group(1) in _DATASOURCE_KEYS:
+      entries[-1][pair.group(1)] = _parse_yaml_scalar(pair.group(2))
+
+  # every data source the list names
+  return entries
+
+
+def detect_grafana_datasource_uid(alerting_dir: Path) -> str | None:
+  """
+  Find the UID of the Prometheus data source the plugin's alert rules query.
+
+  Guarantees:
+    - A recorded operator answer outranks every data source found on disk; no file is consulted once an
+      answer is recorded.
+    - The UID is never guessed: when several Prometheus data sources exist and not exactly one of them is
+      marked as the default, `None` is returned instead of an arbitrary pick, so the rules are never
+      installed against a data source the operator did not choose.
+
+  Args:
+    alerting_dir: The Grafana alerting provisioning directory; the data-source directory beside it is read.
+
+  Returns:
+    A recorded `grafana_datasource_uid` answer when one is set; otherwise the UID of the only
+    `prometheus` data source with a UID provisioned beside `alerting_dir`, or of the one marked default
+    among several; `None` when no such data source can be singled out.
+
+  Raises:
+    OSError: If the answer file or a data-source provisioning file exists but cannot be read.
+  """
+
+  # Domain(observe.alert-provisioning):
+  # # Alert rules query one metrics data source, chosen without guessing
+  # The alert rules read their metrics from a single Prometheus data source of the host's dashboard tool, so
+  # the installer must settle which one before it writes anything. The operator's own recorded answer comes
+  # first and outranks everything found on the host. Otherwise the host's provisioned data sources are
+  # read: a data source counts only when it is of the Prometheus kind and carries a stable identifier. A
+  # single such data source is the answer. Among several, the one marked as the default is the answer, but
+  # only when exactly one is so marked. When no data source can be singled out this way, the step is skipped
+  # and reported rather than guessed, because rules bound to a data source the operator did not choose
+  # would either never evaluate or silently alert on the wrong metrics.
+
+  # Contract:
+  # A recorded operator answer outranks every data source found on disk; no file is consulted
+  # once an answer is recorded.
+
+  # Contract:
+  # The UID is never guessed: when several Prometheus data sources exist and not exactly one of
+  # them is marked as the default, the answer is `None`, never an arbitrary pick, so the rules
+  # are never installed against a data source the operator did not choose.
+
+  # a recorded operator answer outranks anything found on disk
+  if recorded := read_answer_file().get(_ANSWER_KEY_DATASOURCE_UID):
+    return str(recorded)
+
+  # guard: no data-source directory beside the alerting one leaves nothing to read
+  if not (datasources := alerting_dir.parent / _GRAFANA_DATASOURCES_SUBDIR).is_dir():
+    return None
+
+  # collect every prometheus data source that carries a uid, across the directory's YAML files
+  candidates = [
+    entry
+    for name in sorted(os.listdir(datasources))
+    if name.endswith(_YAML_SUFFIXES) and (datasources / name).is_file()
+    for entry in _parse_datasource_entries((datasources / name).read_text(encoding = "utf-8"))
+    if entry.get(_DATASOURCE_TYPE_KEY) == _PROMETHEUS_DATASOURCE_TYPE and entry.get(_DATASOURCE_UID_KEY)
+  ]
+
+  # a single candidate answers by itself
+  if len(candidates) == 1:
+    return candidates[0][_DATASOURCE_UID_KEY]
+
+  # among several, only one marked as the default answers
+  defaults = [ entry for entry in candidates if entry.get(_DATASOURCE_DEFAULT_KEY, "").lower() == _YAML_TRUE ]
+  return defaults[0][_DATASOURCE_UID_KEY] if len(defaults) == 1 else None
+
+
+def _render_alert_rules(datasource_uid: str) -> bytes:
+  """
+  Return the alert-rule file the plugin installs for a data source.
+
+  Args:
+    datasource_uid: UID of the Prometheus data source the rules query.
+
+  Returns:
+    The shipped alert-rule file with every data-source placeholder replaced by `datasource_uid`.
+  """
+  return GRAFANA_ALERT_RULES.read_bytes().replace(_DATASOURCE_UID_TOKEN.encode(), datasource_uid.encode())
+
+
+def _render_alert_rule_deletions() -> bytes:
+  """
+  Return a provisioning file that deletes every alert rule the plugin ships.
+
+  Returns:
+    A Grafana provisioning file holding one `deleteRules` entry per rule UID of the shipped file.
+  """
+  # one delete entry per shipped rule, in file order
+  uids = _RULE_UID_RE.findall(GRAFANA_ALERT_RULES.read_text(encoding = "utf-8"))
+  entries = "".join(f"  - orgId: {_GRAFANA_ORG_ID}\n    uid: {uid}\n" for uid in uids)
+  return f"# lazycortex-observe alert rules retired by /lazy-observe.uninstall\napiVersion: 1\n\n" \
+         f"# the plugin's rules Grafana deletes on its next start\ndeleteRules:\n{entries}".encode()
+
+
+def _resolve_alert_rules_target() -> tuple[Path | None, str | None]:
+  """
+  Resolve where the plugin's alert rules go and which data source they query.
+
+  Returns:
+    The alerting directory, or `None` without Grafana, and the data-source UID, or `None` when none is found.
+
+  Raises:
+    OSError: If the answer file or a data-source provisioning file exists but cannot be read.
+  """
+  # guard: no alerting directory means no Grafana to provision
+  if (alerting := detect_grafana_alerting_dir()) is None:
+    return None, None
+
+  # the directory and the uid the rules would carry
+  return alerting, detect_grafana_datasource_uid(alerting)
+
+
+def deploy_alert_rules() -> dict[str, object]:
+  """
+  Install the plugin's alert rules into the host Grafana's alerting provisioning directory.
+
+  Only the plugin's own rule file is written; contact points, notification policies and Grafana's own
+  configuration are never touched.
+
+  Guarantees:
+    - The installed file is always either the previous complete content or the new complete content.
+    - A re-run with the same data source leaves the file byte-identical and reports it unchanged, so the
+      rules are updated in place rather than duplicated.
+    - The plugin's own rule file is the only file written; the operator's other provisioning files are
+      never created, changed or deleted.
+    - A skipped outcome writes nothing.
+
+  Notes:
+    - Writes the plugin's rule file into the alerting directory only when the outcome is `installed`.
+    - Reads the answer file and the host's data-source provisioning files to settle the target.
+
+  Returns:
+    A mapping with `outcome` (`installed`, `unchanged`, `skipped-no-grafana` or `skipped-no-datasource`),
+    `dir`, `file`, `datasource_uid` and `reason` (why a step was skipped, else `None`).
+
+  Raises:
+    OSError: If the answer file, a data-source file or the shipped rules cannot be read, or the rule file
+      cannot be written.
+  """
+
+  # Contract:
+  # The plugin's own rule file is the only file this call ever writes; every other file in the
+  # alerting provisioning directory, the operator's own rules and policies included, is never
+  # created, changed or deleted.
+
+  # Contract:
+  # A skipped outcome writes nothing: without Grafana or without a resolvable data source the
+  # host is left exactly as found.
+
+  # resolve the alerting directory and the data source the rules would query
+  alerting, uid = _resolve_alert_rules_target()
+
+  # guard: a host without Grafana provisioning is skipped, not failed
+  if alerting is None:
+    # waiver: outcome tokens of the alert-rule step contract
+    return { "outcome": "skipped-no-grafana", "dir": None, "file": None, "datasource_uid": None, "reason": None }
+
+  # the one file the plugin owns in the alerting directory
+  target = alerting / _ALERT_RULES_FILE
+
+  # guard: rules without a data source would never evaluate, so nothing is written
+  if uid is None:
+    # waiver: outcome tokens of the alert-rule step contract
+    return {
+      "outcome": "skipped-no-datasource", "dir": str(alerting), "file": None, "datasource_uid": None,
+      "reason": NO_DATASOURCE_REASON.format(dir = alerting.parent / _GRAFANA_DATASOURCES_SUBDIR),
+    }
+
+  # Contract:
+  # A re-run with the same data source leaves the installed file byte-identical and reports it
+  # unchanged; every rule keeps its UID, so Grafana updates the rules rather than adding copies.
+
+  # write only when the installed bytes differ from the rendered ones
+  payload = _render_alert_rules(uid)
+  unchanged = target.is_file() and target.read_bytes() == payload
+  if not unchanged:
+
+    # Contract:
+    # The installed rule file is always either the previous complete content or the new
+    # complete content, never a partial write.
+
+    # write through a sibling temp file so an interrupted copy never leaves a half-written rules file
+    _write_atomic(target, payload)
+
+  # the step's outcome and what it wrote
+  # waiver: outcome tokens of the alert-rule step contract
+  return {
+    "outcome": "unchanged" if unchanged else "installed",
+    "dir": str(alerting), "file": str(target), "datasource_uid": uid, "reason": None,
+  }
+
+
+def remove_alert_rules() -> dict[str, object]:
+  """
+  Retire the plugin's alert rules from the host Grafana.
+
+  The plugin's file is rewritten into delete entries for the plugin's rules and stays in place. The
+  operator's own rule files are never touched.
+
+  Guarantees:
+    - The plugin's own rule file is the only file written; every other file in the alerting provisioning
+      directory is left untouched.
+    - The plugin's file is never deleted: it stays in place as delete entries for the plugin's rules, so
+      Grafana drops them on its next start.
+
+  Notes:
+    - Rewrites the plugin's rule file in place only when the outcome is `removed`.
+    - Reads the answer file to locate the alerting directory.
+
+  Returns:
+    A mapping with `outcome` (`removed`, `absent` or `skipped-no-grafana`), `dir` and `file`.
+
+  Raises:
+    OSError: If the answer file or the shipped rules cannot be read, or the rule file cannot be written.
+  """
+
+  # Domain(observe.alert-provisioning):
+  # # Retiring provisioned alert rules takes an explicit delete entry
+  # The dashboard tool keeps an alert rule it has loaded from a provisioning file even after that file
+  # disappears, so removing the file never retires the rules. A rule is dropped only when a provisioning
+  # file names it in an explicit delete entry, and the tool applies the entry on its next start. Retiring the
+  # plugin's rules therefore rewrites the plugin's own file into delete entries for exactly the rules the
+  # plugin shipped, and the file stays in place. Rules the operator wrote themselves are never named in it.
+
+  # Contract:
+  # The plugin's own rule file is the only file this call ever writes; every other file in the
+  # alerting provisioning directory, the operator's own rules included, is left untouched.
+
+  # Contract:
+  # The plugin's rule file is never deleted: it stays in place, rewritten into delete entries
+  # for the plugin's rules, because Grafana keeps a provisioned rule after its file disappears.
+
+  # guard: a host without Grafana provisioning has nothing to retire
+  if (alerting := detect_grafana_alerting_dir()) is None:
+    # waiver: outcome tokens of the alert-rule step contract
+    return { "outcome": "skipped-no-grafana", "dir": None, "file": None }
+
+  # guard: no plugin file means the plugin never installed rules here
+  if not (target := alerting / _ALERT_RULES_FILE).is_file():
+    # waiver: outcome tokens of the alert-rule step contract
+    return { "outcome": "absent", "dir": str(alerting), "file": None }
+
+  # replace the rules with their delete entries
+  _write_atomic(target, _render_alert_rule_deletions())
+  # waiver: outcome tokens of the alert-rule step contract
+  return { "outcome": "removed", "dir": str(alerting), "file": str(target) }
+
+
+def verify_alert_rules() -> dict[str, object]:
+  """
+  Compare the installed alert rules with the ones the plugin would install now, without writing anything.
+
+  Guarantees:
+    - Nothing on the host is created, changed or deleted, whatever the outcome.
+
+  Returns:
+    A mapping with `outcome` (`current`, `stale`, `missing`, `skipped-no-grafana` or
+    `skipped-no-datasource`), `dir` and `file`.
+
+  Raises:
+    OSError: If the answer file, a data-source file, the shipped rules or the installed file cannot be read.
+  """
+
+  # Contract:
+  # This call is read-only: nothing on the host is created, changed or deleted, whatever the
+  # outcome, so an audit can run it on any host without side effects.
+
+  # resolve the alerting directory and the data source the rules would query
+  alerting, uid = _resolve_alert_rules_target()
+
+  # guard: a host without Grafana provisioning has nothing to check
+  if alerting is None:
+    # waiver: outcome tokens of the alert-rule step contract
+    return { "outcome": "skipped-no-grafana", "dir": None, "file": None }
+
+  # guard: without a data source the expected content is unknown
+  if uid is None:
+    # waiver: outcome tokens of the alert-rule step contract
+    return { "outcome": "skipped-no-datasource", "dir": str(alerting), "file": None }
+
+  # guard: the plugin's file is not installed
+  if not (target := alerting / _ALERT_RULES_FILE).is_file():
+    # waiver: outcome tokens of the alert-rule step contract
+    return { "outcome": "missing", "dir": str(alerting), "file": None }
+
+  # the installed file is current only when it matches the rendered rules byte for byte
+  # waiver: outcome tokens of the alert-rule step contract
+  return {
+    "outcome": "current" if target.read_bytes() == _render_alert_rules(uid) else "stale",
+    "dir": str(alerting), "file": str(target),
+  }
 
 
 # ----------------------------------------------------------------------------------------
@@ -2102,6 +2576,21 @@ def cmd_unload_service(argv: list[str]) -> None:
   print(json.dumps({ "ok": succeeded, "stderr": stderr }))
 
 
+def cmd_alerts_dir(_argv: list[str]) -> None:
+  """
+  Print the detected Grafana alerting provisioning directory as `{"dir"}` JSON.
+
+  Args:
+    _argv: Unused; the subcommand takes no arguments.
+
+  Raises:
+    OSError: If the answer file exists but cannot be read.
+  """
+  found = detect_grafana_alerting_dir()
+  # waiver: CLI result field name of the alerts-dir contract
+  print(json.dumps({ "dir": None if found is None else str(found) }))
+
+
 def cmd_dashboards_dir(_argv: list[str]) -> None:
   """
   Print the detected Grafana dashboards provisioning directory as `{"dir"}` JSON.
@@ -2125,6 +2614,10 @@ _COMMANDS = {
   "wait-metrics": cmd_wait_metrics,
   "deploy-dashboards": lambda _argv: print(json.dumps(deploy_dashboards())),
   "dashboards-dir": cmd_dashboards_dir,
+  "deploy-alerts": lambda _argv: print(json.dumps(deploy_alert_rules())),
+  "remove-alerts": lambda _argv: print(json.dumps(remove_alert_rules())),
+  "alerts-check": lambda _argv: print(json.dumps(verify_alert_rules())),
+  "alerts-dir": cmd_alerts_dir,
   "read-answers": cmd_read_answers,
   "set-answer": cmd_set_answer,
   "write-token": cmd_write_token,

@@ -1,7 +1,7 @@
 ---
 chapter_type: block
 summary: Query a generated reference tree built from code's Domain(…) comments — one document, one section or one term at a time, never the whole tree.
-last_regen: 2026-12-02
+last_regen: 2026-12-06
 diagram_spec:
   anchor: "How the domain tree stays current"
   request: "Flow diagram: code Domain(…)/Contract: comments feed domain-plan detection, which dispatches the domain-spec writer per changed group to write the group's folder note and the documents of its changed comments under docs/domains/<group folder>/, then orphan removal, anchor and link repair and the domains.md index rebuild; /lazy-wiki.domains reads that generated tree to answer group, document, section and term queries."
@@ -10,8 +10,8 @@ source_skills:
   - lazy-wiki.domains
   - lazy-wiki.domain-sync
   - lazy-wiki.domain-spec-writer
-source_sha: 474afa9fb5740ae4e840643617269d11388fcb5e
-surface_sha: bf5d0a20a484c486dfa8f29ccdf4cf1e88a87ce5d7503735fd9ea94377903a77
+source_sha: 59ee24f0e4c1dd3e58e597f7d8535dc36a34f659
+surface_sha: 0e2bc92b9c7d04be970550c8f30fcac456e576e94ef00b1e549b9e53483d7613
 ---
 # Domain knowledge lookup
 

@@ -3955,6 +3955,7 @@ def _refresh_disk_gauges(repo_root: Path) -> None:
   if not metrics.is_enabled():
     return
   metrics.set_queue_depth_from_filesystem(repo_root)
+  metrics.set_rate_limit_deferred_from_marker(repo_root)
   metrics.aggregate_tokens_from_log(repo_root)
   metrics.aggregate_jobs_from_log(repo_root)
   metrics.aggregate_incidents_from_ledger(repo_root)

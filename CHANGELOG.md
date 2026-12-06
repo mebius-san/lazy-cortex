@@ -4,6 +4,12 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 
 ## lazycortex-core
 
+### 14.0.0 — 2026-12-06 UTC
+
+- **Breaking:** The `lazy-core.markdown-style` reference is removed and split into form-only parts (`lazy-core.markdown-dispatcher-callouts`, `lazy-core.markdown-expert-signals`, `lazy-core.markdown-prose`, `lazy-core.markdown-edit-markers` with one file per marker style, and `lazy-core.markdown-registry`). Any `protocols` list in `.claude/lazy.settings.json` or `.claude/lazy.settings.local.json` that still names the old reference would fail when its job is queued. `/lazy-core.setup` rewrites those lists in place: review classes and routines get the parts they need, the coordinator routines drop the old name because dispatch now adds the callouts part itself, and nothing else in the files changes.
+- Expert and review jobs now read only the markdown rules that fit their task, instead of one large style reference.
+- The runtime daemon exports a new gauge for the case where its pump defers the queue because a rate-limit window is closed.
+
 ### 13.0.1 — 2026-12-05 UTC
 
 - Expert jobs on macOS can now write to the per-user temp directory inside the job sandbox, so jobs that need temp files no longer fail on sandbox denials.
@@ -935,6 +941,19 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 
 ## lazycortex-specs
 
+### 17.1.1 — 2026-12-06 UTC
+
+- Spec coordinators now receive the shared playbook plus only the slice for the event that woke them, and read the split protocol parts, so each job runs on less context.
+- An operator commit to a document under review no longer wakes the spec coordinator.
+- Coordinator questions state what each option means, so options are written in the note's language.
+- The recommendation star is stripped from an option label before the operator's tick is matched, so ticking a recommended option is recognised.
+- A build that follows a red accepted test run now gets the test report and starts from the defects the operator chose to fix.
+- After the seventh review round a build still fixes bug findings and leaves only guideline violations open.
+- A build's guideline review repeats only while a FAIL is open.
+- Build, test and research reports are written in the language resolved for the report.
+- A decision's rationale no longer names a rejected option, in the playbooks, the decisions rule and the design templates.
+- An upstream history line no longer carries an author prefix, matching every other History line.
+
 ### 17.1.0 — 2026-12-05 UTC
 
 - The install now limits the spec coherence checker's jobs to the specs plugin, so they no longer load other plugins' skills, agents and rules on every turn. Re-running the install adds this to an existing entry and never rewrites a list you already set.
@@ -1497,6 +1516,10 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 
 ## lazycortex-obsidian
 
+### 7.0.7 — 2026-12-06 UTC
+
+- `lazy-obsidian.iconize-sync` now tells a broken plugin resolve (no plugin directory found) apart from a normal vault whose plugins ship no icon registry. The diagnostic gives per-stage directory counts, and paths that no longer exist on disk are not counted.
+
 ### 7.0.6 — 2026-12-02 UTC
 
 - The iconize protocol now documents that `stage_colors` is read only through a matcher's lookup spec (`{"from": "stage_colors", "key": "{{frontmatter.stage}}"}`). A table that no matcher names paints nothing, and a stage missing from the table gets no colour.
@@ -1807,6 +1830,10 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 
 ## lazycortex-diagram
 
+### 2.1.4 — 2026-12-06 UTC
+
+- The diagram writer guide now points at the split markdown protocol parts, so the draw and fix writers find the rules they are told to follow.
+
 ### 2.1.3 — 2026-12-02 UTC
 
 - The `lazy-diagram.audit` skill no longer has the Write tool, so the read-only audit of the plugin's templates and schemes cannot modify files.
@@ -1930,6 +1957,13 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 - Initial scaffold. Format-agnostic diagram engine: planner skill + per-format writer agents (mermaid, ascii, more later). Picks kind and format from request context, ships exemplar templates plus an authoring contract, and bundles a fixture-based regression suite.
 
 ## lazycortex-review
+
+### 6.17.6 — 2026-12-06 UTC
+
+- The review coordinator no longer reads its whole playbook on every wake. The playbook is split into a common part plus slices, and each job carries only the slice its trigger needs: a document's entry into review, or an operator command. A writer receives only the protocol part for its marker style.
+- The coordinator's questions to the operator, and their options, are written in the document's language. A later wake recognises a ticked option by its meaning, not by fixed English wording.
+- The review postman no longer raises a wake while a coordinator job for the document is still live. Finished work is delivered by the first sweep after that job ends.
+- The report banner's both-boxes line now reads as a hint ("Ticking both boxes fires neither.") and no longer looks like a report of something that happened.
 
 ### 6.17.5 — 2026-12-05 UTC
 
@@ -2264,6 +2298,11 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 
 ## lazycortex-observe
 
+### 2.4.0 — 2026-12-06 UTC
+
+- `lazy-observe.install` now delivers the runtime alert rules to Grafana, `lazy-observe.audit` checks that they are in place, and `lazy-observe.uninstall` retires them.
+- The daemons table on the runtime dashboard shows `LIMIT` for a daemon that is deferring its queue because a rate-limit window is closed.
+
 ### 2.3.2 — 2026-12-02 UTC
 
 - The plugin's bundled locator can now report the nearest directory upward that holds a given path, via a new `nearest` verb. It exits with an error that names the path and the start directory when nothing matches.
@@ -2451,6 +2490,13 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 - Initial scaffold. Ship lazycortex-core runtime metrics to a Prometheus-compatible observer (Grafana Alloy or OpenTelemetry Collector) — vendor-neutral, observer-server-blind, headless-portable.
 
 ## lazycortex-experts
+
+### 3.1.2 — 2026-12-06 UTC
+
+- Experts' questions with options are now short, with a framing of one to three lines, and each carries a recommended option. A question with no recommendation is treated as malformed.
+- Designer, architect and the discipline rules record a decision with the reason it holds. They no longer list the alternatives that lost.
+- The developer no longer carries its own limit on guideline-review rounds. The job's protocol and the operator's rules set how many rounds run and what happens to findings left at the end.
+- Experts now define a new concept in one sentence at its first use. The agents and aspects also point to the specific markdown protocol parts they read, not the whole style protocol.
 
 ### 3.1.1 — 2026-12-02 UTC
 
@@ -2739,6 +2785,11 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 - `lazy-experts.install` skill and `lazy-experts.help` command are included: `install` registers the plugin's agents and aspects into the active project; `help` surfaces available experts and usage patterns.
 
 ## lazycortex-python
+
+### 8.1.0 — 2026-12-06 UTC
+
+- The `pcf` check now reports a comment or docstring that points at a spec file, once a project lists its spec directories.
+- Install phases now refuse a relative, missing or nested project root, and need `--outside-git` to run outside a git repository.
 
 ### 8.0.1 — 2026-12-05 UTC
 
@@ -3121,6 +3172,10 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 
 ## lazycortex-wiki
 
+### 5.3.1 — 2026-12-06 UTC
+
+- Fixed: `/lazy-wiki.install` and the domain-spec writer now use the split markdown prose protocol (`lazy-core.markdown-prose`) instead of the retired `lazy-core.markdown-style`. The `lazy-wiki.scan`, `lazy-wiki.relink-weekly`, `lazy-wiki.domain-scan` and `lazy-wiki.domain-full` routines attach it, and the writer defines each new concept by one sentence at its first use.
+
 ### 5.3.0 — 2026-12-05 UTC
 
 - Wiki expert jobs now load only the plugins they work with (wiki, obsidian, and diagram for the two writers) instead of every installed one, cutting per-turn overhead. Re-running the install adds the list to existing expert entries and never overwrites one you already set.
@@ -3475,6 +3530,10 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 
 ## lazycortex-js
 
+### 1.0.2 — 2026-12-06 UTC
+
+- `/lazy-js.install` now refuses a relative, missing or nested project root, and requires `--outside-git` when run outside a git repository.
+
 ### 1.0.1 — 2026-12-05 UTC
 
 - `chk-js pch` no longer starts the IDE inside a daemon job; JetBrains inspections run only when you start them by hand.
@@ -3511,6 +3570,10 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 
 ## lazycortex-html
 
+### 2.0.2 — 2026-12-06 UTC
+
+- `lazy-html.install` now refuses a relative, missing or nested project root, and needs `--outside-git` to run outside a git repository.
+
 ### 2.0.1 — 2026-12-05 UTC
 
 - `chk-html` now runs inside a daemon job's sandbox: djLint lints in a single process and its caches go to the job's cache directory.
@@ -3545,6 +3608,10 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 - Initial scaffold. HTML and template markup discipline as a plugin: rules, reference guidelines, a markup checker, and the HTML language provider for other lazycortex plugins.
 
 ## lazycortex-data
+
+### 0.1.2 — 2026-12-06 UTC
+
+- `/lazy-data.install` now refuses, and writes nothing, when the project root is a relative path, does not exist, or is a subdirectory of a checkout instead of its root. Outside a git repository it requires an explicit `--outside-git` flag.
 
 ### 0.1.1 — 2026-12-05 UTC
 

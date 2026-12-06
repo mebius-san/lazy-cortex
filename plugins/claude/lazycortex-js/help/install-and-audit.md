@@ -7,9 +7,9 @@ diagram_spec:
 source_skills:
   - lazy-js.install
   - lazy-js.audit
-last_regen: 2026-12-05
-source_sha: 905fc9fd430d5916ccd39425a773f25c551f5983
-surface_sha: 09fb46210cd5a2894839e037b322f7ab42050814e068b9fa6d42553fd98d947e
+last_regen: 2026-12-06
+source_sha: 65e76988b6d2d4ce0ccfe201b82eaef5ac30f2e6
+surface_sha: b1b1842a6f484870987e9e438dd3e3942e88e8be926fb6e13d22c7d1b32dc665
 ---
 # Install and audit the JavaScript tooling
 

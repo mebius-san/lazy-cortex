@@ -1,7 +1,7 @@
 ---
 chapter_type: block
 summary: Bootstrap lazycortex-python with a 12-step install (incl. env_source, job-worktree venv link and venv refresh) and verify with the 20-check read-only audit.
-last_regen: 2026-12-05
+last_regen: 2026-12-06
 diagram_spec:
   - anchor: "Install steps"
     request: "Show the /lazy-python.install half of the two-skill lifecycle: from the user invoking /lazy-python.install through its install steps in order (mirror rules → deploy wrappers → detect PyCharm → bootstrap pyproject (pch auto when PyCharm present) → scaffold overlays → sync scaffold templates, python-template.py for regular files and init-template.py for __init__.py → record python.env_source, disambiguating if multiple candidate bootstrap scripts exist → record the in-checkout venv for isolated job worktrees, the last step: when the project venv lies inside the checkout, core's worktree-links-add verb adds its repo-relative path to daemon.git.worktree_links so every job worktree carries it as a link; a venv at an absolute path outside the checkout needs no link) to the verified installed-state artifacts it produces."
@@ -12,8 +12,8 @@ diagram_spec:
 source_skills:
   - lazy-python.install
   - lazy-python.audit
-source_sha: df92de1bb961decf1c28343f944c0a58fe222c41
-surface_sha: 930b2e4715b3cc340e695d88509254b8ffa81b5877c01fed5cc48597176d67fd
+source_sha: 65e76988b6d2d4ce0ccfe201b82eaef5ac30f2e6
+surface_sha: 3b0a32de9f4ba98546797d0c0be403be403f01a54b65f215ffb15511c67f8cd6
 ---
 # Install and audit
 

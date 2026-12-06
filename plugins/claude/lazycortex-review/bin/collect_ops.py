@@ -1841,37 +1841,26 @@ def _require_results_readable(jdir: Path, response: dict) -> None:
 
 def collect_tick(repo: Path) -> dict:
   """
-  Raise a `job-done` wake and dispatch the coordinator for every document in the review loop with finished work.
+  Wake and dispatch the coordinator for each review document with finished work and no live coordinator job.
 
-  The postman sweep no longer lands payloads or commits anything. For each target file
-  carrying at least one DONE-and-not-CONSUMED job it clears the `active_job` marker, raises
-  the `job-done` pending wake, and dispatches the coordinator directly (no git item is
-  needed — nothing was committed). The coordinator lands the payload itself with
-  `collect-job` inside its wake and commits once, payload and settle together.
-
-  A target whose coordinator is still busy is left with its wake raised and its jobs still
-  DONE — the next sweep retries the dispatch, so a died coordinator job cannot strand the
-  landing. A bundle file that cannot be read right now, a target document whose frontmatter cannot be parsed, or a
-  target whose dispatch raises, is logged to stderr, named in `error`, and retried on a future sweep — it does not
-  stop the rest of the batch. A target document that is missing, or whose reading raises `OSError`, counts as outside
-  the review loop and is skipped like one. A target document that is not UTF-8 text is logged to stderr and its
-  bundle is named in `error`; no wake is raised for it and it is not counted in `files`, and a future sweep tries
-  it again. A `response.json` that can never be read as a response object is named in `error`, and
-  its document is still handed to the coordinator as finished work in the same sweep; the coordinator's landing
-  retires the bundle. A finished bundle whose own request can never be used (not a
-  request object, or naming a target that cannot be turned into a path) is named once and retired; when core
-  refuses that consume it is named and tried again next sweep. A finished bundle that cannot be resolved to a
-  document, the job-marker sidecar having been read as a store, is skipped silently when it is not the review's
-  own (its request carries no review ownership mark); a review bundle whose document nothing names is named in
-  `error` on the first sweep that sees it only and kept. A finished bundle with no `response.json` is skipped
-  silently; when the sidecar cannot be read or reads but is no store, a bundle addressed only through it is left
-  untouched and named in `error`. A sidecar that reads but is no store is set aside at the end of every pass.
-  A job queue root that cannot be listed ends the sweep with zero counts and an `error` naming
-  it. An expert folder that cannot be listed is named in `error` while the others are swept.
+  Finished work reaches the coordinator of its review document whenever no coordinator job is live for that
+  document. The sweep itself lands no payload and commits nothing: the coordinator lands the payload inside its
+  wake. Problems are reported in the summary's `error` and never stop the rest of the batch.
 
   Guarantees:
+    - A document whose coordinator job is still live never gets a wake raised and never gets a coordinator
+      dispatched: only its `active_job` marker is cleared. It is counted in `files` but not in `dispatched`, and its
+      jobs stay DONE, so the first sweep after that coordinator job has finished, died or been cancelled dispatches
+      them. A document whose job-marker sidecar cannot be read at that check is named in `error`, with no wake
+      raised and no coordinator dispatched.
+    - A document whose dispatch raises is logged to stderr, named in the summary's `error` and retried on a future
+      sweep: its finished jobs are not consumed, and the `job-done` wake raised before the dispatch stays raised.
+      One failing target never stops the other targets of the sweep.
+    - A finished bundle with no `response.json` is skipped silently: it is not counted, not named in `error`, not
+      written to stderr and never consumed by the sweep. It stays in place for the sanitizer to judge.
     - One bundle or target document that cannot be read never stops the sweep: a bundle is named in the summary's
-      `error` and every other deliverable document is still dispatched in the same sweep.
+      `error` and every other deliverable document with no live coordinator job is still dispatched in the same
+      sweep.
     - A finished bundle whose own request can never be used is retired by the sweep that finds it. That is a request
       that is not a request object (not UTF-8 text, not JSON, or not a JSON object) or one that names a target
       that cannot be turned into a path. Such a bundle is consumed, named once in the summary's `error`, and never
@@ -1880,9 +1869,11 @@ def collect_tick(repo: Path) -> dict:
       named in `error` on every sweep and left in place. A bundle whose target is a link loop counts as one that
       cannot be read right now, not as unusable.
     - A finished bundle of a known document whose `response.json` can never be read as a response object (not UTF-8
-      text, not JSON, or not a JSON object) is handed to the coordinator as finished work and named in the summary's
-      `error`, and the sweep never consumes it: the document is counted, its wake is raised, and the landing that
-      follows retires the bundle and reports it as failed, after which no sweep names it. A `response.json` that
+      text, not JSON, or not a JSON object) is named in the summary's `error`, and the sweep never consumes it. The
+      document is counted. When no coordinator job is live for it, its wake is raised and it is handed to the
+      coordinator as finished work, and the landing that follows retires the bundle and reports it as failed, after
+      which no sweep names it. While a coordinator job is live for it, no wake is raised and nothing is dispatched:
+      only its `active_job` marker is cleared, and the hand-over happens on a later sweep. A `response.json` that
       merely cannot be read right now (reading raises `OSError`) is not handed over and not consumed; such a bundle
       is named in `error` on every sweep.
     - A finished bundle is handed over only when the landing will be able to read it. When a result file that an
@@ -1998,8 +1989,8 @@ def collect_tick(repo: Path) -> dict:
 
       # Contract:
       # One bundle, or one target document, that cannot be read never stops the sweep: the bundle
-      # is named in the summary's `error` and every other deliverable document is still dispatched
-      # in the same sweep.
+      # is named in the summary's `error` and every other deliverable document with no live
+      # coordinator job is still dispatched in the same sweep.
 
       # this sweep's per-bundle error boundary — whatever one bundle or its document raises is
       # recorded against that bundle, and the walk goes on to the next one
@@ -2103,6 +2094,10 @@ def collect_tick(repo: Path) -> dict:
         # the job's verdict is read from its response
         response_path = jdir / JobFile.RESPONSE
 
+        # Contract:
+        # A finished bundle with no `response.json` is skipped silently: it is not counted, not named in `error`,
+        # not written to stderr and NEVER consumed by the sweep. It stays in place for the sanitizer to judge.
+
         # guard: a bundle that finished without a response is the sanitizer's to judge, not a failure of this sweep
         if not response_path.exists():
           continue
@@ -2110,10 +2105,13 @@ def collect_tick(repo: Path) -> dict:
 
         # Contract:
         # A finished bundle of a known document whose `response.json` can never be read as a response object
-        # (its bytes are not UTF-8 text, the text is not JSON, or the JSON value is not an object) is handed to
-        # the coordinator as finished work and named in the sweep's `error`, and the sweep NEVER consumes it:
-        # the document is counted, its wake is raised, and the landing that follows retires the bundle and
-        # reports it as failed, after which no sweep names it.
+        # (its bytes are not UTF-8 text, the text is not JSON, or the JSON value is not an object) is named in
+        # the sweep's `error`, and the sweep NEVER consumes it. The document is counted in the sweep's `files`.
+        # When no coordinator job is live for the document, its wake is raised and the coordinator is handed
+        # the work as finished; the landing that follows retires the bundle and reports it as failed, after
+        # which no sweep names it. While a coordinator job is live for the document, no wake is raised and no
+        # coordinator is dispatched: only the document's `active_job` marker is cleared, and the hand-over
+        # happens on a later sweep, once that coordinator job has finished, died or been cancelled.
         # A `response.json` that merely cannot be read right now (reading raises `OSError`) MUST NOT be handed
         # over and MUST NOT be consumed: such a bundle is named in `error` on every sweep.
 
@@ -2170,6 +2168,30 @@ def collect_tick(repo: Path) -> dict:
   failed: list[str] = []
   for doc, job_ids in sorted(targets.items()):
     try:
+
+      # Contract:
+      # A document whose coordinator job is still live NEVER gets a wake raised and NEVER gets a coordinator
+      # dispatched: only its `active_job` marker is cleared. It is counted in `files` but not in `dispatched`, and
+      # its jobs stay DONE, so the first sweep after that coordinator job has finished, died or been cancelled
+      # dispatches them.
+      # A document whose job-marker sidecar cannot be read at that check (the check raises `OSError`) is named in
+      # `error`, with no wake raised and no coordinator dispatched.
+
+      # Domain(review.jobs):
+      # # A busy coordinator gets no wake
+      # While a coordinator is already working on a document, the sweep raises no wake for that document's
+      # finished work and queues no further coordinator; it only clears the writer's in-flight marker.
+      # The finished work stays waiting, and the first sweep after the coordinator finishes, or dies, hands it
+      # over. A wake raised now would outlive the coordinator, which may take the work in its own turn, and
+      # would later fire a second coordinator turn with nothing left to take.
+
+      # a busy coordinator keeps the turn: only the writer marker is cleared, and the finished jobs wait for the
+      # sweep after it is done
+      if _coordinator_dispatch.query_live_coordinator(repo, doc):
+        _job_markers.update(repo, doc, { JobMarker.ACTIVE_JOB: None })
+        continue
+
+      # the wake goes up before the dispatch, so a failed dispatch leaves it for a later tick
       _job_markers.update(
           repo, doc,
           { JobMarker.ACTIVE_JOB: None, JobMarker.PENDING_WAKE: JobMarker.JOB_DONE },
@@ -2181,6 +2203,13 @@ def collect_tick(repo: Path) -> dict:
       )
     # waiver: this sweep's per-target error boundary — one bad target must not stop the rest
     except Exception as error:
+
+      # Contract:
+      # A document whose dispatch raises is logged to stderr, named in the summary's `error` and retried on a
+      # future sweep: its finished jobs are not consumed, and the `job-done` wake raised before the dispatch
+      # stays raised. One failing target NEVER stops the other targets of the sweep.
+
+      # trace the failure and keep the document for the result, then go on with the other targets
       sys.stderr.write(f"collect-tick: {doc}: {error}\n")
       failed.append(str(doc))
       continue

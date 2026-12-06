@@ -70,6 +70,7 @@ lazycortex_runtime_queue_depth{expert,repo,state}
 lazycortex_runtime_daemon_halted{repo,reason,triggered_by}
 lazycortex_runtime_daemon_paused{repo}
 lazycortex_runtime_dirty_tree{repo}
+lazycortex_runtime_rate_limit_deferred{repo}
 lazycortex_runtime_open_incidents{repo,kind,cause,source,state}
 lazycortex_runtime_open_incidents_last_event_timestamp{repo,kind,cause,source,state}
 lazycortex_runtime_up
@@ -79,6 +80,8 @@ lazycortex_runtime_build_info{version,daemon_name,repo}
 `status` ∈ `{ok, error, timeout, crash}`. `state` ∈ `{queued, active, done, deferred, failed, dead, cancelled}` — the same classification `expert_runtime` applies to a bundle, read from the job dirs at scrape time; only `queued` and `active` are work the pump will still do, the other five are terminal and linger until their retention window elapses. `kind` ∈ `{input, output, cache_read, cache_write}`. `model` on `tokens_total` is the model name the token log recorded, with every `/` replaced by `_` so a provider-routed model (`rt-openai/gpt-5.1` → `rt-openai_gpt-5.1`) is counted rather than skipped; a record without a model counts as `unknown`. `outcome` ∈ `{done, failed, deferred, dead, error}` — per job attempt, aggregated from the pump's `.logs/lazy-core/runtime/jobs.jsonl`; `deferred` marks an attempt that deliberately left the work undone with its input untouched, `error` marks an attempt that failed transiently and left the job queued for retry, the other three are terminal.
 
 `dirty_tree` is 1 while the daemon's pre-iteration check finds uncommitted changes and routine dispatch is silently paused (the operator may be mid-edit); it drops back to 0 on the first iteration after the tree settles. This is the only externally visible trace of the silent skip — it is not a halt and records no incident.
+
+`rate_limit_deferred` is 1 while the expert pump spawns nothing because a rate-limit record of the daemon's account names a window that has not reopened yet, and 0 otherwise. Only the daemon whose own job hit the limit records a `rate_limit` halt; every other daemon of the same account defers on the same record, and this gauge is the externally visible trace of that wait. It is read from the pump's deferral marker (`.runtime/rate-limit-deferred.json`) on every daemon iteration: a marker whose `resets_at` has passed, or a missing or malformed one, reads 0. It is not a halt and records no incident.
 
 `daemon_paused` is 1 while the operator's local pause semaphore (`.runtime/daemon.pause`) is present and the daemon skips whole iterations — no git sync, no routine dispatch — and 0 once it is gone. It is not a halt and records no incident; the queue-depth and other disk-derived gauges keep refreshing during the pause.
 

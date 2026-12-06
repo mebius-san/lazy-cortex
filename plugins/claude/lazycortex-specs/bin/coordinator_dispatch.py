@@ -40,9 +40,10 @@ whose status note and/or sibling docs changed gets exactly one coordinator job p
 regardless of how many of its members changed, honoring the same trigger priority as the
 single-file form (COMMAND, halt, ANSWER, JOB_DONE, DOC_TRANSITION, OPERATOR_EDIT) but scanning
 every member for a `review_result` transition in one pass instead of one file at a time, and
-reading OPERATOR_EDIT off the group's own last commit (the item's own `sha`/`author_email`)
-rather than a single file's. A member no status note owns is dispatched as the single-file
-item it would have been ungrouped. When one owner's or one orphan's dispatch raises, the rest
+counting a commit as OPERATOR_EDIT only when it is a non-bot commit that touched the status note
+or a member not under active review (a `review_active: true` member is excluded); the history
+search for a recent operator commit walks those same paths. A member no status note owns is dispatched as the
+single-file item it would have been ungrouped. When one owner's or one orphan's dispatch raises, the rest
 of the tick still runs, and the worker closes with the daemon's partial-failure line —
 `{"failed_paths": [...]}` last on stdout, exit 1 — so only those members are retried.
 
@@ -122,6 +123,7 @@ from spec_keys import (  # noqa: E402  # pylint: disable=import-error,wrong-impo
     LEVEL_ROLES,
     AnsweredQuestionKey,
     AssetTypeKey,
+    CoordinatorPlaybook,
     CoordinatorTrigger,
     Gate,
     JobMarker,
@@ -156,7 +158,7 @@ _COORDINATOR_EXPERT = "spec.coordinator"
 _CATALOG_EXPERT = "spec.catalog-coordinator"
 
 # The guideline role folded into context via `gate_dispatch.collect_guideline_paths`, per
-# `lazy-spec.coordination-playbook.md` § 2 layer 3 (`products[<key>].guidelines.coordinator` + `"*"`).
+# `lazy-spec.coordination-playbook.md` § 3 layer 3 (`products[<key>].guidelines.coordinator` + `"*"`).
 _COORDINATOR_ROLE = "coordinator"
 _GUIDELINES_KEY = "guidelines"
 
@@ -189,6 +191,22 @@ _SPEC_SOURCE_REQUESTS = "spec_source_requests"
 # on no import coupling for one string.
 _WIRE_PROTOCOLS = "protocols"
 
+# The playbook slices a coordinator job carries beside the common playbook, keyed by its wake trigger; every trigger
+# is listed, an empty tuple meaning the common playbook alone
+_TRIGGER_SLICES: dict[str, tuple[str, ...]] = {
+    CoordinatorTrigger.OPERATOR_EDIT: (),
+    CoordinatorTrigger.COMMAND: (),
+    CoordinatorTrigger.ANSWER: (),
+    CoordinatorTrigger.JOB_DONE: ( CoordinatorPlaybook.JOB_RESULT_PLAYBOOK, ),
+    CoordinatorTrigger.DOC_TRANSITION: ( CoordinatorPlaybook.COHERENCE_PLAYBOOK, ),
+    CoordinatorTrigger.ASSET_APPROVED: (),
+    CoordinatorTrigger.RELEASE_START: (),
+    CoordinatorTrigger.RELEASE_PUBLISHED: (),
+    CoordinatorTrigger.DOC_LANDED: (),
+    CoordinatorTrigger.RELEASE_MEMBER: (),
+    CoordinatorTrigger.TICK_PENDING: (),
+}
+
 # The two keys of the snapshot whose change of value wakes the release owner above the asset
 _APPROVAL_EDGES = ( Gate.DESIGN_DONE, Gate.SPEC_CANCELLED )
 # Prefix of the error-ledger incident key a failed release-owner or release-member wake opens, followed by the
@@ -212,7 +230,7 @@ _COORD_RULES_KEY = "coordination_rules"
 _SPEC_PATH_KEY = "spec_path"
 
 # `[!question]` callout detection and its ticked-option marker, per
-# `lazy-spec.coordination-playbook.md` § 9. `_QUESTION_HEAD_RE` alone matches ANY `[!question]`
+# `lazy-spec.coordination-playbook.md` § 11. `_QUESTION_HEAD_RE` alone matches ANY `[!question]`
 # callout, coordinator-authored or not — `_QUESTION_ATTRIBUTIONS` is what narrows a ticked one
 # down to the coordinator's own pen (below).
 _QUESTION_HEAD_RE = re.compile(r"^>\s*\[!question\]")
@@ -220,7 +238,7 @@ _CALLOUT_HEAD_RE = re.compile(r"^>\s*\[!")
 _TICKED_OPTION_RE = re.compile(r"^>\s*-\s*\[x\]\s*(.*)$", re.IGNORECASE)
 
 # The closing lines both coordinator personas sign their own `[!question]` callouts with
-# (`lazy-spec.coordinator.md` "Your pen" + `lazy-spec.coordination-playbook.md` § 9) — each its LAST quoted line,
+# (`lazy-spec.coordinator.md` "Your pen" + `lazy-spec.coordination-playbook.md` § 11) — each its LAST quoted line,
 # exactly. An expert-authored or operator-authored `[!question]` never carries either, so a ticked option under one
 # of THOSE blocks never satisfies `_find_ticked_question_block`'s attribution check below and never wakes the
 # ANSWER trigger. A level note's questions are signed by the catalog persona, so membership in this one set is what
@@ -260,11 +278,11 @@ _FAILED_PATHS = "failed_paths"
 # note instead, and a loose document to a folder-note carrying neither role, which is skipped.
 _SPEC_ROLE_STATUS = "status"
 
-# The most recent commits of a path, skip-marked ones left out, the author lookback judges for an operator commit
-# buried under a bot one, whether it scans the span after the cursor or the history without one.
+# The most recent commits of the judged paths, skip-marked ones left out, the author lookback judges for an
+# operator commit buried under a bot one, whether it scans the span after the cursor or the history without one.
 _AUTHOR_LOOKBACK_COMMITS = 10
 
-# The most commits of a path's history the author lookback reads when no cursor bounds it, skip-marked ones
+# The most commits of the judged paths' history the author lookback reads when no cursor bounds it, skip-marked ones
 # included; a longer run of skip-marked commits hides an older operator commit.
 _AUTHOR_HISTORY_CEILING = 1000
 
@@ -508,11 +526,11 @@ def _parse_unskipped_authors(log_output: str) -> list[str]:
 
 def _query_unskipped_authors(repo_root: Path,
                              span: str,
-                             path: str,
+                             paths: list[str],
                              *,
                              max_count: int | None = None) -> list[str] | None:
   """
-  Return the author emails of the path's commits in a span that are not marked `Lazy-Watch: skip`.
+  Return the author emails of the paths' commits in a span that are not marked `Lazy-Watch: skip`.
 
   Notes:
     - Spawns one `git log` subprocess over the span.
@@ -522,17 +540,17 @@ def _query_unskipped_authors(repo_root: Path,
   Args:
     repo_root: The repository root to run `git` in.
     span: The revision or `<from>..<to>` range to scan.
-    path: The repo-relative path whose commits are scanned.
+    paths: The repo-relative paths whose commits are scanned; a commit touching any of them counts once.
     max_count: The most commits of the span to read, skip-marked ones included; `None` reads the whole span.
 
   Returns:
     The author emails in log order of every commit whose `Lazy-Watch` trailer is absent or has no value equal to
     `skip` (compared case-insensitively); `None` when git cannot read the span.
   """
-  # the path's commits in the span, at most the asked count of them, with the trailer values git resolves itself
+  # the paths' commits in the span, at most the asked count of them, with the trailer values git resolves itself
   bound = [ f"--max-count={max_count}" ] if max_count is not None else []
   logged = subprocess.run(
-      [ "git", "log", *bound, _AUTHOR_LOG_FORMAT, span, "--", path ],
+      [ "git", "log", *bound, _AUTHOR_LOG_FORMAT, span, "--", *paths ],
       cwd = str(repo_root), capture_output = True, text = True, check = False, encoding = "utf-8",
       errors = _DECODE_ERRORS,
   )
@@ -547,7 +565,7 @@ def _query_unskipped_authors(repo_root: Path,
 
   # an older git printed the placeholder as written, so each whole message is read and its trailer block parsed
   messages = subprocess.run(
-      [ "git", "log", *bound, _AUTHOR_MESSAGE_FORMAT, span, "--", path ],
+      [ "git", "log", *bound, _AUTHOR_MESSAGE_FORMAT, span, "--", *paths ],
       cwd = str(repo_root), capture_output = True, text = True, check = False, encoding = "utf-8",
       errors = _DECODE_ERRORS,
   )
@@ -592,25 +610,106 @@ def _parse_trailer_values(message: str, key: str) -> list[str]:
   ]
 
 
-def _has_operator_authored_recently(repo_root: Path, item: dict, cursor: str | None) -> bool:
+def _query_commit_touched(repo_root: Path, sha: str, paths: list[str]) -> bool:
   """
-  Check whether the item's author, or a recent commit touching the same path, is non-`@bot.`.
+  Query git for whether one commit changed any of the given paths.
+
+  Notes:
+    - Spawns one `git diff-tree` subprocess.
+
+  Args:
+    repo_root: The repository root to run `git` in.
+    sha: The commit to inspect.
+    paths: The repo-relative paths to look for among the commit's changes.
+
+  Returns:
+    True when a non-merge commit's own change against its first parent names at least one of the paths; False
+    when it names none, when git cannot read the commit, or when the commit is a merge commit, which is read as
+    touching nothing.
+  """
+  # the commit's own changed names, narrowed to the paths
+  changed = subprocess.run(
+      [ "git", "diff-tree", "--no-commit-id", "--name-only", "-r", "--root", sha, "--", *paths ],
+      cwd = str(repo_root), capture_output = True, text = True, check = False, encoding = "utf-8",
+      errors = _DECODE_ERRORS,
+  )
+  return changed.returncode == 0 and bool(changed.stdout.strip())
+
+
+def _find_all_signal_paths(repo_root: Path, item: dict, asset_note: Path, members: list[Path]) -> list[str]:
+  """
+  Return the repo-relative paths of a grouped tick whose operator commits count as an operator-edit signal.
+
+  Args:
+    repo_root: The repository root the paths are named against.
+    item: The grouped git-watch item (`paths` names every changed member, the note included when it changed).
+    asset_note: The asset's own status folder-note path.
+    members: The tick's sibling-doc member paths, excluding the status note itself.
+
+  Returns:
+    The status note when the item names it, then every member that is not under active review, in member order;
+    empty when neither applies.
+  """
+  # the note itself is a signal whenever the tick changed it; a member only while no review owns it
+  signals = ([ asset_note ] if _has_group_note_changed(item, asset_note, repo_root) else []) + [
+    member for member in members if _is_member_signal_eligible(member)
+  ]
+  root = repo_root.resolve()
+  return [ path.resolve().relative_to(root).as_posix() for path in signals ]
+
+
+def _query_item_operator_signal(repo_root: Path, item: dict, paths: list[str]) -> bool:
+  """
+  Query git for whether the item's own commit is an operator commit that touched one of the signal paths.
+
+  Notes:
+    - Spawns one `git diff-tree` subprocess when the item's author is not a bot.
+
+  Args:
+    repo_root: The repository root to run `git` in.
+    item: The git-watch item whose `sha` and `author_email` are judged.
+    paths: The repo-relative signal paths.
+
+  Returns:
+    True when the item's author is not `@bot.`-marked and its commit changed at least one of `paths`; False when the
+    author is a bot, the item carries no `sha`, `paths` is empty, or the commit changed none of them.
+  """
+  # a bot's commit is never an operator edit
+  if _BOT_MARK in item.get(_ITEM_AUTHOR_EMAIL, ""):
+    return False
+
+  # guard: a missing commit or no signal path leaves nothing to judge
+  if not item.get(_ITEM_SHA) or not paths:
+    return False
+
+  # only the commit's own changes decide, never another commit of the same window
+  return _query_commit_touched(repo_root, str(item[_ITEM_SHA]), paths)
+
+
+def _has_operator_authored_recently(repo_root: Path,
+                                    item: dict,
+                                    cursor: str | None,
+                                    *,
+                                    paths: list[str] | None = None) -> bool:
+  """
+  Check whether the item's commit, or a recent commit on the judged paths, has a non-`@bot.` author.
 
   Args:
     repo_root: The repository root to run `git` in.
     item: The git-watch `changed_files` item for this note.
     cursor: The last item sha this worker dispatched on for the note, from the dispatch-cursor
       store; None when nothing is recorded yet.
+    paths: The repo-relative paths whose commits are judged; None judges the item's own `path`.
 
   Returns:
-    True when the item's own author is non-bot, or when a non-bot author appears among the most
-    recent commits of the path, a fixed number of them. Commits marked `Lazy-Watch: skip` are
-    left out before that number is taken. Those commits are the ones after `cursor` when it is
-    usable, otherwise the path's latest history up to the item's commit. A non-bot commit older
-    than that window does not count. When no cursor is usable, the scan reads at most a fixed
-    ceiling of the path's commits, skip-marked ones included, and ends with False as soon as it
-    reaches the worker's own historic wake commit. False otherwise, including when the item
-    carries no usable `path` / `sha`.
+    True when the item's own author is non-bot (with `paths` given, only when its commit changed one of
+    them), or when a non-bot author appears among the most recent commits of the judged paths, a fixed
+    number of them. Commits marked `Lazy-Watch: skip` are left out before that number is taken. Those
+    commits are the ones after `cursor` when it is usable, otherwise the paths' latest history up to the
+    item's commit. A non-bot commit older than that window does not count. When no cursor is usable, the
+    scan reads at most a fixed ceiling of the paths' commits, skip-marked ones included, and ends with
+    False as soon as it reaches the worker's own historic wake commit. False otherwise, including when
+    the item carries no usable `sha` or no path to judge.
   """
 
   # Domain(spec.lifecycle):
@@ -618,7 +717,8 @@ def _has_operator_authored_recently(repo_root: Path, item: dict, cursor: str | N
   # A change watch hands the coordinator only the single most recent commit on a document's own
   # path, so an operator's edit is invisible to that commit alone whenever an automated commit
   # lands on the same path afterward, inside the same watch window — the operator's edit is
-  # buried under the newer one. The rescue reads the document's own commit history since the
+  # buried under the newer one. The rescue reads the document's own commit history (for a
+  # grouped tick of an asset, the history of a set of documents, see below) since the
   # last commit the coordinator actually reacted to, up to the watch item's commit, and judges
   # only the most recent of those commits, a fixed number of them (ten). A commit in that
   # selection authored by someone other than the automation's own identity is proof an operator
@@ -637,34 +737,46 @@ def _has_operator_authored_recently(repo_root: Path, item: dict, cursor: str | N
   # fixed number would have shown. Without one, they still count toward the ceiling of commits
   # read, so a long enough run of them can push an operator commit past that ceiling. A commit
   # without the trailer, or with any other value of it, is judged as before.
+  # A grouped tick of an asset widens the rescue from one document to a set of documents: the
+  # asset's status note when this tick changed it, plus every changed document of the asset that
+  # is not under active review. A document under active review belongs to the review loop, so a
+  # commit that touched only such a document is never counted as an operator edit, whatever else
+  # changed in the same window. The same set decides the tick's own commit: it counts as an
+  # operator edit at once only when its author is not the automation's identity and that commit
+  # itself changed one of those documents; a commit by someone else that touched none of them
+  # proves nothing and falls through to the history scan like any automated one.
 
-  # an item whose own author is non-bot answers the check at once
-  if _BOT_MARK not in item.get(_ITEM_AUTHOR_EMAIL, ""):
+  # an item whose own author is non-bot answers the check at once: without `paths` for the item's own `path`, with
+  # `paths` (the status note and the changed members not under active review) only when its commit changed one
+  if paths is None and _BOT_MARK not in item.get(_ITEM_AUTHOR_EMAIL, ""):
+    return True
+  if paths is not None and _query_item_operator_signal(repo_root, item, paths):
     return True
 
-  # a bot-authored tip can bury an operator commit on the same path within one pull batch, so the path's history
-  # ending at the item's commit is read for one
+  # a bot-authored tip can bury an operator commit on the judged paths within one pull batch — `paths` when given,
+  # else the item's own `path` — so their history ending at the item's commit is read for one
   sha = item.get(_ITEM_SHA)
-  path = item.get(_ITEM_PATH)
+  judged = paths if paths is not None else [ str(item[_ITEM_PATH]) ] if item.get(_ITEM_PATH) else []
 
-  # guard: nothing to scan without both fields
-  if not sha or not path:
+  # guard: nothing to scan without a commit and a path
+  if not sha or not judged:
     return False
 
   # the cursor bounds the scan to commits this worker has not dispatched on yet, so one operator commit never
   # re-fires on every later bot tick; a cursor git no longer knows (rewritten history, a sha recorded on another
   # checkout) falls through to the fixed window below
-  # git is asked for the path's whole history in the span, so the window counts only the commits left after the
-  # skip-marked ones are dropped
+  # git is asked for the judged paths' whole history in the span, so the window counts only the commits left
+  # after the skip-marked ones are dropped
   # limit: either scan is blind past `_AUTHOR_LOOKBACK_COMMITS` unskipped bot commits; judge all of the span to
   # lift it
-  if cursor and (ranged := _query_unskipped_authors(repo_root, f"{cursor}..{sha}", path)) is not None:
+  if cursor and (ranged := _query_unskipped_authors(repo_root, f"{cursor}..{sha}", judged)) is not None:
     return any(_BOT_MARK not in email for email in ranged[:_AUTHOR_LOOKBACK_COMMITS])
 
-  # no usable cursor: a fixed-size window of the path's own recent authors, ending at the
+  # no usable cursor: a fixed-size window of the judged paths' own recent authors, ending at the
   # item's reported tip, read from at most `_AUTHOR_HISTORY_CEILING` commits of its history.
-  # limit: blind past `_AUTHOR_HISTORY_CEILING` commits of the path, skip-marked ones included; a cursor lifts it
-  recent = _query_unskipped_authors(repo_root, sha, path, max_count = _AUTHOR_HISTORY_CEILING)
+  # limit: blind past `_AUTHOR_HISTORY_CEILING` commits of the judged paths, skip-marked ones included;
+  # a cursor lifts it
+  recent = _query_unskipped_authors(repo_root, sha, judged, max_count = _AUTHOR_HISTORY_CEILING)
   for email in (recent or [])[:_AUTHOR_LOOKBACK_COMMITS]:
     if _BOT_MARK not in email:
       return True
@@ -914,12 +1026,12 @@ def _resolve_doc_transition(sibling_doc: Path, frontmatter: dict, *,
 
 def _is_member_signal_eligible(member: Path) -> bool:
   """
-  Check whether one changed sibling counts as an operator-edit signal.
+  Check whether one changed sibling is a path whose commits are judged as operator edits.
 
   A sibling under active review (`review_active: true`) is the review loop's own business — an
   operator's edit there must not wake the spec coordinator until the review ends, the moment
   `CoordinatorTrigger.DOC_TRANSITION` already covers (operator decision 2026-08-15). A member
-  missing on disk is a deletion — an operator-edit signal no review owns, left to the author check.
+  missing on disk is a deletion — a change no review owns, so its commits are judged like any other's.
 
   Args:
     member: One changed sibling-doc path.
@@ -940,10 +1052,9 @@ def _has_group_note_changed(item: dict, asset_note: Path, repo_root: Path) -> bo
   Check whether a grouped item's own `paths` names the status folder-note itself, distinct from
   its sibling members.
 
-  A note edit is always an eligible operator-edit signal regardless of any sibling's
-  `review_active` state (`_is_member_signal_eligible`'s own docstring) — this is how the OPERATOR_
-  EDIT arm tells "only siblings changed" (where the review_active carve-out applies) apart from
-  "the note itself changed" (where it never does).
+  The note is a path whose commits are judged as operator edits whenever the tick changed it,
+  whatever the `review_active` state of any sibling — a note edit is never the review loop's
+  business.
 
   Args:
     item: The grouped git-watch item (`paths` names every changed member, including the note
@@ -1000,7 +1111,7 @@ def resolve_wake_trigger(repo_root: Path,
   # coordinator this tick.
 
   # a non-empty commands section wakes the coordinator even on a halted asset — the one
-  # exception to the halt override below (playbook § 1, § 5 "Commands run on halted assets too")
+  # exception to the halt override below (playbook § 1, § 7 "Commands run on halted assets too")
   if read_section_body(body, Section.COORD_COMMANDS):
     return CoordinatorTrigger.COMMAND
 
@@ -1058,9 +1169,9 @@ def _resolve_group_trigger(repo_root: Path,
     item: The grouped git-watch item (`dir`, `paths`, `sha`, `author_name`, `author_email`).
     markers: The note's runtime marker entry, from `spec_job_markers.read`.
     members: The group's sibling-doc member paths, excluding the status note itself.
-    asset_note: The asset's own status folder-note path — used only to tell whether the note
-      itself is one of `item["paths"]`'s changed members (`_has_group_note_changed`), for the
-      OPERATOR_EDIT arm's review-active carve-out below.
+    asset_note: The asset's own status folder-note path. Together with the members not under active
+      review, it forms the set of paths whose commits are judged as operator edits, the note
+      only when `item["paths"]` names it as changed.
     cursor: The note's dispatch cursor, from `_read_dispatch_cursor` — bounds the
       operator-author lookback.
     raised_lags: The note's stage-lag record, from `spec_job_markers.read_stage_lag`.
@@ -1105,28 +1216,15 @@ def _resolve_group_trigger(repo_root: Path,
     return CoordinatorTrigger.DOC_TRANSITION, transitions
 
   # a review-active sibling's own edit is the review loop's business, not an operator-edit
-  # signal (operator 2026-08-15) — the note itself changing is always an eligible signal, but a
-  # siblings-only tick needs at least one member NOT under active review before the group's own
-  # author even matters; skipping this cheaply avoids the git lookback below when nothing in the
-  # group could ever count
-  if not _has_group_note_changed(item, asset_note, repo_root) and not any(
-      _is_member_signal_eligible(member) for member in members
-  ):
+  # signal (operator 2026-08-15): only a commit touching the note or a member NOT under active review
+  # is judged, so an operator commit to a document under review never counts, whatever else the tick
+  # changed; skipping this cheaply avoids the git lookback below when nothing in the group could count
+  signal_paths = _find_all_signal_paths(repo_root, item, asset_note, members)
+  if not signal_paths:
     return None, {}
 
-  # a non-`@bot.` author on the group's own last commit IS trigger 1, read off the group
-  # directory's path rather than a single file's (`_has_operator_authored_recently` only ever
-  # reads `_ITEM_PATH`/`_ITEM_SHA`/`_ITEM_AUTHOR_EMAIL`, so the group's `dir` is remapped onto
-  # `_ITEM_PATH` for this call)
-  dir_item = {
-      _ITEM_AUTHOR_EMAIL: item.get(_ITEM_AUTHOR_EMAIL, ""),
-      _ITEM_SHA: item.get(_ITEM_SHA),
-      _ITEM_PATH: item.get(_ITEM_DIR),
-  }
-
-  # neither the item's own author nor a recent bot-buried one on the group's dir was the
-  # operator
-  if not _has_operator_authored_recently(repo_root, dir_item, cursor):
+  # neither the item's own commit nor a recent bot-buried one on the signal paths was the operator's
+  if not _has_operator_authored_recently(repo_root, item, cursor, paths = signal_paths):
     return None, {}
   return CoordinatorTrigger.OPERATOR_EDIT, {}
 
@@ -2297,11 +2395,10 @@ def _close_settled_cancel_incidents(repo_root: Path) -> None:
 
 def _has_group_wake(frontmatter: dict,
                     body: str,
-                    item: dict,
                     members: list[Path],
                     *,
                     raised_lags: Mapping[str, str],
-                    note_changed: bool = True,
+                    operator_signal: bool,
                     basenames: frozenset[str] | None = None,
                     roots: Mapping[str, str] | None = None) -> bool:
   """
@@ -2309,8 +2406,8 @@ def _has_group_wake(frontmatter: dict,
   signal — a cheap "is there anything to catch up on" probe, not the full trigger ladder.
 
   Mirrors the front of `_resolve_group_trigger`'s own ladder (COMMAND, ANSWER, sibling
-  transition) plus a bare non-`@bot.` check on `item`'s own author, WITHOUT `_resolve_group_
-  trigger`'s halt override or its `JobMarker.PENDING_WAKE` short-circuit — a busy job has no
+  transition) plus the operator-edit signal the caller judged, WITHOUT `_resolve_group_trigger`'s halt
+  override or its `JobMarker.PENDING_WAKE` short-circuit — a busy job has no
   wake to preempt yet, and halting an asset must not suppress recording that something happened
   while the job was running (the halt override governs DISPATCH, not bookkeeping). Bot-authored
   noise with none of these signals must never set the busy-guard's sidecar flag, or every git-
@@ -2319,16 +2416,11 @@ def _has_group_wake(frontmatter: dict,
   Args:
     frontmatter: The asset status folder-note's parsed frontmatter.
     body: The folder-note section text (after frontmatter).
-    item: The git-watch item for this tick — the single-file, sibling-doc, or grouped shape;
-      only `_ITEM_AUTHOR_EMAIL` is read directly here.
     members: The sibling-doc paths to check for a `review_result` transition — `[sibling_doc]`
       on a sibling-item tick, the group's member paths on a grouped tick, or `[]` on the plain
       status-note tick (which has no siblings of its own to scan).
-    note_changed: Whether the status note itself is one of this tick's changed paths. True by
-      default, preserving the unconditional author check for the plain status-note and sibling-
-      item tick shapes; the grouped-tick caller passes the real `_has_group_note_changed` result, so
-      a siblings-only group needs at least one member NOT under active review
-      (`_is_member_signal_eligible`) before the author check even runs (operator 2026-08-15).
+    operator_signal: Whether this tick's own commit counts as an operator edit, as the caller judged it for the
+      tick's shape.
     basenames: The level ladder's closed document set, on a level note; None on an asset, where
       a member is scanned for a transition when it carries a `spec_doc_type`
       (`spec_doc_types.is_ladder_document`).
@@ -2340,7 +2432,7 @@ def _has_group_wake(frontmatter: dict,
     True when a `# Coordinator commands` section is non-empty, a coordinator-attributed ticked
     question differs from its recorded fingerprint, any member's `review_result` differs from
     what this worker last recorded for it or lags its stage with no wake on the stage-lag record, or
-    (subject to the `note_changed` carve-out above) the item's own author is non-`@bot.`.
+    `operator_signal` is True.
   """
   # an operator command waiting in `# Coordinator commands` is always worth a wake
   if read_section_body(body, Section.COORD_COMMANDS):
@@ -2358,11 +2450,8 @@ def _has_group_wake(frontmatter: dict,
         and _resolve_doc_transition(member, frontmatter, raised_lags = raised_lags) is not None:
       return True
 
-  # a siblings-only tick (note itself unchanged) with every member under active review
-  # carries no operator-edit signal to check the author against
-  if not note_changed and not any(_is_member_signal_eligible(member) for member in members):
-    return False
-  return _BOT_MARK not in item.get(_ITEM_AUTHOR_EMAIL, "")
+  # otherwise only an operator edit the caller judged is a wake
+  return operator_signal
 
 
 def _strip_legacy_pending(fm_text: str) -> str:
@@ -2687,6 +2776,11 @@ def coordinator_dispatch(asset_note: Path,  # pylint: disable=too-many-branches
   # same change, once in the queued action and once more on the record that action leaves. The
   # same holds for a running action and every change that was already part of what it read
   # when it started: only a change that arrived after that moment is genuinely unseen.
+  # An edit to a document that is under active review is never remembered as such a flag, since
+  # it is the review's own business, so a busy coordinator does not catch up on it afterwards.
+  # The exception is a catalog or product level: a level document that has entered review while
+  # the level note still offers to write it is remembered whoever made the change, so the stale
+  # offer to write it comes down once the running action finishes.
 
   # Contract:
   # At most one coordinator job runs against a given note at a time; a wake that arrives while
@@ -2743,19 +2837,31 @@ def coordinator_dispatch(asset_note: Path,  # pylint: disable=too-many-branches
           doc for doc in ( sibling_doc, level_doc ) if doc is not None
       ]
 
-      # the review-active carve-out only ever applies to a genuine grouped tick — the plain
-      # status-note and sibling-item shapes keep `_has_group_wake`'s default `note_changed
-      # = True`, which is an unconditional author check exactly as before this fix
-      wake_note_changed = (
-          _has_group_note_changed(item, asset_note, repo_root) if group_members is not None else True
-      )
+      # the operator-edit signal under the same review-active rule the trigger ladder applies: on a grouped tick
+      # only the item's own commit touching the note or a member not under active review counts, on a document's
+      # own tick the document must not be under active review, and a note's own tick judges the author alone
+      if group_members is not None:
+        operator_signal = _query_item_operator_signal(
+            repo_root, item, _find_all_signal_paths(repo_root, item, asset_note, group_members),
+        )
+      else:
+        doc = sibling_doc or level_doc
+        operator_signal = _BOT_MARK not in item.get(_ITEM_AUTHOR_EMAIL, "") and (
+            doc is None or _is_member_signal_eligible(doc)
+        )
+
+      # a level document that entered review while the note still hangs its `Write` row is the DOC_LANDED wake
+      # `_resolve_level_trigger` fires for any author, so the stale row is redeemed once the running job finishes
+      doc_landed = level_doc is not None and level_doc.name in review_rows.find_all_hanging_write_docs(body) \
+          and not _is_member_signal_eligible(level_doc)
+
       # a release-member wake carries no item to judge, and the release's repaint it reports is real, so a busy
       # member always keeps it as a declined wake to redeem once the running job finishes
       if (
           markers.get(JobMarker.PENDING_WAKE) is None
-          and (release_member or _has_group_wake(
-              frontmatter, body, item, wake_members, raised_lags = raised_lags,
-              note_changed = wake_note_changed, basenames = doc_basenames,
+          and (release_member or doc_landed or _has_group_wake(
+              frontmatter, body, wake_members, raised_lags = raised_lags,
+              operator_signal = operator_signal, basenames = doc_basenames,
               roots = note_ops.product_roots(repo_root),
           ))
       ):
@@ -3138,10 +3244,24 @@ def coordinator_dispatch(asset_note: Path,  # pylint: disable=too-many-branches
   if context:
     bundle[gate_dispatch.WireKey.CONTEXT] = gate_dispatch.build_path_entries(context)
 
-  # so is the playbook reference: core unions it with the dispatching routine's own protocols,
-  # which is how one routine serves two ladders with two playbooks
-  if protocols:
-    bundle[_WIRE_PROTOCOLS] = protocols
+  # Domain(spec.lifecycle):
+  # # Playbooks a coordinator job carries
+  # Every coordinator job is handed the common coordinator playbook and the markdown shapes of the operator's
+  # channel, whichever path queued it, and beside them the playbook slice that only its cause of waking needs.
+  # A wake over a finished job gets the slice on judging that job's result and opening review on it; a wake over a
+  # document that changed stage gets the slice on running the coherence check. Every other cause has no slice and
+  # takes the common playbook and the markdown shapes alone. A job woken on a level note also carries its level
+  # playbook, beside the same common playbook, markdown shapes and slice. A slice tied to a condition rather than to
+  # a cause of waking is never handed over; the coordinator reads it when the condition the common playbook names
+  # holds.
+
+  # the level playbook (if any), the common playbook, the channel's markdown part and the trigger's slice; core
+  # unions them with the dispatching routine's own protocols, which is how one routine serves two ladders with two
+  # playbooks
+  bundle[_WIRE_PROTOCOLS] = [
+      *protocols, CoordinatorPlaybook.COORDINATION_PLAYBOOK, CoordinatorPlaybook.DISPATCHER_CALLOUTS,
+      *_TRIGGER_SLICES.get(trigger, ()),
+  ]
 
   # queue the coordinator job through core; its answer names the queued job
   response = gate_dispatch.core_dispatch_job(repo_root, bundle)

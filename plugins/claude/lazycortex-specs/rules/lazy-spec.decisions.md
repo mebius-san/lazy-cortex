@@ -23,7 +23,7 @@ Short test: will a later session ask "why not the other way?" and burn an hour r
 
 **Anti-list** — never worth a decision statement: a consequence of an already-recorded decision, a repo convention, naming or private structure, anything the existing code or contract already dictates.
 
-**Trap marker** — if there is nothing honest to write for the rejected side, there was no fork; do not force one.
+**Trap marker** — if no second option was genuinely viable, there was no fork; do not invent one.
 
 ## 3. A decision candidate deserves the same bar
 
@@ -41,4 +41,4 @@ Everything else is the writer's own call: behaviour on failure, a race during a 
 
 ## Enforcement
 
-The plugin maintainer's own audit tooling verifies this rule's invariants — the closed transfer-source set and the registry's wiring in `lazy-core.markdown-style` — still hold against the plugin's actual state. `lazy-spec.audit` enforces the registry's structural shape (record format, header, numbering, links) file by file.
+The plugin maintainer's own audit tooling verifies this rule's invariants — the closed transfer-source set and the registry's wiring in `lazy-core.markdown-registry` — still hold against the plugin's actual state. `lazy-spec.audit` enforces the registry's structural shape (record format, header, numbering, links) file by file.

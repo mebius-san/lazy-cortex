@@ -430,6 +430,8 @@ _ROUTING_PRODUCT_RE = re.compile(r"\bproduct=(\S+)")
 _NOTE_SUFFIX = ".md"
 # The characters an option's text may be wrapped in, stripped before it is read as a routing line.
 _OPTION_WRAP = "` "
+# The recommendation mark an option may open with, stripped before it is read as a routing line.
+_RECOMMENDATION_MARK = "★"
 # The product-record key holding a product's repo-relative spec path.
 _SPEC_PATH = "spec_path"
 # The prefix of an asset key whose product cannot be resolved, so it never equals a repo-relative path.
@@ -488,7 +490,7 @@ def _routing_assets(option: str, roots: Mapping[str, str]) -> list[str] | None:
     its product and token, so it equals only the same target of the same product. `None` when the option is not an
     attach or a change-spawn routing line.
   """
-  text = option.strip(_OPTION_WRAP)
+  text = option.strip().removeprefix(_RECOMMENDATION_MARK).strip(_OPTION_WRAP)
 
   # an attach names its target by a repo-relative path
   if attach := _ROUTING_ATTACH_RE.match(text):
@@ -534,6 +536,9 @@ def ticks_contradict(options: list[str], roots: Mapping[str, str] | None = None)
     - Routing options ticked once for each of several assets or level documents do not contradict; two ticked
       routing options that settle one asset do. A change target is resolved against its own product, the named one
       or the default, so the same relative path in two products is two assets.
+    - A routing option opening with the recommendation mark `★` is the same routing option as without it.
+    - The free-text row `other — my answer in prose below` is not a routing option: ticked alone it is an answer,
+      ticked beside any other option it contradicts.
     - Any other pair of ticked options contradicts.
 
   Args:
@@ -547,6 +552,9 @@ def ticks_contradict(options: list[str], roots: Mapping[str, str] | None = None)
   # Contract:
   # One ticked option, or none, never contradicts. Routing options ticked for different assets, each asset resolved
   # against its own product, never contradict; two different options settling the same resolved asset always do.
+  # A routing option opening with the recommendation mark `★` is the same routing option as without it.
+  # The free-text row `other — my answer in prose below` is not a routing option: ticked alone it is an answer,
+  # ticked beside any other option it always contradicts.
   # Any other pair of ticked options always contradicts.
 
   # Domain(spec.lifecycle):
@@ -556,6 +564,11 @@ def ticks_contradict(options: list[str], roots: Mapping[str, str] | None = None)
   # one another is the routing question, which offers an attach and a change for each existing asset the request
   # touches: ticks on different assets are one answer per asset, while two ticks on the same asset contradict each
   # other and settle nothing.
+  # The free-text row `other — my answer in prose below` is not a routing option. Ticked alone it is the operator's
+  # answer in prose; ticked beside any other option, the routing question's options included, it contradicts that
+  # option, because a prose answer and a chosen option cannot both stand. A routing option that opens with the
+  # coordinator's recommendation mark `★` is the same option as the one without the mark: the mark advises the
+  # operator and changes neither which asset the option settles nor how it counts against another tick.
 
   # one tick or none is an answer, or no answer yet
   if len(options) < 2:

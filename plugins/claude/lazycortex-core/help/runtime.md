@@ -1,7 +1,7 @@
 ---
 chapter_type: block
 summary: Register, unregister, tick, preflight, and recover routines in the per-repo serial daemon — six skills keep the async team running in order, decide when a new periodic job needs the daemon at all, and validate broken expert configs before they run live.
-last_regen: 2026-12-05
+last_regen: 2026-12-06
 diagram_spec:
   anchor: "Runtime lifecycle"
   request: "State diagram showing the daemon lifecycle: routines registered in lazy.settings.json feed the serial daemon loop; the daemon runs each routine in order per interval_sec or cron schedule; a dirty working tree triggers an uncommitted_changes halt; a failed remote sync retries with backoff and only escalates to a git_pull_diverged / git_push_failed / git_remote_unavailable halt once retries are exhausted; /lazy-runtime.recover (commit/stash/discard/abort for tree halts; manual-fix + resume for remote-sync halts) cleans the precondition and resumes; unregister removes a routine from the loop."
@@ -17,8 +17,8 @@ source_skills:
   - lazy-core.state-schema
   - lazy-core.expert-runtime-schema
   - lazy-core.metrics-schema
-source_sha: c07b121d2fd458860886ad52554087bcef6f10dc
-surface_sha: e5b89e3ce3a5450038101e235f44b2b57ff67341fdb71b3e7d1b4da271dbfc7c
+source_sha: 10059b9a2d2c3c71a610021180fc8265a2cfdb1e
+surface_sha: ca3f0fdb0238c88b0fa8841131bcc103037baf2f3d5041500742a91f501707c4
 ---
 # Runtime daemon — routine management and recovery
 

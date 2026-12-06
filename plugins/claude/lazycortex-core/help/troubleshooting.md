@@ -1,7 +1,7 @@
 ---
 chapter_type: troubleshooting
 summary: Common failure modes across lazycortex-core skills — symptoms, likely causes, and fixes.
-last_regen: 2026-12-05
+last_regen: 2026-12-06
 diagram_spec:
   anchor: "Diagnostic flowchart"
   request: "Top-level router for the lazycortex-core troubleshooting entries: one root decision node asking which symptom group the reader is in, branching to ten group nodes and stopping there — no per-entry leaves. The groups are: install-or-setup (Python floor, plugin cache, settings writes, daemon supervisor and run_here map, scaffold registry, generic iteration loops, audit and doctor findings), agent-models (tier routing, scope flags, floor env, duplicate keys, seed data gaps), mcp-or-security (allow-mcp server resolution, mark-public gates, pre-commit hook), git-coordination (staging lock, pathspec discipline), expert-runtime (dispatch payloads, collect and cancel status, preflight validation, spawn timeouts, stream-idle watchdog re-spawns, unpinned models, plugin-path resolution, stale source paths at claim time), routines (register and unregister, name format, protocol offers), daemon-or-runtime (stale daemon, halts and recovery, remote-sync backoff, post-push hook), memory (persona marking, note frontmatter, index and reflect sources, worker import errors), log-clean (log dir resolution, commit recording), and migration (moving off the retired lazycortex-log plugin). Each group node names the section of this page the reader should jump to; the individual entry headings on the page are the leaves and are not repeated in the diagram."
@@ -42,8 +42,8 @@ source_skills:
   - lazy-runtime.preflight
   - lazy-runtime.recover
   - lazy-runtime.tick
-source_sha: c07b121d2fd458860886ad52554087bcef6f10dc
-surface_sha: 009545494eef39d26d2e858f44c1a5fbb1a9bfb0f3b9a325883b843a03b83984
+source_sha: 10059b9a2d2c3c71a610021180fc8265a2cfdb1e
+surface_sha: 493d94acd157f78011e671cc6071cf41e47cbfdc21c37e5ec85aa460d6cb9883
 ---
 # Troubleshooting
 
@@ -189,7 +189,7 @@ Restart Claude Code, then re-run `/lazy-core.install`. For a cache problem, run 
 
 **Symptom**: The supervisor is installed and `daemon.enabled` is `true`, but the daemon process exits immediately with a message like "refuses to start: ... inside a Dropbox folder", and a `daemon_error` incident with cause `dropbox_denied` appears on the repo's error ledger — regardless of what `daemon.run_here` says.
 
-**Likely cause**: The checkout `daemon.run_here` names sits under a Dropbox-synced path — a component of the resolved checkout path equals `Dropbox`, starts with `Dropbox` (`Dropbox (Personal)`, `~/Library/CloudStorage/Dropbox…`), or ends in ` Dropbox` (`Auriglaci Dropbox`). Dropbox syncs bytes outside git and can bring CRLF files or half-written files in from another machine mid-sync, which the daemon refuses to run against. The guard is unconditional — the daemon never starts inside such a path, no matter how `run_here` is configured.
+**Likely cause**: The checkout `daemon.run_here` names sits under a Dropbox-synced path — a component of the resolved checkout path equals `Dropbox`, starts with `Dropbox` (`Dropbox (Personal)`, `~/Library/CloudStorage/Dropbox…`), or ends in ` Dropbox` (`Acme Dropbox`). Dropbox syncs bytes outside git and can bring CRLF files or half-written files in from another machine mid-sync, which the daemon refuses to run against. The guard is unconditional — the daemon never starts inside such a path, no matter how `run_here` is configured.
 
 **Fix**: Clone the project with git to a path outside any Dropbox-synced folder — for example `~/lazy-runtime/<repo>` — then point this host's `daemon.run_here` entry at that clone and re-run `/lazy-core.daemon-setup` from the clone. Until then, run due routines and expert jobs by hand with `/lazy-runtime.tick` from the Dropbox checkout instead.
 
@@ -232,6 +232,36 @@ Restart Claude Code, then re-run `/lazy-core.install`. For a cache problem, run 
 **Likely cause**: Another process — often another lazycortex daemon on the same host — is already bound to the port this checkout recorded. The daemon detects the conflict at startup, records an incident naming the holder (pid, command, and the owning repo if it is another registered daemon), and keeps running with metrics disabled rather than retry-looping.
 
 **Fix**: Re-run `/lazy-core.daemon-setup` — its metrics step reuses the recorded port unless a second registered daemon records the same one, and otherwise allocates a free one. Ports are allocated sequentially from 9464, skipping ports already recorded by other checkouts on the same host. Restart the daemon afterward to pick up the new port. To pick a port by hand instead, edit `metrics.port` in this checkout's gitignored `.claude/lazy.settings.local.json`, then restart the daemon.
+
+---
+
+## `/lazy-core.daemon-setup` reports `tracked-port-leaked`, or leaves the tracked settings uncommitted
+
+**Symptom**: The metrics line of the `/lazy-core.daemon-setup` report ends with `tracked-port-leaked=<port>`, or the daemon halts on a dirty working tree soon after the skill finished.
+
+**Likely cause (`tracked-port-leaked`)**: An older install recorded `metrics.port` in the tracked `.claude/lazy.settings.json`. A port that is free on one machine may be taken on another, so the port now lives only in the gitignored local overlay; the skill leaves the old tracked value alone and names it for you.
+
+**Likely cause (uncommitted settings)**: Every answer the skill collects — the daemon gate, the run-here map, the metrics decision — is written into the tracked `.claude/lazy.settings.json` so it travels to every clone. The skill never commits that file; the last line of its report tells you to.
+
+**Fix (`tracked-port-leaked`)**: Remove the `metrics.port` value from the tracked file and commit that change on its own.
+
+**Fix (uncommitted settings)**: Commit the tracked `.claude/lazy.settings.json`, then run `/lazy-runtime.recover` if the daemon already halted on the dirty tree.
+
+---
+
+## `/lazy-core.daemon-setup` Step 7 reports `no-sandbox`, `no-checks`, `probe-failed`, or `checks-failed`
+
+**Symptom**: Step 7 of `/lazy-core.daemon-setup` — the probe that runs every installed check and test command inside the daemon sandbox — ends with a state other than `checks-pass` or `checks-denied`.
+
+**Likely cause (`no-sandbox`)**: The sandbox file for this checkout is absent, or `sandbox.enabled` is `false` in the local overlay `.claude/lazy.settings.local.json`, so there is no confinement to probe.
+
+**Likely cause (`no-checks`)**: No language plugin has installed its `chk-<language>` / `tst-<language>` wrappers under `cli/` in this checkout, so there is nothing to run.
+
+**Likely cause (`probe-failed`)**: The probe session itself could not start; the reason is printed verbatim.
+
+**Likely cause (`checks-failed`)**: A check or test command ran inside the sandbox and failed on its own merits — a failure of the check or the tests, not of the sandbox. A command reported `not-run` means the probe session never ran it, and a `timed_out` note means the session overran its wall time.
+
+**Fix**: For `no-sandbox`, run `/lazy-core.install`, which writes the sandbox file; if the file exists, the switch-off in the local overlay is your own decision on record. For `no-checks`, install the language plugin whose checks you expect. For `probe-failed`, act on the printed reason (often `claude` missing from `PATH` or not authenticated) and re-run `/lazy-core.daemon-setup`. For `checks-failed`, read the printed output tail and fix the check or the tests themselves. For `not-run` or a timeout, re-run the step.
 
 ---
 
@@ -743,6 +773,82 @@ Restart Claude Code, then re-run `/lazy-core.install`. For a cache problem, run 
 **Fix (`settings.language-not-a-code`)**: Re-run `/lazy-core.doctor` and accept the rewrite it offers for a value that names a language — it corrects the key to the right ISO 639-1 code after you confirm. For a value with no known mapping, edit that key in `.claude/lazy.settings.json` by hand to the correct code (`ru`, `en`, etc.), then re-run `/lazy-core.doctor` to confirm the WARN clears.
 
 **Fix (`settings.language-review-key`)**: Accept the removal `/lazy-core.doctor` offers, or delete `review.language` from `.claude/lazy.settings.json` yourself — it has no effect either way.
+
+---
+
+## `/lazy-core.doctor` reports a routine missing its mandatory protocol
+
+**Symptom**: `/lazy-core.doctor` reports a WARN like "`routine <name> is missing its mandatory protocol <id> — its jobs write markdown with no style contract`" against a coordinator or wiki routine.
+
+**Likely cause**: Routines whose jobs write markdown into your vault must carry a protocol that fixes the prose shape — the review and spec coordinator-watch routines carry their coordination playbook, and the wiki scan, relink and domain routines carry the core markdown-prose protocol. A plugin's install seeds it. A routine you edited by hand, or a settings file restored from before the plugin shipped the seed, lacks it. Only routines actually registered here are checked.
+
+**Fix**: Nothing to decide — doctor appends the missing protocol itself during the run and lists it under `### Applied`. The step only adds; protocols you attached yourself are untouched. Optional protocols are never checked or added by doctor; attach those with `/lazy-routine.offer-protocols`.
+
+---
+
+## `/lazy-core.doctor` reports a name outside the naming canon, a dead key, or an off-canon bot identity
+
+**Symptom**: `/lazy-core.doctor` reports a WARN like "`<kind> <current> is outside the naming canon (-> <canonical>)`", "`expert key <current> carries a plugin namespace`", "`dead key <key> in <where>`", or "`bot identity <email> is off the @bot.invalid canon`".
+
+**Likely cause (naming canon)**: Settings or files written before a plugin adopted the dot-namespace canon still carry the old form — a routine key without the owning plugin's `lazy-*` namespace, an unrecognised hook short name, a customised template under its pre-namespace file name, or an expert key that wrongly gained a plugin namespace (expert keys stay `<domain>.<role>`).
+
+**Likely cause (dead key)**: `isolate` or `allow_merge` inside a routine block, or `daemon.git.max_concurrent_tasks`, belonged to a retired feature; the runtime ignores them with a warning.
+
+**Likely cause (bot identity)**: A `git_author` email on an expert or routine does not end in `@bot.invalid`, the domain that loop detection and the coordinators' operator-versus-bot checks rely on.
+
+**Fix**: Re-run `/lazy-core.doctor`. A canon rename is applied in place without a prompt — the settings key, or the file moved to its canonical name, never deleted and never replaced by a fresh default. For an expert key, the derived `git_author` and every routine naming that expert move with it, and a renamed routine keeps its last-run record so it does not fire an unscheduled pass. A name whose owning plugin cannot be resolved is left alone. A dead key is deleted only after you accept the offer, and only that key goes, never the routine around it. A bot identity is rewritten to the canonical domain with the local part kept, also after you accept.
+
+---
+
+## `/lazy-core.doctor` reports a sanitizer routine that is not registered
+
+**Symptom**: `/lazy-core.doctor` reports a WARN "`sanitizer routine <name> is not registered`" for `lazy-core.autocheckup`, `lazy-review.sanitize`, or `lazy-wiki.doctor-apply`.
+
+**Likely cause**: The state sanitizers run only when their routines are registered, and an install that predates them leaves the repo unsanitized. The check applies per plugin: `lazycortex-core` always, `lazycortex-review` when it has a `review` section, and `lazycortex-wiki` when it has at least one wiki scope. It stays silent when the daemon is disabled or the owning plugin is disabled or unconfigured.
+
+**Fix**: Accept the offer doctor makes, which re-runs the owning plugin's install (`/lazy-core.install`, `/lazy-review.install`, or `/lazy-wiki.install`), or run that install yourself, then re-run `/lazy-core.doctor`.
+
+---
+
+## `/lazy-core.doctor` reports a plugin marketplace that is not declared in project settings
+
+**Symptom**: `/lazy-core.doctor` reports a WARN "`<plugin>@<marketplace> enabled but marketplace not declared in project settings`".
+
+**Likely cause**: The project enables a plugin, but its marketplace is registered only globally on your machine. On a fresh clone or another machine the plugin is silently never loaded.
+
+**Fix**: Re-run `/lazy-core.doctor`; when the marketplace source resolves from your user settings or known marketplaces, doctor copies the source block into the project settings file that enables the plugin and touches nothing else. When the finding says `source unknown`, doctor cannot invent a marketplace source — supply it yourself, then re-run.
+
+---
+
+## `/lazy-core.doctor` reports an MCP permission entry that "will never match"
+
+**Symptom**: `/lazy-core.doctor` reports a WARN "`MCP permission entry will never match — wildcards/braces are not expanded`", quoting an entry such as `mcp__github__*`, and the tools of that server keep prompting.
+
+**Likely cause**: Claude Code matches permission entries as exact strings. A wildcard or brace expansion in an `mcp__` entry is a silent no-op, so every call falls through to the per-call prompt.
+
+**Fix**: Run `/lazy-guard.allow-mcp <server>`. It reads the server's real tool list and writes concrete, risk-sorted entries to the right settings file.
+
+---
+
+## `/lazy-core.doctor` reports a plugin as outdated, or says content findings were suppressed
+
+**Symptom**: `/lazy-core.doctor` reports a WARN "`plugin <name>@<marketplace> is outdated (<installed> -> <latest>)`", and an INFO line says content findings on that plugin's rules were suppressed.
+
+**Likely cause**: The marketplace holds a different version than the one installed. In a repo that only consumes plugins, doctor holds back content findings on that plugin's rule copies, because the upgrade overwrites them. A plugin whose version either side does not carry is never reported.
+
+**Fix**: Doctor runs the plugin update itself and lists the version change under `### Applied`. The new files take effect only after you restart the session, and a minor version bump also needs the plugin's install (`/<namespace>.install`) run after that restart. Then re-run `/lazy-core.doctor` to surface any content findings that were held back.
+
+---
+
+## `/lazy-core.doctor` lists a spec-catalog repair that did not apply, or an orphaned gate
+
+**Symptom**: In the Spec section, `/lazy-core.doctor` shows a FAIL quoting a repair message, or offers an (ask) fix for a gate that is true while an earlier gate is false.
+
+**Likely cause (repair did not apply)**: Doctor's mechanical spec repairs, run before the spec audit, each have exactly one correct result and are applied without a question. A finding that stayed unapplied carries in its message the reason the repair could not land.
+
+**Likely cause (orphaned gate)**: A later gate is true while an earlier one is false. Two repairs are valid, so doctor never picks one: turn the later gate off, or halt the asset.
+
+**Fix**: Clear the reason the message names and re-run `/lazy-core.doctor`. For an orphaned gate, pick the repair you want from the offered fixes. The audit part of the section is read-only; carry out each finding's repair route yourself.
 
 ---
 

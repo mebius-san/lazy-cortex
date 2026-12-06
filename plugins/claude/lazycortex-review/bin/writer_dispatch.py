@@ -783,20 +783,38 @@ def _run_context_verbs(repo: Path, rel_doc: str, class_cfg: dict | None) -> tupl
   return answers, warnings
 
 
-def _build_protocols(review: dict, class_cfg: dict | None) -> list[str]:
+def _build_protocols(review: dict, class_cfg: dict | None, mode: str, style: str) -> list[str]:
   """
   List the protocols a writer job carries.
 
   Args:
     review: The merged `review` settings section.
     class_cfg: The review class entry, or `None` when no class applies.
+    mode: The job mode; only `Phase.MAIN` adds the edit-marker parts.
+    style: The document's edit-marker style, naming the style's part of the edit-marker rules.
 
   Returns:
-    The protocol references without repeats, the review plugin's own protocol first.
+    The protocol references without repeats, in order: the review plugin's own protocol, the review-level
+    protocols, the class's protocols, then for a main writer the common edit-marker part and the style's part.
   """
-  # the plugin's own wire contract, then the section default list, then the class's own list
-  declared = [ *(review.get(JobKey.PROTOCOLS) or []), *((class_cfg or {}).get(JobKey.PROTOCOLS) or []) ]
-  return list(dict.fromkeys([ ReviewProtocol.DOC_REVIEW, *( ref for ref in declared if isinstance(ref, str) ) ]))
+
+  # Domain(review.dispatch):
+  # # Which writer carries the edit-marker rules
+  # Only the main writer edits prose that already stands in the document, so only its job carries the common part of
+  # the edit-marker rules and the one part of the document's own marker style. A validator or a section writer
+  # writes a section of its own and edits no existing prose, so it carries neither part. Each document names one
+  # marker style, and its main writer is given that style's rules and no other's, so no rule of a foreign style
+  # competes with the one in force.
+
+  # the protocols the review section declares for every class, then the ones the document's class adds
+  declared =[ *(review.get(JobKey.PROTOCOLS) or []), *((class_cfg or {}).get(JobKey.PROTOCOLS) or []) ]
+
+  # only the main writer edits existing prose, so only its job carries the marker rules and its style's shape
+  markers = [ ReviewProtocol.EDIT_MARKERS, ReviewProtocol.EDIT_MARKERS_STYLE.format(style = style) ] \
+      if mode == Phase.MAIN else []
+  return list(dict.fromkeys([
+      ReviewProtocol.DOC_REVIEW, *( ref for ref in declared if isinstance(ref, str) ), *markers,
+  ]))
 
 
 # waiver: too-many-locals — the bundle is one wire object whose every field is derived here, side by side
@@ -848,8 +866,8 @@ def _build_bundle(  # pylint: disable=too-many-locals
       section, a document that is not a markdown file inside the repository, a document outside the review loop,
       an unreadable round or settings, an unmatched class or writer, a context path that is missing or outside
       the repository, a malformed frontmatter-key or verb declaration, a verb that cannot be resolved, cannot start,
-      exits non-zero, times out or answers nothing, or two verb answers that share a file name; repository files
-      never clash.
+      exits non-zero, times out or answers nothing, two verb answers that share a file name (repository files
+      never clash), or a main-writer dispatch whose edit-marker style is not a supported one.
   """
 
   # Domain(review.dispatch):
@@ -950,6 +968,18 @@ def _build_bundle(  # pylint: disable=too-many-locals
     except (ValueError, RuntimeError, OSError) as error:
       warnings.append(DEFECTS_UNAVAILABLE_TEMPLATE.format(error = error))
 
+  # the edit-marker style of the document
+  style = _read_style(file_path)
+
+  # Domain(review.dispatch):
+  # # A style without a marker shape is refused
+  # A main dispatch on a style that has no marker shape is refused: a writer that cannot be told how to mark its
+  # edits would leave the operator's text changed with no way to review it.
+
+  # guard: a main writer is refused a style it has no marker shape for
+  if mode == Phase.MAIN and style not in _edit_markup.SUPPORTED_STYLES:
+    raise DispatchRefusalError(f"unsupported edit_marker_style {style!r}")
+
   # the request the job receives, through the payload contract's own builder
   result_name = f"{section_id}{_MARKDOWN_SUFFIX}" if section_id is not None else file_path.name
   request = _payload.build_request(
@@ -962,7 +992,7 @@ def _build_bundle(  # pylint: disable=too-many-locals
       repo_context_paths = path_context,
       context_paths = [ f"{_CONTEXT_DIR}{name}" for name in inline_context ],
       result_path = f"{_RESULT_DIR}{result_name}",
-      edit_marker_style = _read_style(file_path),
+      edit_marker_style = style,
       concerns = _collect_concerns(class_cfg or {}, _fm.parse(text)[1]) if mode == Phase.MAIN else None,
   )
   request[JobKey.TARGET_FILE] = str(file_path)
@@ -1027,7 +1057,7 @@ def _build_bundle(  # pylint: disable=too-many-locals
   bundle: dict = {
       JobKey.EXPERT: expert,
       JobKey.PAYLOAD: request,
-      JobKey.PROTOCOLS: _build_protocols(review, class_cfg),
+      JobKey.PROTOCOLS: _build_protocols(review, class_cfg, mode, style),
       # the writer's own list is complete, so it does not inherit the coordinator's playbook
       JobKey.INHERIT_PROTOCOLS: False,
       JobKey.RESULT: request[JobKey.RESULT],

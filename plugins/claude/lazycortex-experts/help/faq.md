@@ -1,7 +1,7 @@
 ---
 chapter_type: faq
 summary: Common questions about installing lazycortex-experts, the class map, composing specialists, auditing the composition, and the sixteen generic agents' lane boundaries.
-last_regen: 2026-12-02
+last_regen: 2026-12-06
 no_diagram: true
 source_skills:
   - lazy-experts.install
@@ -22,8 +22,8 @@ source_skills:
   - lazy-experts.researcher
   - lazy-experts.editor
   - lazy-experts.fiction-editor
-source_sha: 0c129b12c3f38df4e4c71044a16fcb42ceda2dc7
-surface_sha: fb47f7a2de3e0d51d62c40b8c4b508b5435ae0d785a843d82643f8115e1f8735
+source_sha: b8ce403b4a403bbcf70f952b284e3f64414d22cd
+surface_sha: f7c989ba77bab1bb284c0f88e7cf58cca2d568a815ffaa61c18c41f681ce5066
 ---
 # Frequently asked questions
 
@@ -111,7 +111,7 @@ Yes. Each of the ten technical-lifecycle agents (interpreter, designer, architec
 
 ## What's the actual difference between the designer and the planner?
 
-The designer answers *what and why*; the planner answers *how*. The designer takes a gap-free brief and writes a design specification against whatever section skeleton the dispatching job's template provides, and it deliberately stays out of file paths, function names, and task ordering; it writes the design as a short system of principles, with every behaviour, failure outcome, and edge case derived from a named principle rather than pasted in as a case of its own, and it settles the forks the brief leaves open itself instead of handing them back as questions. It never contradicts a decision or boundary already recorded for the product without naming the contradiction as an open question — a scope limit justified only by "that is how the code currently works" is a defect it must not ship. When it settles a call that changes what the user gets and no approved document states it outright, it marks the call with a `[!decision]` callout naming the option it rejected, so the few calls an operator has to see are not buried. The planner takes that design spec (or the architect's structure document, when the work has one) and turns it into an ordered, file-level implementation plan: which files change, in what order, with a test plan and a rollback procedure. One plan carries the whole spec — it opens by listing every goal the spec states, names how the product (not a test name) shows each goal met, and ends with a task that runs the repository's full check sweep and test suite. A defect plan opens with a task that writes the reproducing test. The plan states files, signatures, contracts, and behaviour, but not function bodies — those belong to the developer, who writes them test-first. When the code already implements every goal of an asset, the plan lists it in an `Already implemented` section with the covering code paths and schedules no task for it. If you ask the designer for a task checklist, or ask the planner to reconsider a scope decision, you're asking the wrong agent — each one settles what its own input and principles answer, and raises as an open question against that upstream input only what they can't — a contradiction, an unclear purpose, or a product fork no approved document answers — rather than silently deciding it.
+The designer answers *what and why*; the planner answers *how*. The designer takes a gap-free brief and writes a design specification against whatever section skeleton the dispatching job's template provides, and it deliberately stays out of file paths, function names, and task ordering; it writes the design as a short system of principles, with every behaviour, failure outcome, and edge case derived from a named principle rather than pasted in as a case of its own, and it settles the forks the brief leaves open itself instead of handing them back as questions. It never contradicts a decision or boundary already recorded for the product without naming the contradiction as an open question — a scope limit justified only by "that is how the code currently works" is a defect it must not ship. When it settles a call that changes what the user gets and no approved document states it outright, it marks the call with a `[!decision]` callout whose justification states why the call holds, with no list of alternatives, so the few calls an operator has to see are not buried. A call with no genuine second option is plain prose, not a decision. The planner takes that design spec (or the architect's structure document, when the work has one) and turns it into an ordered, file-level implementation plan: which files change, in what order, with a test plan and a rollback procedure. One plan carries the whole spec — it opens by listing every goal the spec states, names how the product (not a test name) shows each goal met, and ends with a task that runs the repository's full check sweep and test suite. A defect plan opens with a task that writes the reproducing test. The plan states files, signatures, contracts, and behaviour, but not function bodies — those belong to the developer, who writes them test-first. When the code already implements every goal of an asset, the plan lists it in an `Already implemented` section with the covering code paths and schedules no task for it. If you ask the designer for a task checklist, or ask the planner to reconsider a scope decision, you're asking the wrong agent — each one settles what its own input and principles answer, and raises as an open question against that upstream input only what they can't — a contradiction, an unclear purpose, or a product fork no approved document answers — rather than silently deciding it.
 
 ---
 

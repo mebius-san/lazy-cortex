@@ -1,7 +1,7 @@
 ---
 chapter_type: block
 summary: chk-py runs pcf, toi, cmp, mypy, ruff, pylint plus guideline review; tst-py runs pytest; cfg-py builds the project venv they share.
-last_regen: 2026-12-05
+last_regen: 2026-12-06
 diagram_spec:
   - anchor: "The chk-py gate"
     request: "Flow diagram: chk-py as the entry point; chk-py all runs the six-step gate pcf → toi → cmp → mypy → ruff → pylint in order; chk-py also has two standalone subcommands outside the gate, pch (PyCharm inspection) and review (guideline review), each run only on request."
@@ -34,8 +34,8 @@ source_skills:
   - venv_spec.py
   - mypy_protected_access.py
   - mypy-protected-access-shim.py
-source_sha: 064fc5c39e0e88346ec5474b74bd56c0bb8ad226
-surface_sha: 4b5e4a2411ac29bc355420b1b8563bf6c978276fffe9f4436eb618d3659f4543
+source_sha: 59120c3af865c12f4822d93082045d62e461f49d
+surface_sha: 4f2595ef7a650901ccb4774f238d50e3b14cdd8a77144d7e50c7f2a105d46c94
 ---
 # Python checkers
 
@@ -66,6 +66,8 @@ Several `[tool.pcf]` keys let your project register its own docstring convention
 The magic-literal check's built-in trivial set — numeric values never flagged, currently `{-1, 0, 0.25, 0.5, 1, 2, 4}` — is a starting point, not the whole story. Two more `[tool.pcf]` keys extend it per project: `allowed_magic_numbers` and `allowed_magic_strings` each take a list of extra literal values that are merged onto (never replace) the built-in set, so a project with domain constants — angles like 45/90/180/270/360, or status strings like `ACTIVE`/`PENDING` — can register them once instead of waiving every occurrence.
 
 `pcf.py` also checks that every comment and docstring is written in a configured language. `check_language` (on by default; set `check_language = false` under `[tool.pcf]` to disable) reads `[tool.pcf] allowed_languages` — a list of language names, defaulting to `["english"]` — and flags the first letter of a comment or docstring that belongs to no listed language's unicode script. Admission is by script rather than exact language, so one `russian` (or `cyrillic`) entry covers every Cyrillic-written language, and `greek`, `hebrew`, `arabic`, `chinese`, `japanese`, `korean`, and their siblings are available the same way by name; an unrecognised language name narrows the check rather than silently widening it. Punctuation, digits, symbols, and separator-line drawing carry no script and always pass, and string literals are never scanned — a quoted foreign word is data the code handles, not prose a reader follows. One finding per line names the offending letter and its script; add `# waiver: <reason>` above the line to exempt it. As with the other presence checks, `pcf.py` only proves the language — prose that is grammatically English but reads as a transliteration is a call the review phase makes, not this one.
+
+`pcf.py` also has an opt-in check that keeps comments and docstrings from pointing at a spec file by its path. It is off until you list your spec directories in `[tool.pcf] spec_link_paths` — a list of repo-relative directories — and stays off while the key is absent or empty. A path is reported when it names a `.md` file and one of the listed directories is the whole start of it; a trailing slash on the listed directory and a leading `./` on the path make no difference, while a listed directory that only appears in the middle of a path, or whose name merely begins like a listed one, does not match. Whether the file exists does not matter, since the fault is the pointer: a path to a spec goes stale the moment the spec moves, and the finding asks you to state the rule itself in the comment instead. Both comments and docstring lines are read; string literals never are, because a quoted path is data the code handles. One finding is reported per path, on the line that carries it, under the `spec-link` check. The one pointer allowed is the decision-record token — a spec path followed by `#D-NNN` — and only on the line of a `# Decision:` marker comment, where it links the recorded decision to the code; the same token on a continuation line, in any other comment, or in a docstring is a finding like any other spec path.
 
 `pcf.py` also flags an unwaived error-suppression comment — `# type: ignore`, `# noqa`, or `# pylint: disable` / `# pylint: disable-next` — reported as `error suppression comment found: '<directive>' -- fix root cause or add a '# waiver: <reason>' comment to exempt`. The check reads only real comment tokens via the stdlib `tokenize` module, so a directive-looking string inside a string literal — test fixture data, a docstring example — is data, not a suppression, and is never mistaken for one.
 
@@ -138,6 +140,8 @@ The `install-and-audit` block is what puts `cfg-py`, `chk-py` and `tst-py` in yo
 **Keeping a justified parent-module import.** Add a `# waiver: <reason>` comment on or directly above the import `pcf.py` flags as importing from a parent module. The waiver exempts that one import from the parent-import ban, so you no longer have to disable the whole check.
 
 **Allowing another source language.** Add language names to `allowed_languages` under `[tool.pcf]` in `pyproject.toml` — the default is `["english"]`. Admission is by unicode script, so `russian` (or `cyrillic`), `greek`, `hebrew`, `arabic`, `chinese`, `japanese`, `korean`, and their siblings are available by name, and one entry covers every language written in that script. Set `check_language = false` to turn the check off entirely for a repo that intentionally mixes languages in comments and docstrings.
+
+**Keeping spec-file paths out of comments and docstrings.** Set `spec_link_paths` under `[tool.pcf]` in `pyproject.toml` to the repo-relative directories that hold your specs, for example `["docs/specs"]`. From then on `pcf.py` reports every comment or docstring line that names a `.md` file under one of them, and the fix is to write the rule into the comment rather than point at the document. Leave the key out (or empty) and the check never runs. A `<path>#D-NNN` decision-record token stays legal on the line of a `# Decision:` marker comment.
 
 **Disabling the block-comment check.** Set `check_block_comments = false` under `[tool.pcf]` in `pyproject.toml` when a file or project intentionally skips the purpose-comment-on-every-block requirement. `chk-py review`'s comment-substance clause still judges whatever purpose comments are present in the code either way — this only turns off `pcf.py`'s presence gate, not the review-phase judgment call.
 

@@ -60,7 +60,9 @@ Two classes of file, two policies. Which applies follows from who owns the bytes
 
 1. Headless run — the invoking prompt carries `repo=<abs>` (e.g. from `lazy-core.autosetup`): `<repo-root>` **is** that path. Do **not** run `git rev-parse` or use `${CLAUDE_PROJECT_DIR}` — a dispatched agent's Bash cwd and project dir are the coordinator's repo, not the target.
 2. Interactive run with no `repo=`: `<repo-root>` = `Bash(git rev-parse --show-toplevel)`.
-3. Not in a git repo: fall back to the current working directory — but warn the user.
+3. Not in a git repo: fall back to the absolute path `Bash(pwd)` prints — but warn the user.
+
+Every call of `js_install_phases.py` takes `<repo-root>` as an absolute path. Outside a git repository each such call carries `--outside-git` after the path; the script refuses with exit 2, and writes nothing, a path that is relative, does not exist, sits outside git without that flag, or is a subdirectory of a checkout rather than its root. `phase6` takes `<settings-root>` instead, which may be any directory inside the checkout.
 
 Then resolve `<settings-root>`, the directory whose `.claude/lazy.settings.json` the runners read the `js` section from — the nearest one from the start upward within its checkout, the checkout's root when none is nearer: a headless run takes `Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/js_locator.py" settings-root --start <repo-root>)`, an interactive run `Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/js_locator.py" settings-root)`. Only Step 7 uses it; the sections the daemon reads (`experts`, `agent_models`, `daemon`) stay at `<repo-root>`.
 
@@ -293,6 +295,7 @@ One line per task in the canonical list, with its outcome word. A missing line i
 
 ## Failure modes
 
+- **An install-phase call exits 2 naming the path it was given** — `<repo-root>` was relative, missing, a subdirectory of a checkout, or outside git without `--outside-git` → resolve `<repo-root>` again as Step 1 says and re-run; nothing was written.
 - **`/lazy-js.install` aborts in Step 1: plugin source not found** — `phase1` exits 1 with an `error` in its receipt because the plugin tree it runs from has no `rules/` directory or no rule file in it (`${CLAUDE_PLUGIN_ROOT}` points at an incomplete tree) → update or reinstall the plugin, `/plugin update lazycortex-js@lazycortex`, then re-run.
 - **Step 1: target rule file is read-only** — consumer's `.claude/rules/lazy-js.*.md` is write-protected → unlock the file and re-run; the mirror always overwrites.
 - **Step 2: a template is missing** — a wrapper or base-config template is absent from the installed plugin → run `/plugin update lazycortex-js@lazycortex` to restore it, then re-run.

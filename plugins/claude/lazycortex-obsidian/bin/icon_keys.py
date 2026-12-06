@@ -389,3 +389,23 @@ class VersionStatus:
   INCOMPATIBLE = "incompatible"
   # The report key carrying the icon-map's declared schema generation.
   DECLARED = "declared"
+
+
+
+# ----------------------------------------------------------------------------------------
+class ResolveStage:
+  """
+  The stages that find the plugin roots visible from a vault.
+
+  Attributes:
+    ENV: The dev trees the runtime daemon exports.
+    SIBLING: The dev-vault sibling layout, used when the env names no tree.
+    INSTALLED: Claude Code's install registry, for the plugins no dev root covers.
+  """
+
+  # The dev trees the runtime daemon exports
+  ENV = "env"
+  # The dev-vault sibling layout, used when the env names no tree
+  SIBLING = "sibling"
+  # Claude Code's install registry, for the plugins no dev root covers
+  INSTALLED = "installed"

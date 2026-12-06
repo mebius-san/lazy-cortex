@@ -1,7 +1,7 @@
 ---
 chapter_type: faq
 summary: Answers to common questions about installing, running, and customising lazycortex-python across style, docstrings, knowledge markers, tests, and the checker stack.
-last_regen: 2026-12-05
+last_regen: 2026-12-06
 no_diagram: true
 source_skills:
   - lazy-python.install
@@ -21,8 +21,8 @@ source_skills:
   - review.py
   - lazy-python.coding-guidelines
   - lazy-python.checking-guidelines
-source_sha: df92de1bb961decf1c28343f944c0a58fe222c41
-surface_sha: 28e40a1e1e2d720c9ab7c2f3c4fffe922df4b625d175ba056365d40abe7ca87f
+source_sha: 59120c3af865c12f4822d93082045d62e461f49d
+surface_sha: c1c176bd9d8a56bb8923ff39a6b415624f7e9caf6029cdc5e7228a7564f5a980
 ---
 # Frequently asked questions
 
@@ -149,6 +149,18 @@ The clause itself changed meaning too: `# opt:` now records the assumption outsi
 This backs the coding canon's *Source Language* rule: every source file — comments, docstrings, `Domain(…)` and `Contract:` blocks, log messages, error strings, identifiers — is written in English regardless of the language a project's own documents, specs, or operator conversations are in. A project's configured language governs *generated* documents (the domain-spec writer translates a group's `Domain(…)` blocks into that language when it materialises the doc); the source block it translates from stays English. A quoted foreign-language literal the code genuinely handles — a user-facing string, a test fixture, a term being matched — is data, not prose, and is exempt.
 
 To admit an additional language, set `[tool.pcf] allowed_languages = ["english", "<language>"]` in `pyproject.toml`; a letter belonging to any listed language's script is accepted. A genuinely one-off exception (a proper noun, a quoted foreign term inline in prose) takes a `# waiver: <reason>` comment like any other pcf finding — propose the change and get the user's explicit approval rather than widening `allowed_languages` on your own judgement, per the checking guidelines' rule against silently loosening a checker.
+
+---
+
+## `chk-py` is flagging a comment or docstring for pointing at a spec file. What is the `spec-link` check?
+
+`pcf`'s `spec-link` check backs the comment canon's rule that a comment or docstring never points at a spec file by its path (for example `docs/specs/<name>-design.md`). A spec gets renamed, split, or deleted while the path in the code stays, so the pointer goes stale and carries a decision's history into the code instead of the rule itself. The fix is to state the rule in the comment or docstring and drop the path.
+
+The check is opt-in and off by default. It runs only when `[tool.pcf] spec_link_paths` lists your project's spec directories, such as `["docs/specs/"]`; with the key absent or empty, nothing is assumed and nothing is reported. When it is on, it reports every path to a `.md` file that starts with one of those directories and appears in a comment or a docstring, one finding per path, on the line that carries it. A listed directory has to be the whole start of the path (a leading `./` and a trailing slash are ignored); a directory name that only appears in the middle of a path, or only begins like a listed one, does not match. Whether the file exists does not matter, because the fault is the pointer. String literals are never scanned, since a quoted path is data the code handles.
+
+One link is allowed: the `<path>#D-NNN` token on the line of a `Decision:` marker comment, because it names a recorded decision rather than a document that can be reorganised. The same token in any other comment, on a continuation line, or in a docstring is a finding like any other. A mention of a spec in words, without a path, is not a `pcf` finding; judging it stays with `chk-py review`.
+
+Code whose subject really is spec paths (a spec checker, a spec test fixture) takes `spec_link_paths = []` in a `[tool.pcf.overrides]` entry for its own paths. Turning the check off for other code is the same kind of change as switching off any checker, so propose it and get the user's explicit approval rather than doing it on your own judgement.
 
 ---
 

@@ -344,7 +344,7 @@ _QUESTION_OPEN_RE = re.compile(
     re.MULTILINE,
 )
 # A decision-candidate carries no #review/… tag — the type token itself is the whole match
-# (lazy-core.markdown-style: the accept/reject pair is mandatory on every candidate).
+# (lazy-core.markdown-expert-signals: the accept/reject pair is mandatory on every candidate).
 _CANDIDATE_OPEN_RE = re.compile(
     r"^>\s*\[!decision-candidate\].*$",
     re.MULTILINE,

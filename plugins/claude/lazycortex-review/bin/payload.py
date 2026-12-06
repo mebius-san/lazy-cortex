@@ -24,8 +24,8 @@ Request shape (matches the trimmed protocol contract in
       "owned_section": "<H1 title>"   # section-writer only
     }
 
-The request carries `edit_marker_style` only; the rules for that style
-come from the `lazy-core.markdown-style` protocol attached to the job.
+The request carries `edit_marker_style` only; the rules for that style come from the core parts
+`lazy-core.markdown-edit-markers` and `lazy-core.markdown-edit-markers-<style>`, attached to a main-writer job.
 
 Response shape:
 

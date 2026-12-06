@@ -31,7 +31,7 @@ Genuine config (`agent_kind`, `remote_write_url`, `auth_kind`, `basic_auth_usern
 
 ## Execution discipline (MANDATORY — read before any action)
 
-This skill has 14 ordered steps. The executing agent MUST NOT skip, merge, reorder, or silently omit any step. To make dropped steps structurally impossible:
+This skill has 15 ordered steps. The executing agent MUST NOT skip, merge, reorder, or silently omit any step. To make dropped steps structurally impossible:
 
 1. **Before calling any other tool**, write out the step ledger — one line per step below, each marked `pending` — no merging, no abbreviation, no renaming. The canonical list (use these titles verbatim):
    - `Step 0 — Detect existing coverage (pre-flight)`
@@ -47,6 +47,7 @@ This skill has 14 ordered steps. The executing agent MUST NOT skip, merge, reord
    - `Step 9 — Detect or guide install of agent binary`
    - `Step 10 — Load service + smoke test`
    - `Step 10.5 — Provision Grafana dashboards`
+   - `Step 10.6 — Provision Grafana alert rules`
    - `Step 11 — Report`
 2. **Re-emit the ledger line for each step — `in_progress` on enter, `completed` on exit.** "Completed" means "I executed the step's logic AND produced an outcome word for it" (e.g. `installed`, `unchanged`, `skipped-per-user-choice`, `aborted`). No-ops count only with an explicit outcome.
 3. **Do not reach the Report step until the ledger shows every prior task `completed` or `skipped` with an outcome.** A still-`pending` task is a bug — stop and execute it first.
@@ -287,15 +288,35 @@ Grafana's own file provider reloads the directory on its configured interval, so
 
 Outcome: `installed` / `unchanged` / `skipped-no-grafana`.
 
+## Step 10.6 — Provision Grafana alert rules
+
+Write the plugin's alert rules into the host Grafana's alerting provisioning directory, so a daemon halt, a failing expert or a silent scrape target reaches the operator through Grafana:
+
+```
+Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/install.py" deploy-alerts)
+```
+
+It prints `{"outcome", "dir", "file", "datasource_uid", "reason"}`. The directory is found the same way as the dashboards directory, with the subdirectory `alerting` (`Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/install.py" alerts-dir)` prints it as `{"dir"}`): a `grafana_alerting_dir` entry in the answer file, the config of a running `grafana server` process, then the packaged `grafana.ini` locations.
+
+The rules query the host's Prometheus data source by its UID, which the step finds itself and never asks for: a `grafana_datasource_uid` entry in the answer file wins; otherwise it reads the `datasources` directory beside the alerting directory and takes the one data source of type `prometheus`, or the one marked `isDefault` among several. Only the `name`, `type`, `uid` and `isDefault` lines of those files are read.
+
+The step writes one file, `lazycortex-runtime.yaml`, and nothing else: no contact point, no notification policy, no `grafana.ini`. Its rule UIDs never change, so a re-run updates the rules instead of adding copies. A host with no Grafana provisioning directory is not an error: report the skip and move on.
+
+Grafana reads alert rules only at startup. On `installed`, tell the operator that the rules take effect after Grafana restarts, and that Grafana sends an alert only to the contact point its notification policy names; setting that up is the operator's.
+
+Outcome: `installed` / `unchanged` / `skipped-no-grafana` / `skipped-no-datasource`.
+
 ## Step 11 — Report
 
-Render a markdown report. Severity: `PASS` / `WARN` / `FAIL`. One line per Step 0–10.5 with its outcome word. Include the answer-file path, rendered-config path, service-unit path (or the file_sd snippet in integrate mode), the smoke-test summary, and the Grafana dashboards directory (or the skip reason).
+Render a markdown report. Severity: `PASS` / `WARN` / `FAIL`. One line per Step 0–10.6 with its outcome word. Include the answer-file path, rendered-config path, service-unit path (or the file_sd snippet in integrate mode), the smoke-test summary, the Grafana dashboards directory and the alert rules file (or each skip reason).
 
 Outcome: `reported`.
 
 ## Failure modes
 
-- **`/lazy-observe.install` reports `skipped-no-grafana`** — the probe found no Grafana provisioning directory on this host → cause: Grafana is not installed here, is not running, or keeps its provisioning tree outside the probed locations → fix: record the absolute dashboards directory as `grafana_dashboards_dir` in `${XDG_CONFIG_HOME:-~/.config}/lazycortex/observe.toml` and re-run. A host that renders dashboards in a remote Grafana needs no fix — the skip is correct there.
+- **`/lazy-observe.install` reports `skipped-no-grafana`** — the probe found no Grafana provisioning directory on this host → cause: Grafana is not installed here, is not running, or keeps its provisioning tree outside the probed locations → fix: record the absolute dashboards directory as `grafana_dashboards_dir`, and the alerting directory as `grafana_alerting_dir`, in `${XDG_CONFIG_HOME:-~/.config}/lazycortex/observe.toml` and re-run. A host that renders dashboards in a remote Grafana needs no fix — the skip is correct there.
+- **`/lazy-observe.install` reports `skipped-no-datasource` for the alert rules** — the alerting directory exists but no single Prometheus data source with a `uid` was found beside it → cause: no `prometheus` data source is provisioned from a file, it carries no `uid`, or several are provisioned and none is marked `isDefault` → fix: record the data source's UID as `grafana_datasource_uid` in `${XDG_CONFIG_HOME:-~/.config}/lazycortex/observe.toml` and re-run.
+- **The alert rules are installed but Grafana shows none** — cause: Grafana reads alert rules only at startup → fix: restart Grafana.
 - **`/lazy-observe.install` stops immediately saying "collection is already covered on this host"** — the Step 0 pre-flight found our own shipper unit already installed (its signals are listed in the output) → this is the intended default on a working standalone install; re-run with `--force-standalone` to re-render it anyway. A foreign collector never produces this abort — it auto-switches the run into integrate mode instead.
 - **Step 2 aborts: "no metrics-enabled daemons registered"** — no local daemon has `daemon.metrics.enabled: true` → enable metrics via `/lazy-core.install` (its metrics step allocates the port and label), then re-run.
 - **Operator already has a different shipper running on the same launchctl label / unit name** — symptom: `bootstrap` / `enable` errors with "already loaded" → cause: previous install or operator-managed copy → fix: run `/lazy-observe.uninstall` first, then re-run install.

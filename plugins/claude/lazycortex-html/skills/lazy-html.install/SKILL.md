@@ -37,7 +37,9 @@ Resolve `<repo-root>` first; every step uses it:
 
 - The invoking prompt carries `repo=<abs>`: `<repo-root>` is that path.
 - Otherwise: `<repo-root>` is what `Bash(git rev-parse --show-toplevel)` prints.
-- Outside a git repository: the current working directory, with a warning in the Report.
+- Outside a git repository: the absolute path `Bash(pwd)` prints, with a warning in the Report.
+
+Every call of `html_install_phases.py` takes `<repo-root>` as an absolute path. Outside a git repository each such call carries `--outside-git` after the path; the script refuses with exit 2, and writes nothing, a path that is relative, does not exist, sits outside git without that flag, or is a subdirectory of a checkout rather than its root.
 
 Run:
 
@@ -174,6 +176,7 @@ One line per task in the canonical list, with its outcome word. A missing line i
 
 ## Failure modes
 
+- **An install-phase call exits 2 naming the path it was given** — `<repo-root>` was relative, missing, a subdirectory of a checkout, or outside git without `--outside-git` → resolve `<repo-root>` again as Step 1 says and re-run; nothing was written.
 - **`/lazy-html.install` stops in Step 1 with a missing file under `rules/`** — `${CLAUDE_PLUGIN_ROOT}` points at an incomplete plugin tree → run `/plugin update lazycortex-html@lazycortex`, then re-run.
 - **Step 2 reports `failed`** — `<repo-root>/cli/` or a file in it is not writable → fix the permissions and re-run.
 - **Step 3 reports `path-warning`** — `~/.local/bin` is not on `PATH` → add it to the shell profile; `bash ./cli/chk-html` works meanwhile.

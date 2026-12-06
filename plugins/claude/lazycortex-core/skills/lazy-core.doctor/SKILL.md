@@ -176,15 +176,18 @@ Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-core"
   - **Report-only, no fix.** An unknown field can be a typo, a leftover of an older schema, or an intent the schema has not grown yet; a missing required field can mean the entry was meant to be a different type entirely. The operator decides. Offer the two routes in the finding's `fix:` line — hand-edit the entry, or re-register it via `/lazy-routine.register --force` — and never rewrite the entry from the doctor.
   - A non-dict value under `routines` (other than `_version`) is the same `[FAIL]`, phrased `routine <name> is not an object`.
   - No entries, or no settings file → no finding. An empty registry is a legitimate state.
-- **Mandatory routine protocols** — protocols are routine-side: whatever a routine declares reaches every job it dispatches, and a job whose expert writes markdown into the vault without `lazy-core.markdown-style` produces prose in the wrong shape with nothing to catch it. A plugin's install seeds the protocol; an operator who hand-edits the routine, or a settings file restored from before the plugin shipped the seed, silently loses it.
+- **Mandatory routine protocols** — protocols are routine-side: whatever a routine declares reaches every job it dispatches, and a job whose expert writes markdown into the vault without the core markdown protocol part it needs produces prose in the wrong shape with nothing to catch it. A coordinator routine carries its playbook; the coordinator's markdown part `lazy-core.markdown-dispatcher-callouts` rides in each coordinator job's bundle from the dispatch code, not in the routine. A plugin's install seeds the protocol; an operator who hand-edits the routine, or a settings file restored from before the plugin shipped the seed, silently loses it.
   - The routines whose jobs write markdown, and the protocol each must carry:
 
 | Routine | Mandatory protocol |
 |---|---|
-| `lazy-spec.coordinator-watch` | `lazycortex-core:lazy-core.markdown-style` |
-| `lazy-wiki.scan` | `lazycortex-core:lazy-core.markdown-style` |
-| `lazy-wiki.relink-weekly` | `lazycortex-core:lazy-core.markdown-style` |
-| `lazy-review.scan` | `lazycortex-core:lazy-core.markdown-style` |
+| `lazy-review.coordinator-watch` | `lazycortex-review:lazy-review.coordination-playbook` |
+| `lazy-spec.coordinator-watch` | `lazycortex-specs:lazy-spec.coordination-playbook` |
+| `lazy-spec.coordinator-deletes` | `lazycortex-specs:lazy-spec.coordination-playbook` |
+| `lazy-wiki.scan` | `lazycortex-core:lazy-core.markdown-prose` |
+| `lazy-wiki.relink-weekly` | `lazycortex-core:lazy-core.markdown-prose` |
+| `lazy-wiki.domain-scan` | `lazycortex-core:lazy-core.markdown-prose` |
+| `lazy-wiki.domain-full` | `lazycortex-core:lazy-core.markdown-prose` |
 
   - Check only the routines the merged registry actually contains (`Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-core" settings-get routines --scope merged)`) — an absent routine means the plugin is not installed here and is never a finding. Take each one's `protocols` list (or the singular `protocol`); a missing entry is `[WARN] routine <name> is missing its mandatory protocol <id> — its jobs write markdown with no style contract | .claude/lazy.settings.json`.
   - **Coordinator-owned fix**, mechanically derivable: `Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-core" add-protocols --routine <name> --ids <id>)`. The union only appends, so an operator's own additions survive.

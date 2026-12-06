@@ -2,8 +2,9 @@
 """
 Install phases of the lazycortex-html plugin.
 
-CLI: `html_install_phases.py <phase> <repo-root>` runs one named phase against a consumer repository and prints
-its receipt. Every phase is idempotent and safe to re-run.
+CLI: `html_install_phases.py <phase> <repo-root> [--outside-git]` runs one named phase against a consumer
+repository and prints its receipt. The root must be an absolute path to a checkout's root, or to a directory outside
+git when `--outside-git` is given. Every phase is idempotent and safe to re-run.
 """
 
 from __future__ import annotations
@@ -27,6 +28,10 @@ _BIN = Path(__file__).resolve().parent
 if str(_BIN) not in sys.path:
   sys.path.insert(0, str(_BIN))
 
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
+# pylint: disable-next=import-error,wrong-import-position
+import html_locator  # noqa: E402
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
 # pylint: disable-next=import-error,wrong-import-position
@@ -207,7 +212,7 @@ _EXIT_FAILED = 1
 _EXIT_USAGE = 2
 
 # The usage line of a command line that names no phase or no repository root.
-_MSG_USAGE = "usage: html_install_phases.py phase<N> <consumer_repo_dir>\n"
+_MSG_USAGE = "usage: html_install_phases.py phase<N> <consumer_repo_dir> [--outside-git]\n"
 
 # How many arguments the command line takes at least: the phase and the repository root.
 _ARG_COUNT = 2
@@ -851,21 +856,112 @@ class ProjectPhase:
     return _EXIT_FAILED if state == STATE_FAILED else _EXIT_OK
 
 
+# ----------------------------------------------------------------------------------------
+class RepoRootCheck:
+  """
+  The check a repository root given on the command line passes before any install phase runs.
+
+  Attributes:
+    OUTSIDE_GIT_FLAG: Command-line flag that allows a root outside every git repository.
+    REFUSAL: Refusal line template, formatted with the argument as received and the reason.
+    REASON_RELATIVE: Reason given for a root that is not an absolute path.
+    REASON_MISSING: Reason given for a root that names no existing directory.
+    REASON_SUBDIR: Reason template for a root inside a checkout that is not its root, given the checkout root.
+    REASON_NO_GIT: Reason given for a root outside every git repository when the flag is absent.
+    arg: The root argument exactly as received.
+    outside_git: Whether the caller allowed a directory outside every git repository.
+  """
+
+  # Command-line flag that allows a root outside every git repository
+  OUTSIDE_GIT_FLAG = "--outside-git"
+  # Refusal line printed on standard error, formatted with the argument as received and the reason
+  REFUSAL = "refused repo root '{arg}': {reason}"
+  # Reason for a root that is not an absolute path
+  REASON_RELATIVE = "not an absolute path"
+  # Reason for a root that names no existing directory
+  REASON_MISSING = "no such directory"
+  # Reason for a root inside a checkout that is not its root, formatted with the checkout root
+  REASON_SUBDIR = "a subdirectory of the checkout rooted at {top}, not its root"
+  # Reason for a root outside every git repository without the flag
+  REASON_NO_GIT = "not inside a git repository; pass --outside-git to install outside git"
+
+
+  def __init__(self, arg: str, *, outside_git: bool = False) -> None:
+    """
+    Hold one root argument and the allowances the caller gave for it.
+
+    Args:
+      arg: The root argument exactly as received.
+      outside_git: Whether a directory outside every git repository is accepted.
+    """
+    self.arg = arg
+    self.outside_git = outside_git
+
+
+  def query_refusal(self) -> str | None:
+    """
+    Return why the root is refused, or nothing when it is accepted.
+
+    Guarantees:
+      - A root is accepted only when it is an absolute path naming an existing directory that is the root of a git
+        checkout, or a directory outside every git repository when `outside_git` is set; every other root is
+        refused.
+      - The check never writes: no file or directory is created anywhere, whatever the argument.
+
+    Returns:
+      The refusal line naming the argument and the reason, or None for an accepted root.
+    """
+
+    # Contract:
+    # A root is accepted only when it is an absolute path naming an existing directory that is the root of a git
+    # checkout, or a directory outside every git repository when `outside_git` is set. Every other root is
+    # refused. Setting `outside_git` never relaxes the checkout rules for a directory that lies inside a checkout.
+
+    # Contract:
+    # The check never writes. No file or directory is created anywhere, whatever the argument, so a refused root
+    # leaves the filesystem exactly as it was.
+
+    # the root argument, still unresolved, so a relative spelling stays visible
+    path = Path(self.arg)
+
+    # guard: a relative root would resolve against whatever directory the caller happens to run in
+    if not path.is_absolute():
+      return self.REFUSAL.format(arg = self.arg, reason = self.REASON_RELATIVE)
+
+    # guard: a root that does not exist would be created by the first write
+    if not path.is_dir():
+      return self.REFUSAL.format(arg = self.arg, reason = self.REASON_MISSING)
+
+    # outside every git repository the root stands only with the caller's explicit allowance
+    if (top := html_locator.find_checkout_toplevel(path)) is None:
+      return None if self.outside_git else self.REFUSAL.format(arg = self.arg, reason = self.REASON_NO_GIT)
+
+    # inside a checkout the root must be its toplevel
+    if top == path.resolve():
+      return None
+    return self.REFUSAL.format(arg = self.arg, reason = self.REASON_SUBDIR.format(top = top))
+
+
+# ----------------------------------------------------------------------------------------
 def main(argv: list[str]) -> int:
   """
   Run one named install phase against a consumer repository.
 
+  Guarantees:
+    - A refused root ends the command with exit status 2 before any phase runs.
+    - A refused root writes nothing: the consumer's filesystem is left exactly as it was.
+
   Notes:
-    - Prints the receipt of the phase to standard output, and a usage line to standard error on a wrong command
-      line.
+    - Prints the receipt of the phase to standard output, and a usage line or the refusal line of a rejected root
+      to standard error.
 
   Args:
-    argv: Command-line arguments, without the program name: the phase and the repository root; later arguments
-      are ignored.
+    argv: Command-line arguments, without the program name: the phase, the repository root and, optionally,
+      `--outside-git` to accept a root outside every git repository; other later arguments are ignored.
 
   Returns:
     The exit code of the phase, 1 when a shipped file or the consumer's tree cannot be read, or 2 on a wrong
-    command line or an unknown phase.
+    command line, an unknown phase or a refused root.
   """
 
   # every phase the install skill may run
@@ -887,6 +983,17 @@ def main(argv: list[str]) -> int:
   # guard: an unknown phase name is a usage error, not a phase to run
   if argv[0] not in phases:
     sys.stderr.write(f"unknown phase: {argv[0]!r}; supported: {sorted(phases)}\n")
+    return _EXIT_USAGE
+
+  # Contract:
+  # A refused root ends the command with exit status 2 before any phase runs. Nothing is written anywhere, so a
+  # refused root leaves the consumer's filesystem exactly as it was.
+
+  # judge the root argument with the allowance the command line gives
+  check = RepoRootCheck(argv[1], outside_git = RepoRootCheck.OUTSIDE_GIT_FLAG in argv[2:])
+  # guard: a root that is relative, missing, inside a checkout but not its root, or outside git unallowed is refused
+  if (refusal := check.query_refusal()) is not None:
+    sys.stderr.write(refusal + "\n")
     return _EXIT_USAGE
 
   # the phase runs against the repository; a shipped file that cannot be read means an incomplete plugin tree

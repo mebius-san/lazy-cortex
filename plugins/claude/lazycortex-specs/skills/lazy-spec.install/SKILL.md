@@ -324,10 +324,10 @@ The daemon resolves `command[0]` (`lazycortex-specs`) to the plugin's bin script
 
 ### 5b-a. Seed the mandatory protocols
 
-The coordinator reasons from `lazy-spec.coordination-playbook.md` on every dispatched job, and its jobs (a release's `code-plan.md` writer and its build journals `code-report.md` / `test-report.md`, an opt-in `test-plan.md` writer, the coordinator's own `# Status brief` prose) all produce markdown in the vault — this routine, not `lazy-spec.gate-tick`, is the one that actually dispatches those jobs, so both protocols attach here. Attach them regardless of whether this step registered the routine or found it already present — the union is idempotent and never removes what the operator added:
+The coordinator reasons from `lazy-spec.coordination-playbook.md` on every dispatched job, and its jobs (a release's `code-plan.md` writer and its build journals `code-report.md` / `test-report.md`, an opt-in `test-plan.md` writer, the coordinator's own `# Status brief` prose) all produce markdown in the vault — this routine, not `lazy-spec.gate-tick`, is the one that actually dispatches those jobs, so the playbook attaches here. The shapes the coordinator writes (`lazycortex-core:lazy-core.markdown-dispatcher-callouts`) are not seeded on the routine: the dispatch code puts that part into every coordinator job's bundle, whichever routine or verb raised the wake. Attach them regardless of whether this step registered the routine or found it already present — the union is idempotent and never removes what the operator added:
 
 ```
-Bash("${LAZYCORTEX_PYTHON:-python3}" <core-cli> add-protocols --routine lazy-spec.coordinator-watch --ids lazycortex-specs:lazy-spec.coordination-playbook,lazycortex-core:lazy-core.markdown-style --cwd <repo-root>)
+Bash("${LAZYCORTEX_PYTHON:-python3}" <core-cli> add-protocols --routine lazy-spec.coordinator-watch --ids lazycortex-specs:lazy-spec.coordination-playbook --cwd <repo-root>)
 ```
 
 No question is asked here: a mandatory protocol is not an operator choice, and the step must also land under `lazy-core.autosetup`, where every question-gated step is skipped.
@@ -367,10 +367,10 @@ When the printed value is anything other than `pull_push`, REPORT it plainly in 
 
 `<base_branch>`, `<vault_root>`, `interval_sec` and `timeout_sec` are the values Step 5b used for `lazy-spec.coordinator-watch`. There is no `filter` block, because a deleted file has no frontmatter to match (the same shape as `lazy-wiki.scan-deletes`). Under the default `group: "all"` the worker receives every deleted path of the tick as one `{"dir": ".", "paths", "sha", "author_name", "author_email"}` item. A deletion by a non-`@bot.` author is an operator edit on the note that still owns the deleted file's place: the asset's status folder-note while the asset folder stands, or the owning product's level note when the whole asset folder went with it. A level document deleted from a product root or the content root wakes that level's own note. A bot-authored deletion, or a deleted path that no product owns, wakes nothing.
 
-Run the `reconcile-routine` verb (§ Routine registrations are reconciled, never skipped) with this `cfg` and `--managed type,watch,path_filter,command`. Then attach the same two protocols, because the coordinator jobs this routine dispatches are the same jobs:
+Run the `reconcile-routine` verb (§ Routine registrations are reconciled, never skipped) with this `cfg` and `--managed type,watch,path_filter,command`. Then attach the same playbook, because the coordinator jobs this routine dispatches are the same jobs:
 
 ```
-Bash("${LAZYCORTEX_PYTHON:-python3}" <core-cli> add-protocols --routine lazy-spec.coordinator-deletes --ids lazycortex-specs:lazy-spec.coordination-playbook,lazycortex-core:lazy-core.markdown-style --cwd <repo-root>)
+Bash("${LAZYCORTEX_PYTHON:-python3}" <core-cli> add-protocols --routine lazy-spec.coordinator-deletes --ids lazycortex-specs:lazy-spec.coordination-playbook --cwd <repo-root>)
 ```
 
 This sub-step adds its own outcome to Step 5b's report: `deletes:<registrar-outcome>+protocol-seeded`.
@@ -556,7 +556,7 @@ Under `review.classes` find the entry carrying `class: request` (fall back to ma
 ```yaml
 - class: request
   paths: ["requests/*.md"]
-  protocols: ["lazycortex-specs:lazy-spec.expert-signals-protocol"]
+  protocols: ["lazycortex-specs:lazy-spec.expert-signals-protocol", "lazycortex-core:lazy-core.markdown-expert-signals"]
   experts:
     main:
       - name: <consumer-interpreter-expert>
@@ -588,7 +588,7 @@ Under `review.classes` append each entry below whose `class:` token no existing 
 # validators — the writer and the operator close the loop (a designer validator would be
 # self-validation; an architect has nothing to check in a goals-and-value document)
 - class: vision
-  protocols: ["lazycortex-specs:lazy-spec.expert-signals-protocol", "lazycortex-specs:lazy-spec.doc-height-protocol"]
+  protocols: ["lazycortex-specs:lazy-spec.expert-signals-protocol", "lazycortex-core:lazy-core.markdown-expert-signals", "lazycortex-specs:lazy-spec.doc-height-protocol"]
   paths:
     - "*/*/vision.md"
   context_from_frontmatter: [spec_source_requests]
@@ -603,7 +603,7 @@ Under `review.classes` append each entry below whose `class:` token no existing 
 # use-cases.md is operator-authored and rides the same class; the product-root one is typed
 # system-use-cases and has its own class below)
 - class: use-cases
-  protocols: ["lazycortex-specs:lazy-spec.expert-signals-protocol"]
+  protocols: ["lazycortex-specs:lazy-spec.expert-signals-protocol", "lazycortex-core:lazy-core.markdown-expert-signals"]
   paths:
     - "*/use-cases.md"
     - "use-cases.md"
@@ -624,7 +624,7 @@ Under `review.classes` append each entry below whose `class:` token no existing 
 # the product's altitude. The glob is the asset class's — a typed document routes by type, so the
 # two never collide.
 - class: system-use-cases
-  protocols: ["lazycortex-specs:lazy-spec.expert-signals-protocol", "lazycortex-specs:lazy-spec.doc-height-protocol"]
+  protocols: ["lazycortex-specs:lazy-spec.expert-signals-protocol", "lazycortex-core:lazy-core.markdown-expert-signals", "lazycortex-specs:lazy-spec.doc-height-protocol"]
   paths:
     - "*/use-cases.md"
   context_from_frontmatter: [spec_source_requests]
@@ -640,7 +640,7 @@ Under `review.classes` append each entry below whose `class:` token no existing 
 # design.md class (asset-level) — designer writes; one architect_review validation slot
 # (structural feasibility judged while the behavior is still on paper; operator still approves)
 - class: design
-  protocols: ["lazycortex-specs:lazy-spec.expert-signals-protocol", "lazycortex-specs:lazy-spec.doc-height-protocol"]
+  protocols: ["lazycortex-specs:lazy-spec.expert-signals-protocol", "lazycortex-core:lazy-core.markdown-expert-signals", "lazycortex-specs:lazy-spec.doc-height-protocol"]
   paths:
     - "*/*/design.md"
   context_from_frontmatter: [spec_source_requests]
@@ -659,7 +659,7 @@ Under `review.classes` append each entry below whose `class:` token no existing 
 # (the vault spec); the system-designer writes at both scales; NO validators — same reasoning as
 # the asset vision class
 - class: system-vision
-  protocols: ["lazycortex-specs:lazy-spec.expert-signals-protocol", "lazycortex-specs:lazy-spec.doc-height-protocol"]
+  protocols: ["lazycortex-specs:lazy-spec.expert-signals-protocol", "lazycortex-core:lazy-core.markdown-expert-signals", "lazycortex-specs:lazy-spec.doc-height-protocol"]
   paths:
     - "*/vision.md"
     - "vision.md"
@@ -669,7 +669,7 @@ Under `review.classes` append each entry below whose `class:` token no existing 
       - name: <system-designer-expert>
       - name: <editor-expert>
 - class: system-design
-  protocols: ["lazycortex-specs:lazy-spec.expert-signals-protocol", "lazycortex-specs:lazy-spec.doc-height-protocol"]
+  protocols: ["lazycortex-specs:lazy-spec.expert-signals-protocol", "lazycortex-core:lazy-core.markdown-expert-signals", "lazycortex-specs:lazy-spec.doc-height-protocol"]
   paths:
     - "*/design.md"
     - "design.md"
@@ -688,7 +688,7 @@ Under `review.classes` append each entry below whose `class:` token no existing 
 # code structure — and the height protocol keeps the product document from repeating the
 # content-root one; no validators
 - class: system-tech
-  protocols: ["lazycortex-specs:lazy-spec.expert-signals-protocol", "lazycortex-specs:lazy-spec.doc-height-protocol"]
+  protocols: ["lazycortex-specs:lazy-spec.expert-signals-protocol", "lazycortex-core:lazy-core.markdown-expert-signals", "lazycortex-specs:lazy-spec.doc-height-protocol"]
   paths:
     - "*/tech.md"
     - "tech.md"
@@ -700,7 +700,7 @@ Under `review.classes` append each entry below whose `class:` token no existing 
 # designs from the product note before a release starts. Product roots only — no asset carries an architecture.md of its own. The
 # architect writes, the planner validates.
 - class: system-architecture
-  protocols: ["lazycortex-specs:lazy-spec.expert-signals-protocol"]
+  protocols: ["lazycortex-specs:lazy-spec.expert-signals-protocol", "lazycortex-core:lazy-core.markdown-expert-signals"]
   paths:
     - "*/architecture.md"
   experts:
@@ -716,7 +716,7 @@ Under `review.classes` append each entry below whose `class:` token no existing 
 # Product roots only. The tester writes; no validators, as on the asset class; the glob is the
 # asset class's — a typed document routes by type.
 - class: system-test-plan
-  protocols: ["lazycortex-specs:lazy-spec.expert-signals-protocol"]
+  protocols: ["lazycortex-specs:lazy-spec.expert-signals-protocol", "lazycortex-core:lazy-core.markdown-expert-signals"]
   paths:
     - "*/test-plan.md"
   experts:
@@ -728,7 +728,7 @@ Under `review.classes` append each entry below whose `class:` token no existing 
 # writer's inputs are the approved design.md / use-cases.md beside it (per the playbooks), not the
 # originating request
 - class: ui-design
-  protocols: ["lazycortex-specs:lazy-spec.expert-signals-protocol"]
+  protocols: ["lazycortex-specs:lazy-spec.expert-signals-protocol", "lazycortex-core:lazy-core.markdown-expert-signals"]
   paths:
     - "*/ui-design.md"
   experts:
@@ -746,7 +746,7 @@ Under `review.classes` append each entry below whose `class:` token no existing 
 # product's altitude. The glob is the asset class's — a typed document routes by type, so the
 # two never collide.
 - class: system-ui-design
-  protocols: ["lazycortex-specs:lazy-spec.expert-signals-protocol", "lazycortex-specs:lazy-spec.doc-height-protocol"]
+  protocols: ["lazycortex-specs:lazy-spec.expert-signals-protocol", "lazycortex-core:lazy-core.markdown-expert-signals", "lazycortex-specs:lazy-spec.doc-height-protocol"]
   paths:
     - "*/ui-design.md"
   experts:
@@ -760,7 +760,7 @@ Under `review.classes` append each entry below whose `class:` token no existing 
 # code-plan.md class — planner writes; no validators; context_from_verbs hands the writer the
 # product's specialist list as context/specialists.json
 - class: code-plan
-  protocols: ["lazycortex-specs:lazy-spec.expert-signals-protocol"]
+  protocols: ["lazycortex-specs:lazy-spec.expert-signals-protocol", "lazycortex-core:lazy-core.markdown-expert-signals"]
   paths:
     - "*/code-plan.md"
   context_from_verbs:
@@ -771,7 +771,7 @@ Under `review.classes` append each entry below whose `class:` token no existing 
       - name: <planner-expert>
 # test-plan.md class — tester writes; no validators
 - class: test-plan
-  protocols: ["lazycortex-specs:lazy-spec.expert-signals-protocol"]
+  protocols: ["lazycortex-specs:lazy-spec.expert-signals-protocol", "lazycortex-core:lazy-core.markdown-expert-signals"]
   paths:
     - "*/test-plan.md"
   experts:
@@ -782,7 +782,7 @@ Under `review.classes` append each entry below whose `class:` token no existing 
 # `--backfill` creates the registry of a release built before registries existed, then reads it)
 - class: code-report
   report: true
-  protocols: ["lazycortex-specs:lazy-spec.expert-signals-protocol", "lazycortex-specs:lazy-spec.build-job"]
+  protocols: ["lazycortex-specs:lazy-spec.expert-signals-protocol", "lazycortex-core:lazy-core.markdown-expert-signals", "lazycortex-specs:lazy-spec.build-job"]
   paths:
     - "*/code-report.md"
   context_from_verbs:
@@ -793,7 +793,7 @@ Under `review.classes` append each entry below whose `class:` token no existing 
       - name: <developer-expert>
 # test-report.md class — tester writes; no validators
 - class: test-report
-  protocols: ["lazycortex-specs:lazy-spec.expert-signals-protocol"]
+  protocols: ["lazycortex-specs:lazy-spec.expert-signals-protocol", "lazycortex-core:lazy-core.markdown-expert-signals"]
   paths:
     - "*/test-report.md"
   experts:
@@ -806,7 +806,7 @@ Under `review.classes` append each entry below whose `class:` token no existing 
 # no code structure. context_from_frontmatter folds the originating request(s) into the
 # writer's bundle, same as design/bug.
 - class: content-design
-  protocols: ["lazycortex-specs:lazy-spec.expert-signals-protocol", "lazycortex-specs:lazy-spec.doc-height-protocol"]
+  protocols: ["lazycortex-specs:lazy-spec.expert-signals-protocol", "lazycortex-core:lazy-core.markdown-expert-signals", "lazycortex-specs:lazy-spec.doc-height-protocol"]
   paths:
     - "*/*/design.md"
   context_from_frontmatter: [spec_source_requests]
@@ -825,7 +825,7 @@ Under `review.classes` append each entry below whose `class:` token no existing 
 # set, is the known part sourced). context_from_frontmatter folds the originating request(s) into the writer's
 # bundle, same as design/bug.
 - class: research-design
-  protocols: ["lazycortex-specs:lazy-spec.expert-signals-protocol"]
+  protocols: ["lazycortex-specs:lazy-spec.expert-signals-protocol", "lazycortex-core:lazy-core.markdown-expert-signals"]
   paths:
     - "*/*/design.md"
   context_from_frontmatter: [spec_source_requests]
@@ -842,7 +842,7 @@ Under `review.classes` append each entry below whose `class:` token no existing 
 # approved research design; NO validators — the report is accepted by the operator, and a second
 # expert would double the cost of every round. Not a journal: stage-bearing, edited in place.
 - class: research-report
-  protocols: ["lazycortex-specs:lazy-spec.expert-signals-protocol"]
+  protocols: ["lazycortex-specs:lazy-spec.expert-signals-protocol", "lazycortex-core:lazy-core.markdown-expert-signals"]
   paths:
     - "*/research.md"
   experts:
@@ -852,7 +852,7 @@ Under `review.classes` append each entry below whose `class:` token no existing 
 # bug.md class — tester writes the report; developer validates; context_from_frontmatter folds
 # the originating request(s) in
 - class: bug
-  protocols: ["lazycortex-specs:lazy-spec.expert-signals-protocol"]
+  protocols: ["lazycortex-specs:lazy-spec.expert-signals-protocol", "lazycortex-core:lazy-core.markdown-expert-signals"]
   paths:
     - "bugs/*/bug.md"
   context_from_frontmatter: [spec_source_requests]
@@ -874,7 +874,7 @@ The `design` and `test-plan` classes' `main` experts carry one dispatch beyond o
 
 `context_from_frontmatter` is a generic class-config key (not tied to any one document origin): at main-job dispatch, the dispatcher reads each named frontmatter key off the document under review, resolves wikilink (`[[path]]`) or bare repo-relative values to repo files, and names every resolved file as a `context` input of the job, read in place. `spec_source_requests` reaches a doc two ways — `lazy-spec.request-apply`'s `ensure_source_request` writer stamps it onto an attach target's primary doc, and `"${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-specs" seed-doc` copies the status folder-note's union (stamped there at apply) onto every checkbox-seeded doc — so carrying the key here means the design writer's job bundle includes the originating request file(s), the same distribution pattern plan 2 uses for guideline context. An unresolvable value is never silent — it surfaces as a warning on the tick summary, never a dispatch failure.
 
-`context_from_verbs` is the computed sibling of that key: at main-job dispatch the review dispatcher runs each listed CLI verb, `{doc}` replaced by the document's repo-relative path, and hands its answer to the writer as `context/<name>` — on `code-plan` that is `specialists.json`, the specialist list of the product that owns the release, a failing verb refuses the dispatch and the review coordinator escalates the refusal to the operator, and a successful verb's stderr lines travel as dispatch warnings (`lazy-review.coordination-playbook.md`, Verb context).
+`context_from_verbs` is the computed sibling of that key: at main-job dispatch the review dispatcher runs each listed CLI verb, `{doc}` replaced by the document's repo-relative path, and hands its answer to the writer as `context/<name>` — on `code-plan` that is `specialists.json`, the specialist list of the product that owns the release, a failing verb refuses the dispatch and the review coordinator escalates the refusal to the operator, and a successful verb's stderr lines travel as dispatch warnings (`lazy-review.dispatch-reference.md` § 4, Verb context).
 
 Validator composition follows one rule: the architect is the standing validator of everything design-shaped (`design`, `system-design`, `ui-design`, `system-ui-design`), the designer validates the actors/flows that precede design (`use-cases`, `system-use-cases`), the developer validates the bug report (`bug`), the researcher validates the research design (`research-design`), the data writer validates a content asset's design (`content-design`) because an entity's design has no code structure for the architect to judge, only data to be expressed, and no class is validated by its own main writer. `system-architecture` keeps its `planner_review` slot (the planner checking whether the product's architecture holds enough decisions to write a release's plan against). The vision classes (`vision`, `system-vision`), the plan classes (`code-plan`, `test-plan`, `system-test-plan`), the report classes (`code-report`, `test-report`), `system-tech`, and `research-report` wire no validators — their doc is approved by the operator directly through the standard review UI. No class carries a `terminal` block — these classes have no post-approve routing (the apply transition completes the request lifecycle; downstream is the per-asset gate machine, not another review round). The settings-migration ladder's older steps (`_add_planner_review_to_design` in `lazycortex-core`'s `bin/lazy_settings_migrations/review.py`) predate this composition — they migrate old vaults to the pre-`system-design` shape; the current composition reaches an existing vault by manual migration, not by ladder.
 
@@ -882,11 +882,11 @@ Validator composition follows one rule: the architect is the standing validator 
 
 **These same classes are also the launch-checkbox expert source.** `spec.coordinator` (dispatched by the `lazy-spec.coordinator-watch` routine, per `lazy-spec.coordination-playbook.md` Chapter 5) resolves a ticked checkbox's expert from the review class whose name matches the checkbox's own RESULT document: the checkbox that produces a `code-plan` resolves the `code-plan` class, a `test-plan` the `test-plan` class, a release's `Test` the `test-report` class, and a research asset's `Start research` the `research-report` class. A release's `Build` resolves no class: it goes to the product's release implementer (`resolve-product release-implementer`). Which checkboxes exist at all is declared by the asset's type playbook, not by a table here. Each class's `experts.main[0].name` is the dispatched expert — whichever expert a product registered there (the placeholders above, or whatever the operator assigned through `/lazy-review.configure` instead, a product-scoped `<kind>@<key>` class included). Review on a finished job's report is opened by the coordinator itself on its `job-done` wake, through the class matching that report's own document type; `lazy-spec.gate-tick` no longer does it.
 
-**Suggest `workspace: branch` on whichever expert is wired into the `code-report` class's `main[0].name`, and on no other.** The acceptance cycle of a build report (`lazy-spec.coordination-playbook.md` Chapter 8) runs the build job and every continuation on a job-scoped branch, enforced by the runtime, not by prose — see `lazy-core.expert-runtime-schema.md` § Workspace for the mechanics and `experts[<name>].merge` for the companion merge setting. This is a seed proposal only, same discipline as `can_commit_in_repo` above: `/lazy-experts.install` already seeds `workspace: branch` on its own developer entry when the consumer uses `lazycortex-experts`; when the consumer supplies a project-local expert instead, point them at that same setting by hand — never overwrite an existing `workspace` value on an entry this skill does not own. The expert wired into the `test-report` class gets no `workspace: branch`: the tester commits nothing and its `Test` dispatch names no `branch`.
+**Suggest `workspace: branch` on whichever expert is wired into the `code-report` class's `main[0].name`, and on no other.** The acceptance cycle of a build report (`lazy-spec.acceptance-playbook.md`) runs the build job and every continuation on a job-scoped branch, enforced by the runtime, not by prose — see `lazy-core.expert-runtime-schema.md` § Workspace for the mechanics and `experts[<name>].merge` for the companion merge setting. This is a seed proposal only, same discipline as `can_commit_in_repo` above: `/lazy-experts.install` already seeds `workspace: branch` on its own developer entry when the consumer uses `lazycortex-experts`; when the consumer supplies a project-local expert instead, point them at that same setting by hand — never overwrite an existing `workspace` value on an entry this skill does not own. The expert wired into the `test-report` class gets no `workspace: branch`: the tester commits nothing and its `Test` dispatch names no `branch`.
 
 ### 6f. Class protocols + retired-sieve cleanup (MANDATORY when 6d/6e classes are added)
 
-The writers of the 6d/6e classes are dispatched by `lazycortex-review`'s coordinator, and its dispatch rule reads each class entry's optional `protocols` list (see `lazy-review.coordination-playbook.md`, Dispatch) — that list is where this plugin's wire contract rides. Ensure every 6d/6e class entry carries `protocols: ["lazycortex-specs:lazy-spec.expert-signals-protocol"]` — absent-only union: append the reference when the key or the entry predates it, never remove anything an operator added. The union is applied to the same in-memory list 6d reads and lands in its single `settings-set review --key classes` write. `lazycortex-core:lazy-core.markdown-style` is deliberately NOT listed per class — it rides the section-level `review.protocols` default `lazy-review.install` seeds, and a per-class copy would only drift.
+The writers of the 6d/6e classes are dispatched by `lazycortex-review`'s coordinator, and its dispatch rule reads each class entry's optional `protocols` list (see `lazy-review.dispatch-reference.md` § 4, Protocols) — that list is where this plugin's wire contract rides. Ensure every 6d/6e class entry carries `lazycortex-specs:lazy-spec.expert-signals-protocol` in its `protocols`, with `lazycortex-core:lazy-core.markdown-expert-signals` — the shapes of the signals that wire names — right after it: absent-only union: append the signal wire when the key or the entry predates it, insert the signals part right after the wire when it is missing, never add either twice, never remove anything an operator added. The union is applied to the same in-memory list 6d reads and lands in its single `settings-set review --key classes` write. The other parts are not listed per class: `lazycortex-core:lazy-core.markdown-dispatcher-callouts` and `lazycortex-core:lazy-core.markdown-prose` ride the section-level `review.protocols` default `lazy-review.install` seeds, and a per-class copy would only drift.
 
 **Legacy cleanup.** Two leftovers from the retired md-scan sieve model may survive on an older repo:
 
@@ -1119,13 +1119,13 @@ Outcome: **cli-allow-added**.
 - Confirm the consumer dir from Step 3 now exists.
 - Confirm `<consumer-root>/rules/lazy-spec.decisions.md` exists and is byte-identical to `${CLAUDE_PLUGIN_ROOT}/rules/lazy-spec.decisions.md` (Step 3b).
 - Confirm the `lazy-spec.gate-tick` routine is present in `lazy.settings.json` (`routines.lazy-spec.gate-tick`) — pure script, no `protocols` entry.
-- Confirm the `lazy-spec.coordinator-watch` routine is present in `lazy.settings.json` (`routines.lazy-spec.coordinator-watch`) and that its `protocols` list carries both `lazycortex-specs:lazy-spec.coordination-playbook` AND `lazycortex-core:lazy-core.markdown-style`.
+- Confirm the `lazy-spec.coordinator-watch` routine is present in `lazy.settings.json` (`routines.lazy-spec.coordinator-watch`) and that its `protocols` list carries `lazycortex-specs:lazy-spec.coordination-playbook`.
 - Confirm the `lazy-spec.runtime-gc` routine is present in `lazy.settings.json` (`routines.lazy-spec.runtime-gc`) with `type: schedule` and `command: ["lazycortex-specs", "runtime-gc"]`.
-- Confirm the `lazy-spec.coordinator-deletes` routine is present in `lazy.settings.json` (`routines.lazy-spec.coordinator-deletes`) with `watch: deleted_files`, no `filter` block, and the same two `protocols`.
+- Confirm the `lazy-spec.coordinator-deletes` routine is present in `lazy.settings.json` (`routines.lazy-spec.coordinator-deletes`) with `watch: deleted_files`, no `filter` block, and the same `protocols` (the coordination playbook).
 - If Step 4 set a language: confirm `"${LAZYCORTEX_PYTHON:-python3}" <core-cli> settings-get spec <settings-flag>` reports the chosen `language`.
 - Project scope only: confirm `<content-root>/vision.md` exists (Step 6.9), or a pre-vision `design.md` without one.
 - Unless Step 6 was `skipped-user-scope`: confirm the blocks are present in `lazy.settings.json` (`experts.spec.coordinator`, at least one `review.classes[]` entry covering `requests/*.md` with `terminal.routing` naming `spec.catalog-coordinator` at `position: top`; and `routines.lazy-spec.request-open` / `routines.lazy-spec.request-apply` with `paths` of `<vault_root>/requests/*.md`). Note: no `experts.lazy-spec.request-apply` entry — the apply routine is `command:`-shape, not expert-based.
-- Confirm every 6d/6e `review.classes` entry carries `lazycortex-specs:lazy-spec.expert-signals-protocol` in its `protocols` list (Step 6f).
+- Confirm every 6d/6e `review.classes` entry carries `lazycortex-specs:lazy-spec.expert-signals-protocol` in its `protocols` list, with `lazycortex-core:lazy-core.markdown-expert-signals` right after it (Step 6f).
 - **Wiki companion check (report-only).** The spec experts (architect above all) work best with the research surfaces `lazycortex-wiki` provides — the structure map, the domain tree, the terms dictionary, wiki query. Check the pairing and append one INFO line to the report; never ask a question, never install anything:
   - `lazycortex-wiki@lazycortex` absent from `installed_plugins.json` → `info: lazycortex-wiki is not installed — spec experts fall back to reading code directly; install and configure it (structure map, domain tree, terms dictionary, wiki scopes) for cheaper, better-grounded expert research.`
   - Installed, but `wiki.scopes` is empty AND `structure.depth_profiles` is empty AND `wiki.domains` is absent → `info: lazycortex-wiki is installed but nothing is configured — run /lazy-wiki.configure to give the spec experts a structure map, domain tree, or wiki scope to research against.`

@@ -1,7 +1,7 @@
 ---
 chapter_type: troubleshooting
 summary: Symptoms, causes, and fixes for lazycortex-python install, audit, style checks, the guideline-review gate, and writer agents.
-last_regen: 2026-12-05
+last_regen: 2026-12-06
 diagram_spec:
   - anchor: "Audit check failures"
     request: "Decision-tree routing /lazy-python.audit failures: branch splits on check number (check-crash, check1 drift, check2 broken-pointer, check3 artifact-missing, check4 placeholder, check10 invalid-json, check11 venv-degraded, domain-groups-dictionary-missing routed to lazy-wiki.audit and lazy-wiki.knowledge-sweep); each leaf names the fix action"
@@ -27,8 +27,8 @@ source_skills:
   - lazy-python.code-reviewer
   - lazy-python.domain-writer
   - lazy-python.contract-writer
-source_sha: df92de1bb961decf1c28343f944c0a58fe222c41
-surface_sha: 4e2c59c1bad99826e87a9578048674aa19eec8d03e5553e5ed4becc2fa4d77bf
+source_sha: 65e76988b6d2d4ce0ccfe201b82eaef5ac30f2e6
+surface_sha: 9b13af37851d07d49cb9269c1415419d1b673a451805c59c3a7d31be550833e7
 ---
 # Troubleshooting
 
@@ -39,6 +39,16 @@ surface_sha: 4e2c59c1bad99826e87a9578048674aa19eec8d03e5553e5ed4becc2fa4d77bf
 **Likely cause**: The `lazycortex-python` plugin is not installed or not enabled in `~/.claude/settings.json`, so Claude Code never set `CLAUDE_PLUGIN_ROOT` for it.
 
 **Fix**: Confirm `lazycortex-python@lazycortex` appears under `enabledPlugins` in `~/.claude/settings.json` and that the marketplace entry for `lazycortex` is present. Restart Claude Code after saving, then re-run `/lazy-python.install`.
+
+---
+
+## `/lazy-python.install` stops with exit code 2 naming the repository path
+
+**Symptom**: A phase of `/lazy-python.install` exits with code 2 and a message naming the path it was given as the repository root. Nothing was written by that phase.
+
+**Likely cause**: Every install phase takes the repository root as an absolute path and refuses anything else. Exit 2 means the path was relative, did not exist, was a subdirectory of a checkout rather than its root, or lay outside any git repository while the `--outside-git` flag was not passed. This typically happens when the install ran from a nested folder, or when a headless run was handed a stale or mistyped `repo=` path.
+
+**Fix**: Re-run `/lazy-python.install` from the repository root, or hand it the absolute path of the checkout's root. In a git repository the install resolves the root itself with `git rev-parse --show-toplevel`. When the directory is genuinely not under git, the install falls back to the absolute working directory, warns you, and passes `--outside-git` on every phase call, so confirm you really meant to install there. Nothing was written, so the re-run starts clean.
 
 ---
 

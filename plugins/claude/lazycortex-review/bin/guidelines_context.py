@@ -14,7 +14,7 @@ which puts the canon every enabled plugin declares for the role ahead of it, res
 and drops repeats. The plugin canon depends on the role alone, so the verb runs on every
 document, inside a product or not.
 
-The coordinator (`lazy-review.coordination-playbook.md` Chapter 4) reaches this module through
+The coordinator (`lazy-review.dispatch-reference.md` § 4) reaches this module through
 the `guidelines-context` CLI verb before every main or barrier (`validation` / `terminal`)
 writer dispatch — never before `doc_doctor`'s repair dispatch. The writer dispatch folds the
 repo-relative paths into the dispatch's `context` and lists the absolute ones in the payload's

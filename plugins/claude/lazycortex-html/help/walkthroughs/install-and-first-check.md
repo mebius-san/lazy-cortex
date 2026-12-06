@@ -9,9 +9,9 @@ source_skills:
   - chk
   - lazy-html.check-style
   - lazy-html.check-style.sh
-last_regen: 2026-12-05
-source_sha: a1dbf486819ab2b19517f2a6bf1cdd1d16392911
-surface_sha: 1477b90ecf9c409f2ad481c1812aed08b00b387c51e0b16c83de00ed61327149
+last_regen: 2026-12-06
+source_sha: 65e76988b6d2d4ce0ccfe201b82eaef5ac30f2e6
+surface_sha: de0b142806cc80fa4111c2145283fe67792b1d8ad8c5302644d954706354da03
 ---
 # Install the markup checker and run your first check
 

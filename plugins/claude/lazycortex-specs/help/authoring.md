@@ -1,7 +1,7 @@
 ---
 chapter_type: block
 summary: Create spec assets of any type — features, changes, bugs, and operator-declared kinds — record the decisions behind them, and capture raw ideas into the requests inbox.
-last_regen: 2026-11-28
+last_regen: 2026-12-06
 diagram_spec:
   anchor: "How the pieces fit together"
   request: "Flow diagram showing the authoring block's two entry paths: (1) lazy-spec.create-asset as the central scaffold hub, fed by lazy-spec.create-feature / lazy-spec.create-change / lazy-spec.create-bug as thin wrappers and by lazy-spec.create-from-code as a parallel code-scanning path that delegates to it; lazy-spec.add-asset-type as a prerequisite for operator-declared asset types; output is a scaffolded asset folder. (2) lazy-spec.create-request as a separate intake path feeding the vault-wide requests inbox. Use distinct shapes for the wrappers, the code-scan path, the type-declaration prerequisite, the request path, and the two output stores."
@@ -14,8 +14,8 @@ source_skills:
   - lazy-spec.create-from-code
   - lazy-spec.create-request
   - lazy-spec.record-decision
-source_sha: 2f7cbc6131378ad2fb07b51fdc460840760d310a
-surface_sha: 75e36e6eb553edd317b14f1f3004c72e87aa5ce3dedaa59776906c0e98541881
+source_sha: d68a8a1d7b86ade0241a3e5e79ed749ac925abca
+surface_sha: da67450a1de4347350a08fcc8ba44f6553c1485cdb89f1701b4a1fd53129aa73
 ---
 # Authoring spec assets and capturing requests
 

@@ -1,7 +1,7 @@
 ---
 chapter_type: walkthrough
 summary: Add a named expert role and dispatch your first async job — keep working while the daemon runs it, then collect the result.
-last_regen: 2026-12-05
+last_regen: 2026-12-06
 diagram_spec:
   anchor: "How the pieces fit"
   request: "Sequence diagram showing a user dispatching a job via /lazy-expert.dispatch-job, the daemon picking it up from the .experts/.jobs/ queue, the expert agent writing response.json + DONE marker, and the user collecting the result via /lazy-expert.collect-job. Nodes: User, Claude session, .experts/.jobs/ queue, daemon (runner), expert agent."
@@ -11,7 +11,7 @@ source_skills:
   - lazy-expert.dispatch-job
   - lazy-expert.list-jobs
   - lazy-expert.collect-job
-source_sha: c07b121d2fd458860886ad52554087bcef6f10dc
+source_sha: f6d931c75374f40c2fc2726562ea3db7953cb416
 surface_sha: 25f2bd1535a07eeb94fde813e3064dff1dd67617d669d1ecee4b6446ccd0f15a
 ---
 # Add a named expert and dispatch your first async job
@@ -56,7 +56,7 @@ Confirm two things are in place before dispatching:
 - **Decide how the queue gets drained.** With `daemon.enabled` left at its default `false`, nothing drains the queue automatically — run `/lazy-runtime.tick` by hand whenever you want queued jobs picked up; it runs the same routines, in the same priority order, as the daemon would, and needs no token of its own. If you'd rather have it run continuously, three things need to be true before the daemon process will actually start:
   - **`daemon.token_env` is set.** The daemon refuses to run under the machine's ambient login — it requires an explicit OAuth token, named by `daemon.token_env` (a string naming an environment variable, e.g. `"CLAUDE_TOKEN_MYPROJECT"`), resolved from either the real environment or a matching line in `~/.claude/.env`. The daemon reads this key only from the gitignored local overlay `.claude/lazy.settings.local.json` of the checkout it runs from; a value in the tracked `lazy.settings.json` is ignored, because the daemon runs outside the sandbox and a job could otherwise rewrite it. `/lazy-core.install` does not seed this key — set it yourself in that overlay before the daemon's first start. Left absent, blank, or naming a variable that resolves nowhere, the daemon process exits immediately with an explicit error naming what's missing.
   - **`daemon.enabled: true` and `daemon.run_here` name this checkout.** Run `/lazy-core.daemon-setup` — it sets `daemon.enabled`, asks the `run_here` question (which machine and checkout drive the daemon), and installs the supervisor unit (launchd on macOS, systemd on Linux) once you confirm.
-  - **The checkout is a plain git clone outside Dropbox.** Dropbox syncs bytes outside git and can bring CRLF or half-written files in from another machine, so the daemon refuses to start in any checkout whose resolved path has a component equal to `Dropbox`, starting with `Dropbox` (`Dropbox (Personal)`, `~/Library/CloudStorage/Dropbox…`), or ending in ` Dropbox` (`Auriglaci Dropbox`). Instead of starting it prints a one-line refusal and records a `daemon_error` incident with cause `dropbox_denied`. Point `daemon.run_here` at a git-only clone outside Dropbox, e.g. `~/lazy-runtime/<repo>`, and run `/lazy-core.daemon-setup` from that clone.
+  - **The checkout is a plain git clone outside Dropbox.** Dropbox syncs bytes outside git and can bring CRLF or half-written files in from another machine, so the daemon refuses to start in any checkout whose resolved path has a component equal to `Dropbox`, starting with `Dropbox` (`Dropbox (Personal)`, `~/Library/CloudStorage/Dropbox…`), or ending in ` Dropbox` (`Acme Dropbox`). Instead of starting it prints a one-line refusal and records a `daemon_error` incident with cause `dropbox_denied`. Point `daemon.run_here` at a git-only clone outside Dropbox, e.g. `~/lazy-runtime/<repo>`, and run `/lazy-core.daemon-setup` from that clone.
 
   Or, outside Claude Code, start the shim directly once all three are set:
 

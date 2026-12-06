@@ -1764,7 +1764,7 @@ def _journal_history(repo: Path, existing_body: str, tail: str) -> str:
     section = ""
 
   # the shared journal writer places the line under today's day group
-  return history_journal.append(section, f"{_K.BOT_NAME} · {tail}", flip_gate.effective_today(None), repo = repo)
+  return history_journal.append(section, tail, flip_gate.effective_today(None), repo = repo)
 
 
 def _wikilink_target(raw: str) -> str:

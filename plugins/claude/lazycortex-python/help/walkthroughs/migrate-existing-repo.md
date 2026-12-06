@@ -1,7 +1,7 @@
 ---
 chapter_type: walkthrough
 summary: Adopt lazycortex-python in a repo with pre-existing Python, inventory every drift violation phase by phase (including pcf's language and project-package checks) and clear them until chk-py all passes, then backfill Domain/Contract markers with /lazy-wiki.knowledge-sweep.
-last_regen: 2026-12-05
+last_regen: 2026-12-06
 diagram_spec:
   anchor: "Migration flow"
   request: "Sequence diagram: user invokes /lazy-python.install in a repo with pre-existing Python → install runs its ordered steps fully automatically (mirror rules, deploy cfg-py/chk-py/tst-py wrappers, detect PyCharm, bootstrap pyproject.toml, scaffold overlay, sync scaffold template, record python.env_source with a one-time disambiguation prompt only when multiple bootstrap-script candidates exist, seed agent-model tiers, register the code-reviewer expert, log) → user runs chk-py all -q → the six-step gate (pcf, toi, cmp, mypy, ruff, pylint) stops at the first failing phase, so the user also runs each phase on its own to inventory the existing violations, including pcf's language and project-package findings → user fixes violations in chunks and commits iteratively until chk-py all exits clean → user runs /lazy-wiki.knowledge-sweep (owned by the wiki plugin; the Python plugin supplies the language provider and its writer agents) to grow the domain-groups dictionary from any parked Domain(unfiled) blocks the fixes surfaced and file them under real groups"
@@ -11,8 +11,8 @@ source_skills:
   - chk
   - pcf.py
   - lazy-python.contract-writer
-source_sha: 064fc5c39e0e88346ec5474b74bd56c0bb8ad226
-surface_sha: 204a43fca50197166f0e3332ee4246c6bb38aa8c48749ac1a324523ddfb80dfb
+source_sha: 59120c3af865c12f4822d93082045d62e461f49d
+surface_sha: e69485a972fd8bfdaea68fd7438a5c4932ad822f63601091a4400ea869046a7c
 ---
 # Adopt the plugin in a repo with pre-existing Python that drifted from the canon
 
@@ -63,7 +63,7 @@ One step matters specifically for a migration: the install scaffolds the four ov
 
 Every step is idempotent — safe to re-run if interrupted.
 
-If you run a wrapper by absolute path and the repo root contains a space (a synced-folder path such as `Auriglaci Dropbox/...` is a common case), quote the path — `bash "<repo root>/cli/chk-py" all -q`. The relative `bash ./cli/chk-py` form used below needs no quoting.
+If you run a wrapper by absolute path and the repo root contains a space (a synced-folder path such as `Acme Dropbox/...` is a common case), quote the path — `bash "<repo root>/cli/chk-py" all -q`. The relative `bash ./cli/chk-py` form used below needs no quoting.
 
 **Migrating overlays from the old folder.** Earlier versions kept the overlays directly in `docs/guidelines/` (for example `docs/guidelines/coding_guidelines.md`). The writer agents, rules, audit and `chk-py review` now read only `docs/guidelines/python/`, so an overlay left at the old path is silently ignored and the install would scaffold an empty stub beside it. The plugin ships a migration step for this: after the install, `/lazy-core.setup` runs it and settles each of the four overlay topics (`coding`, `documenting`, `testing`, `checking`) by what the two files hold. Because the install has already scaffolded an empty stub at every new path, the step does not stop at "both exist": an old overlay with real content replaces a new path that holds only the stub (`replaced-stub`); an old overlay that is itself only the stub is removed (`removed-stub`); an old overlay with no file at the new path simply moves (`moved`); a topic with no old overlay reports `absent`. Only when both files carry real content does nothing change — the step reports `kept-both` with the pair, `/lazy-python.audit` keeps flagging it, and you merge them by hand and delete the one you don't want. A file with real content is never overwritten. `docs/guidelines/domain-groups.md` and other language-neutral guides stay where they are.
 

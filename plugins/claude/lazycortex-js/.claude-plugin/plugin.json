@@ -1,6 +1,6 @@
 {
   "name": "lazycortex-js",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "JavaScript coding discipline as a plugin: rules, reference guidelines, check and test runners, and the JavaScript language provider for other lazycortex plugins.",
   "author": {
     "name": "Mebius-san"

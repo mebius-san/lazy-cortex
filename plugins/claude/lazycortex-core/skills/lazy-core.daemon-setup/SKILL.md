@@ -81,7 +81,7 @@ AskUserQuestion:
 
 Read the map first; ask only when nothing usable is on record.
 
-**The checkout the map names must be a git-only clone outside Dropbox**, such as `~/lazy-runtime/<repo>`. Dropbox syncs bytes outside git and can bring CRLF files and half-written files from other machines, so the daemon refuses to start in any checkout whose resolved path has a component equal to `Dropbox`, starting with `Dropbox` (`Dropbox (Personal)`, `~/Library/CloudStorage/Dropbox…`), or ending in ` Dropbox` (`Auriglaci Dropbox`): it prints a one-line refusal, records a `daemon_error` incident with cause `dropbox_denied`, and exits non-zero — whatever `run_here` says.
+**The checkout the map names must be a git-only clone outside Dropbox**, such as `~/lazy-runtime/<repo>`. Dropbox syncs bytes outside git and can bring CRLF files and half-written files from other machines, so the daemon refuses to start in any checkout whose resolved path has a component equal to `Dropbox`, starting with `Dropbox` (`Dropbox (Personal)`, `~/Library/CloudStorage/Dropbox…`), or ending in ` Dropbox` (`Acme Dropbox`): it prints a one-line refusal, records a `daemon_error` incident with cause `dropbox_denied`, and exits non-zero — whatever `run_here` says.
 
 The key is compared against `hostname -s` lowercased; the value against the checkout the process runs in, with `~` expanded and both sides resolved, so a symlinked path still matches.
 

@@ -97,6 +97,15 @@ _NAMED_LETTER_SCRIPTS = {
 # The joiner of a script word naming a letter shared by two scripts
 _SCRIPT_JOINER = '-'
 
+# A path to a `.md` file in prose, optionally followed by a decision-record suffix `#D-NNN`
+_SPEC_PATH_RE = re.compile(r'(?<![\w./-])((?:\./)?[\w.-]+(?:/[\w.-]+)*\.md)(?![\w/-])(#D-\d+)?')
+# Group of `_SPEC_PATH_RE` holding the path
+_SPEC_PATH_GROUP = 1
+# Group of `_SPEC_PATH_RE` holding the decision-record suffix, when there is one
+_SPEC_RECORD_GROUP = 2
+# Marker word of the comment that may link a decision record by its `<path>#D-NNN` token
+_DECISION_MARKER = 'Decision:'
+
 # Per-path overrides keyed by a repo-relative glob (`**`, `*`, `?`) or a plain path prefix,
 # applied last-match-wins; the consumer's [tool.pcf.overrides] entries merge after these, so
 # a project redefines a key to change it. The shipped entry keeps a pytest test file's asserts
@@ -122,6 +131,9 @@ DEFAULT_CONFIG = {
   # no listed language is reported. populated from pyproject.toml [tool.pcf]
   # allowed_languages; see LANGUAGE_SCRIPTS for the accepted names.
   'allowed_languages': ['english'],
+  # the project's spec directories; a path to a `.md` file under one of them in a comment or a
+  # docstring is reported. populated from pyproject.toml [tool.pcf] spec_link_paths; empty means off.
+  'spec_link_paths': [],
   # extra docstring-content patterns rejected as banned (substring match, any section).
   # populated from pyproject.toml [tool.pcf] banned_docstring_phrases.
   'banned_docstring_phrases': [],
@@ -166,6 +178,7 @@ class CheckId(StrEnum):
     LINE_LENGTH: Line longer than the configured limit, in code, comment or docstring.
     INDENT: Leading whitespace that is not a two-space step.
     LANGUAGE: Letter of no allowed language in a comment or a docstring.
+    SPEC_LINK: Path to a spec file in a comment or a docstring.
     BLOCK_COMMENT: Code block that does not open with a purpose comment.
     MARKER_CLAUSE: Malformed marker clause, Contract or Domain block body, or block-marker boundary.
     CACHE_MARKER: Cache decorator without its `opt:` clause.
@@ -202,6 +215,8 @@ class CheckId(StrEnum):
   INDENT = 'indent'
   # A letter of no allowed language in a comment or a docstring
   LANGUAGE = 'language'
+  # A path to a spec file in a comment or a docstring
+  SPEC_LINK = 'spec-link'
   # A code block that does not open with a purpose comment
   BLOCK_COMMENT = 'block-comment'
   # A marker clause, a Contract or Domain block body, or a block-marker boundary that is malformed
@@ -2709,9 +2724,25 @@ class ImportFormatAnalyzer(ast.NodeVisitor):
 # ----------------------------------------------------------------------------------------
 class CodeFormatAnalyzer:
   """
-  Analyzer for code formatting according to project guidelines.
+  Analyzer for source-file conformance to the project's formatting and commenting guidelines.
 
-  Checks code formatting rules including line length and indentation.
+  Collects findings about the layout, comments, docstring content and banned constructs of one module. The
+  line-length, indentation, block-comment, language and `assert` checks can each be switched off.
+
+  Attributes:
+    source_lines: Lines of the module under check.
+    max_line_length: Longest code or comment line accepted before a line-length finding.
+    is_init_file: Whether the module is an `__init__.py` file.
+    check_line_length: Whether line lengths are checked.
+    check_indentation: Whether indentation is checked.
+    check_assert: Whether `assert` statements are reported.
+    check_block_comments: Whether code blocks must open with a purpose comment.
+    check_language: Whether comments and docstrings must be written in an allowed language.
+    allowed_languages: Languages admitted in comments and docstrings; English by default.
+    allowed_scripts: Writing systems used by the allowed languages.
+    spec_link_dirs: Spec directories, each ending in one slash, whose files comments and docstrings may not name.
+    tree: Parsed module, or `None` when the checks that need it are skipped.
+    issues: Findings collected so far, in the order they were reported.
   """
 
   def __init__(self,
@@ -2725,9 +2756,10 @@ class CodeFormatAnalyzer:
                check_block_comments: bool = True,
                check_language: bool = True,
                allowed_languages: list[str] | None = None,
+               spec_link_paths: list[str] | None = None,
                tree: ast.AST | None = None):
     """
-    Initialize the CodeFormatAnalyzer.
+    Create an analyzer that checks one module against the formatting and commenting rules.
 
     Args:
       source_lines: list of source code lines.
@@ -2739,6 +2771,7 @@ class CodeFormatAnalyzer:
       check_block_comments: whether to check purpose comments on code blocks.
       check_language: whether to check the language of comments and docstrings.
       allowed_languages: languages admitted in comments and docstrings; `None` means English.
+      spec_link_paths: spec directories whose `.md` paths comments and docstrings may not name; empty means off.
       tree: parsed module AST; the block-comment check is skipped without it.
     """
     # lines of the module under check, scanned by every line-based rule
@@ -2757,6 +2790,11 @@ class CodeFormatAnalyzer:
     self.allowed_languages = allowed_languages if allowed_languages is not None else ['english']
     # writing systems the allowed languages use, derived once for the language check
     self.allowed_scripts = _scripts_for_languages(self.allowed_languages)
+    # spec directories, each with exactly one trailing slash, whose files comments may not point at
+    self.spec_link_dirs = [
+      entry.strip().removeprefix('./').rstrip('/') + '/'
+      for entry in (spec_link_paths or []) if entry.strip().removeprefix('./').rstrip('/')
+    ]
     # parsed module, needed by the block-comment check
     self.tree = tree
     # findings collected with their line and check
@@ -3354,6 +3392,84 @@ class CodeFormatAnalyzer:
     # docstrings are prose too, and the tokenizer cannot tell one from any other literal
     for lineno, text in self._docstring_spans():
       self._report_foreign_letter(text, lineno, 'docstring')
+
+
+  def _check_spec_links(self) -> None:
+    """
+    Check that no comment or docstring points at a spec file by its path.
+
+    A path counts when it names a `.md` file and starts with one of the configured spec directories; the
+    `<path>#D-NNN` token a `Decision:` marker carries is a link to a decision record and passes. One finding per
+    path, on the line that carries it.
+    """
+
+    # Domain(pytool.code-discipline):
+    # # Spec paths in comments and docstrings
+    # A comment or a docstring states a rule itself and never points at the spec file that holds
+    # it, because a path to a spec goes stale the moment the spec is moved or renamed and the
+    # reader is left with a dead pointer instead of the rule. The check is off until the project
+    # lists its spec directories. A path is a spec path only when it names a markdown file and a
+    # listed directory is the whole start of it, with or without a trailing slash and ignoring a
+    # leading `./`: a directory that merely appears in the middle of a path, or whose name only
+    # begins like a listed one, does not count. Whether the file exists is irrelevant, since the
+    # fault is the pointer, not its target. The one pointer the canon allows is the token that
+    # links a recorded decision, a path followed by `#D-NNN`, because it names a stable record
+    # rather than a document that can be reorganised. It is allowed only on the line of a
+    # decision marker comment, where it links the recorded decision to the code. The same token
+    # in any other comment, on a continuation line of a decision, or in a docstring is a finding
+    # like any other spec path. String literals are never read, since a quoted path is data the
+    # code handles. One finding is reported per path, on the line that carries it.
+
+    # guard: no spec directory is configured, so the check is off
+    if not self.spec_link_dirs:
+      return
+
+    # guard: a source the tokenizer cannot read leaves no comment or docstring to judge
+    try:
+      tokens = list(tokenize.generate_tokens(io.StringIO('\n'.join(self.source_lines)).readline))
+    except (tokenize.TokenError, IndentationError, SyntaxError):
+      return
+
+    # a docstring is found by the line its literal opens on; its source text keeps the physical lines
+    docstring_lines = { lineno for lineno, _text in self._docstring_spans() }
+
+    # comments on their own line; a docstring's source lines one by one, escapes and continuations kept as written
+    for token in tokens:
+      if token.type == tokenize.COMMENT:
+        self._report_spec_links(token.string, token.start[0], in_comment = True)
+      elif token.type == tokenize.STRING and token.start[0] in docstring_lines:
+        for offset, line in enumerate(token.string.split('\n')):
+          self._report_spec_links(line, token.start[0] + offset, in_comment = False)
+
+
+  def _report_spec_links(self, text: str, lineno: int, *, in_comment: bool) -> None:
+    """
+    Report every spec-file path one line of prose names.
+
+    Args:
+      text: one line of a comment or a docstring.
+      lineno: source line the text sits on.
+      in_comment: whether the line is a comment rather than a docstring line.
+    """
+    # only a `Decision:` marker may carry the decision-record token
+    is_decision = in_comment and text.lstrip('#').lstrip().startswith(_DECISION_MARKER)
+
+    # each path the line names, judged on its own
+    for match in _SPEC_PATH_RE.finditer(text):
+      path = match.group(_SPEC_PATH_GROUP).removeprefix('./')
+
+      # a decision-record token in a `Decision:` marker is the one link the comment canon allows
+      if is_decision and match.group(_SPEC_RECORD_GROUP):
+        continue
+
+      # a path counts only when one of the spec directories is its whole start
+      if any(path.startswith(directory) for directory in self.spec_link_dirs):
+        self.issues.append(Finding(
+          lineno,
+          CheckId.SPEC_LINK,
+          f"{'comment' if in_comment else 'docstring'} points at the spec file '{path}' -- "
+          f"a spec path goes stale when the spec moves; state the rule itself"
+        ))
 
 
   def _docstring_spans(self) -> list[tuple[int, str]]:
@@ -4137,6 +4253,7 @@ class CodeFormatAnalyzer:
     self._check_contract_bodies()
     self._check_unfiled_domains()
     self._check_language()
+    self._check_spec_links()
     self._check_block_marker_boundaries()
     if self.check_block_comments:
       self._check_block_comments()
@@ -6941,6 +7058,13 @@ def analyze_file(path: str, config: dict | None = None) -> list[Finding]:
       if isinstance(languages_raw, list) else ['english']
     )
 
+    # a value that is not a list turns the spec-link check off; a list keeps only its string entries
+    spec_links_raw = config.get('spec_link_paths', []) or []
+    spec_link_paths = (
+      [ entry for entry in spec_links_raw if isinstance(entry, str) ]
+      if isinstance(spec_links_raw, list) else []
+    )
+
     # code line length is checked only when both check_code_format and check_line_length are enabled
     code_analyzer = CodeFormatAnalyzer(
       source_lines,
@@ -6952,6 +7076,7 @@ def analyze_file(path: str, config: dict | None = None) -> list[Finding]:
       check_block_comments = bool(config.get('check_block_comments', True)),
       check_language = bool(config.get('check_language', True)),
       allowed_languages = allowed_languages,
+      spec_link_paths = spec_link_paths,
       tree = tree,
     )
     all_issues.extend(code_analyzer.analyze())

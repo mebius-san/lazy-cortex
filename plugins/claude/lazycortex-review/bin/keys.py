@@ -713,18 +713,35 @@ class ReviewProtocol:
   """
   Protocol references the review plugin attaches to the jobs it dispatches.
 
-  Every review dispatch attaches one of these references to its job, and a finished bundle is recognised as the
-  review's by the reference it carries.
+  A review job carries one or more of these references. They only select what the job reads and never mark the job
+  as review's.
 
   Attributes:
     DOC_REVIEW: The writer's wire contract, attached to every writer job.
-    COORDINATION_PLAYBOOK: The coordinator's playbook, attached to every coordinator job.
+    COORDINATION_PLAYBOOK: The coordinator's common playbook, attached to every coordinator job.
+    ENTRY_PLAYBOOK: The playbook slice for a review-entry wake, attached beside the common playbook.
+    COMMANDS_PLAYBOOK: The playbook slice for a command wake, attached beside the common playbook.
+    DISPATCHER_CALLOUTS: The core markdown part of the operator <-> dispatcher channel, attached to every coordinator
+      job.
+    EDIT_MARKERS: The core edit-marker rules common to every style, attached to every main-writer job.
+    EDIT_MARKERS_STYLE: The format string of the core part holding one style's edit-marker shape, filled with the
+      style and attached to every main-writer job.
   """
 
   # The writer's wire contract, attached to every writer job.
   DOC_REVIEW = "lazycortex-review:lazy-review.doc-review-protocol"
-  # The coordinator's playbook, attached to every coordinator job.
+  # The coordinator's common playbook, attached to every coordinator job.
   COORDINATION_PLAYBOOK = "lazycortex-review:lazy-review.coordination-playbook"
+  # The playbook slice for a review-entry wake, attached beside the common playbook.
+  ENTRY_PLAYBOOK = "lazycortex-review:lazy-review.entry-playbook"
+  # The playbook slice for a command wake, attached beside the common playbook.
+  COMMANDS_PLAYBOOK = "lazycortex-review:lazy-review.commands-playbook"
+  # The core markdown part of the operator <-> dispatcher channel, attached to every coordinator job.
+  DISPATCHER_CALLOUTS = "lazycortex-core:lazy-core.markdown-dispatcher-callouts"
+  # The core edit-marker rules common to every style, attached to every main-writer job.
+  EDIT_MARKERS = "lazycortex-core:lazy-core.markdown-edit-markers"
+  # The per-style edit-marker shape a main-writer job carries, filled with the job's style.
+  EDIT_MARKERS_STYLE = "lazycortex-core:lazy-core.markdown-edit-markers-{style}"
 
 
 # ----------------------------------------------------------------------------------------

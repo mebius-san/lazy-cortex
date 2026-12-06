@@ -12,9 +12,9 @@ source_skills:
   - lazy-js.help
   - lazy-js.install
   - lazy-js.test-writer
-last_regen: 2026-12-05
-source_sha: 905fc9fd430d5916ccd39425a773f25c551f5983
-surface_sha: a73af619b8f32f3f61418bad84a3a138fc28d6dbfbfbd285b0b0b6f868ffd514
+last_regen: 2026-12-06
+source_sha: 65e76988b6d2d4ce0ccfe201b82eaef5ac30f2e6
+surface_sha: 7f343470998d6c729bb76184c431613e9166681e5eaee80e31fb99de08d1a875
 ---
 
 # lazycortex-js FAQ

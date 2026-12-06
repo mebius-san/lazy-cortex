@@ -9,9 +9,9 @@ source_skills:
   - lazy-data.yaml-guidelines
   - lazy-data.json-guidelines
   - lazy-data.toml-guidelines
-last_regen: 2026-12-03
-source_sha: 1b62453c4ad8bc1505ed6d5a52d3757a589215a2
-surface_sha: b2111c222ffc770d2131f3dbf7c754dbb7129f0e5dbe76d4120d3e5d18f797f0
+last_regen: 2026-12-06
+source_sha: 65e76988b6d2d4ce0ccfe201b82eaef5ac30f2e6
+surface_sha: f5abf645887f13baa78295b206fac49fe10bd6281dbef34f1aedd432923b7f7a
 ---
 
 # Project overlays

@@ -1,7 +1,7 @@
 ---
 chapter_type: walkthrough
 summary: Take one document through a full review cycle from opt-in to finalize.
-last_regen: 2026-11-12
+last_regen: 2026-12-06
 diagram_spec:
   anchor: "How the review loop flows"
   request: "Sequence diagram showing: operator runs /lazy-review.start → banner inserted + commit → daemon dispatches expert jobs per section → operator reads suggestions and ticks approve → operator checks status via /lazy-review.status → all sections approved → operator runs /lazy-review.finalize → finalized commit with Doc-Review-Phase: finalize trailer"
@@ -10,8 +10,8 @@ source_skills:
   - lazy-review.start
   - lazy-review.status
   - lazy-review.finalize
-source_sha: 902130049897392c176eceb5a8d7a8348db7a9bf
-surface_sha: 6fbf3de942d5f2a9c15c0c0b6c1b325ffdbc3774f18ddd0804b0733722692c3a
+source_sha: 9d9d6fd4bb799e634607683ef935649671177aaf
+surface_sha: edaa95480ffb1cee3eb5d08a61130e3e9ebd3d75fce9aee175b17130098a55fe
 ---
 # Run a document through the review loop
 
@@ -87,7 +87,7 @@ If `/lazy-review.finalize` reports `already finalized: <file>`, the document is 
 
 The finalized document lives at the same path with no review scaffolding. The `# History` section records what the review cycle produced, opening with a short explanatory line — in your vault's configured language, falling back to English — that marks it as automatically maintained; it isn't meant to be hand-edited.
 
-To resume a document later (e.g. a follow-up review pass), run `/lazy-review.start <file>` again — it re-opens the loop from `review_round: 1`. The old `# History` section is preserved; the coordinator appends a new line to it each time the document reaches an approved state. Re-opening also re-pins `review_marker_style` only if the document does not already carry one, so a document finalized under an earlier style keeps that style across a later reopen.
+To resume a document later (e.g. a follow-up review pass), run `/lazy-review.start <file>` again — it re-opens the loop from `review_round: 1`. The old `# History` section is preserved; the coordinator appends one line to it for each round that lands. Re-opening also re-pins `review_marker_style` only if the document does not already carry one, so a document finalized under an earlier style keeps that style across a later reopen.
 
 ## How the review loop flows
 

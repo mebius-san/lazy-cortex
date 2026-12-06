@@ -74,19 +74,20 @@ Outcome: `installed` (anything was created, merged, or reconciled — a routine 
 
 ## Step 3 — Attach routine protocols
 
-Step 1's seed gives `lazy-review.coordinator-watch` its **mandatory** protocol, the coordination playbook the woken coordinator reasons from. The doc-review protocol is NOT attached here: the coordinator attaches it to each expert job it dispatches, and the routine's own job carries the playbook instead. Attach the shared markdown-style protocol too, since every wake produces markdown in the vault — a mandatory protocol is not an operator choice, so no question is asked:
+Step 1's seed gives `lazy-review.coordinator-watch` its only **mandatory** protocol, the coordination playbook the woken coordinator reasons from, and seeds `review.protocols` with `lazycortex-core:lazy-core.markdown-dispatcher-callouts` and `lazycortex-core:lazy-core.markdown-prose` for every writer job. Nothing else is attached to the routine:
+
+- The doc-review protocol: the coordinator's dispatch attaches it to each expert job.
+- `lazycortex-core:lazy-core.markdown-dispatcher-callouts` for the coordinator: the dispatch code puts it in every coordinator job's bundle, beside the playbook, whichever routine queues the job.
+
+No protocol call runs in this step. Resolve `<core-cli>` here anyway: Step 5 and later steps use it.
 
 **Resolve `<core-cli>` once, before the first call.** It is the core plugin's `bin/lazycortex-core` file; `Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-review" core-cli)` prints its absolute path — this plugin's plugin locator, asked from the working directory, tries the daemon's `$LAZYCORTEX_PLUGIN_DIRS`, then the dev-vault sibling `plugins/claude/lazycortex-core/`, then the install `~/.claude/plugins/installed_plugins.json` records for this repository or the user; exit 1 with an `error:` line means core is not installed — abort and say so. Hold the absolute path and run every verb as `Bash("${LAZYCORTEX_PYTHON:-python3}" <core-cli> <verb> …)` — never as a bare command: the file carries no exec bit and no plugin `bin/` is on `PATH`.
-
-```
-Bash("${LAZYCORTEX_PYTHON:-python3}" <core-cli> add-protocols --routine lazy-review.coordinator-watch --ids lazycortex-core:lazy-core.markdown-style --cwd <repo-root>)
-```
 
 That is the whole step. The coordinator is a system expert: its protocol set is fixed by design, so install never offers optional protocols for its routine and asks the operator nothing here. An operator who wants an extra protocol on a routine attaches it deliberately via `/lazy-routine.offer-protocols` — that skill is the operator-facing channel, not an install sub-step.
 
 `lazy-review.collect` takes no protocols — it is a mechanical sweep that dispatches no agent.
 
-Outcome: **attached** (the mandatory set is now on the routine, whether newly added or already present).
+Outcome: **already-present** (Step 1's seed holds the mandatory set; this step writes nothing).
 
 ## Step 4 — Surface gitignore suggestions
 

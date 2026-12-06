@@ -1,7 +1,7 @@
 ---
 chapter_type: faq
 summary: Non-obvious answers on install, daemon setup, LLM providers, the runtime daemon and experts, routines, scaffolding, git staging, and MCP permissions.
-last_regen: 2026-12-05
+last_regen: 2026-12-06
 no_diagram: true
 source_skills:
   - lazy-core.install
@@ -45,8 +45,8 @@ source_skills:
   - lazy-log.recall
   - lazy-log.summary
   - lazy-log.timeline
-source_sha: c07b121d2fd458860886ad52554087bcef6f10dc
-surface_sha: adf0fc5abae13e6a50f5b144cb8569d37b269244f642cdacf423612d1b6c9289
+source_sha: 10059b9a2d2c3c71a610021180fc8265a2cfdb1e
+surface_sha: aa79d3668618d244f72e4da3c2d68ea3c9fd18a98c24fda479ae6f572414225b
 ---
 # FAQ
 
@@ -236,7 +236,7 @@ It would, if `run_here` only accepted `true`/`false` — but that shape is retir
 
 Edit the map by hand — add or remove a `"<hostname>": "<path>"` entry — then re-run `/lazy-core.daemon-setup` to apply it; entries recorded for other machines are left untouched. If the file still carries the retired shape (a bare boolean, or a plain list of hostnames from an install that predates the map), `/lazy-core.daemon-setup` prints the offending value and re-asks the question so your answer replaces it outright — the daemon refuses to start until the map is in the current shape.
 
-One pairing the map can never make valid: the checkout `run_here` names must itself sit outside Dropbox. Dropbox syncs bytes outside git and can bring CRLF files or half-written files in from another machine, so the daemon checks the resolved checkout path on every start and refuses outright — printing a one-line refusal and recording a `daemon_error` incident with cause `dropbox_denied` — whenever a path component equals `Dropbox`, starts with `Dropbox` (`Dropbox (Personal)`, `~/Library/CloudStorage/Dropbox…`), or ends in ` Dropbox` (`Auriglaci Dropbox`). This check runs regardless of what `run_here` says; naming a Dropbox-synced path there does not override it. The fix is to clone the project with git to a path outside Dropbox — `~/lazy-runtime/<repo>` is the pattern the install skill itself suggests — point this host's `run_here` entry at that clone, and re-run `/lazy-core.daemon-setup` from inside it. If the skill instead refuses with an inbox conflict, another checkout on this host already drives the same inbox directory; only you can decide which project keeps the `run_here` entry on this host.
+One pairing the map can never make valid: the checkout `run_here` names must itself sit outside Dropbox. Dropbox syncs bytes outside git and can bring CRLF files or half-written files in from another machine, so the daemon checks the resolved checkout path on every start and refuses outright — printing a one-line refusal and recording a `daemon_error` incident with cause `dropbox_denied` — whenever a path component equals `Dropbox`, starts with `Dropbox` (`Dropbox (Personal)`, `~/Library/CloudStorage/Dropbox…`), or ends in ` Dropbox` (`Acme Dropbox`). This check runs regardless of what `run_here` says; naming a Dropbox-synced path there does not override it. The fix is to clone the project with git to a path outside Dropbox — `~/lazy-runtime/<repo>` is the pattern the install skill itself suggests — point this host's `run_here` entry at that clone, and re-run `/lazy-core.daemon-setup` from inside it. If the skill instead refuses with an inbox conflict, another checkout on this host already drives the same inbox directory; only you can decide which project keeps the `run_here` entry on this host.
 
 ---
 
@@ -524,6 +524,18 @@ Before writing an `add` or `update`, it runs the same structural validation the 
 `/lazy-core.doctor` re-runs the same validation `/lazy-core.providers` applies at write time against every entry currently on record in the local overlay (a `providers` section in the tracked file is ignored by the runtime and reported separately by `/lazy-core.audit`), so a provider that passed the wizard once but was later hand-edited (or whose upstream requirements changed) doesn't go unnoticed. `provider_unknown` (FAIL) means an expert's `provider` field names something not in the merged `providers` block — register the provider or fix the expert's entry. `provider_endpoint_incomplete` (FAIL) means `base_url` or `token_env` is missing or blank. `provider_tier_gap` (FAIL) means the `models` map is missing one of the four required tiers. `provider_claude_literal` (FAIL) means a tier value is a `claude-*` model name, which can't pass through a foreign endpoint. `provider_reserved_route` (FAIL) is specific to the `openai` provider — its tiers must be prefixed `rt-openai/` rather than routed as a bare `openai/*` interactive key. `provider_token_missing` (WARN, non-blocking) means the named credential variable doesn't currently resolve in the environment or `~/.claude/.env` — the entry is still structurally valid, but a job dispatched against it will fail at spawn time until the variable is set. Fix any of these by re-running `/lazy-core.providers update <name>`, which re-validates before writing. One related failure shows up at dispatch or in preflight rather than in the doctor: an expert bound to a provider whose `model` is not one of the tier aliases `fable` / `opus` / `sonnet` / `haiku`. Set the expert's `model` to a tier alias (or drop it and let its agent's tier apply), and put the provider's own model name into the provider's tier map instead.
 
 A provider-bound expert job never receives your own Anthropic credentials — every job dispatched against a provider strips `CLAUDE_CODE_OAUTH_TOKEN` and `ANTHROPIC_API_KEY` from its spawn environment before the provider's own token is set, so neither of your Anthropic credentials can travel to a foreign endpoint.
+
+---
+
+## Why does `/lazy-core.doctor` warn that a routine "is missing its mandatory protocol"?
+
+A routine whose jobs write markdown into your vault must carry the protocol that fixes the shape of that prose. Without it the job still runs, but nothing catches prose in the wrong shape. The plugin that owns the routine seeds the protocol when you install it, so the protocol goes missing only when a routine entry was edited by hand, or when a settings file was restored from before the plugin shipped the seed. The doctor checks only routines your merged registry actually contains; a routine that is absent means its plugin is not installed here and is never a finding. The checked routines and their protocols are:
+
+- `lazy-review.coordinator-watch` carries the review coordination playbook.
+- `lazy-spec.coordinator-watch` and `lazy-spec.coordinator-deletes` carry the specs coordination playbook.
+- `lazy-wiki.scan`, `lazy-wiki.relink-weekly`, `lazy-wiki.domain-scan` and `lazy-wiki.domain-full` carry the core markdown prose protocol.
+
+The finding is a WARN naming the routine and the missing protocol. The repair follows mechanically from what the doctor read, so the doctor applies it without a question: it adds the missing protocol to the routine's `protocols` list and keeps every protocol you attached yourself. A coordinator's own markdown part is not stored on the routine at all; it travels with each coordinator job from the dispatch code, so you never need to add it. Optional protocols are never checked or offered by the doctor; attach those with `/lazy-routine.offer-protocols`.
 
 ---
 

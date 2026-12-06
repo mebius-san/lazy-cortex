@@ -35,7 +35,7 @@ if str(_BIN) not in sys.path:
 # pylint: disable-next=import-error,wrong-import-position
 from icon_keys import (  # noqa: E402
   CallbackKey, FrontmatterKey, IconKey, InterpToken, MapKey,
-  ResultKey, VersionStatus, WhenKey, YamlScalar,
+  ResolveStage, ResultKey, VersionStatus, WhenKey, YamlScalar,
 )
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
@@ -208,6 +208,20 @@ HOOK_TOO_OLD_INERT = (
 )
 # Phrase every dropped-registry diagnostic carries.
 REGISTRY_SKIPPED = "registry skipped"
+# Diagnostic for a resolve whose three stages found no plugin directory: a broken resolve. Formatted with
+# the per-stage `stages` summary.
+RESOLVE_EMPTY = "iconize_sync: plugin resolve found no plugin directory ({stages}); plugin icon rules are off.\n"
+# Diagnostic for found plugin directories none of which ships an icon registry: a normal vault state.
+# Formatted with the directory `count` and the per-stage `stages` summary.
+RESOLVE_NO_REGISTRY = "iconize_sync: {count} plugin directories found ({stages}), no iconize registry among them.\n"
+# Per-stage label in a resolve diagnostic, in stage order.
+RESOLVE_STAGE_LABELS = (
+  ( ResolveStage.ENV, PLUGIN_DIRS_ENV ),
+  ( ResolveStage.SIBLING, "plugins/claude" ),
+  ( ResolveStage.INSTALLED, "install registry" ),
+)
+# The resolve stages in resolve order.
+RESOLVE_ORDER = tuple(stage for stage, _label in RESOLVE_STAGE_LABELS)
 # Diagnostic for an unreadable registry, formatted with the `path`, the read `error`, and the `skipped` phrase.
 REGISTRY_UNREADABLE = "iconize_sync: registry {path}: {error}; {skipped}.\n"
 # Diagnostic for a registry that is not an object, formatted with the `path` and the `skipped` phrase.
@@ -566,7 +580,7 @@ def _resolve_icon_map_path(vault: Path, override: str | None) -> Path:
   if override:
     return Path(override).expanduser().resolve()
 
-  # Walk up from vault to find a .claude/iconize/obsidian-icon-map.json (repo root may be above vault).
+  # walk up from vault to find a .claude/iconize/obsidian-icon-map.json (repo root may be above vault).
   # Resolve symlinks once at entry so the walk crosses filesystem boundaries correctly.
   cur = vault.resolve()
   while True:
@@ -1093,7 +1107,7 @@ def walk_md_files(vault: Path, prefix: str | None) -> list[str]:
     return []
   out: list[str] = []
   for dirpath, dirnames, filenames in os.walk(root, followlinks = False):
-    # Prune skipped dirs in-place so we never descend into them.
+    # prune skipped dirs in-place so we never descend into them.
     dirnames[:] = [ dirname for dirname in dirnames if dirname not in _EXCLUDED_DIRS ]
     for filename in filenames:
       # guard: only collect markdown files
@@ -1322,7 +1336,7 @@ def _dirty_md_files(vault: Path) -> list[str]:
       expect_origin = False
       continue
     if expect_origin:
-      # Record is the pre-rename/copy original path, no XY prefix.
+      # record is the pre-rename/copy original path, no XY prefix.
       path_bytes = rec
       expect_origin = False
     else:
@@ -2355,6 +2369,60 @@ def plugin_root_name(root: Path) -> str:
   return name if isinstance(name, str) and name else root.name
 
 
+def resolve_plugin_roots_by_stage(vault: Path) -> dict[str, list[Path]]:
+  """
+  Enumerate the root of every plugin visible from a vault, grouped by the resolve stage that found it.
+
+  Guarantees:
+    - Every `ResolveStage` key is present in the result, and a stage that found nothing maps to an empty list.
+    - An installed plugin that a dev root covers by plugin name is left out of the `installed` stage.
+    - The `sibling` stage lists directories only.
+
+  Notes:
+    - Reads the `LAZYCORTEX_PLUGIN_DIRS` environment variable on every call.
+    - Lists the vault's `plugins/claude` directory when the environment names no dev tree.
+    - Reads Claude Code's install registry on every call.
+
+  Args:
+    vault: Resolved vault root, used for the dev-vault sibling layout and as the repository whose installs count.
+
+  Returns:
+    The roots under `env` (the dev trees the runtime daemon exports), `sibling` (the dev-vault sibling layout,
+    used only when the env names none) and `installed` (installed plugins no dev root covers).
+  """
+
+  # Contract:
+  # The result holds an entry for every `ResolveStage` key; a stage that found nothing maps to an empty
+  # list, never to a missing key.
+
+  # Contract:
+  # An installed plugin that a dev root, from the env or the sibling layout, already covers by plugin
+  # name is left out of the `installed` stage, so no plugin is reported twice.
+
+  # Contract:
+  # The `sibling` stage lists directories only; a plain file in the plugin tree is never reported as a
+  # plugin root.
+
+  # the daemon-exported dev trees lead; an operator shell and a consumer daemon export none
+  env = [ Path(entry) for entry in os.environ.get(PLUGIN_DIRS_ENV, "").split(os.pathsep) if entry ]
+
+  # outside the daemon the env is empty, and the dev-vault sibling layout stands in
+  sibling: list[Path] = []
+  # waiver: filesystem path idiom (plugins/claude/ plugin tree)
+  if not env and (dev := vault / "plugins/claude").is_dir():
+    sibling = [ dev / name for name in sorted(os.listdir(dev)) if (dev / name).is_dir() ]
+
+  # every plugin the dev roots do not cover comes from the install records this repository may use — read
+  # now, never frozen at daemon start; a dev root shadows its installed copy by name
+  covered = { plugin_root_name(root) for root in env + sibling }
+  installed = obsidian_locator.installed_plugin_roots(vault)
+  return {
+    ResolveStage.ENV: env,
+    ResolveStage.SIBLING: sibling,
+    ResolveStage.INSTALLED: [ installed[name] for name in sorted(installed) if name not in covered ],
+  }
+
+
 def resolve_plugin_roots(vault: Path) -> list[Path]:
   """
   Enumerate the root of every plugin visible from a vault, freshly on each call.
@@ -2370,21 +2438,33 @@ def resolve_plugin_roots(vault: Path) -> list[Path]:
   Returns:
     The visible plugin roots: the dev trees first, then the installed plugins they do not cover.
   """
-  # the daemon-exported dev trees lead; an operator shell and a consumer daemon export none
-  roots = [ Path(entry) for entry in os.environ.get(PLUGIN_DIRS_ENV, "").split(os.pathsep) if entry ]
+  # the stages in resolve order: dev trees, the sibling layout, then the installs they leave uncovered
+  by_stage = resolve_plugin_roots_by_stage(vault)
+  return [ root for stage in RESOLVE_ORDER for root in by_stage[stage] ]
 
-  # guard: outside the daemon the env is empty — fall back to the dev-vault sibling layout
-  if not roots:
-    # waiver: filesystem path idiom (plugins/claude/ plugin tree)
-    dev = vault / "plugins/claude"
-    if dev.is_dir():
-      roots = [ dev / name for name in sorted(os.listdir(dev)) ]
 
-  # the env carries dev trees only, so every plugin they do not cover comes from the install records
-  # this repository may use — read now, never frozen at daemon start; a dev root shadows its installed copy by name
-  covered = { plugin_root_name(root) for root in roots }
-  installed = obsidian_locator.installed_plugin_roots(vault)
-  return roots + [ installed[name] for name in sorted(installed) if name not in covered ]
+def format_resolve_diagnostic(by_stage: dict[str, list[Path]]) -> str:
+  """
+  Describe a resolve that left the vault without any plugin icon registry.
+
+  Args:
+    by_stage: The plugin roots each resolve stage found.
+
+  Returns:
+    One diagnostic line: a broken resolve when no stage found a plugin directory, otherwise the found
+    directories with their per-stage counts, none of which ships a registry.
+  """
+  # only directories that exist count, so a stale exported dev path never passes for a found plugin
+  counts = { stage: sum(1 for root in by_stage.get(stage, []) if root.is_dir()) for stage in RESOLVE_ORDER }
+
+  # each stage named with its count, `none` for a stage that found nothing
+  stages = "; ".join(f"{label}: {counts[stage] or 'none'}" for stage, label in RESOLVE_STAGE_LABELS)
+
+  # no directory at all is a broken resolve; directories without a registry are a normal vault
+  count = sum(counts.values())
+  if count:
+    return RESOLVE_NO_REGISTRY.format(count = count, stages = stages)
+  return RESOLVE_EMPTY.format(stages = stages)
 
 
 def load_plugin_registries(vault: Path) -> list[tuple[str, Path, dict]]:
@@ -2394,6 +2474,10 @@ def load_plugin_registries(vault: Path) -> list[tuple[str, Path, dict]]:
   Reads the registries of every plugin root that `resolve_plugin_roots` reports for the vault. A plugin
   that is not visible simply contributes no rules — best-effort, like every other part of the hook
   surface.
+
+  Notes:
+    - Writes one diagnostic line to standard error when no plugin registry file is found; a registry that
+      was found but failed to load counts as found and adds no line.
 
   Args:
     vault: Resolved vault root, used to find the visible plugin roots.
@@ -2413,7 +2497,9 @@ def load_plugin_registries(vault: Path) -> list[tuple[str, Path, dict]]:
 
   # collect every registry file each visible plugin root ships
   out: list[tuple[str, Path, dict]] = []
-  for root in resolve_plugin_roots(vault):
+  seen_registry = False
+  by_stage = resolve_plugin_roots_by_stage(vault)
+  for root in [ root for stage in RESOLVE_ORDER for root in by_stage[stage] ]:
     # waiver: filesystem path idiom (references/)
     refs = root / "references"
 
@@ -2424,9 +2510,27 @@ def load_plugin_registries(vault: Path) -> list[tuple[str, Path, dict]]:
       # guard: only registry-suffixed files participate
       if not name.endswith(REGISTRY_SUFFIX):
         continue
+
+      # a registry file was found, whether or not it loads
+      seen_registry = True
       reg = _load_registry_or_none(refs / name)
       if reg is not None:
         out.append(( plugin_root_name(root), root, reg ))
+
+  # Domain(plugin.boundaries):
+  # # A missing plugin icon registry is told apart as a broken resolve or a normal vault
+  # When a run ends with no plugin icon registry at all, the error stream names which of two states it is.
+  # In the first, the plugin-directory resolve found no directory anywhere: not in the dev trees the
+  # runtime daemon exports, not in the dev-vault sibling layout, not in the install registry. That is a
+  # broken resolve, and the line says so. In the second, the resolve found plugin directories but none of
+  # them ships a registry, which is a normal vault state and is reported as such, with how many
+  # directories each stage found. A registry that was found and then dropped has already reported itself,
+  # so it adds no resolve line. Neither state stops the run, and the exit code does not tell them apart.
+
+  # with no registry file at all, the error stream says whether the resolve broke or the plugins ship none; a
+  # registry that was found and dropped has already said so itself
+  if not seen_registry:
+    sys.stderr.write(format_resolve_diagnostic(by_stage))
 
   # deterministic layer order: plugin name, then the per-root filename order above
   out.sort(key = lambda triple: triple[0])
@@ -3014,8 +3118,12 @@ def _build_entry(resolve_spec: dict, icon_map: dict, frontmatter: dict, basename
           entry[IconKey.COLOR] = ov[IconKey.COLOR]
         return entry if IconKey.NAME in entry else None
     return base
+
+  # a look an external callback computes for this note
   if MapKey.CALLBACK in resolve_spec:
     return _callback_resolve(resolve_spec[MapKey.CALLBACK], frontmatter, icon_map, path)
+
+  # a resolve spec with neither a base nor a callback names no look
   return None
 
 

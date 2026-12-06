@@ -161,7 +161,7 @@ A class entry may carry an optional `protocols` list — plugin-namespaced refer
 
 ### Class-level `report` (not asked, preserved)
 
-A class entry may carry `report: true`: its documents are reports on finished work, and their review is a discussion that closes on one of two decision boxes, `accept` or `fix`, instead of an approve. The main writer answers the operator's remarks in a `#review/discussion` block and returns a `plan_verdict` with every main round (coordination playbook § 3, "Report classes"). Any other value, and an absent key, read as a plain class. The wizard never asks for it: the key is seeded by the plugin that owns the document kind (its install skill). Read-first preserves whatever is on record: `configure-apply` keeps a recorded `report` key on a replace, as it keeps `protocols`.
+A class entry may carry `report: true`: its documents are reports on finished work, and their review is a discussion that closes on one of two decision boxes, `accept` or `fix`, instead of an approve. The main writer answers the operator's remarks in a `#review/discussion` block and returns a `plan_verdict` with every main round (`lazy-review.report-playbook.md`, "Report classes"). Any other value, and an absent key, read as a plain class. The wizard never asks for it: the key is seeded by the plugin that owns the document kind (its install skill). Read-first preserves whatever is on record: `configure-apply` keeps a recorded `report` key on a replace, as it keeps `protocols`.
 
 ## Phase 4 — Pick edit_marker_style
 

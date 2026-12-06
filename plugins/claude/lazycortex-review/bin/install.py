@@ -133,9 +133,13 @@ _COORDINATION_RULES = "coordination_rules"
 _PROTOCOLS = "protocols"
 
 # Default protocol references the coordinator folds into EVERY writer dispatch, on top of the
-# plugin's own wire protocol and any per-class `classes[].protocols` extras. Config, not prose:
-# a consumer that wants a different markdown canon edits `review.protocols`, never the agent.
-_DEFAULT_PROTOCOLS = [ "lazycortex-core:lazy-core.markdown-style" ]
+# plugin's own wire protocol and any per-class `classes[].protocols` extras: the core markdown parts
+# every writer needs, the operator's channel and document prose (the edit-marker parts ride only on a
+# main-writer job, added by the dispatch). Config, not prose: a consumer that wants a different
+# markdown canon edits `review.protocols`, never the agent.
+_DEFAULT_PROTOCOLS = [
+    "lazycortex-core:lazy-core.markdown-dispatcher-callouts", "lazycortex-core:lazy-core.markdown-prose",
+]
 _HISTORY_GROUP = "history"
 
 # Sections this install reads, and the subset it writes back — in the order a fresh file gains them.
@@ -377,12 +381,11 @@ def _default_settings(repo: Path, existing: dict) -> dict:
                   },
               },
               "command": ["lazycortex-review", "coordinator-dispatch"],
-              # The playbook is the coordinator's law; the style protocol is the only route by
-              # which the callout shapes the playbook defers to reach it — they live in a
-              # sibling plugin's root, which the coordinator cannot resolve a path into.
+              # The playbook is the coordinator's law. The markdown part of the operator's channel
+              # is not seeded here: the dispatch code puts it into every coordinator job, whichever
+              # routine queues it.
               "protocols": [
                   "lazycortex-review:lazy-review.coordination-playbook",
-                  "lazycortex-core:lazy-core.markdown-style",
               ],
           },
           # The sanitizer: daily repair of the three file-provable stuck review-loop states

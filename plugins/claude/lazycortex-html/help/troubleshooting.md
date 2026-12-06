@@ -3,7 +3,7 @@ chapter_type: troubleshooting
 summary: Common failures when installing lazycortex-html and checking markup with chk-html and check-style — symptoms, likely causes, fixes.
 diagram_spec:
   - anchor: "Symptoms during install"
-    request: "Decision tree routing by observed symptom during /lazy-html.install: split on the symptom (missing rules file, failed copy, PATH warning, write-protected template, djLint via uvx or missing, no tier entries, expert failed, project.toml manual edit). Each leaf names the troubleshooting entry that solves it."
+    request: "Decision tree routing by observed symptom during /lazy-html.install: split on the symptom (exit 2 on repo root, missing rules file, failed copy, PATH warning, write-protected template, djLint via uvx or missing, no tier entries, expert failed, project.toml manual edit). Each leaf names the troubleshooting entry that solves it."
     kind_hint: decision-tree
   - anchor: "Symptoms during check-style"
     request: "Decision tree routing by observed symptom during /lazy-html.check-style: split on the symptom (chk-html missing, djl phase stops, phases not run, listing failed, manual findings with clean checker, review pending). Each leaf names the troubleshooting entry that solves it."
@@ -11,11 +11,21 @@ diagram_spec:
 source_skills:
   - lazy-html.check-style
   - lazy-html.install
-last_regen: 2026-12-03
-source_sha: 1b62453c4ad8bc1505ed6d5a52d3757a589215a2
-surface_sha: 021aae2800967e3eb5468398a4f02d9b0d8926da85e8e4768b8c2a21c72ce561
+last_regen: 2026-12-06
+source_sha: 65e76988b6d2d4ce0ccfe201b82eaef5ac30f2e6
+surface_sha: 008eb8d057826d5d9e4a998d08e82a7185fa832f3467f0f5bd072d554f3fd049
 ---
 # Troubleshooting
+
+## An install step exits with code 2 and names the path it was given
+
+**Symptom**: A step of `/lazy-html.install` exits 2 and prints the repository path it was handed. Nothing was written.
+
+**Likely cause**: The install refuses a repository root that is relative, does not exist, is a subdirectory of a checkout rather than its root, or sits outside git when the call does not carry `--outside-git`.
+
+**Fix**: Resolve the repository root again as Step 1 describes: use the absolute path the invoking prompt gives, otherwise the top-level directory of the checkout you are in. Outside git, use the current directory's absolute path and pass `--outside-git` with it. Then re-run `/lazy-html.install`. The install is safe to repeat.
+
+---
 
 ## Install stops in Step 1 with a missing file under `rules/`
 
@@ -174,41 +184,48 @@ surface_sha: 021aae2800967e3eb5468398a4f02d9b0d8926da85e8e4768b8c2a21c72ce561
 ```mermaid
 %%{init: {'themeVariables':{'lineColor':'#000','textColor':'#000','edgeLabelBackground':'#fff'},'themeCSS':'.edgeLabel{background-color:transparent!important}.edgeLabel p{background-color:transparent!important}','flowchart':{'diagramPadding':5,'useMaxWidth':true}}}%%
 flowchart TD
-  observedSymptom{"Which symptom appeared during /lazy-html.install?"}
+  installSymptom{"Which symptom appeared during /lazy-html.install?"}
+  djlintReport{"What does Step 6 report?"}
 
-  missingRulesFile["Entry: Install stops in Step 1 with a missing file under rules/"]
-  chkHtmlCopyFailed["Entry: Step 2 reports failed when deploying chk-html"]
-  pathWarning["Entry: Step 3 reports path-warning"]
-  writeProtectedTemplate["Entry: Step 5 exits with code 3"]
-  djlintViaUvx["Entry: Step 6 reports djlint-via-uvx"]
-  djlintMissing["Entry: Step 6 reports djlint-missing"]
-  noTierEntries["Entry: Step 7 answers no-entries"]
-  expertFailed["Entry: Step 8 reports expert-failed"]
-  projectManualEdit["Entry: Step 9 reports project-manual-edit"]
+  exitCodeTwoEntry["Entry: An install step exits with code 2 and names the path it was given"]
+  missingRulesEntry["Entry: Install stops in Step 1 with a missing file under rules/"]
+  failedCopyEntry["Entry: Step 2 reports failed when deploying chk-html"]
+  pathWarningEntry["Entry: Step 3 reports path-warning"]
+  exitCodeThreeEntry["Entry: Step 5 exits with code 3"]
+  djlintViaUvxEntry["Entry: Step 6 reports djlint-via-uvx"]
+  djlintMissingEntry["Entry: Step 6 reports djlint-missing"]
+  noEntriesEntry["Entry: Step 7 answers no-entries"]
+  expertFailedEntry["Entry: Step 8 reports expert-failed"]
+  projectManualEditEntry["Entry: Step 9 reports project-manual-edit"]
 
-  observedSymptom -->|"missing rules file"| missingRulesFile
-  observedSymptom -->|"failed copy"| chkHtmlCopyFailed
-  observedSymptom -->|"PATH warning"| pathWarning
-  observedSymptom -->|"write-protected template"| writeProtectedTemplate
-  observedSymptom -->|"djLint via uvx"| djlintViaUvx
-  observedSymptom -->|"djLint missing"| djlintMissing
-  observedSymptom -->|"no tier entries"| noTierEntries
-  observedSymptom -->|"expert failed"| expertFailed
-  observedSymptom -->|"project.toml manual edit"| projectManualEdit
+  installSymptom -->|exit 2 on repo root| exitCodeTwoEntry
+  installSymptom -->|missing rules file| missingRulesEntry
+  installSymptom -->|failed copy| failedCopyEntry
+  installSymptom -->|PATH warning| pathWarningEntry
+  installSymptom -->|write-protected template| exitCodeThreeEntry
+  installSymptom -->|djLint via uvx or missing| djlintReport
+  installSymptom -->|no tier entries| noEntriesEntry
+  installSymptom -->|expert failed| expertFailedEntry
+  installSymptom -->|project.toml manual edit| projectManualEditEntry
+
+  djlintReport -->|djlint-via-uvx| djlintViaUvxEntry
+  djlintReport -->|djlint-missing| djlintMissingEntry
 
   classDef guard fill:#5f4a1e,stroke:#e2a14a,color:#fff
   classDef success fill:#0d4d2a,stroke:#4ae290,color:#fff,stroke-width:2px
 
-  class observedSymptom guard
-  class missingRulesFile success
-  class chkHtmlCopyFailed success
-  class pathWarning success
-  class writeProtectedTemplate success
-  class djlintViaUvx success
-  class djlintMissing success
-  class noTierEntries success
-  class expertFailed success
-  class projectManualEdit success
+  class installSymptom guard
+  class djlintReport guard
+  class exitCodeTwoEntry success
+  class missingRulesEntry success
+  class failedCopyEntry success
+  class pathWarningEntry success
+  class exitCodeThreeEntry success
+  class djlintViaUvxEntry success
+  class djlintMissingEntry success
+  class noEntriesEntry success
+  class expertFailedEntry success
+  class projectManualEditEntry success
 ```
 
 ### Symptoms during check-style

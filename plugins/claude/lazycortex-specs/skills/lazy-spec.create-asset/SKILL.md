@@ -5,7 +5,7 @@ allowed-tools: Read, Glob, Grep, Bash, Edit, Write, Skill, AskUserQuestion, Agen
 ---
 # Create Asset
 
-Scaffold and author one asset under a registered product. Resolves the product from `lazy.settings.json[products][<key>]`, validates the requested asset type against the shipped declarations plus the product's own `asset_types`, resolves the document the type starts from and the folder the asset lands in, scaffolds the asset folder with its status folder-note and seeded docs, applies per-file start stages, and authors the prose in the product's language. It draws no diagrams — the operator asks for one via `/lazy-diagram.draw`, and the writing experts carry their own figures discipline (`lazy-core.markdown-style`). Invoke when a user wants to add a new feature / change / bug — or any operator-declared asset type — to a product that already has a spec.
+Scaffold and author one asset under a registered product. Resolves the product from `lazy.settings.json[products][<key>]`, validates the requested asset type against the shipped declarations plus the product's own `asset_types`, resolves the document the type starts from and the folder the asset lands in, scaffolds the asset folder with its status folder-note and seeded docs, applies per-file start stages, and authors the prose in the product's language. It draws no diagrams — the operator asks for one via `/lazy-diagram.draw`, and the writing experts carry their own figures discipline (`lazy-core.markdown-prose` § Figures). Invoke when a user wants to add a new feature / change / bug — or any operator-declared asset type — to a product that already has a spec.
 
 Folder layout, filenames, status-file shape, and wikilink format are owned by `${CLAUDE_PLUGIN_ROOT}/references/` — this skill never inlines those patterns.
 
@@ -189,9 +189,9 @@ One prose pass per document the scaffold actually seeded, driven by that documen
 - **`bug`** — fill `bug.md`'s sections (`## Overview`, `## Way to reproduce`, `## Observed behavior`, `## Expected behavior`, `## Environment`, `## Related code / logs`) from the repro / observed-vs-expected / environment answers.
 - **any other seeded doc type** — author it per the sections its own template carries, grounded in the Step 3 clarification and in what the type playbook says that document is for.
 
-In every authored doc, record a real decision fork the clarification settled (per the weight test in `${CLAUDE_PLUGIN_ROOT}/rules/lazy-spec.decisions.md`) as a `[!decision] <thesis> #spec/decision` callout whose body is the justification in plain prose per `lazy-core.markdown-style` — on the document's approve these transfer automatically into the sibling `decisions.md`. Never force a fork that is not there.
+In every authored doc, record a real decision fork the clarification settled (per the weight test in `${CLAUDE_PLUGIN_ROOT}/rules/lazy-spec.decisions.md`) as a `[!decision] <thesis> #spec/decision` callout whose body is the justification in plain prose per `lazy-core.markdown-expert-signals` § Decision statement shape — on the document's approve these transfer automatically into the sibling `decisions.md`. Never force a fork that is not there.
 
-Every term of the repository's terms dictionary in an authored doc's prose is written as a link to its term file, and a term the doc introduces is defined once at its first use — the mechanics are § Terms of `lazycortex-core`'s `references/lazy-core.markdown-style.md`, read before the first prose pass.
+Every term of the repository's terms dictionary in an authored doc's prose is written as a link to its term file, and a term the doc introduces is defined by one sentence at its first use. The link mechanics are § Terms of `lazycortex-core`'s `references/lazy-core.markdown-prose.md`, read before the first prose pass.
 
 This skill never authors plan or report documents — they are not part of the scaffold (Step 4/5) and stay out of scope here too.
 

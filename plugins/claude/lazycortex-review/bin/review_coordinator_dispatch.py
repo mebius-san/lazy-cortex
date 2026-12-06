@@ -108,6 +108,9 @@ _WINDOW_SCAN_CAP = 50
 # stopped running, whatever the sidecar's `coordinator_job` still claims.
 _TERMINAL_MARKERS = (JobFile.DONE, JobFile.DEAD, JobFile.CANCELLED)
 
+# Internal result flag of a silent skip on a live coordinator job; `dispatch_coordinator` drops it before returning.
+_HELD_BY_LIVE_JOB = "_held_by_live_job"
+
 # A ticked option line inside any callout — the shape every operator gesture takes (the approve
 # checkbox, a question option, a decision-candidate verdict). Bots never tick, by system invariant.
 _TICKED_LINE_RE = re.compile(r"^>\s*-\s*\[x\]", re.IGNORECASE)
@@ -142,6 +145,22 @@ class _Trigger:
   COMMAND = "command"
   # A non-bot commit landed on an already-active document.
   OPERATOR_EDIT = "operator-edit"
+
+
+
+# ----------------------------------------------------------------------------------------
+# The protocols a coordinator job carries, keyed by its wake trigger; a trigger absent here takes the common
+# playbook alone.
+_TRIGGER_PROTOCOLS: dict[str, tuple[str, ...]] = {
+    _Trigger.REVIEW_ENTRY: (
+        ReviewProtocol.COORDINATION_PLAYBOOK, ReviewProtocol.DISPATCHER_CALLOUTS, ReviewProtocol.ENTRY_PLAYBOOK,
+    ),
+    _Trigger.COMMAND: (
+        ReviewProtocol.COORDINATION_PLAYBOOK, ReviewProtocol.DISPATCHER_CALLOUTS, ReviewProtocol.COMMANDS_PLAYBOOK,
+    ),
+}
+# The protocols of a coordinator job whose trigger has no slice of its own.
+_COMMON_PROTOCOLS: tuple[str, ...] = ( ReviewProtocol.COORDINATION_PLAYBOOK, ReviewProtocol.DISPATCHER_CALLOUTS )
 
 
 # --------------------------------------------------------------- settings + bot-identity
@@ -396,6 +415,9 @@ def _has_buried_operator_commit(repo: Path,
       return False
 
     # a commit by the coordinator or the review bot proves everything older in the window was already handled
+    # limit: with two coordinator commits in one watch tick, the older one ends the scan even when its wake
+    # began before an operator edit committed ahead of it, so that edit is never rescued; have the coordinator
+    # carry the sha its wake judged in a commit trailer and end the scan at that sha, not at the first boundary
     if is_bot_email(record.author_email, boundary_emails):
       return False
 
@@ -493,6 +515,40 @@ def is_job_live(repo: Path, job_id: str) -> bool:
   if not jdir.is_dir():
     return False
   return not any((jdir / marker).is_file() for marker in _TERMINAL_MARKERS)
+
+
+def query_live_coordinator(repo: Path, asset_note: Path) -> bool:
+  """
+  Report whether a still-running coordinator job owns the document.
+
+  Lets a caller leave finished work waiting instead of raising a wake while a coordinator job is still working on the
+  document.
+
+  Guarantees:
+    - A failed lookup is never read as "no coordinator": a marker store that exists but cannot be read, or reads but
+      is no store, raises `OSError` instead of answering False.
+    - The check writes nothing, so a marker naming a finished bundle is left in place for the dispatch to clear.
+
+  Args:
+    repo: Repository root holding the sidecar and `.experts/.jobs/`.
+    asset_note: The reviewed document's path.
+
+  Returns:
+    True while the document's tracked coordinator job is live; False when none is tracked or the tracked one is
+    finished, dead, cancelled or gone.
+
+  Raises:
+    OSError: When the marker store exists but cannot be read, or reads but is no store.
+  """
+
+  # Contract:
+  # A failed lookup is NEVER read as "no coordinator": a marker store that exists but cannot be read, or reads but is
+  # no store, raises `OSError` instead of answering False. The check writes nothing, so a marker naming a finished
+  # bundle is left for the dispatch to clear.
+
+  # the checked reader raises on a sidecar it cannot read, instead of reading it as "nothing tracked"
+  tracked_job = _coordinator_job_id(_job_markers.read_checked(repo, asset_note))
+  return bool(tracked_job) and is_job_live(repo, tracked_job)
 
 
 # ------------------------------------------------------------------------- pre-commit blob
@@ -675,11 +731,10 @@ def dispatch_coordinator(repo: Path, asset_note: Path, item: dict) -> dict:
     - The decision NEVER reads a failed lookup as "no job is running": when the marker store exists but cannot be
       read, or reads but is no store (not UTF-8 text, not valid JSON, not a JSON object), the wake is refused before
       anything is queued; the `OSError` propagates, the core dispatch is not called and nothing is written.
-
-  Notes:
-    - Stamps the item's commit sha as the document's `last_seen_sha` cursor on every call,
-      dispatched or not, so the next invocation's buried-operator rescue has an accurate cursor;
-      when the marker store cannot be read or is no store, nothing is stamped or written.
+    - The document's `last_seen_sha` cursor is stamped only by a call that passes the live-bundle check and returns
+      normally, with the item's commit sha when the item carries one; an item with no sha stamps nothing. A silent
+      skip on a live coordinator job, a marker store that cannot be read or is no store, and a call that raises leave
+      it unstamped, so a commit arriving while a coordinator job is live stays inside the next call's window scan.
 
   Args:
     repo: Repository root.
@@ -706,8 +761,16 @@ def dispatch_coordinator(repo: Path, asset_note: Path, item: dict) -> dict:
   # "no job is running": when the marker store exists but cannot be read, or reads but is no store (not UTF-8 text,
   # not valid JSON, not a JSON object), the wake is refused before anything is queued; the `OSError` propagates, the
   # core dispatch is not called and nothing is written.
+  # The `last_seen_sha` cursor is stamped only by a call that passes the live-bundle check and returns normally, with
+  # the item's commit sha when the item carries one; an item with no sha stamps nothing. A silent skip on a live
+  # coordinator job, a marker store that cannot be read or is no store, and a call that raises leave it unstamped, so
+  # a commit arriving while a coordinator job is live stays inside the next call's window scan.
 
   result = _resolve_and_dispatch(repo, asset_note, item)
+
+  # the silent skip on a live coordinator job judged nothing, so its commit stays inside the next call's window
+  if result.pop(_HELD_BY_LIVE_JOB, False):
+    return result
 
   # stamp the cursor last, so this invocation's own window scan used the previous value
   if sha := item.get(_ITEM_SHA, ""):
@@ -735,7 +798,8 @@ def _resolve_and_dispatch(repo: Path, asset_note: Path, item: dict) -> dict:
 
   Returns:
     `{"action": "noop"}` when nothing wakes the coordinator or a live job is already tracked; or
-    `{"action": "dispatched", "trigger", "job_id"}` on a fresh dispatch.
+    `{"action": "dispatched", "trigger", "job_id"}` on a fresh dispatch. The noop for a live tracked job also carries
+    an internal flag (`_HELD_BY_LIVE_JOB`) that the caller drops before returning.
 
   Raises:
     RuntimeError: When a settings layer is not valid JSON, or when the `lazycortex-core` CLI
@@ -756,7 +820,7 @@ def _resolve_and_dispatch(repo: Path, asset_note: Path, item: dict) -> dict:
   if tracked_job:
     # a still-running bundle keeps its turn — the turn belongs to it and no trigger is read
     if is_job_live(repo, tracked_job):
-      return { "action": "noop" }
+      return { "action": "noop", _HELD_BY_LIVE_JOB: True }
     markers = _job_markers.update(repo, asset_note, { JobMarker.COORDINATOR_JOB: None })
 
   # the document's current text and its structural report, the state every trigger is judged on
@@ -839,6 +903,9 @@ def _dispatch(repo: Path, asset_note: Path, trigger: str, dedup_key: str) -> dic
   """
   Queue one coordinator job for `asset_note` and stamp the runtime marker.
 
+  The queued job carries the common coordinator playbook and, when the wake's trigger has one, the playbook slice
+  that trigger needs.
+
   Notes:
     - Stamps the `coordinator_job` marker with the queued job; for a `job-done` trigger the same write consumes the
       pending wake, so one landed payload wakes one coordinator job.
@@ -867,9 +934,20 @@ def _dispatch(repo: Path, asset_note: Path, trigger: str, dedup_key: str) -> dic
       # the note is named, never copied: the pump checks it at claim and the doctor sees it vanish
       JobKey.SOURCE: [ { JobKey.PATH: _to_repo_rel(asset_note, repo).as_posix() } ],
       JobKey.DEDUP_KEY: dedup_key,
-      # the routine's own attached protocol, folded into the job's config.json on top of whatever the daemon
-      # already unions in from the routine registration (`dev.plugin-boundaries.md` § 1c)
-      JobKey.PROTOCOLS: [ ReviewProtocol.COORDINATION_PLAYBOOK ],
+
+      # Domain(review.coordinator):
+      # # Playbooks a coordinator job carries
+      # A coordinator job is always handed three things: the common playbook, the markdown shapes of the
+      # operator's channel, and the playbook slice its trigger alone needs. The opening rules are the slice of a
+      # review entry, the command chapter the slice of a command wake. A job-done or operator-edit job has no
+      # slice of its own and is handed the common playbook and the markdown shapes alone.
+      # The remaining slices (report, landing, dispatch reference) are never handed over up front; the
+      # coordinator reads them on demand when a condition the common playbook names calls for them.
+
+      # the common playbook, the channel's markdown part and the trigger's own slice, folded into the job's
+      # config.json on top of whatever the daemon already unions in from the routine registration
+      # (`dev.plugin-boundaries.md` § 1c)
+      JobKey.PROTOCOLS: list(_TRIGGER_PROTOCOLS.get(trigger, _COMMON_PROTOCOLS)),
   }
   job_id = str(core_dispatch_job(repo, bundle).get(JobKey.JOB_ID, ""))
 
@@ -888,10 +966,10 @@ def dispatch_job_done(repo: Path, asset_note: Path, dedup_hint: str) -> dict:
   """
   Dispatch a `job-done` coordinator wake directly, without a git item.
 
-  The postman calls this the moment a writer's job goes DONE: no payload commit is made
-  any more, so no git-watch item can carry the wake — the postman raises the sidecar flag
-  and queues the coordinator itself. The coordinator lands the payload with `collect-job`
-  inside its own wake and commits once.
+  The postman calls this for a document whose coordinator job is not live once a writer's job
+  goes DONE: no payload commit is made any more, so no git-watch item can carry the wake — the
+  postman raises the sidecar flag and queues the coordinator itself. The coordinator lands the payload with
+  `collect-job` inside its own wake and commits once.
 
   Guarantees:
     - At most one coordinator job runs per document across both dispatch paths: a live

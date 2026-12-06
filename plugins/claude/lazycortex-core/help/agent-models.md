@@ -1,13 +1,13 @@
 ---
 chapter_type: block
 summary: Assign model tiers to every agent, prune dead entries, and register non-Anthropic provider endpoints for expert jobs to spawn against.
-last_regen: 2026-12-05
+last_regen: 2026-12-06
 no_diagram: true
 source_skills:
   - lazy-core.agent-models
   - lazy-core.agent-models-seed
   - lazy-core.providers
-source_sha: 23ae3b6c222e1796ea3197279b363ddad07b19d7
+source_sha: 52fccaba357fda57e7c39544502063dcdd445c8a
 surface_sha: 53fc2b3e92d85c93ea632e8fbfb326fed5b0628b54d0d05d34349ba818a07f61
 ---
 # Per-agent model routing

@@ -14,14 +14,28 @@ source_skills:
   - lazy-js.audit
   - lazy-js.check-style
   - lazy-js.install
-last_regen: 2026-12-05
-source_sha: 905fc9fd430d5916ccd39425a773f25c551f5983
-surface_sha: 8c863eef9cb88e142628001091b0b3527671fa8cf4a5a7c13d7bd492727e2687
+last_regen: 2026-12-06
+source_sha: 65e76988b6d2d4ce0ccfe201b82eaef5ac30f2e6
+surface_sha: 1fd14b1540177d5e95d08841d824415db475e3cd634473c7cee7e74263f06807
 ---
 
 # Troubleshooting
 
 This chapter covers what can go wrong when you set up lazycortex-js (`/lazy-js.install`), verify the setup (`/lazy-js.audit`) or review your changes (`/lazy-js.check-style`). Each entry gives the symptom, the likely cause and the fix.
+
+---
+
+**Symptom**
+
+An install phase call exits with code 2 and names the path it was given. Nothing was written.
+
+**Likely cause**
+
+The repo root passed to the phase was not acceptable. It was a relative path, a path that does not exist, a subdirectory of a checkout instead of the checkout's top level, or a path outside any git repository when the call did not carry the `--outside-git` flag.
+
+**Fix**
+
+Resolve the repo root again as Step 1 of the install describes: the absolute path of the repo's top level (in a headless run, the `repo=` path you were given). Outside git, every phase call carries `--outside-git` after the path. Then run `/lazy-js.install` again.
 
 ---
 

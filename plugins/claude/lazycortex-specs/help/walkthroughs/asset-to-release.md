@@ -1,7 +1,7 @@
 ---
 chapter_type: walkthrough
 summary: Take one spec asset from a blank slate through its approved design to its publication in a product release.
-last_regen: 2026-11-28
+last_regen: 2026-12-06
 diagram_spec:
   anchor: "How the journey flows"
   request: "Sequence diagram showing the lifecycle of one asset: lazy-spec.create-asset scaffolds and authors the asset, lazy-spec.set-stage marks the design approved, lazy-spec.flip-gate closes spec_design_done, the operator ticks Start release and a release builds and tests the product, lazy-spec.sync-with-code reconciles code reality and proposes the release's spec_develop_done, and the operator's Publish tick sets the asset's spec_released."
@@ -10,8 +10,8 @@ source_skills:
   - lazy-spec.set-stage
   - lazy-spec.flip-gate
   - lazy-spec.sync-with-code
-source_sha: 2f7cbc6131378ad2fb07b51fdc460840760d310a
-surface_sha: 300ebf16c37d9f5c89cf2d7d69cbe3a2f099cf0d5358f99ca68d8a6f41450522
+source_sha: d68a8a1d7b86ade0241a3e5e79ed749ac925abca
+surface_sha: 7465459b648c7e143993acd37c1c09bbe18595943f395a27d69444918b998550
 ---
 # How do I take an asset from creation all the way to release?
 

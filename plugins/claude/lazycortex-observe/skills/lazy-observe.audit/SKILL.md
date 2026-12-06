@@ -11,7 +11,7 @@ The run follows the shared audit shape in `plugins/claude/lazycortex-core/refere
 
 ## Execution discipline (MANDATORY — read before any action)
 
-This skill has 8 ordered steps. The executing agent MUST NOT skip, merge, reorder, or silently omit any step. To make dropped steps structurally impossible:
+This skill has 9 ordered steps. The executing agent MUST NOT skip, merge, reorder, or silently omit any step. To make dropped steps structurally impossible:
 
 1. **Before calling any other tool**, write out the step ledger — one line per step below, each marked `pending` — no merging, no abbreviation, no renaming. The canonical list (use these titles verbatim):
    - `Step 1 — Read answer file`
@@ -21,6 +21,7 @@ This skill has 8 ordered steps. The executing agent MUST NOT skip, merge, reorde
    - `Step 5 — Agent self-metrics show successful remote_write`
    - `Step 6 — Observer URL reachable`
    - `Step 7 — WAL directory bounds`
+   - `Step 8 — Grafana alert rules current`
    - `Step 9 — Report`
 2. **Re-emit the ledger line for each step — `in_progress` on enter, `completed` on exit.** Each check step ends with one of `PASS` / `INFO` / `WARN` / `FAIL`.
 3. **Do not reach the Report step until the ledger shows every prior task `completed`.**
@@ -124,9 +125,25 @@ Outcomes:
 - `INFO empty` — the agent has written no WAL yet; nothing to act on.
 - `WARN oversized` — the observer was offline long enough to accumulate WAL beyond expected bounds → leave it alone and fix the observer (Step 6's route); the WAL drains itself once the observer is back, and truncating it by hand drops samples.
 
+## Step 8 — Grafana alert rules current
+
+```
+Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/install.py" alerts-check)
+```
+
+It prints `{"outcome", "dir", "file"}` and writes nothing. It compares the installed `lazycortex-runtime.yaml` in Grafana's alerting provisioning directory with the file `/lazy-observe.install` would write now.
+
+Outcomes:
+
+- `PASS current` — the installed rules match the shipped ones.
+- `INFO skipped-no-grafana` — no Grafana provisioning directory on this host; nothing to check.
+- `WARN missing` — Grafana is here but the plugin's alert rules are not installed, so a daemon halt alerts nobody → run `/lazy-observe.install`, then restart Grafana.
+- `WARN stale` — the installed rules differ from the shipped ones, or were retired by `/lazy-observe.uninstall` → run `/lazy-observe.install`, then restart Grafana.
+- `WARN skipped-no-datasource` — no single Prometheus data source with a `uid` was found beside the alerting directory → record it as `grafana_datasource_uid` in `${XDG_CONFIG_HOME:-~/.config}/lazycortex/observe.toml`, then run `/lazy-observe.install`.
+
 ## Step 9 — Report
 
-Render a markdown report. One line per Step 1–7 in the contract's finding shape:
+Render a markdown report. One line per Step 1–8 in the contract's finding shape:
 
 ```
 [<SEVERITY>] <step name> — <what is wrong>; <repair route>

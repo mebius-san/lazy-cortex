@@ -57,7 +57,10 @@ _CONTEXT_NAME = "name"
 # The values of the three keys, as the install seeds them on a new `code-report` class.
 _SEEDED_REPORT = True
 _SEEDED_PROTOCOL = "lazycortex-specs:lazy-spec.build-job"
-_SEEDED_PROTOCOLS = ( "lazycortex-specs:lazy-spec.expert-signals-protocol", _SEEDED_PROTOCOL )
+_SEEDED_PROTOCOLS = (
+    "lazycortex-specs:lazy-spec.expert-signals-protocol", "lazycortex-core:lazy-core.markdown-expert-signals",
+    _SEEDED_PROTOCOL,
+)
 _SEEDED_CONTEXT = {
     "name": "build-branch.json",
     "command": [ "lazycortex-specs", "build-registry", "get", "{doc}", "--backfill" ],

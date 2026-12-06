@@ -1,14 +1,14 @@
 ---
 chapter_type: faq
 summary: Common operator questions about installing, running, and maintaining the lazycortex-observe metrics shipper.
-last_regen: 2026-12-02
+last_regen: 2026-12-06
 no_diagram: true
 source_skills:
   - lazy-observe.install
   - lazy-observe.uninstall
   - lazy-observe.audit
-source_sha: c9994369a1d6afb873b8a186908350ba251cb97a
-surface_sha: 73616572ed5c14828bb3fa615ed77661f033643d7037ae74c9c2f25668926576
+source_sha: a3a858a536b82e40462fd1e23d64406f23ef511a
+surface_sha: 33ec12665867cb2b6ad6e6ccef691f8160c1c04c721a1b73c02bd2c559ee6f73
 ---
 # Frequently asked questions
 
@@ -53,6 +53,16 @@ If this host has no local Grafana (or the probe can't find its provisioning tree
 
 ---
 
+## Does the installer set up Grafana alert rules too?
+
+Yes, on the same hosts where it sets up dashboards. After the dashboards, `/lazy-observe.install` writes one file, `lazycortex-runtime.yaml`, into Grafana's alerting provisioning directory, so a daemon halt, a failing expert, or a silent scrape target reaches you through Grafana. It writes no contact point and no notification policy: Grafana sends an alert only to the contact point its notification policy names, and setting that up is yours. Rule UIDs never change, so a re-run updates the rules instead of adding copies.
+
+The rules query your Prometheus data source by its UID, which the installer finds on its own and never asks for. If it cannot find exactly one Prometheus data source with a `uid` beside the alerting directory, the step reports `skipped-no-datasource`; the fix is to record the UID as `grafana_datasource_uid` in `${XDG_CONFIG_HOME:-~/.config}/lazycortex/observe.toml` and re-run. A host with no local Grafana reports `skipped-no-grafana`, which is expected, not a failure.
+
+Grafana reads alert rules only at startup. If the rules are installed but Grafana shows none, restart Grafana.
+
+---
+
 ## How do I change my agent kind, remote_write URL, or auth after the first install?
 
 Agent kind, remote_write URL, and auth kind are all **read-first**: once `/lazy-observe.install` has collected and persisted a value, every later run reuses it silently — the wizard does not re-ask, and it does not offer a keep-or-overwrite choice either.
@@ -92,7 +102,7 @@ Yes. When the installer asks for auth kind and token source, choose `env`. The a
 
 ## Does uninstalling delete my observer URL and token?
 
-No, not by default. `/lazy-observe.uninstall` removes the running service, the rendered agent config, and the service unit file. It asks whether to also delete the WAL and log directories (default: keep). It then asks separately whether to delete the answer file (`observe.toml`) and the token file — the default there is also keep. If you answer keep, a future `/lazy-observe.install` picks up your existing URL, auth choice, and username automatically and silently — no confirmation question, no re-asking. Choose wipe only if you want a completely clean slate or need to change a previously-recorded value (see "How do I change my agent kind, remote_write URL, or auth after the first install?" above).
+No, not by default. `/lazy-observe.uninstall` removes the running service, the rendered agent config, and the service unit file, and it retires the plugin's Grafana alert rules. Grafana keeps a provisioned rule after its file is deleted, so the uninstaller rewrites the plugin's own `lazycortex-runtime.yaml` into delete entries and leaves the file in place; your own rule files are never touched, and the rules leave Grafana when it restarts. A later `/lazy-observe.install` writes the rules back. It asks whether to also delete the WAL and log directories (default: keep). It then asks separately whether to delete the answer file (`observe.toml`) and the token file — the default there is also keep. If you answer keep, a future `/lazy-observe.install` picks up your existing URL, auth choice, and username automatically and silently — no confirmation question, no re-asking. Choose wipe only if you want a completely clean slate or need to change a previously-recorded value (see "How do I change my agent kind, remote_write URL, or auth after the first install?" above).
 
 ---
 
@@ -104,7 +114,7 @@ Nothing breaks. Every step treats an already-absent target as a silent no-op, ne
 
 ## How do I check whether the pipeline is working end-to-end?
 
-Run `/lazy-observe.audit`. It runs seven checks in sequence and writes nothing — it never restarts a service, edits a config, or touches WAL/answer-file contents, and its report is its only output. The checks: it reads your answer file (or, if that file is absent, checks whether collection is already working on this host anyway — see the next question), confirms the service unit is loaded and the agent process is up, verifies every local lazycortex-core daemon's `/metrics` endpoint contains `lazycortex_runtime_*` series, checks the agent's own self-metrics for a non-zero remote_write success rate (or, in integrate mode, that the scrape-targets file exists and matches the daemon count), reaches out to your observer URL to confirm it's reachable, and reports the WAL directory size. Each check resolves to `PASS`, `INFO`, `WARN`, or `FAIL` with a one-line suggested fix — `INFO` marks a check that found nothing actionable, such as a WAL directory that hasn't been written to yet. It is safe to run at any time.
+Run `/lazy-observe.audit`. It runs eight checks in sequence and writes nothing — it never restarts a service, edits a config, or touches WAL/answer-file contents, and its report is its only output. The checks: it reads your answer file (or, if that file is absent, checks whether collection is already working on this host anyway — see the next question), confirms the service unit is loaded and the agent process is up, verifies every local lazycortex-core daemon's `/metrics` endpoint contains `lazycortex_runtime_*` series, checks the agent's own self-metrics for a non-zero remote_write success rate (or, in integrate mode, that the scrape-targets file exists and matches the daemon count), reaches out to your observer URL to confirm it's reachable, reports the WAL directory size, and finally compares the Grafana alert rules installed on this host with the ones the installer would write now (`PASS current`, or `WARN missing` / `WARN stale` with the fix: run `/lazy-observe.install`, then restart Grafana; a host with no Grafana is `INFO skipped-no-grafana`). Each check resolves to `PASS`, `INFO`, `WARN`, or `FAIL` with a one-line suggested fix — `INFO` marks a check that found nothing actionable, such as a WAL directory that hasn't been written to yet. It is safe to run at any time.
 
 ---
 
@@ -126,7 +136,7 @@ The `/metrics` endpoint is serving data from the lazycortex-core daemon, but no 
 
 This release also tightens what counts as a finished job: the runtime is fail-closed, so an expert response that's missing `outcome`, carries an unrecognized value, or otherwise doesn't prove the work completed is now counted `failed` rather than `done` in `expert_jobs_total`. Silence from an expert is a failure, not a free pass.
 
-Three alerts in `plugins/claude/lazycortex-observe/alerts/lazycortex-runtime.rules.yml` watch this: `LazyCortexExpertJobsFailing` fires when a job on a repo/expert finishes with any outcome other than `done` in the last 15 minutes; `LazyCortexDeadLetterQueueGrowing` fires when bundles sit parked in `failed`, `deferred`, or `dead` state for 30+ minutes; `LazyCortexIncidentsOpening` fires when the error ledger opens a new incident, by kind and cause, in the last 15 minutes. All three annotations point you at `"${LAZYCORTEX_PYTHON:-python3}" <core-cli> error-list --repo <repo>` to triage.
+Three alerts in `plugins/claude/lazycortex-observe/alerts/lazycortex-runtime.rules.yml` watch this: `LazyCortexExpertJobsFailing` fires when a job on a repo/expert finishes with any outcome other than `done` in the last 15 minutes; `LazyCortexDeadLetterQueueGrowing` fires when bundles sit parked in `failed`, `deferred`, or `dead` state for 30+ minutes; `LazyCortexIncidentsOpening` fires when the error ledger opens a new incident, by kind and cause, in the last 15 minutes. All three annotations point you at `"${LAZYCORTEX_PYTHON:-python3}" <core-cli> error-list --repo <repo>` to triage. On a host with local Grafana, `/lazy-observe.install` also provisions Grafana alert rules (see "Does the installer set up Grafana alert rules too?" above).
 
 ---
 

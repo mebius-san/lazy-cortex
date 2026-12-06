@@ -1,7 +1,7 @@
 ---
 chapter_type: block
 summary: Bootstrap and maintain lazycortex-wiki — install, configure scopes plus vault-wide axes/domains/mirror/terms/structure, and audit everything for integrity.
-last_regen: 2026-12-05
+last_regen: 2026-12-06
 diagram_spec:
   - anchor: "Install"
     request: "Flow diagram of what lazy-wiki.install seeds. It writes the wiki, structure and terms settings sections (wiki carries a repository-wide tag_axes vocabulary seeded empty and an exclude list seeded with docs/structure.md; structure carries its own, separate exclude list seeded with two mandatory entries, docs/structure.md and .memory/**, so neither the map's own commit nor an expert's memory-note commit ever re-wakes the structure-scan routines) and unions the doc-kind axis into that repository-wide vocabulary; composes the wiki.curator, wiki.terms-curator, wiki.structure-curator and wiki.tag-curator experts unconditionally; registers lazy-wiki.scan, lazy-wiki.scan-deletes, lazy-wiki.relink-weekly, lazy-wiki.doctor-apply and lazy-wiki.tag-normalize unconditionally too — no daemon gate withholds any of it; adds the wiki.domain-writer expert and its three domain routines (scan, weekly full pass, collect) only when wiki.domains is configured, and one lazy-wiki.mirror-sync.<scope-id> routine per scope carrying a mirror block; overwrites every diverged rule mirror from the shipped source without prompting; then hands over to lazy-wiki.configure."
@@ -14,8 +14,8 @@ source_skills:
   - lazy-wiki.configure
   - lazy-wiki.audit
   - lazy-wiki.help
-source_sha: da0fffbeb8ca6fbaabb34b81b20674cc84033ee0
-surface_sha: 6082cc06da66f8bd40c867287b8d1cf93a0d6aa562a83af8e0c429c622f4bf5d
+source_sha: 59ee24f0e4c1dd3e58e597f7d8535dc36a34f659
+surface_sha: 24f3571d0559b028ce2fe91dd6e9f85249db10e7cd8c1103544d15f99762d8f5
 ---
 # Bootstrap and maintain lazycortex-wiki
 
@@ -53,7 +53,7 @@ In a repository with nested projects, install and the configure wizard edit the 
 
 Every wiki expert queues behind the rest. The runtime serves ready jobs by the expert's `priority`, lower first, and an entry with no `priority` counts as 100. The wiki experts keep generated files in step with documents someone else just changed, so their jobs should wait until no other expert has a job ready. Install therefore seeds `priority: 500` on all five wiki experts — `wiki.curator`, `wiki.terms-curator`, `wiki.structure-curator`, `wiki.tag-curator`, and `wiki.domain-writer` when `wiki.domains` is configured. An expert entry already on record that lacks the key gets it on the next install run, with no question; a `priority` already on record is yours and is never rewritten. The install report carries one `experts.<expert-key>/priority: seeded|kept` line per existing wiki expert entry, so you can see which entries were backfilled and which kept their own value.
 
-Every wiki expert also runs with only the plugins its work names. A job loads the skills, agents, rules and start-up hooks of every plugin it keeps, and pays for them on each turn, so install seeds a `plugins` list on each of the same five entries: the wiki plugin (for its CLI and navigation rules) and the obsidian plugin (for vault-safe markdown) on every one, plus the diagram plugin on `wiki.curator` and `wiki.domain-writer`, the two writers that follow the markdown-style protocol. As with `priority`, an entry already on record that lacks the key gets it on the next install run with no question, and a `plugins` list already on record is yours and is never rewritten. The install report carries one `experts.<expert-key>/plugins: seeded|kept` line per existing wiki expert entry.
+Every wiki expert also runs with only the plugins its work names. A job loads the skills, agents, rules and start-up hooks of every plugin it keeps, and pays for them on each turn, so install seeds a `plugins` list on each of the same five entries: the wiki plugin (for its CLI and navigation rules) and the obsidian plugin (for vault-safe markdown) on every one, plus the diagram plugin on `wiki.curator` and `wiki.domain-writer`, the two writers that follow the markdown prose protocol (`lazycortex-core:lazy-core.markdown-prose`). Install also attaches that same protocol to the routines that dispatch those writers: `lazy-wiki.scan` and `lazy-wiki.relink-weekly` for `wiki.curator`, and, when `wiki.domains` is configured, `lazy-wiki.domain-scan` and `lazy-wiki.domain-full` for `wiki.domain-writer`. The attachment is a union, so a protocol you added to a routine yourself stays. As with `priority`, an entry already on record that lacks the key gets it on the next install run with no question, and a `plugins` list already on record is yours and is never rewritten. The install report carries one `experts.<expert-key>/plugins: seeded|kept` line per existing wiki expert entry.
 
 On every run, install also brings the three structure-scan routines' `path_filter` current without a question: it is derived from the `structure` section and from the dictionary directories of your terms scopes (which the map never describes), so a routine registered before a terms scope named its directory is healed on the next install.
 

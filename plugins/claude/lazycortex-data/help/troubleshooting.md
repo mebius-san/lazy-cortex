@@ -3,7 +3,7 @@ chapter_type: troubleshooting
 summary: Common failure modes of lazycortex-data install and check-style — symptoms, likely causes, and fixes.
 diagram_spec:
   - anchor: "When install stops"
-    request: "Decision tree routing by the install step that stopped (rules files, cli folder, PATH, templates, yamllint via uvx or missing, expert tiers with no entries, expert registration failed, project.toml manual edit); each leaf names the troubleshooting entry that solves it"
+    request: "Decision tree routing by the install step that stopped (exit code 2 naming a path, rules files, cli folder, PATH, templates, yamllint via uvx or missing, expert tiers with no entries, expert registration failed, project.toml manual edit); each leaf names the troubleshooting entry that solves it"
     kind_hint: decision-tree
   - anchor: "When check-style misbehaves"
     request: "Decision tree routing by the check-style problem (missing cli/chk-data wrapper, yamllint version in the yml phase, listing-failed, clean Step 4 after issues in Step 3, review-pending); each leaf names the troubleshooting entry that solves it"
@@ -11,11 +11,21 @@ diagram_spec:
 source_skills:
   - lazy-data.install
   - lazy-data.check-style
-last_regen: 2026-12-03
-source_sha: 1b62453c4ad8bc1505ed6d5a52d3757a589215a2
-surface_sha: 946054c1297b8c5f2c0c784c8a3e9e8f7421e692cdbae6a4eddf7dfd5b340094
+last_regen: 2026-12-06
+source_sha: 65e76988b6d2d4ce0ccfe201b82eaef5ac30f2e6
+surface_sha: b578b6e0dca06e2951eb15c2935b218041fdc53eb02828973dd6a84fe9b39842
 ---
 # Troubleshooting
+
+## An install step exits with code 2 and names a path
+
+**Symptom**: one of the install steps stops with exit code 2 and prints the path it was given. Nothing was written.
+
+**Likely cause**: the repository root the install worked with was not usable. It was a relative path, a path that does not exist, a subdirectory of a checkout rather than the checkout's top level, or a directory outside any git repository that was passed without the outside-git flag.
+
+**Fix**: run `/lazy-data.install` again from inside the repository, so the root is resolved afresh as the top-level directory of your checkout. Outside a git repository the install passes the outside-git flag itself, with a warning in its report. Because the failed step wrote nothing, the re-run is safe.
+
+---
 
 ## Install stops in Step 1 with a missing file under `rules/`
 
@@ -161,44 +171,94 @@ surface_sha: 946054c1297b8c5f2c0c784c8a3e9e8f7421e692cdbae6a4eddf7dfd5b340094
 
 ### When install stops
 
+#### Early install steps
+
 ```mermaid
 %%{init: {'themeVariables':{'lineColor':'#000','textColor':'#000','edgeLabelBackground':'#fff'},'themeCSS':'.edgeLabel{background-color:transparent!important}.edgeLabel p{background-color:transparent!important}','flowchart':{'diagramPadding':5,'useMaxWidth':true}}}%%
 flowchart TD
-  whichStep{"Which install step stopped?"}
+  whichStepStopped{"Which early install step stopped?"}
 
-  rulesMissing["Troubleshooting entry: missing file under rules/"]
-  step2Failed["Troubleshooting entry: failed in Step 2"]
-  pathWarning["Troubleshooting entry: path-warning"]
-  exitCode3["Troubleshooting entry: exit code 3 in Step 5"]
-  yamllintViaUvx["Troubleshooting entry: yamllint-via-uvx"]
-  yamllintMissing["Troubleshooting entry: yamllint-missing"]
-  noEntries["Troubleshooting entry: no-entries"]
-  expertFailed["Troubleshooting entry: expert-failed"]
-  projectManualEdit["Troubleshooting entry: project-manual-edit"]
+  exitCodeTwoEntry["Troubleshooting entry: an install step exits with code 2 and names a path"]
+  step1MissingFileEntry["Troubleshooting entry: install stops in Step 1 with a missing file under rules/"]
+  step2FailedEntry["Troubleshooting entry: install reports failed in Step 2"]
+  step3PathWarningEntry["Troubleshooting entry: install reports path-warning in Step 3"]
 
-  whichStep -->|"Step 1, missing file under rules/"| rulesMissing
-  whichStep -->|"Step 2, failed"| step2Failed
-  whichStep -->|"Step 3, path-warning"| pathWarning
-  whichStep -->|"Step 5, exit code 3"| exitCode3
-  whichStep -->|"Step 6, yamllint-via-uvx"| yamllintViaUvx
-  whichStep -->|"Step 6, yamllint-missing"| yamllintMissing
-  whichStep -->|"Step 7, no-entries"| noEntries
-  whichStep -->|"Step 8, expert-failed"| expertFailed
-  whichStep -->|"Step 9, project-manual-edit"| projectManualEdit
+  whichStepStopped -->|"exit code 2 naming a path"| exitCodeTwoEntry
+  whichStepStopped -->|"Step 1, missing file under rules/"| step1MissingFileEntry
+  whichStepStopped -->|"Step 2 failed"| step2FailedEntry
+  whichStepStopped -->|"Step 3 path-warning"| step3PathWarningEntry
+
+  classDef guard fill:#5f4a1e,stroke:#e2a14a,color:#fff
+  classDef success fill:#0d4d2a,stroke:#4ae290,color:#fff,stroke-width:2px
+
+  class whichStepStopped guard
+  class exitCodeTwoEntry success
+  class step1MissingFileEntry success
+  class step2FailedEntry success
+  class step3PathWarningEntry success
+```
+
+#### Tooling steps
+
+```mermaid
+%%{init: {'themeVariables':{'lineColor':'#000','textColor':'#000','edgeLabelBackground':'#fff'},'themeCSS':'.edgeLabel{background-color:transparent!important}.edgeLabel p{background-color:transparent!important}','flowchart':{'diagramPadding':5,'useMaxWidth':true}}}%%
+flowchart TD
+  whichStep{"Which tooling install step stopped?"}
+  step5Failed{"Install exits with code 3 in Step 5?"}
+  step6Report{"Which Step 6 report does install show?"}
+
+  exitCode3Entry["Troubleshooting entry: Install exits with code 3 in Step 5"]
+  yamllintUvxEntry["Troubleshooting entry: Install reports yamllint-via-uvx in Step 6"]
+  yamllintMissingEntry["Troubleshooting entry: Install reports yamllint-missing in Step 6"]
+
+  whichStep -->|Step 5| step5Failed
+  whichStep -->|Step 6| step6Report
+  step5Failed -->|exit code 3 on templates| exitCode3Entry
+  step6Report -->|yamllint-via-uvx| yamllintUvxEntry
+  step6Report -->|yamllint-missing| yamllintMissingEntry
 
   classDef guard fill:#5f4a1e,stroke:#e2a14a,color:#fff
   classDef success fill:#0d4d2a,stroke:#4ae290,color:#fff,stroke-width:2px
 
   class whichStep guard
-  class rulesMissing success
-  class step2Failed success
-  class pathWarning success
-  class exitCode3 success
-  class yamllintViaUvx success
-  class yamllintMissing success
-  class noEntries success
-  class expertFailed success
-  class projectManualEdit success
+  class step5Failed guard
+  class step6Report guard
+  class exitCode3Entry success
+  class yamllintUvxEntry success
+  class yamllintMissingEntry success
+```
+
+#### Expert and project steps
+
+```mermaid
+%%{init: {'themeVariables':{'lineColor':'#000','textColor':'#000','edgeLabelBackground':'#fff'},'themeCSS':'.edgeLabel{background-color:transparent!important}.edgeLabel p{background-color:transparent!important}','flowchart':{'diagramPadding':5,'useMaxWidth':true}}}%%
+flowchart TD
+  stoppedStep{"Which install step stopped?"}
+  step7Stop{"Step 7 expert tiers with no entries?"}
+  step8Stop{"Step 8 expert registration failed?"}
+  step9Stop{"Step 9 project.toml manual edit?"}
+
+  noEntriesEntry["Entry: Install answers no-entries in Step 7"]
+  expertFailedEntry["Entry: Install reports expert-failed in Step 8"]
+  projectManualEditEntry["Entry: Install reports project-manual-edit in Step 9"]
+
+  stoppedStep -->|expert tiers step| step7Stop
+  stoppedStep -->|expert registration step| step8Stop
+  stoppedStep -->|project install step| step9Stop
+  step7Stop -->|yes, no entries| noEntriesEntry
+  step8Stop -->|yes, registration failed| expertFailedEntry
+  step9Stop -->|yes, manual edit needed| projectManualEditEntry
+
+  classDef guard fill:#5f4a1e,stroke:#e2a14a,color:#fff
+  classDef success fill:#0d4d2a,stroke:#4ae290,color:#fff,stroke-width:2px
+
+  class stoppedStep guard
+  class step7Stop guard
+  class step8Stop guard
+  class step9Stop guard
+  class noEntriesEntry success
+  class expertFailedEntry success
+  class projectManualEditEntry success
 ```
 
 ### When check-style misbehaves

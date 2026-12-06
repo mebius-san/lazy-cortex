@@ -68,6 +68,7 @@ USAGE = ("usage: lazycortex-core <subcommand> [args...]\n"
          "dispatch-job, collect-job, consume-job, retire-jobs, cancel-job, lookup-expert, scaffold, file-sync, "
          "ensure-dirs, move-file, "
          "remote-mirror, safe-pull, error-record, error-list, settings-get, settings-set, settings-localize, "
+         "markdown-style-split, "
          "resolve-language, "
          "routine-ensure-filter, permission-allow, add-protocols, detect-scope, daemon-pause, daemon-resume, "
          "daemon-list, metrics-alloc-port, metrics-scrape-file, sandbox-sync, sandbox-audit, index-guard, "
@@ -797,6 +798,7 @@ _DELEGATED = {
   "settings-get":          ( "settings_cli", "cmd_settings_get" ),
   "settings-set":          ( "settings_cli", "cmd_settings_set" ),
   "settings-localize":     ( "settings_localize", "cmd_settings_localize" ),
+  "markdown-style-split":  ( "markdown_style_split", "cmd_markdown_style_split" ),
   _Verb.MIGRATE_PLAN:      ( "migration_cli", "cmd_migrate_plan" ),
   _Verb.MIGRATE_STAMP:     ( "migration_cli", "cmd_migrate_stamp" ),
   _Verb.MIGRATE_RELEASE:   ( "migration_cli", "cmd_migrate_release" ),

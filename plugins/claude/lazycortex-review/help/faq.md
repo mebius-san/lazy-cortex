@@ -1,7 +1,7 @@
 ---
 chapter_type: faq
 summary: Answers to common questions about installing, configuring, and running the lazycortex-review document-review loop.
-last_regen: 2026-12-05
+last_regen: 2026-12-06
 no_diagram: true
 source_skills:
   - lazy-review.install
@@ -12,8 +12,8 @@ source_skills:
   - lazy-review.stop
   - lazy-review.finalize
   - lazy-review.audit
-source_sha: 1d78c53f345546963fcfc778bb354fee005a0dff
-surface_sha: dfc4932c3c22477c249dffe6241876fbec1b3058ebbeb07bfc73d7c1613a2ca6
+source_sha: 9d9d6fd4bb799e634607683ef935649671177aaf
+surface_sha: ee8a507df689b929c86b31fb408ecf8ca8a4bfcf61b147a972500e446bc4878b
 ---
 # Frequently asked questions
 
@@ -31,7 +31,7 @@ Three routines carry the review loop: `lazy-review.coordinator-watch` (the git-w
 
 ## Does `/lazy-review.install` ask me to pick protocols for the coordinator routine?
 
-No. `lazy-review.coordinator-watch` always carries two mandatory protocols, attached automatically with no prompt: the coordination playbook the woken coordinator reasons from, and `lazy-core.markdown-style` (every wake produces markdown in the vault). The coordinator is a system expert, so its protocol set is fixed by design — install never offers optional protocols for its routine. If you want to attach an extra protocol to the routine yourself, run `/lazy-routine.offer-protocols` directly; that skill is the operator-facing channel for it, not an install sub-step. (`lazy-review.collect` and `lazy-review.sanitize` take no protocols; neither dispatches an agent.)
+No. `lazy-review.coordinator-watch` carries one mandatory protocol, attached automatically with no prompt: the coordination playbook the woken coordinator reasons from. Install also seeds `review.protocols` with `lazy-core.markdown-dispatcher-callouts` and `lazy-core.markdown-prose`, which apply to every writer job. The coordinator is a system expert, so its protocol set is fixed by design — install never offers optional protocols for its routine. If you want to attach an extra protocol to the routine yourself, run `/lazy-routine.offer-protocols` directly; that skill is the operator-facing channel for it, not an install sub-step. (`lazy-review.collect` and `lazy-review.sanitize` take no protocols; neither dispatches an agent.)
 
 ---
 

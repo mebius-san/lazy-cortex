@@ -583,7 +583,7 @@ class TermDictionary:
         that name the same document are all refused, whatever their order, and none of them is applied; each
         reason names the document. A member that another rule would also refuse is still counted as a member and
         gets the conflict reason. A document one operation names twice is one document, and documents are compared
-        in their plain repo-relative form, so `specs/a.md` and `./specs/a.md` are one document.
+        in their plain repo-relative form, so `docs/a.md` and `./docs/a.md` are one document.
       - Every operation is either in `accepted`, in the order applied and as sent, or in `refused` with its position
         in the batch and its reason.
       - Raises no `JobRefusedError`, and never writes, creates or removes a term file.
@@ -638,7 +638,7 @@ class TermDictionary:
     # that name the same document are all refused, whatever their order; none of them is applied, and each
     # reason names the document. A member that another rule would also refuse is still counted as a member
     # and gets the conflict reason. A document that one operation names twice is one document, and documents
-    # are compared in their plain repo-relative form, so `specs/a.md` and `./specs/a.md` are one document.
+    # are compared in their plain repo-relative form, so `docs/a.md` and `./docs/a.md` are one document.
 
     # Contract:
     # Two terms whose names give one file name never both survive a batch.
@@ -1226,7 +1226,7 @@ class _Batch:
     """
     Check that an operation names only documents of the job.
 
-    Each document is compared in its plain repo-relative form, so `./specs/a.md` is `specs/a.md`.
+    Each document is compared in its plain repo-relative form, so `./docs/a.md` is `docs/a.md`.
 
     Args:
       files: The documents the operation names.

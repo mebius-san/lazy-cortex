@@ -11,9 +11,9 @@ source_skills:
   - lazy-html.audit
   - html_install_phases.py
   - html_audit_checks.py
-last_regen: 2026-12-05
-source_sha: a1dbf486819ab2b19517f2a6bf1cdd1d16392911
-surface_sha: deceb624ab6b004c3749d314f9c436f044f222d9df025d0cfa1971fb6776f42e
+last_regen: 2026-12-06
+source_sha: 5799f8c41b79ed9ce83f765682fc5f6d4a482d18
+surface_sha: 38e49a9de851268c2c1925bcedc8a41e520815c5473d197bde57817df8e47eb2
 ---
 # Install and audit the markup checking setup
 
@@ -71,6 +71,7 @@ A `FAIL` in the audit is a finding, not a crash. A check that cannot read a file
 
 Install failures have their own routes:
 
+- Any step exiting with code 2 and naming the path it was given means the install refused the project root: the path was relative, does not exist, is a subdirectory of a checkout rather than its root, or lies outside a git repository and the call did not carry `--outside-git`. Nothing was written. Resolve the root again (the checkout's top-level directory, or the working directory with a warning when the project is outside git) and run `/lazy-html.install` again.
 - A missing file under `rules/` in step 1 means the plugin tree is incomplete: run `/plugin update lazycortex-html@lazycortex`, then install again.
 - Step 2 reporting `failed` means `cli/` or a file in it is not writable: fix the permissions and run again.
 - Step 3 reporting a path warning means `~/.local/bin` is not on `PATH`: add it in your shell profile. `bash ./cli/chk-html` works meanwhile.
