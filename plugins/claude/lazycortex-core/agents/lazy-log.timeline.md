@@ -1,7 +1,7 @@
 ---
 name: lazy-log.timeline
 description: "Use when the user wants what happened when — 'what changed last week', 'everything on hooks since 2026-03-01', 'walk me through the last two weeks'. Pick this over `lazy-log.recall` (ranked matches for one change) and `lazy-log.summary` (thematic narrative, no dates) when chronology is the point."
-tools: Read, Glob, Grep, Bash, Skill, Agent
+tools: Read, Glob, Grep, Bash, Skill, Agent(general-purpose, lazycortex-wiki:lazy-wiki.seeker, lazycortex-wiki:lazy-wiki.gatherer)
 model: inherit
 ---
 # Change Timeline

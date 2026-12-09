@@ -86,6 +86,7 @@ from spec_keys import (  # noqa: E402  # pylint: disable=import-error,wrong-impo
     PROTECTED_COORD_COMMANDS,
     PROTECTED_COORD_RULES,
     PROTECTED_STATUS_BRIEF,
+    TOUCHED_PATHS,
     AnsweredQuestionKey,
     AssetTypeKey,
     ConflictKey,
@@ -928,7 +929,7 @@ def _find_undeclared_type_reason(asset_dir: Path, asset_type: str) -> str | None
   return f"undeclared asset type: {asset_type}"
 
 
-def note_set_key(asset_dir: Path, key: str, raw_value: str) -> dict:
+def note_set_key(asset_dir: Path, key: str, raw_value: str, *, commit: bool = True) -> dict:
   """
   Validate and write one frontmatter key on an asset's status folder-note.
 
@@ -936,10 +937,12 @@ def note_set_key(asset_dir: Path, key: str, raw_value: str) -> dict:
   when `raw_value` does not parse into the key's expected shape, or when `key` is `spec_asset_type` and the type is
   not declared in the note's product scope. A value that already matches
   what is on disk is a no-op — no write, no commit. On a genuine change, the frontmatter is
-  rewritten and the note is committed under the `lazy-spec.note-set-key` bot identity — the key
-  and its new value ride in the commit subject; no `# History` line is appended. A key that decides which
-  bucket the asset counts in also brings the stats of every container above the asset up to date, in that
-  same commit.
+  rewritten and, unless the caller asked not to commit, the note is committed under the `lazy-spec.note-set-key`
+  bot identity — the key and its new value ride in the commit subject; no `# History` line is appended. A key that
+  decides which bucket the asset counts in also brings the stats of every container above the asset up to date,
+  in that same commit, or in the caller's own commit when the call did not commit. The icon frontmatter of the
+  note and of the refreshed container notes is repainted in either case, best-effort; a call that did not commit
+  repaints them in the working tree for the caller to commit.
 
   Guarantees:
     - A key outside the coordinator's closed writable schema is always refused with no file
@@ -949,10 +952,15 @@ def note_set_key(asset_dir: Path, key: str, raw_value: str) -> dict:
     - A value that already matches what is on disk is a no-op: no write and no commit occur.
     - A write of a key that decides the asset's bucket carries every container note above the asset whose stats
       region changed in the same commit as the asset's note, so no container is left counting the asset's old
-      state.
-    - A key write whose commit does not land leaves the working tree as it found it: the note and every container
-      note whose counts were refreshed get back the bytes they held before the write, and the exception
+      state. A call asked not to commit writes those container notes beside the asset's note and leaves them
+      uncommitted together for the caller.
+    - A committing key write whose commit does not land leaves the working tree as it found it: the note and every
+      container note whose counts were refreshed get back the bytes they held before the write, and the exception
       propagates unchanged, so a retry redoes the change instead of answering `noop` over an uncommitted note.
+    - A key write asked not to commit writes the note and refreshes the container notes exactly as a committed
+      write does, and no commit is made; the writes are left in the working tree for the caller to commit. It
+      returns the same answer a committed write returns plus `touched_paths`, the absolute paths of every note
+      the write rewrote and nothing else. Refusals and no-ops are unaffected.
 
   Args:
     asset_dir: The asset folder holding `<asset_dir.name>.md`.
@@ -960,11 +968,13 @@ def note_set_key(asset_dir: Path, key: str, raw_value: str) -> dict:
     raw_value: The value as a CLI argument string — `true`/`false` for a bool-typed key, a bare
       string for a str-typed key, a run of digits for an int-typed key, a UTC moment `YYYY-MM-DDTHH:MM:SSZ` for a
       moment-typed key, a JSON array of strings for a list-typed key.
+    commit: When False, the key is written but not committed, and the caller commits it; defaults to True.
 
   Returns:
     `{"status": "set", "key", "value"}` on a fresh write, `{"status": "noop", "key"}` when the
     value already matched, or `{"status": "refused", "key", "reason"}` when the key is unknown, the value fails to
-    parse, or the asset type is not declared in the note's product scope.
+    parse, or the asset type is not declared in the note's product scope. A write asked not to commit adds the
+    `touched_paths` key to the `set` answer, the absolute paths of every note the write rewrote.
 
   Raises:
     subprocess.CalledProcessError: When the commit or a git query it makes fails; the note and every container note
@@ -999,12 +1009,20 @@ def note_set_key(asset_dir: Path, key: str, raw_value: str) -> dict:
   # Contract:
   # A write of a key that decides which bucket the asset counts in carries every container note above the asset
   # whose stats region changed in the same commit as the asset's note; no commit of such a write leaves a container
-  # counting the asset's old state.
+  # counting the asset's old state. A call asked not to commit writes those container notes beside the asset's note
+  # and leaves them uncommitted together for the caller.
 
   # Contract:
-  # A key write whose commit does not land leaves the working tree as it found it: the note and every container
-  # note whose counts were refreshed get back the bytes they held before the write, and the exception is
+  # A committing key write whose commit does not land leaves the working tree as it found it: the note and every
+  # container note whose counts were refreshed get back the bytes they held before the write, and the exception is
   # re-raised unchanged, so a retry redoes the change instead of answering `noop` over an uncommitted note.
+
+  # Contract:
+  # A key write asked not to commit writes the note and refreshes the container notes exactly as a committed write
+  # does, and no commit is made; the writes are left in the working tree for the caller to commit. It returns the
+  # same answer a committed write returns plus `touched_paths`, the absolute paths of every note the write
+  # rewrote, the asset's note and each refreshed container note, and nothing else. Refusals and no-ops are
+  # unaffected.
 
   # guard: key outside the coordinator's closed writable schema — clean refusal, no write
   if (kind := _WRITABLE_SCHEMA.get(key)) is None:
@@ -1054,13 +1072,22 @@ def note_set_key(asset_dir: Path, key: str, raw_value: str) -> dict:
     # a key that decides the asset's bucket moves the counts of every container above it; those that changed
     # ride the note's commit, so no container ever reads a count the note no longer matches
     containers = [ container for container in above if summary_render.apply_container_stats(container) ]
-    _commit(asset_dir, note, key, value_str, containers = containers)
+    # the write is committed with its icon repaint; a caller that commits it itself gets the repaint alone
+    if commit:
+      _commit(asset_dir, note, key, value_str, containers = containers)
+    else:
+      flip_gate.repaint_notes(asset_dir, [ note, *containers ])
   # waiver: the rollback boundary catches every exception on purpose, an interrupt included — a written file
   # must never outlive a commit that did not land, and the exception is re-raised unchanged
   except BaseException:
     _restore_held(held)
     raise
-  return {_ResultKey.STATUS: _SetKeyStatus.SET, _ResultKey.KEY: key, _ResultKey.VALUE: value_str}
+  result: dict = {_ResultKey.STATUS: _SetKeyStatus.SET, _ResultKey.KEY: key, _ResultKey.VALUE: value_str}
+
+  # a caller that commits the write itself is told every note the write rewrote
+  if not commit:
+    result[TOUCHED_PATHS] = [ str(path) for path in ( note, *containers ) ]
+  return result
 
 
 def _restore_held(held: dict[Path, bytes | None]) -> None:
@@ -1369,7 +1396,8 @@ def main_set_key(argv: list[str]) -> int:
   Run `note-set-key` from the command line, printing the result as JSON.
 
   Args:
-    argv: Command-line arguments, excluding the program name and subcommand.
+    argv: Command-line arguments, excluding the program name and subcommand. `--no-commit` writes the key without
+      committing it and leaves the commit to the caller.
 
   Returns:
     Exit code: 0 on a fresh write or a no-op, 1 on a refusal, 2 when the asset note is missing.
@@ -1382,9 +1410,15 @@ def main_set_key(argv: list[str]) -> int:
   parser.add_argument("key")
   # waiver: argparse CLI signature -- positional argument name
   parser.add_argument("value")
+  # waiver: argparse CLI signature -- option flag + standard argparse action
+  parser.add_argument("--no-commit", action = "store_true")
   args = parser.parse_args(argv)
   asset_dir: Path = args.asset_dir.resolve()
-  note = asset_dir / f"{asset_dir.name}.md"
+
+  # guard: the asset's status note names its folder, so a note path is repaired into the folder it stands for
+  if asset_dir.suffix == _NOTE_SUFFIX and asset_dir.stem == asset_dir.parent.name:
+    asset_dir = asset_dir.parent
+  note = asset_dir / f"{asset_dir.name}{_NOTE_SUFFIX}"
 
   # guard: asset status folder-note must exist
   if not note.is_file():
@@ -1392,7 +1426,7 @@ def main_set_key(argv: list[str]) -> int:
     return 2
 
   # run the write and print its result as JSON on stdout; only a refused write exits non-zero
-  result = note_set_key(asset_dir, args.key, args.value)
+  result = note_set_key(asset_dir, args.key, args.value, commit = not args.no_commit)
   print(json.dumps(result))
   return 0 if result[_ResultKey.STATUS] != _SetKeyStatus.REFUSED else 1
 

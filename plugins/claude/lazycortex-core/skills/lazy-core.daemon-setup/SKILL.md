@@ -37,7 +37,7 @@ Everything derivable is derived, not asked: supervisor kind (from platform), the
 
 One key is the operator's alone and this skill neither asks nor writes it: `daemon.supervisor.dev_mode`. The operator sets it to `true` to run the daemon from the checkout's plugin sources; absent, or any other value, the daemon runs from the installed plugins.
 
-The whole `daemon.supervisor` block, `daemon.token_env`, `daemon.git.worktree_bootstrap_cmd`, the `providers` section and the switches `sandbox.enabled` / `sandbox.allowUnsandboxedCommands` are read only from the local overlay `.claude/lazy.settings.local.json` of the daemon's checkout: the daemon runs outside the sandbox and a job can write the tracked `lazy.settings.json`, so a tracked value of these keys is ignored. Every read of them below uses `--scope local`.
+The whole `daemon.supervisor` block, `daemon.token_env`, `daemon.git.worktree_bootstrap_cmd`, the `providers` section and the whole `sandbox` section count only from the local overlay of the daemon's checkout: the daemon runs outside the sandbox and a job can write the tracked settings, so a tracked value of these keys is ignored. Every read of them below is a `settings-get` call with `--scope local`.
 
 ## Step 1 — Resolve the repo
 

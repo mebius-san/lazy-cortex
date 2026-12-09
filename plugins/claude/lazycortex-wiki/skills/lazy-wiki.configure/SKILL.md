@@ -7,7 +7,7 @@ allowed-tools: Read, Edit, Write, AskUserQuestion, Skill, Bash(python3 *), Bash(
 
 Interactive wizard. Creates or edits a scope entry in `lazy.settings.json[wiki.scopes]` for the current repo — or, invoked as `/lazy-wiki.configure domains`, the `wiki.domains` section that drives domain-spec generation (see **Domains branch** below) — or, invoked as `/lazy-wiki.configure mirror`, an existing scope's nested `mirror` block that mirrors a foreign repo's markdown into the vault (see **Mirror branch** below) — or, invoked as `/lazy-wiki.configure terms`, a scope of the `terms` section that drives the terms dictionary (see **Terms branch** below) — or, invoked as `/lazy-wiki.configure structure`, the `structure` section that drives the project-structure map (see **Structure branch** below) — or, invoked as `/lazy-wiki.configure vault`, the repository-wide keys of the `wiki` section itself: the axis vocabulary `wiki.tag_axes` every scope narrows from, and the exclusion list `wiki.exclude` every scope inherits (see **Vault branch** below). Each field is collected one question at a time via `AskUserQuestion`. This wizard only collects **genuine project config that cannot be derived** — scope globs, exclude globs, and classification axes. Every path a file lands at is derived and merely announced: the topics index from the scope's own first glob, and the review-skip filter, terms dictionary, domain dictionary, and domain output directory from shipped defaults. Where a generated file sits is a preference an operator changes in edit mode on the day it matters, and asking it at setup, before there is anything in the tree to place it against, buys an answer nobody is equipped to give yet. There is no install-scope question (the wizard always edits the current repo's `lazy.settings.json`) and no environment probe.
 
-**Read-first.** Re-running for an existing scope `id` (or for an existing `wiki.domains` section) enters edit mode: each persisted value is read from `lazy.settings.json` first and shown as the current value; pressing Enter keeps it untouched. A field is re-asked only to let the operator change it — never to re-collect a value already on record.
+**Read-first.** Re-running for an existing scope `id` (or for an existing `wiki.domains` section) enters edit mode: each persisted value is read first, through the `settings-get` calls of the phases below, and shown as the current value; pressing Enter keeps it untouched. A field is re-asked only to let the operator change it — never to re-collect a value already on record.
 
 Prerequisite: `/lazy-wiki.install` has run (the `wiki` settings section exists).
 
@@ -130,7 +130,7 @@ The review-skip half is not asked either. Seed `frontmatter.review_active.not_in
 
 `index_badges` is not asked either. It is an optional list of frontmatter keys whose values the topics index shows beside each entry as `[<key>: <value>]`, so a reader sees a node's state without opening it. A sibling plugin's install seeds it — the spec catalog's install seeds `spec_stage` — or the operator writes it by hand; in edit mode it is carried over untouched, and a new scope gets none.
 
-Richer predicates (other frontmatter keys, `in` allow-lists) follow the same schema as a routine's `filter` block and are hand-editable in `lazy.settings.json` — this wizard seeds the two structural defaults and collects nothing.
+Richer predicates (other frontmatter keys, `in` allow-lists) follow the same schema as a routine's `filter` block, and the operator may edit `lazy.settings.json` by hand to add them — this wizard seeds the two structural defaults and collects nothing.
 
 Outcome: `derived`.
 
@@ -164,7 +164,7 @@ Outcome: `refreshed`, `unchanged`, or `absent`.
 
 ## Domains branch — `/lazy-wiki.configure domains`
 
-Configures `lazy.settings.json[wiki.domains]` — the section that drives domain-spec generation (`Domain(…)` blocks in code → docs under the output tree). Canonical task list for this branch (create these instead of the scope phases, titles verbatim):
+Creates or edits `lazy.settings.json[wiki.domains]` — the section that drives domain-spec generation (`Domain(…)` blocks in code → docs under the output tree). Canonical task list for this branch (create these instead of the scope phases, titles verbatim):
 
 - `Domains 1 — Verify install + load settings`
 - `Domains 2 — Collect code globs`
@@ -263,7 +263,7 @@ Outcome: `written`.
 
 ## Mirror branch — `/lazy-wiki.configure mirror`
 
-Configures the nested `mirror` block of an **existing** scope in `lazy.settings.json[wiki.scopes][<id>]` — the block that drives `"${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-wiki" mirror-sync <id>`: the source repo is cloned into the gitignored runtime dir and its markdown lands under `mirror_path` as ordinary wiki nodes. Canonical task list for this branch (create these instead of the scope phases, titles verbatim):
+Creates or edits the nested `mirror` block of an **existing** scope in `lazy.settings.json[wiki.scopes][<id>]` — the block that drives `"${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-wiki" mirror-sync <id>`: the source repo is cloned into the gitignored runtime dir and its markdown lands under `mirror_path` as ordinary wiki nodes. Canonical task list for this branch (create these instead of the scope phases, titles verbatim):
 
 - `Mirror 1 — Verify install + pick scope`
 - `Mirror 2 — Collect url + branch`
@@ -358,7 +358,7 @@ Outcome: `written` and `coverage-<refreshed|unchanged|absent>`.
 
 ## Terms branch — `/lazy-wiki.configure terms`
 
-Configures one scope of `lazy.settings.json[terms.scopes]` — the terms dictionary that keeps one concept from growing a second name. A scope declares which documents the dictionary serves, which directory holds it — one markdown file per term — and which of those documents are **not** term sources. The wiki code keeps every dictionary directory out of the wiki scan, the structure watch, the term sources and the curator's link edits on its own; nothing here fences it. Canonical task list for this branch (create these instead of the scope phases, titles verbatim):
+Creates or edits one scope of `lazy.settings.json[terms.scopes]` or removes it — the terms dictionary that keeps one concept from growing a second name. A scope declares which documents the dictionary serves, which directory holds it — one markdown file per term — and which of those documents are **not** term sources. The wiki code keeps every dictionary directory out of the wiki scan, the structure watch, the term sources and the curator's link edits on its own; nothing here fences it. Canonical task list for this branch (create these instead of the scope phases, titles verbatim):
 
 - `Terms 1 — Verify install + pick scope + mode`
 - `Terms 2 — Collect paths globs`
@@ -530,7 +530,7 @@ Outcome: `printed`.
 
 ## Structure branch — `/lazy-wiki.configure structure`
 
-Configures `lazy.settings.json[structure]` — the section that drives the project-structure map `docs/structure.md`. The map's path is fixed by convention and is not asked. Canonical task list for this branch (create these instead of the scope phases, titles verbatim):
+Creates or edits `lazy.settings.json[structure]` — the section that drives the project-structure map `docs/structure.md`. The map's path is fixed by convention and is not asked. Canonical task list for this branch (create these instead of the scope phases, titles verbatim):
 
 - `Structure 1 — Verify install + load section`
 - `Structure 2 — Collect depth_profiles`
@@ -637,7 +637,7 @@ Print one pointer (no questions):
 
 ## Vault branch — `/lazy-wiki.configure vault`
 
-Configures the three repository-wide keys of `lazy.settings.json[wiki]` — `tag_axes`, the closed axis vocabulary every scope narrows from; `exclude`, the glob list unioned into every scope's `exclude_paths`; and `language`, the optional ISO 639-1 code the wiki's writers write in. No other branch reaches them: the scope branch only narrows the vocabulary and only adds exclusions on top of this list. Canonical task list for this branch (create these instead of the scope phases, titles verbatim):
+Creates or edits the three repository-wide keys of `lazy.settings.json[wiki]` — `tag_axes`, the closed axis vocabulary every scope narrows from; `exclude`, the glob list unioned into every scope's `exclude_paths`; and `language`, the optional ISO 639-1 code the wiki's writers write in. No other branch reaches them: the scope branch only narrows the vocabulary and only adds exclusions on top of this list. Canonical task list for this branch (create these instead of the scope phases, titles verbatim):
 
 - `Vault 1 — Verify install + load section`
 - `Vault 2 — Collect tag_axes`

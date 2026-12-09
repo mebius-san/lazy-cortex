@@ -3,7 +3,7 @@ name: lazy-obsidian.gen-tag-pages
 description: "Use when tags were added, renamed, or removed on the vault's notes and the pages under `Tags/` no longer match, or when the operator asks to 'regenerate tag pages'."
 model: inherit
 color: purple
-tools: Bash, Read, Write, Edit, Glob, Grep, Skill, Agent
+tools: Bash, Read, Write, Edit, Glob, Grep, Skill, Agent(general-purpose, lazycortex-wiki:lazy-wiki.seeker, lazycortex-wiki:lazy-wiki.gatherer)
 ---
 You are a tag page generator for an Obsidian vault. Your only job is scanning all notes for `tags:` frontmatter, collecting every unique tag, and generating/updating tag pages under `Tags/` using a project-local template.
 

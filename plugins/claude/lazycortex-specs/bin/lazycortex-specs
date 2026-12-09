@@ -37,6 +37,7 @@ _SUB_SCAFFOLD_ASSET = "scaffold-asset"
 _SUB_SEED_DOC = "seed-doc"
 _SUB_RENDER_CONTAINER_STATS = "render-container-stats"
 _SUB_COORDINATOR_DISPATCH = "coordinator-dispatch"
+_SUB_RECHECK_STATE = "recheck-state"
 _SUB_NOTE_SET_KEY = "note-set-key"
 _SUB_NOTE_DROP_KEY = "note-drop-key"
 _SUB_NOTE_CHECK = "note-check"
@@ -58,6 +59,7 @@ _SUB_RELEASE_DELTA = "release-delta"
 _SUB_RELEASE_TYPE_GUIDELINES = "release-type-guidelines"
 _SUB_JOB_GUIDELINES = "job-guidelines"
 _SUB_JOB_RULES = "job-rules"
+_SUB_JOB_INPUT = "job-input"
 _SUB_MIGRATE_RELEASE_RULES = "migrate-release-rules"
 _SUB_RELEASE_SCAFFOLD = "release-scaffold"
 _SUB_RELEASE_DEPLOY = "release-deploy"
@@ -90,6 +92,9 @@ _SUB_MIGRATE_GATE_ROWS = "migrate-gate-rows"
 _SUB_MIGRATE_LEGACY_GATES = "migrate-legacy-gates"
 _SUB_MIGRATE_REPORT_CLASS = "migrate-report-class"
 _SUB_MIGRATE_REPORT_ORDER = "migrate-report-order"
+_SUB_MIGRATE_WRITER_CONTEXT = "migrate-writer-context"
+_SUB_MIGRATE_JOURNAL_PLAYBOOK = "migrate-journal-playbook"
+_SUB_MIGRATE_PLAN_DESIGN_VALIDATORS = "migrate-plan-design-validators"
 _SUB_CANCEL_SWEEP = "cancel-sweep"
 _SUB_MIGRATE_JOURNALS = "migrate-journals"
 _SUB_DOCTOR = "doctor"
@@ -101,7 +106,7 @@ _USAGE = (
     "subcommands:\n"
     "  open-request <file>            mechanical opt-in for naked request file\n"
     "  resolve-product <by-key|by-path|effective|effective-by-path|ancestor-chain|own-source-conflicts|\n"
-    "                  release-implementer|specialists|specialists-by-path> ...\n"
+    "                  release-implementer|specialists|specialists-by-path|runners-by-path|chain-by-path> ...\n"
     "                                  resolve a product from settings, raw or with inheritance merged\n"
     "  resolve-language <relpath>     resolve a doc's effective language\n"
     "  lockit-text <key> [--lang CODE] [--note PATH] [--cwd DIR]\n"
@@ -123,6 +128,8 @@ _USAGE = (
     "  apply-request <file>           deterministic post-finalize apply transition for a request file\n"
     "  render-container-stats <note>  recompute a container note's stats region\n"
     "  coordinator-dispatch <asset_note> [--today YYYY-MM-DD]   wake spec.coordinator on activity\n"
+    "  recheck-state <asset> [--cwd DIR]  wake spec.coordinator to judge the asset's state afresh; exits 2 on\n"
+    "                                  a refusal or an error\n"
     "  note-set-key <asset_dir> <key> <value>\n"
     "                                  validating frontmatter write from the coordinator's closed schema\n"
     "  note-drop-key <asset_dir> <key>\n"
@@ -183,6 +190,11 @@ _USAGE = (
     "  job-rules <release-note> --kind build|test\n"
     "                                  print the documents and notes that carry the rules of the release's build\n"
     "                                  or test job, outermost layer first\n"
+    "  job-input <release-note> --label Build|Test [--continuation] [--build N] [--plan-waived]\n"
+    "            [--source PATH]... [--context PATH]...\n"
+    "                                  print the dispatch-job bundle of a release's Build or Test job, or of a\n"
+    "                                  continuation of either: expert, payload, protocols, source, context and\n"
+    "                                  inline context; exits 1 with the reason where the job must not be queued\n"
     "  release-scaffold <product-key> --bump <part> | --refresh <release-note> [--no-architecture]\n"
     "                                  create the next release from the delta, or pull new approvals\n"
     "                                  into an open release\n"
@@ -281,6 +293,15 @@ _USAGE = (
     "                                  the build-branch context, delete the retired per-test branches (no\n"
     "                                  commit); --check exits 0 when anything would change, 1 when nothing\n"
     "                                  would, 2 on failure\n"
+    "  migrate-journal-playbook [--dry-run | --check] [--cwd DIR]\n"
+    "                                  name the work journal playbook in the protocols of the report, test\n"
+    "                                  plan and bug review classes (no commit); --check exits 0 when a class\n"
+    "                                  would change, 1 when none would, 2 on failure\n"
+    "  migrate-plan-design-validators [--dry-run | --check] [--cwd DIR]\n"
+    "                                  give the code-plan, test-plan and system-test-plan review classes the\n"
+    "                                  designer as a validator, and a code-plan class the ui-designer where a\n"
+    "                                  ui-design class of its scope exists (no commit); --check exits 0 when a\n"
+    "                                  class would change, 1 when none would, 2 on failure\n"
     "  migrate-journals [--dry-run | --check] [--cwd DIR]\n"
     "                                  give release report journals without spec_role the frontmatter a fresh\n"
     "                                  seed carries, their own keys kept (no commit); --check exits 0 when a\n"
@@ -293,6 +314,10 @@ _USAGE = (
     "                                  add the # Build rules and # Test rules sections to every product's\n"
     "                                  releases group note that lacks them (no commit); --check exits 0 when a\n"
     "                                  note would change, 1 when none would, 2 on failure\n"
+    "  migrate-writer-context [--dry-run | --check] [--cwd DIR]\n"
+    "                                  give the code-plan review classes the runners.json context entry and the\n"
+    "                                  research-report classes the product-chain.json one (no commit); --check\n"
+    "                                  exits 0 when a class would change, 1 when none would, 2 on failure\n"
     "  cancel-sweep [--dry-run | --check] [--cwd DIR]\n"
     "                                  apply the cancel cascade to cancelled assets whose documents an earlier\n"
     "                                  version left behind, one commit per asset; --check exits 0 when an asset\n"
@@ -324,6 +349,7 @@ _ROUTES: dict[str, tuple[str, str]] = {
     _SUB_SEED_DOC: ( "seed_doc", _MAIN ),
     _SUB_RENDER_CONTAINER_STATS: ( "summary_render", _MAIN ),
     _SUB_COORDINATOR_DISPATCH: ( "coordinator_dispatch", _MAIN ),
+    _SUB_RECHECK_STATE: ( "coordinator_dispatch", "main_recheck_state" ),
     _SUB_NOTE_SET_KEY: ( "note_ops", "main_set_key" ),
     _SUB_NOTE_DROP_KEY: ( "note_ops", "main_drop_key" ),
     _SUB_NOTE_CHECK: ( "note_ops", "main_check" ),
@@ -345,6 +371,7 @@ _ROUTES: dict[str, tuple[str, str]] = {
     _SUB_RELEASE_TYPE_GUIDELINES: ( "release_delta", "main_type_guidelines" ),
     _SUB_JOB_GUIDELINES: ( "job_guidelines", _MAIN ),
     _SUB_JOB_RULES: ( "job_rules", _MAIN ),
+    _SUB_JOB_INPUT: ( "job_input", _MAIN ),
     _SUB_RELEASE_SCAFFOLD: ( "release_scaffold", _MAIN ),
     _SUB_RELEASE_DEPLOY: ( "release_deploy", _MAIN ),
     _SUB_RELEASE_PUBLISH: ( "release_publish", _MAIN ),
@@ -377,6 +404,9 @@ _ROUTES: dict[str, tuple[str, str]] = {
     _SUB_MIGRATE_REPORT_CLASS: ( "report_class_migrate", _MAIN ),
     _SUB_MIGRATE_REPORT_ORDER: ( "report_order_migrate", _MAIN ),
     _SUB_MIGRATE_RELEASE_RULES: ( "job_rules", "main_migrate" ),
+    _SUB_MIGRATE_WRITER_CONTEXT: ( "writer_context_migrate", _MAIN ),
+    _SUB_MIGRATE_JOURNAL_PLAYBOOK: ( "journal_playbook_migrate", _MAIN ),
+    _SUB_MIGRATE_PLAN_DESIGN_VALIDATORS: ( "plan_design_validators_migrate", _MAIN ),
     _SUB_CANCEL_SWEEP: ( "cancel_sweep", _MAIN ),
     _SUB_MIGRATE_JOURNALS: ( "seed_doc", "main_journals" ),
     _SUB_DOCTOR: ( "spec_doctor", _MAIN ),

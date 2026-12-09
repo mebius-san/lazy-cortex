@@ -1,7 +1,7 @@
 ---
 chapter_type: walkthrough
 summary: Register a product bound to existing code, generate vision/design/tech docs from source, then gap-scan for anything missed.
-last_regen: 2026-12-06
+last_regen: 2026-12-09
 diagram_spec:
   anchor: "How the skills hand off"
   request: "Sequence diagram showing the three-skill journey: operator runs lazy-spec.product-config to register the product and write settings, then runs lazy-spec.create-from-code to scan source and produce vision + design + tech docs (and scaffold any candidate features), then runs lazy-spec.coverage to gap-scan the code against the spec tree and materialize anything missed; show the operator, each skill, and the spec vault as actors, with the key handoff points between them."
@@ -10,8 +10,8 @@ source_skills:
   - lazy-spec.create-from-code
   - lazy-spec.create-feature
   - lazy-spec.coverage
-source_sha: d68a8a1d7b86ade0241a3e5e79ed749ac925abca
-surface_sha: 79dbc0155baa617f172ec3bc041c78ecdb497a036c0aa2d1a2ee80efb1b073ed
+source_sha: ac03c4bacb199efd6c4709a12a2ac6fc5c990a3b
+surface_sha: d5bbcf1304c48d71a7c139029a0e836ee547f64bb17b490c1e695a37af8f69f1
 ---
 # How do I get specs for a codebase that already exists?
 
@@ -64,7 +64,7 @@ Run `/lazy-spec.product-config`. The skill opens a wizard and asks one question 
 The key decisions you will make:
 
 - **Product key** — an arbitrary stable string you choose for the record under `products[<key>]` (lowercase-with-hyphens recommended, e.g. `api-gateway`). It is the product's stable identity across config and every skill invocation — it is not derived from the folder path and never changes when the folder moves.
-- **Spec path** — the content-root-relative folder where this product's specs will live, any shape you like: a top-level folder, or nested under organizational folders of your own choosing. The wizard offers existing folders as suggestions plus a free-text path.
+- **Spec path** — the content-root-relative folder where this product's specs will live, any shape you like: a top-level folder, or nested under organizational folders of your own choosing. The wizard offers existing folders as suggestions plus a free-text path. A path whose last segment is a reserved document name (`vision`, `design`, `ui-design`, `tech`, `use-cases`, `decisions`), or that already exists on disk when you did not mean to register over it, is refused and asked again.
 - **Language** — an optional override of the vault-wide default language for this product's generated prose.
 - **Source** — whether this product has source code (it does).
 - **Source paths** — the subdirectories of this repository that this product covers. A single path like `src/api` is fine; you can add more paths if the product spans multiple subdirectories. The skill validates that each path exists on disk.
@@ -119,7 +119,7 @@ Once every doc is written, the skill re-presents Agent D's candidate list — yo
 - **scaffold feature** — scaffolds the feature wherever its area was placed: the nested product's root, the group folder, or the product root. `lazy-spec.create-asset` is called with `--empty` for the folder and the start doc, and the skill then writes that `design.md` from the scan it already ran — no `vision.md` is seeded, since the shipped `feature` type's vision is opt-in — you are asked nothing further about a candidate that is already in the code. Pick this for features you want to document now. Scaffolded features leave no trace in `design.md` — the folder-notes aggregate the decomposition catalog.
 - **skip** — leaves no trace.
 
-Work through each candidate. You do not need to scaffold all of them now — re-run this skill later to see the current candidate list again, or let Step 4's gap-scan catch anything you skipped that still has no spec asset.
+Work through each candidate: you answer every one first, and only then does the skill run the scaffolds, one after another. You do not need to scaffold all of them now — re-run this skill later to see the current candidate list again, or let Step 4's gap-scan catch anything you skipped that still has no spec asset.
 
 Agent D only flags candidates it can already see as coherent units in the code — sub-folders and route groups that already exist there. For a feature you want documented that isn't in the code yet, or that Agent D's scan didn't pick up as its own unit, scaffold it directly instead of waiting on a future run: `/lazy-spec.create-feature <compound-key> <new-slug>` (it passes `--path <dir>` and `--empty` straight through when you give them) pins the asset type to `feature` and hands off to `lazy-spec.create-asset` for its full wizard — 2 to 5 clarifying questions about the feature's scope, an opt-in prompt for `use-cases.md` / `ui-design.md`, and hand-authored prose — since there is no code scan behind it to answer those questions automatically.
 

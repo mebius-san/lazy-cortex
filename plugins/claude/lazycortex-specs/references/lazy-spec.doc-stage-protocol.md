@@ -73,7 +73,7 @@ tags:
   - spec/approved
 ```
 
-The `set-stage` verb behind `lazy-spec.set-stage` is the only writer of both fields. The one exception is a document `lazy-spec.sync-with-code` creates: it is born at `deferred` with both keys written by hand in its Step 8; every later stage change goes through the verb. `lazy-spec.audit` validates that the tag matches the field; a mismatch is a finding.
+The `set-stage` verb behind `lazy-spec.set-stage` is the only writer of both fields. The one exception is a document `lazy-spec.sync-with-code` creates: it is born at `draft` with both keys written by hand in its Step 8; every later stage change goes through the verb, its own Step 11 included. `lazy-spec.audit` validates that the tag matches the field; a mismatch is a finding.
 
 The tag enables Obsidian queries (`#spec` for all stage-bearing docs, `#spec/approved` for accepted only, etc.) without requiring Dataview to parse frontmatter values.
 

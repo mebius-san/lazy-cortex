@@ -33,7 +33,7 @@ check is judged in review. `lazy-python.checking-guidelines.md` lists every chec
   - Adding speculative future plans (“Future additions can be added”, “Could be extended with”); they are not a caller contract.
   - A dunder Summary that only restates the dunder (“Initialize the instance”, “Enter the context manager”, “Exit the context manager”) with no caller-visible purpose.
   - Grounding a rule in an example from another module (`as X does in path/to/module.py`) in `Subclassing`, `Notes`, or `Guarantees`; a docstring states the rule and stops.
-  - Exceeding the line-length limit (`max_line_length` in `[tool.pcf]`).
+  - Exceeding the line-length limit (what `"${LAZYCORTEX_PYTHON:-python3}" <python-cli> config-get pcf --key max_line_length` prints; `<python-cli>` is the plugin's `bin/lazycortex-python` file under the root `"${LAZYCORTEX_PYTHON:-python3}" cli/cortex/lazy_python_locator.py root lazycortex-python` prints).
 - Preservation rules:
   - When editing an existing docstring, keep all valid parts intact unless they are: Probably wrong or Do not describe the current code or describe it incorrectly or Violate these guidelines.
   - Do not remove existing **Guarantees** sections from method docstrings unless they are factually wrong or contradict the current code behavior.
@@ -67,7 +67,7 @@ check is judged in review. `lazy-python.checking-guidelines.md` lists every chec
   - Keep paragraphs short and task-oriented.
   - Avoid redundant sections when there is nothing meaningful to add.
   - Start section text with two spaces of indentation relative to the section title.
-  - Keep every text line within the line-length limit (`max_line_length` in `[tool.pcf]`) (check `line-length`).
+  - Keep every text line within the line-length limit (what `"${LAZYCORTEX_PYTHON:-python3}" <python-cli> config-get pcf --key max_line_length` prints) (check `line-length`).
   - No LaTeX or math markup anywhere in Python source — docstrings and ALL comments alike: `Domain(...)` blocks, `Contract:` blocks, `Decision:` markers, and plain `#` comments. Forbidden in any docstring section and in any comment: `$...$` / `$$...$$` inline and block math, `\(...\)` / `\[...\]` delimiters, and backslash commands (`\frac`, `\sum`, `\in`, `\leq`, `\geq`, `\cdot`, `\times`, `\alpha`–`\omega`, `\sqrt`, `\mathbb`, etc.). Write formulas in plain prose with backticked identifiers and unicode operators where needed (e.g. "the effective factor is `1 - r`, with `r` in `[-1, 1]`"). Source is read in the editor by humans and by Python tooling, neither of which renders math; producing Obsidian-compatible LaTeX from these plain-text formulas belongs to the markdown-assembly tooling, at build time.
 
 ## Docstrings
@@ -79,7 +79,7 @@ check is judged in review. `lazy-python.checking-guidelines.md` lists every chec
 - What, not how: Summary and Scope, and everything above the first standard section, say what the class or method guarantees and why it exists, never the steps it takes; a mechanical verb chain ("It validates", "It iterates", "Internally, …", "Under the hood") narrates the algorithm. A section the project registers itself does not end that span (check `doc-narration`).
 - Private names: a docstring of a caller-facing host — a public name or a dunder method — names no leading-underscore internal in its narrative prose; Subclassing, Overriding, Notes, every definition section and a project's reference-exempt section are exempt, and so is a private token inside a string literal or a template placeholder. An `Attributes:` section lists no private label unless the project exempts it (check `doc-hidden-name`).
 - Markers: a docstring carries none of the comment markers — `TODO:`, `TMP:`, `DBG:`, `ref:`, `opt:`, `guard:`, `limit:`, `Decision:` at the start of a line, `Domain(…):`. A definition label that shares a marker's name, a project's reference-exempt section, and a marker token in backticks are not marker uses (check `doc-marker`).
-- Banned phrases: a project may list in `[tool.pcf] banned_docstring_phrases` substrings that never appear anywhere in a docstring body, the Summary included. The match is a plain case-sensitive substring test, so the list holds phrases with no other legitimate reading in that project's vocabulary; a section the project declared reference-exempt is exempt from it (check `doc-banned-phrase`).
+- Banned phrases: a project may list in `[tool.pcf] banned_docstring_phrases` — the list `"${LAZYCORTEX_PYTHON:-python3}" <python-cli> config-get pcf --key banned_docstring_phrases` prints — substrings that never appear anywhere in a docstring body, the Summary included. The match is a plain case-sensitive substring test, so the list holds phrases with no other legitimate reading in that project's vocabulary; a section the project declared reference-exempt is exempt from it (check `doc-banned-phrase`).
 - Focus: Describe externally visible behavior and purpose. Omit internal algorithms and implementation details.
 - Sections (when applicable): `Attributes`, `Args`, `Returns`, `Raises`, `Yields`.
   - Attributes: `name: description`. Separate public and private with an empty line.
@@ -180,7 +180,7 @@ check is judged in review. `lazy-python.checking-guidelines.md` lists every chec
     - Must be indented under the section; do not use bullets at column zero.
     - The section must have an empty line before it.
 - Project-registered sections:
-  - A project may register additional class-docstring sections in its `pyproject.toml` via `[tool.pcf] extra_docstring_sections` (section name, list style, order anchor, optional `ref_exempt` flag for sections whose body carries `# ref:` lines consumed by project tooling).
+  - A project may register additional class-docstring sections in its `pyproject.toml` via `[tool.pcf] extra_docstring_sections` (section name, list style, order anchor, optional `ref_exempt` flag for sections whose body carries `# ref:` lines consumed by project tooling); `"${LAZYCORTEX_PYTHON:-python3}" <python-cli> config-get pcf --key extra_docstring_sections` prints the registered ones.
   - The content rules for such sections live in the project overlay (`docs/guidelines/python/documenting_guidelines.md`), not in this canon. The checker enforces only order, list style, and the `ref_exempt` shield.
   - Order anchors (`after` / `before`) must name a built-in section or a previously declared entry; an unresolved anchor appends the section at the end of the order.
   - Registered sections with `style = "definition"` are skipped by the private-name narrative check (check `doc-hidden-name`), like the built-in definition sections (`Attributes`, `Args`, `Raises`, `Type Parameters`).
@@ -234,7 +234,7 @@ check is judged in review. `lazy-python.checking-guidelines.md` lists every chec
     - Public fields that callers read or set.
       - Instance fields assigned in `__init__` as `self.name` without a leading underscore (public).
       - Public class variables without a leading underscore (public).
-    - Private members or properties only when the project declares a documented escape hatch for them (see the project overlay; enforced via `[tool.pcf] d2_exempt_marker_attrs` for marker attributes and `[tool.pcf] d2_exempt_attr_names` for the private labels a project allows in `Attributes`).
+    - Private members or properties only when the project declares a documented escape hatch for them (see the project overlay; enforced via the `pcf` settings `d2_exempt_marker_attrs` for marker attributes and `d2_exempt_attr_names` for the private labels a project allows in `Attributes`, each printed by `"${LAZYCORTEX_PYTHON:-python3}" <python-cli> config-get pcf --key <key>`).
     - Mention meaning, units, allowed ranges, defaults, mutability (read-only or writable), and whether `None` is possible.
     - All enum members.
   - What to exclude: 

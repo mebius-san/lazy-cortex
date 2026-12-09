@@ -56,7 +56,7 @@
   ],
   "timezone": "browser",
   "schemaVersion": 38,
-  "version": 3,
+  "version": 5,
   "refresh": "30s",
   "time": {
     "from": "now-24h",
@@ -618,59 +618,40 @@
       }
     },
     {
-      "type": "stat",
-      "title": "Open incidents",
-      "description": "Error-ledger incidents not yet closed (open or waiting for the operator) across the selected repos, right now. The table below groups them; `error-list` in the terminal shows each incident with its key and detail.",
+      "type": "timeseries",
+      "title": "Open jobs (queued / active, $period)",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
       },
       "gridPos": {
-        "h": 4,
+        "h": 14,
         "w": 24,
         "x": 0,
         "y": 9
       },
+      "timeFrom": "$period",
       "targets": [
         {
-          "expr": "sum(lazycortex_runtime_open_incidents{repo=~\"$repo\"}) or vector(0)",
-          "legendFormat": "",
-          "refId": "A",
-          "instant": true
+          "expr": "sum by (expert, repo, state) (lazycortex_runtime_queue_depth{repo=~\"$repo\",state=~\"queued|active\"})",
+          "legendFormat": "{{expert}} / {{repo}} \u00b7 {{state}}",
+          "refId": "A"
         }
       ],
-      "options": {
-        "reduceOptions": {
-          "calcs": [
-            "lastNotNull"
-          ],
-          "fields": "",
-          "values": false
-        },
-        "colorMode": "value",
-        "graphMode": "none",
-        "textMode": "value",
-        "justifyMode": "auto"
-      },
       "fieldConfig": {
         "defaults": {
-          "unit": "short",
-          "decimals": 0,
-          "thresholds": {
-            "mode": "absolute",
-            "steps": [
-              {
-                "color": "green",
-                "value": null
-              },
-              {
-                "color": "red",
-                "value": 1
-              }
-            ]
-          }
+          "unit": "short"
         },
         "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "last"
+          ]
+        }
       }
     },
     {
@@ -685,7 +666,7 @@
         "h": 10,
         "w": 24,
         "x": 0,
-        "y": 13
+        "y": 23
       },
       "targets": [
         {
@@ -802,7 +783,7 @@
         "h": 10,
         "w": 24,
         "x": 0,
-        "y": 23
+        "y": 33
       },
       "targets": [
         {
@@ -1264,7 +1245,7 @@
         "h": 10,
         "w": 24,
         "x": 0,
-        "y": 33
+        "y": 43
       },
       "targets": [
         {
@@ -1726,43 +1707,6 @@
       }
     },
     {
-      "type": "timeseries",
-      "title": "Open jobs (queued / active, $period)",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "${datasource}"
-      },
-      "gridPos": {
-        "h": 14,
-        "w": 24,
-        "x": 0,
-        "y": 43
-      },
-      "timeFrom": "$period",
-      "targets": [
-        {
-          "expr": "sum by (expert, repo, state) (lazycortex_runtime_queue_depth{repo=~\"$repo\",state=~\"queued|active\"})",
-          "legendFormat": "{{expert}} / {{repo}} \u00b7 {{state}}",
-          "refId": "A"
-        }
-      ],
-      "fieldConfig": {
-        "defaults": {
-          "unit": "short"
-        },
-        "overrides": []
-      },
-      "options": {
-        "legend": {
-          "displayMode": "table",
-          "placement": "bottom",
-          "calcs": [
-            "last"
-          ]
-        }
-      }
-    },
-    {
       "type": "table",
       "title": "Tokens by expert ($period)",
       "datasource": {
@@ -1773,7 +1717,7 @@
         "h": 10,
         "w": 24,
         "x": 0,
-        "y": 57
+        "y": 53
       },
       "targets": [
         {
@@ -1913,7 +1857,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 67
+        "y": 63
       },
       "targets": [
         {
@@ -1960,7 +1904,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 67
+        "y": 63
       },
       "targets": [
         {
@@ -2007,7 +1951,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 75
+        "y": 71
       },
       "targets": [
         {
@@ -2054,7 +1998,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 75
+        "y": 71
       },
       "targets": [
         {

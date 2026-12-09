@@ -9,7 +9,7 @@ Relink one wiki scope without the runtime daemon — entirely in the current Cla
 
 Invocation: `/lazy-wiki.relink [<scope-id>]`. When `<scope-id>` is omitted, ask the operator which configured scope to relink.
 
-Prerequisites: `/lazy-wiki.install` has run, at least one scope is configured in `.claude/lazy.settings.json[wiki.scopes]`, and the `wiki.curator` and `wiki.tag-curator` experts are composed. The working tree should be clean for the touched paths — this skill writes and commits node files and `topics.md`.
+Prerequisites: `/lazy-wiki.install` has run, at least one `wiki.scopes` entry is configured, and the `wiki.curator` and `wiki.tag-curator` experts are composed. The working tree should be clean for the touched paths — this skill writes and commits node files and `topics.md`.
 
 ## Execution discipline (MANDATORY — read before any action)
 
@@ -29,9 +29,9 @@ This skill has 7 ordered steps. The executing agent MUST NOT skip, merge, reorde
 
 ## Step 1 — Resolve scope + compute plan
 
-Compute `<settings-root>`, the directory whose settings declare the scope, via `Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/wiki_locator.py" settings-root)` — the nearest directory holding `.claude/lazy.settings.json` from the working directory upward within its checkout, the checkout's root when none is nearer.
+Compute `<settings-root>`, the directory whose settings declare the scope, via `Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/wiki_locator.py" settings-root)` — the nearest directory holding `.claude/lazy.settings.json` from the working directory upward within its checkout, the checkout's root when none is nearer. Resolve `<core-cli>`, the core plugin's `bin/lazycortex-core` file, with `Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-wiki" core-cli --repo <settings-root>)` (exit 1 with an `error:` line means core is not installed — stop and say so).
 
-If no `<scope-id>` was passed, list the configured scopes (`Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-wiki" resolve-scope . --repo <settings-root>)` is per-path, not a lister — instead read `<settings-root>/.claude/lazy.settings.json[wiki.scopes]` keys) and ask the operator which to relink.
+If no `<scope-id>` was passed, list the configured scopes (`Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-wiki" resolve-scope . --repo <settings-root>)` is per-path, not a lister — instead take the keys of the map `Bash("${LAZYCORTEX_PYTHON:-python3}" <core-cli> settings-get wiki --key scopes --scope merged --cwd <settings-root>)` prints) and ask the operator which to relink.
 
 Context (print before asking):
 - Where: /lazy-wiki.relink · Step 1 — Resolve scope + compute plan; target `.claude/lazy.settings.json[wiki.scopes]`
@@ -58,7 +58,7 @@ Outcome: `planned:<mode>`.
 
 ## Step 2 — Classify each node
 
-Resolve the scope's **effective** axis list once from `<settings-root>/.claude/lazy.settings.json`: the repository vocabulary `wiki.tag_axes`, narrowed to the entries the scope's own `wiki.scopes[<scope-id>].tag_axes` names. That key is a narrowing, not a vocabulary — absent or empty means the scope uses the full `wiki.tag_axes`, and an entry outside it is not an axis and is dropped. Pass the resolved list inline; the curator receives a closed set either way. Then capture the existing tag values as the classify **anchor**: `Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-wiki" collect-tags <scope-id> --repo <settings-root>)` — capture its JSON (empty `axes` on cold-start, when nothing is classified yet).
+Resolve the scope's **effective** axis list once: the repository vocabulary `wiki.tag_axes` (`Bash("${LAZYCORTEX_PYTHON:-python3}" <core-cli> settings-get wiki --key tag_axes --scope merged --cwd <settings-root>)`), narrowed to the entries the scope's own `wiki.scopes[<scope-id>].tag_axes` names (the same call with `--key scopes/<scope-id>/tag_axes`). That key is a narrowing, not a vocabulary — absent or empty means the scope uses the full `wiki.tag_axes`, and an entry outside it is not an axis and is dropped. Pass the resolved list inline; the curator receives a closed set either way. Then capture the existing tag values as the classify **anchor**: `Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-wiki" collect-tags <scope-id> --repo <settings-root>)` — capture its JSON (empty `axes` on cold-start, when nothing is classified yet).
 
 For each absolute node path in `classify[]`, dispatch the curator synchronously — **no job dir**; it reads the real node in place AND applies its own curation via `apply-node` (the skill does NOT apply — the curator owns its write, C-hybrid):
 
@@ -73,17 +73,17 @@ The curator writes the node via `apply-node`; the skill runs no `apply-node`. If
 
 After all classify-applies, first **consolidate the tag vocabulary** (so a cold-start run's free-form values collapse to a canon), then rebuild `topics.md` once before any link.
 
-The canon is judged per **tag surface**: every configured `wiki.scopes` entry (read the keys from `<settings-root>/.claude/lazy.settings.json`), plus the reserved `domains` surface — the generated domain-doc tree — when `wiki.domains` is configured, for `len(scopes)+1` surfaces in that case. A relink is the run that settles the vault's vocabulary, so every surface is passed over, not only the scope being relinked; each surface is judged on its own, because two surfaces may legitimately spell the same idea differently.
+The canon is judged per **tag surface**: every configured `wiki.scopes` entry (the keys `Bash("${LAZYCORTEX_PYTHON:-python3}" <core-cli> settings-get wiki --key scopes --scope merged --cwd <settings-root>)` prints), plus the reserved `domains` surface — the generated domain-doc tree — when `wiki.domains` is configured (the same call with `--key domains` prints an object, not `null`), for `len(scopes)+1` surfaces in that case. A relink is the run that settles the vault's vocabulary, so every surface is passed over, not only the scope being relinked; each surface is judged on its own, because two surfaces may legitimately spell the same idea differently.
 
 1. **Collect + normalize, one surface at a time.** For each surface id:
 
    a. Capture that surface's value census: `Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-wiki" collect-tags <surface> --repo <settings-root>)`. An empty `axes` object means nothing is tagged there — skip the surface, dispatch nothing.
 
-   b. Dispatch the tag curator to judge a canonical set — **no job dir**; it self-applies via `tag-apply`, which retags the surface and rewrites the advisory dictionary (the skill does neither):
+   b. Read the dictionary path with `Bash("${LAZYCORTEX_PYTHON:-python3}" <core-cli> settings-get wiki --key tags/dictionary --scope merged --cwd <settings-root>)` (`null` means `docs/tags.md`), then dispatch the tag curator to judge a canonical set — **no job dir**; it self-applies via `tag-apply`, which retags the surface and rewrites the advisory dictionary (the skill does neither):
 
    ```
    Agent(subagent_type: "lazycortex-wiki:lazy-wiki.tag-curator",
-         prompt: "kind=normalize-tags, tail=false. surface=<surface>, repo_root=<settings-root>, language=<code>, ledger=<ledger>, collected_tags=<the collect-tags JSON from step a>, tag_dictionary=<the `wiki.tags.dictionary` path from .claude/lazy.settings.json, or docs/tags.md when unset>. Judge a canonical axis-value set; build the alias map ({axis:{old-value:new-value}} — merge a synonym, nest a subtype, or keep) and gloss every value the dictionary does not yet record; write both to mktemp files you create and apply them via `"${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-wiki" tag-apply <surface> --from <alias-map file> --glosses <glosses file> --ledger <ledger> --repo <settings-root>`, then rm both temps; STOP — do NOT build-index or git. Report the alias map and outcome.")
+         prompt: "kind=normalize-tags, tail=false. surface=<surface>, repo_root=<settings-root>, language=<code>, ledger=<ledger>, collected_tags=<the collect-tags JSON from step a>, tag_dictionary=<the `wiki.tags.dictionary` path just read, or docs/tags.md when unset>. Judge a canonical axis-value set; build the alias map ({axis:{old-value:new-value}} — merge a synonym, nest a subtype, or keep) and gloss every value the dictionary does not yet record; write both to mktemp files you create and apply them via `"${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-wiki" tag-apply <surface> --from <alias-map file> --glosses <glosses file> --ledger <ledger> --repo <settings-root>`, then rm both temps; STOP — do NOT build-index or git. Report the alias map and outcome.")
    ```
 
    The tag curator runs `tag-apply`; the skill does not. The verb records every node it retagged and the dictionary it wrote in the ledger, so the Step 6 commit carries them without the skill collecting anything.

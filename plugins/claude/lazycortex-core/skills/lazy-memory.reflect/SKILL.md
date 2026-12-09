@@ -23,7 +23,7 @@ This skill has 4 ordered steps. The executing agent MUST NOT skip, merge, reorde
 ## Step 1 — Validate inputs
 
 Required input:
-- `expert` (string) — a key in `.claude/lazy.settings.json[experts]`.
+- `expert` (string) — a key of the `experts` settings section.
 
 Optional input:
 - `days` (int, default 30) — how far back to pull `.logs/claude/<expert>/*.md` files into `source[]`.

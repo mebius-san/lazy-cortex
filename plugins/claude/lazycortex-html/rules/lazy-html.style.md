@@ -14,7 +14,7 @@ Critical reminders for any HTML page, Jinja template, fragment or stylesheet. On
 
 ## Top-violated rules
 
-- **2-space indentation, lines within `max_line_length`** (`[html.hcf]` of `project.toml`). Elements and template blocks nest in one ladder: the body of `{% for %}` / `{% if %}` / `{% block %}` is indented like element content.
+- **2-space indentation, lines within `max_line_length`** — the limit `"${LAZYCORTEX_PYTHON:-python3}" <html-cli> config-get hcf --key max_line_length` prints. Elements and template blocks nest in one ladder: the body of `{% for %}` / `{% if %}` / `{% block %}` is indented like element content.
 - **A fragment has one root**; a page's `<head>` goes charset, viewport, title, stylesheets, scripts.
 - **CSS selectors chain at most three compounds; a vendor prefix needs a waiver.**
 - **No inline `style`** unless its value carries a template expression — style through a class.
@@ -44,7 +44,7 @@ The moment of the work decides the scope of each run. Step 1, the local check, r
 | Before any commit | whole project (step 2) |
 | Final gate (step 4) | whole project |
 
-**Project-runner precedence.** `.claude/lazy.settings.json` may declare `html.check_cmd` — when it is set, that command replaces `chk-html` at every step below. A project rule or a `docs/guidelines/html/*.md` overlay declaring its own runner has the same effect; only the command differs, never the order.
+**Project-runner precedence.** The project may declare its own runner: `"${LAZYCORTEX_PYTHON:-python3}" <core-cli> settings-get html --key check_cmd --scope merged` prints it, `null` when none is declared. A declared runner replaces `chk-html` at every step below. A project rule or a `docs/guidelines/html/*.md` overlay declaring its own runner has the same effect; only the command differs, never the order. `<core-cli>` and `<html-cli>` are the `bin/lazycortex-core` and `bin/lazycortex-html` files under the roots `"${LAZYCORTEX_PYTHON:-python3}" cli/cortex/lazy_html_locator.py root <plugin>` prints for `lazycortex-core` and `lazycortex-html`.
 
 1. **`chk-html all <file> -q`** — the local check: both phases on the files edited, after every task and every fix. For a change of more than three files in the same directory run `chk-html all <dir>/ -q` instead. This is the inner loop — fix every finding before moving on, including the ones that were already there before the edit: a changed file leaves the loop clean as a whole, not clean only on its new lines.
 2. **`chk-html all -q`** — the whole-project check, run from the project root: when the implementation is complete, after each cycle of review and fixes, and before any commit — not after a single task or fix. No further work until clean.

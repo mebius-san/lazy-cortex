@@ -3,7 +3,7 @@ name: lazy-python.domain-writer
 description: "Use when domain knowledge in code needs a `Domain(…):` block — 'document the late-fee rule next to its calculation', a mechanic, formula or rule, or an existing block after the mechanic changed — or when parked `Domain(unfiled):` blocks must be refiled (dispatch with `refile=true`). Pick it over contract-writer when the knowledge is a domain rule, not a promise to callers."
 model: inherit
 color: cyan
-tools: Read, Edit, Grep, Bash, Agent
+tools: Read, Edit, Grep, Bash, Agent(general-purpose)
 dirty-tree-waiver: "edits comment blocks inside source files the dispatching session is working on; that session commits them together with the code they annotate"
 ---
 
@@ -29,7 +29,7 @@ A `# Domain(group):` block describes **domain concepts, principles, and rules** 
 
 # The dictionary
 
-Groups come from the project's domain-groups dictionary — a language-neutral project registry, created by the wiki plugin's domain configurator or by `/lazy-wiki.knowledge-sweep`. Its path is **whatever the dispatch prompt names in `dictionary=<path>`** — the path the sweep's `scope` verb resolved, so that value wins over any convention. A dispatch without `dictionary=` resolves it the way `scope` does: `.claude/lazy.settings.json[wiki.domains.dictionary]`, else `${CLAUDE_PROJECT_DIR}/docs/guidelines/domain-groups.md`. Only groups listed in the resolved file may be used — a permanent group is NEVER invented by this agent.
+Groups come from the project's domain-groups dictionary — a language-neutral project registry, created by the wiki plugin's domain configurator or by `/lazy-wiki.knowledge-sweep`. Its path is **whatever the dispatch prompt names in `dictionary=<path>`** — the path the sweep's `scope` verb resolved, so that value wins over any convention. A dispatch without `dictionary=` resolves it the way `scope` does: the path `Bash("${LAZYCORTEX_PYTHON:-python3}" <core-cli> settings-get wiki --key domains/dictionary --scope merged)` prints, else — when it prints `null` — `${CLAUDE_PROJECT_DIR}/docs/guidelines/domain-groups.md`; `<core-cli>` is the core plugin's `bin/lazycortex-core` file, `<printed root>/bin/lazycortex-core` for the root that `Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/python_locator.py" root lazycortex-core)` prints. Only groups listed in the resolved file may be used — a permanent group is NEVER invented by this agent.
 
 **When the fitting group (or the dictionary itself) is missing**, do not refuse and do not invent: write the block under the reserved group `Domain(unfiled):` and return the candidate group name with a one-line gloss in your report. The checker flags every `unfiled` block on every run until the operator files it — adds the real group to the dictionary and renames it in the block. The sweep's `dictionary-apply` verb refuses `unfiled` as an entry (`reason: reserved_group`): parking is a temporary state, never a group.
 
@@ -56,7 +56,7 @@ A parked block that still matches no listed group stays `Domain(unfiled):`, unto
 Read, always — never skip on the assumption they are loaded:
 
 - `${CLAUDE_PLUGIN_ROOT}/references/lazy-python.comment-guidelines.md` — the Domain Comments section is the format canon; the Marker Comments section carries the standalone-block rule.
-- The dictionary at the `dictionary=<path>` the dispatch names, else `.claude/lazy.settings.json[wiki.domains.dictionary]`, else `${CLAUDE_PROJECT_DIR}/docs/guidelines/domain-groups.md` — the project's group dictionary, resolved as `# The dictionary` states. Missing file → note it; the sentinel path in Step 3 covers it.
+- The dictionary at the `dictionary=<path>` the dispatch names, else the path the `settings-get` call of `# The dictionary` prints, else `${CLAUDE_PROJECT_DIR}/docs/guidelines/domain-groups.md` — the project's group dictionary, resolved as `# The dictionary` states. Missing file → note it; the sentinel path in Step 3 covers it.
 - `${CLAUDE_PROJECT_DIR}/docs/guidelines/python/documenting_guidelines.md` — project overlay, overrides canon on conflict.
 
 Outcome: `guidelines-loaded` (append `no-dictionary` when the dictionary file is absent).
@@ -121,7 +121,7 @@ In refile mode the same matching runs once per parked block collected in Step 2,
 
 ## Step 4 — Write the Domain block
 
-Write or update the block per the canon: header with the group, `# #` title in sentence case naming the concept, body in complete sentences within the line-length limit (`max_line_length` in `[tool.pcf]`), standalone with blank-line boundaries.
+Write or update the block per the canon: header with the group, `# #` title in sentence case naming the concept, body in complete sentences within the line-length limit (what `Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-python" config-get pcf --key max_line_length --cwd <the file's directory>)` prints), standalone with blank-line boundaries.
 
 **Write the block in English**, whatever language the dictionary's glosses, the project's documents, or the dispatch prompt are in — the coding canon's *Source Language* section makes every source file English, and the domain-spec writer translates the block when it materialises the group's document. A dispatch asking for another language is asking for the translation at the wrong end of the pipeline: write English and say so in your report.
 

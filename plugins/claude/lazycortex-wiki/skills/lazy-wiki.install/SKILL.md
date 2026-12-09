@@ -194,7 +194,7 @@ Outcome: `wiki-section: <seeded|already-present>` (with `tag_axes: <seeded|alrea
 Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-wiki" ensure-axes doc-kind --repo <target-root>)
 ```
 
-`<target-root>` is `~` at user scope or `<settings-root>` at project scope — same split Step 2's table resolves `lazy.settings.json` from (the CLI builds `<target-root>/.claude/lazy.settings.json`). Omitting it would let the primitive fall back to `$LAZY_REPO_ROOT`-or-cwd, which at user scope is the wrong file — this install skill runs from whatever directory the operator invoked it in, not from `~`.
+`<target-root>` is `~` at user scope or `<settings-root>` at project scope — the same split as the settings path in Step 2's table (the CLI writes `<target-root>/.claude/lazy.settings.json`). Omitting it would let the primitive fall back to `$LAZY_REPO_ROOT`-or-cwd, which at user scope is the wrong file — this install skill runs from whatever directory the operator invoked it in, not from `~`.
 
 The primitive writes `wiki.tag_axes` and nothing else — no scope is read or written, and there is no scope-targeting flag. The union is idempotent: an already-declared axis keeps its position, is never duplicated, and the settings file is not rewritten at all. The call prints `{"status": "added", "added_axes": ["doc-kind"]}` when the vocabulary grew, or `{"status": "unchanged"}` when it already carried the axis. It is load-bearing from the very first run — the vocabulary belongs to the repository, so it exists before any scope does.
 

@@ -3,7 +3,7 @@
   "templates": {
     ".claude/templates/data/yaml-template.yaml": ["**/*.yaml", "**/*.yml"],
     ".claude/templates/data/toml-template.toml": ["**/*.toml"],
-    ".claude/templates/data/json-template.json": ["**/*.json"],
+    ".claude/templates/data/json-template.json": ["**/*.json", "**/*.webmanifest"],
     ".claude/templates/data/jsonc-template.jsonc": ["**/*.jsonc"],
     ".claude/templates/data/json5-template.json5": ["**/*.json5"],
     ".claude/templates/data/jsonl-template.jsonl": ["**/*.jsonl"]

@@ -9,7 +9,7 @@ Run the integrity audit over one wiki scope (or every configured scope) and pres
 
 Invocation: `/lazy-wiki.audit [<scope-id>]`
 
-Prerequisites: `/lazy-wiki.install` has run and at least one scope is configured in `.claude/lazy.settings.json[wiki.scopes]`.
+Prerequisites: `/lazy-wiki.install` has run and at least one `wiki.scopes` entry is configured.
 
 This skill follows the shared audit contract at `plugins/claude/lazycortex-core/references/lazy-core.audit-contract.md`: the audit only reads, the severity vocabulary is `PASS` / `INFO` / `WARN` / `FAIL` and nothing else, every finding carries its own repair route in the same line, and no finding estimates what running that route would change.
 

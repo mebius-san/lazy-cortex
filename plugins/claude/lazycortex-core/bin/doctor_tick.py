@@ -36,8 +36,8 @@ from pathlib import Path
 
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 # pylint: disable-next=import-error
-from constants import (HaltKey, HaltReason, IncidentKey, JobArtifact, JobConfigKey, JobFile, JobMarker,
-                       SettingsFile, SettingsKey)
+from constants import (HaltKey, HaltReason, IncidentKey, JobArtifact, JobFile, JobInputKey, JobInputKind,
+                       JobMarker, JobRequestKey, SettingsFile, SettingsKey)
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 from frontmatter_parser import parse_frontmatter  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
@@ -245,7 +245,7 @@ def _read_tail(path: Path, lines: int = 50) -> str:
   return "\n".join(text.splitlines()[-lines:])
 
 
-def _source_state(repo: Path, config_json: dict | None) -> list[dict]:
+def _source_state(repo: Path, request_json: dict | None) -> list[dict]:
   """
   Describe the current state of the documents a dead job was dispatched to work on.
 
@@ -254,15 +254,15 @@ def _source_state(repo: Path, config_json: dict | None) -> list[dict]:
 
   Args:
     repo: Repository root the recorded paths are relative to.
-    config_json: The bundle's parsed config payload, or `None` when it could not be read.
+    request_json: The bundle's parsed request payload, or `None` when it could not be read.
 
   Returns:
-    One entry per recorded source path, each carrying the path as recorded, whether it still
-    exists, and its parsed frontmatter when it has any. Empty when no paths were recorded.
+    One entry per recorded source link, each carrying the path as recorded, whether it still
+    exists, and its parsed frontmatter when it has any. Empty when no links were recorded.
   """
 
-  # Decision: the sources come from the bundle's own `source_paths`, which the runtime writes
-  # itself, rather than from a target key inside the caller's request payload — the request is a
+  # Decision: the sources come from the bundle's own `_inputs` links, which the runtime writes
+  # itself, rather than from a target key inside the caller's request payload — the payload is a
   # consumer's shape and core must not learn its field names to read it. This is the only thing in
   # the doctor's context describing the work as it stands now, and without it a stale job passes
   # every attempt band and gets retried into a document the operator already moved past.
@@ -274,16 +274,23 @@ def _source_state(repo: Path, config_json: dict | None) -> list[dict]:
   # than silently skipped, because a target that vanished is exactly the situation where
   # retrying the job would only recreate work the operator already moved past.
 
-  # the job's recorded source paths are what gets described
-  paths = config_json.get(JobConfigKey.SOURCE_PATHS) if isinstance(config_json, dict) else None
+  # the job's recorded links are where its source paths come from
+  links = request_json.get(JobRequestKey.INPUTS) if isinstance(request_json, dict) else None
 
-  # guard: an unreadable config leaves nothing to describe, and a missing key is not an error
-  if not isinstance(paths, list):
+  # guard: an unreadable request leaves nothing to describe, and a missing key is not an error
+  if not isinstance(links, list):
     return []
 
-  # each recorded path is reported as it stands now, whether or not it survived
+  # each recorded source path is reported as it stands now, whether or not it survived
   out: list[dict] = []
-  for rel in paths:
+  for link in links:
+    # guard: only a source link names a document the job was dispatched to work on, and a computed one names a
+    # file of the job directory rather than a document
+    if (not isinstance(link, dict) or link.get(JobInputKey.KIND) != JobInputKind.SOURCE
+        or JobInputKey.COMMAND in link):
+      continue
+    rel = link.get(JobInputKey.PATH)
+
     # guard: a non-string entry is not a path this can resolve
     if not isinstance(rel, str):
       continue
@@ -364,7 +371,7 @@ def _build_context(repo: Path, halt: dict | None, dead_jobs: list[dict]) -> dict
     # waiver: one-off doctor-context-schema field name and inline tail-length literal, not domain constants
     job_ctx["transcript_tail"] = _read_tail(jdir / JobArtifact.TRANSCRIPT, 30)
     # waiver: one-off doctor-context-schema field name, not a reusable domain key
-    job_ctx["source_state"] = _source_state(repo, job_ctx["config_json"])
+    job_ctx["source_state"] = _source_state(repo, job_ctx["request_json"])
     # waiver: one-off doctor-context-schema field name, not a reusable domain key
     context["dead_jobs"].append(job_ctx)
 

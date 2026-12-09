@@ -115,6 +115,21 @@ DEFAULT_OVERRIDES: dict[str, dict[str, bool]] = {
   '**/tests/**/test_*.py': { 'check_assert': False, 'check_magic_literal': False },
 }
 
+# Values of the `init_export_style` setting: a package init exports only through wildcard imports, or only
+# through explicit name imports listed in `__all__`.
+INIT_EXPORT_WILDCARD = 'wildcard'
+INIT_EXPORT_EXPLICIT = 'explicit'
+INIT_EXPORT_STYLES = ( INIT_EXPORT_WILDCARD, INIT_EXPORT_EXPLICIT )
+# Name of the module attribute listing a package's public names.
+_ALL_NAME = '__all__'
+# Name a type-only guard tests, bare or as an attribute of the typing module.
+_TYPE_CHECKING_NAME = 'TYPE_CHECKING'
+# Fields of a compound statement that hold a run of statements, and fields that hold parts carrying such a run
+# (the handlers of a `try`, the cases of a `match`).
+_BODY_FIELD = 'body'
+_BLOCK_FIELDS = ( _BODY_FIELD, 'orelse', 'finalbody' )
+_PART_FIELDS = ( 'handlers', 'cases' )
+
 # Default configuration values
 DEFAULT_CONFIG = {
   'max_line_length': 117,
@@ -160,6 +175,9 @@ DEFAULT_CONFIG = {
   # empty means autodetect a single top-level package (root or src/), and when neither
   # yields a name both project-import checks are disabled.
   'project_package': '',
+  # populated from [tool.pcf] init_export_style: how a package `__init__.py` exports names, one of
+  # INIT_EXPORT_STYLES; empty leaves both the wildcard and the explicit layout legal.
+  'init_export_style': '',
   # per-path overrides, see DEFAULT_OVERRIDES
   'overrides': DEFAULT_OVERRIDES,
 }
@@ -720,6 +738,49 @@ def _parse_letter_scripts(char: str) -> tuple[str, tuple[str, ...]]:
   return words[0], tuple(_SCRIPT_ALIASES.get(part, part) for part in words[0].split(_SCRIPT_JOINER))
 
 
+def read_tool_section(pyproject_path: Path, tool: str) -> dict | None:
+  """
+  Read one checker's own settings table from a project's `pyproject.toml`.
+
+  Guarantees:
+    - A file that cannot be used never raises; the result is `None`, and exactly then one line on stderr names the
+      file and the reason.
+    - A usable file with no table for the checker gives an empty dict, never `None`.
+
+  Args:
+    pyproject_path: the `pyproject.toml` to read.
+    tool: name of the checker whose `[tool.<name>]` table is wanted.
+
+  Returns:
+    The checker's table, empty when the file has none; `None` when the file cannot be used, that is unreadable,
+    not valid TOML, or holding something other than a table where the checker's settings belong.
+  """
+
+  # Contract:
+  # A `pyproject.toml` that cannot be used NEVER raises. The result is `None`, and exactly then one line on stderr
+  # names the file and the reason.
+
+  # Contract:
+  # A usable `pyproject.toml` that holds no table for the checker yields an empty dict and NEVER `None`.
+
+  # the whole manifest is parsed because tomllib offers no partial read
+  try:
+    with open(pyproject_path, 'rb') as handle:
+      tools = tomllib.load(handle).get('tool', {})
+    section = tools.get(tool, {}) if isinstance(tools, dict) else None
+  except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as error:
+    print(f'[!] {tool}: {pyproject_path} cannot be read, defaults are used: {error}', file = sys.stderr)
+    return None
+
+  # guard: `tool` or the checker's own entry is no table — there are no settings to take from it
+  if not isinstance(section, dict):
+    print(f'[!] {tool}: {pyproject_path} has no usable [tool.{tool}] table, defaults are used', file = sys.stderr)
+    return None
+
+  # the checker's own settings as the project wrote them
+  return section
+
+
 def load_config(start_path: str | None = None) -> dict:
   """
   Load configuration from pyproject.toml.
@@ -727,12 +788,24 @@ def load_config(start_path: str | None = None) -> dict:
   Search for pyproject.toml starting from the given path and moving up to parent directories, never above the
   root of the checkout the path sits in; outside git the search climbs to the filesystem root.
 
+  Guarantees:
+    - A `pyproject.toml` that cannot be used never raises; the defaults stand.
+
+  Notes:
+    - Prints one line on stderr that names the file and the reason when the found `pyproject.toml` cannot be used.
+
   Args:
     start_path: starting a directory path to search for pyproject.toml.
 
   Returns:
-    Configuration dictionary with default values overridden by pyproject.toml settings.
+    Configuration dictionary with default values overridden by pyproject.toml settings; the defaults alone when
+    no `pyproject.toml` is found or the found one cannot be used.
   """
+
+  # Contract:
+  # A `pyproject.toml` that cannot be used NEVER raises; the defaults stand.
+
+  # start from the defaults so a settings file overrides only the keys it names
   config: dict = DEFAULT_CONFIG.copy()
 
   # guard: no starting path given, fall back to the working directory
@@ -744,25 +817,25 @@ def load_config(start_path: str | None = None) -> dict:
   found = python_locator.find_nearest_dir(Path(start_path), 'pyproject.toml')
   pyproject_path = found / 'pyproject.toml' if found is not None else None
 
-  # load configuration if pyproject.toml found
-  if pyproject_path:
-    try:
-      with open(pyproject_path, 'rb') as handle:
-        pyproject = tomllib.load(handle)
-      pcf_config = pyproject.get('tool', {}).get('pcf', {})
-      config.update(pcf_config)
+  # the project's own settings; a file that cannot be used is reported once and must not stop the check, so the
+  # defaults stand
+  pcf_config = read_tool_section(pyproject_path, 'pcf') if pyproject_path else None
 
-      # the shipped overrides stay unless the consumer redefines the same key; consumer entries
-      # come last so they win on an overlapping path
-      consumer_overrides = pcf_config.get('overrides', {})
-      config['overrides'] = {
-        **DEFAULT_OVERRIDES,
-        **(consumer_overrides if isinstance(consumer_overrides, dict) else {}),
-      }
-      config['_project_root'] = str(pyproject_path.parent)
-    except (OSError, tomllib.TOMLDecodeError):
-      # an unreadable or malformed pyproject.toml must not stop the check, so the defaults stand
-      pass
+  # guard: no project settings to merge — the defaults are the configuration
+  if pyproject_path is None or pcf_config is None:
+    return config
+
+  # the project's settings replace the defaults key by key
+  config.update(pcf_config)
+
+  # the shipped overrides stay unless the consumer redefines the same key; consumer entries
+  # come last so they win on an overlapping path
+  consumer_overrides = pcf_config.get('overrides', {})
+  config['overrides'] = {
+    **DEFAULT_OVERRIDES,
+    **(consumer_overrides if isinstance(consumer_overrides, dict) else {}),
+  }
+  config['_project_root'] = str(pyproject_path.parent)
 
   # hand back the merged config so callers never see a partially-populated dict
   return config
@@ -1396,6 +1469,12 @@ class ImportFormatAnalyzer(ast.NodeVisitor):
     file_path: Path of the analyzed file.
     project_package: First-party package name used to classify project imports.
     project_root: Directory holding `pyproject.toml`.
+    init_export_style: The one export layout the project asks of a package init, `wildcard` or `explicit`; empty
+      when both are legal.
+    all_line: Line of the module's `__all__` assignment, plain or annotated; `None` when there is none.
+    own_imports: Imports from the package's own modules, one dot away, collected in a package init from the top
+      level of the file, the inside of every compound statement there included, but never from the body of a
+      type-only guard, a function or a class.
     imports: Collected imports as tuples of line number, block type, and AST node, in source order.
     issues: Collected findings as tuples of line number and message.
     in_type_checking_block: Whether the visitor is currently inside the `TYPE_CHECKING` block.
@@ -1423,7 +1502,8 @@ class ImportFormatAnalyzer(ast.NodeVisitor):
                is_init_file: bool = False,
                file_path: str | None = None,
                project_package: str = '',
-               project_root: str = '') -> None:
+               project_root: str = '',
+               init_export_style: str = '') -> None:
     """
     Initialize the import format analyzer.
 
@@ -1437,6 +1517,8 @@ class ImportFormatAnalyzer(ast.NodeVisitor):
         package only when its path relative to that root starts inside the package directory (at the root or
         under `src/`); when empty, the package location is found from the first path segment named after the
         package, anywhere in the path.
+      init_export_style: the one way a package `__init__.py` may export names, `wildcard` or `explicit`; empty
+        leaves both legal.
     """
     # raw source lines: the AST drops blank lines, and the separation checks count them
     self.source_lines = source_lines
@@ -1452,6 +1534,15 @@ class ImportFormatAnalyzer(ast.NodeVisitor):
 
     # the directory holding pyproject.toml; a file belongs to the package only below its root there
     self.project_root = project_root
+
+    # the one export layout the project asks of a package init, empty when both are legal
+    self.init_export_style = init_export_style
+
+    # where the module assigns `__all__`, when it does
+    self.all_line: int | None = None
+
+    # the module-level imports from the package's own modules, wherever they stand in a package init
+    self.own_imports: list[ast.ImportFrom] = []
 
     # every import as (line_number, block_type, node), replayed in source order by the checks
     self.imports: list[tuple[int, int, ast.Import | ast.ImportFrom]] = []
@@ -1673,6 +1764,65 @@ class ImportFormatAnalyzer(ast.NodeVisitor):
 
     # descend into the node so nested constructs are still visited
     self.generic_visit(node)
+
+
+  def visit_Module(self, node: ast.Module) -> None:
+    """
+    Visit the module to read how a package init exports names.
+
+    Args:
+      node: the Module AST node.
+    """
+    # a package init's export layout is read from the top level of the file, before the walk judges the rest
+    if self.is_init_file:
+      self._collect_exports(node.body)
+    self.generic_visit(node)
+
+
+  def _collect_exports(self, body: list[ast.stmt]) -> None:
+    """
+    Record the own-module imports and the `__all__` assignment a run of top-level statements holds.
+
+    Args:
+      body: the statements of the module, or of a branch or handler standing at its top level.
+    """
+    for stmt in body:
+      # an import one dot away takes from the package's own modules
+      if isinstance(stmt, ast.ImportFrom) and stmt.level == 1:
+        self.own_imports.append(stmt)
+
+      # the names a statement assigns, when it is an assignment, plain or annotated
+      targets: list[ast.expr] = []
+      if isinstance(stmt, ast.Assign):
+        targets = stmt.targets
+      elif isinstance(stmt, ast.AnnAssign):
+        targets = [ stmt.target ]
+
+      # the first `__all__` assigned is the package's list of public names
+      is_all = any(isinstance(target, ast.Name) and target.id == _ALL_NAME for target in targets)
+      if is_all and self.all_line is None:
+        self.all_line = stmt.lineno
+
+      # guard: the inside of a function or a class is not the top level of the file
+      if isinstance(stmt, ( ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef )):
+        continue
+
+      # the body of a type-only guard is not runtime code; its other branches are
+      is_type_only = isinstance(stmt, ast.If) and (
+        ( isinstance(stmt.test, ast.Name) and stmt.test.id == _TYPE_CHECKING_NAME ) or
+        ( isinstance(stmt.test, ast.Attribute) and stmt.test.attr == _TYPE_CHECKING_NAME )
+      )
+
+      # every run of statements a compound statement holds stands at the top level too
+      for field in _BLOCK_FIELDS:
+        block = getattr(stmt, field, None)
+        if isinstance(block, list) and not ( is_type_only and field == _BODY_FIELD ):
+          self._collect_exports(block)
+
+      # and so does the run inside each handler of an error-handling statement and each case of a match
+      for field in _PART_FIELDS:
+        for part in getattr(stmt, field, None) or []:
+          self._collect_exports(part.body)
 
 
   def visit_If(self, node: ast.If) -> None:
@@ -2474,6 +2624,80 @@ class ImportFormatAnalyzer(ast.NodeVisitor):
       ))
 
 
+  def _check_init_export_style(self) -> None:
+    """
+    Check that a package init exports names the one way the project asks for.
+    """
+
+    # Domain(pytool.import-discipline):
+    # # How a package hands out its names
+    # A package may hand out the names of its modules in two ways: by taking everything each module exports, or by
+    # importing each name explicitly and listing the public names itself. Both ways are legal unless the project
+    # settles on one. A project that settles on the first way accepts no explicit import of a name from the
+    # package's own modules and no hand-written list of public names. A project that settles on the second way
+    # accepts no take-everything import, and a package that imports names from its own modules must carry the
+    # list of public names. An import counts as taken from the package's own modules only when it is written
+    # relative to the package itself, and never when it is guarded as needed for type checking alone. Imports
+    # from anywhere outside the package, a parent package included, are not part of the hand-out and are judged
+    # by neither way. An import from the package's own modules counts wherever it stands at the top level of the
+    # file, also inside any compound construct there, including the fallback of a type-only guard; an
+    # import made inside a function or a class is not part of the hand-out, and neither is a list of public names
+    # written there. A setting
+    # that names neither way, a value that is no text included, is reported on every package, so a misspelt
+    # value never switches the rule off in silence.
+
+    # guard: only a package init is judged, and only when the project settled on one layout
+    if not self.is_init_file or not self.init_export_style:
+      return
+
+    # guard: a value naming no known layout is reported instead of being read as "no rule"
+    if self.init_export_style not in INIT_EXPORT_STYLES:
+      self.issues.append(Finding(
+        1,
+        CheckId.IMPORT_FORM,
+        f"unknown init_export_style {self.init_export_style!r}; expected one of {', '.join(INIT_EXPORT_STYLES)}"
+      ))
+      return
+
+    # the imports that name what they take from the package's own modules, in source order
+    named = sorted(
+      node.lineno for node in self.own_imports if not any(alias.name == '*' for alias in node.names)
+    )
+
+    # a wildcard project takes no explicit name import from the package's own modules and no `__all__`
+    if self.init_export_style == INIT_EXPORT_WILDCARD:
+      for lineno in named:
+        self.issues.append(Finding(
+          lineno,
+          CheckId.IMPORT_FORM,
+          "package exports go through 'from .submodule import *' (init_export_style = 'wildcard')"
+        ))
+      if self.all_line is not None:
+        self.issues.append(Finding(
+          self.all_line,
+          CheckId.IMPORT_FORM,
+          "'__all__' is not written in a package init (init_export_style = 'wildcard')"
+        ))
+      return
+
+    # an explicit project takes no wildcard, and names imported from the package's own modules need `__all__`
+    for node in self.own_imports:
+      # an import that names what it takes is the layout asked for, so only the rest is reported
+      if node.lineno in named:
+        continue
+      self.issues.append(Finding(
+        node.lineno,
+        CheckId.IMPORT_FORM,
+        "package exports go through explicit name imports and '__all__' (init_export_style = 'explicit')"
+      ))
+    if named and self.all_line is None:
+      self.issues.append(Finding(
+        named[0],
+        CheckId.IMPORT_FORM,
+        "a package init that imports names must list them in '__all__' (init_export_style = 'explicit')"
+      ))
+
+
   def _check_wildcard_import_position(self) -> None:
     """
     Check that wildcard imports in __init__.py files are properly positioned.
@@ -2714,6 +2938,7 @@ class ImportFormatAnalyzer(ast.NodeVisitor):
     self._check_type_checking_block_order()
     self._check_multiline_format()
     self._check_wildcard_import_position()
+    self._check_init_export_style()
     self._check_parent_module_imports()
     self._check_trailing_blank_lines()
 
@@ -6968,11 +7193,16 @@ def analyze_file(path: str, config: dict | None = None) -> list[Finding]:
   project_root_raw = config.get('_project_root')
   project_root = project_root_raw if isinstance(project_root_raw, str) else None
 
+  # the export layout asked of a package init; a value that is no string names no layout and is reported as such
+  export_style_raw = config.get('init_export_style', '')
+  export_style = export_style_raw if isinstance(export_style_raw, str) else repr(export_style_raw)
+
   # each analyzer is opt-out through its own config key
   if config.get('check_imports', True):
     import_analyzer = ImportFormatAnalyzer(
       source_lines, is_init_file = is_init_file, file_path = path,
       project_package = resolve_project_package(config), project_root = project_root or '',
+      init_export_style = export_style,
     )
     import_analyzer.visit(tree)
     all_issues.extend(import_analyzer.analyze())

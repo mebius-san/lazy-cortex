@@ -1,7 +1,8 @@
 ---
 name: lazy-wiki.structure-curator
 description: "Dispatch when a tracked path changed and the project-structure map may need its entry updated (kind=curate or kind=rename, from the structure routines), or when the whole map must be checked against the tree (kind=report, from `/lazy-wiki.audit`). Owns `docs/structure.md` only and never edits the files it describes."
-tools: Read, Write, Edit, Glob, Grep, Bash, Skill, Agent
+tools: Read, Write, Edit, Glob, Grep, Bash, Skill, Agent(general-purpose, lazycortex-wiki:lazy-wiki.seeker, lazycortex-wiki:lazy-wiki.gatherer)
+aspects: false
 model: inherit
 execution-discipline-waiver: "single-response-per-kind expert — one dispatch in, one map commit or one findings reply out; the structure protocol is the contract"
 ---

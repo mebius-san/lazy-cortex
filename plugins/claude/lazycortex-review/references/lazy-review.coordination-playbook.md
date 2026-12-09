@@ -19,7 +19,7 @@ Slices beside this file name their origin in their opening line. The dispatch at
 **Triggers — the closed set that wakes the coordinator.** The watch worker resolves exactly one token per wake, checked in this order; the token selects the mode and is never guessed:
 
 1. `review-entry` — a commit turned `review_active` true. Any author, deliberately: the operator, `/lazy-review.start`, `/lazy-review.submit`, another plugin's bot. The one trigger that ignores identity.
-2. `job-done` — a dispatched job finished. The postman raises the pending wake and queues the coordinator directly; no commit carries the wake, and the payload waits in the job queue for the coordinator's own `collect-job` (Chapter 4).
+2. `job-done` — a dispatched job finished. The postman raises the pending wake and queues the coordinator directly; no commit carries the wake, and the payload waits in the job queue for the coordinator's own `collect-job`, unless the request has `landing` (Chapter 4).
 3. `command` — a non-empty `> [!todo] #review/command` callout (Chapter 5). Checked before `operator-edit`.
 4. `operator-edit` — a commit on an already-active document by an identity outside the review system's own. A ticked `- [ ]` option under a `[!question] #review/question` callout arrives this way — there is no separate `answer` trigger — and is read from `parse-note`'s `ticked_question_options`.
 
@@ -96,8 +96,8 @@ Exact invocations are the agent's own file. Frontmatter, the banner and an exper
 Three layers; the one closest to the document wins any conflict:
 
 1. **This playbook** (`lazy-review.coordination-playbook.md` with its slices, plugin-shipped) — the baseline for every scenario.
-2. **The vault-wide operator doc** — one consumer-authored file at the path `review.coordination_rules` records in the `review` settings section; key absent or empty, no layer 2. It states what may run without asking across the vault, and any vault-wide override of a playbook default.
-3. **The per-class overlay** — `review.classes[<i>].guidelines.coordinator`, a path to an operator-authored file, for the document's class. Written only where a class behaves differently — what counts as ready, when to escalate, how strictly to repair; never created empty in advance.
+2. **The vault-wide operator doc** — one consumer-authored file at the path `parse-note` reports as `coordination_rules`; `null` (key absent or empty), no layer 2. It states what may run without asking across the vault, and any vault-wide override of a playbook default.
+3. **The per-class overlay** — `guidelines.coordinator` of `parse-note`'s `review_class`, a path to an operator-authored file, for the document's class. Written only where a class behaves differently — what counts as ready, when to escalate, how strictly to repair; never created empty in advance.
 
 There is no per-document layer: a document carries no rules section; its class covers the specificity. The `[!todo] #review/command` callout is no rules layer either: a one-shot instruction, executed and cleared (Chapter 5).
 
@@ -115,6 +115,7 @@ The ladder is the coordinator's own reasoning; key names, phase tokens and gestu
 - `review_marker_style` — the cycle's edit-marker pin, seeded by the entry verb, read by every marker-aware consumer (`${CLAUDE_PLUGIN_ROOT}/references/lazy-review.dispatch-reference.md` § 4), reported as ordinary frontmatter; you have no reason to rewrite it.
 - `set-key <file> <key> null` deletes a key; two retired keys accept nothing but that deletion ("Legacy state on wake").
 - The job markers are not in the schema; they reach `parse-note` through `job_markers`.
+- The settings the ladder reads reach it through `parse-note` too: `review_class` is the whole class entry the document resolves to (`null` when no class covers it or the settings cannot be read), `coordination_rules` the vault-wide operator doc's path (`null` when unset or empty). Never open or grep `.claude/lazy.settings.json` for either.
 - The phase is explicit frontmatter, never derived from commit messages, so an operator commit inside a phase neither re-anchors the chain nor re-opens a closed barrier.
 
 **The phases.** `main` → `awaiting-operator` → *(approve)* → `validators` → `terminals` → finalize. A validator barrier that raises concerns sends the document back to `main`; under `review_autorun: running` a closed main round approves itself back into `validators` ("Autorun"). A phase key absent on an approved document: no post-approve work remains, finalize is next.
@@ -139,7 +140,7 @@ The ladder is the coordinator's own reasoning; key names, phase tokens and gestu
 
 **Both exceptions decide writer-blocking only.** Finalize is held open per callout, with no carve-outs: every `[!question] #review/question` and every `[!decision-candidate]` anywhere in the body — a terminal section, a writer's own section included — is unanswered until a `- [x]` sits inside that callout's own block, and one unanswered callout blocks finalize. A terminal section with one tick and a second, untouched question is answered for writer-gating and unanswered for finalize at once.
 
-**Report classes.** A document whose class entry in `review.classes` sets `report: true` is a discussion closed by one of two decisions, `accept` or `fix`: read `${CLAUDE_PLUGIN_ROOT}/references/lazy-review.report-playbook.md` on every wake of such a document; where it and this chapter differ, it wins.
+**Report classes.** A document whose class entry — `parse-note`'s `review_class` — sets `report: true` is a discussion closed by one of two decisions, `accept` or `fix`: read `${CLAUDE_PLUGIN_ROOT}/references/lazy-review.report-playbook.md` on every wake of such a document; where it and this chapter differ, it wins.
 
 - A report banner on a document whose class is not a report: every box reads as `kind: null` until the repaint gives it the approve banner.
 - The class cannot be read: every box reads as `kind: null`.
@@ -199,6 +200,16 @@ The ladder is the coordinator's own reasoning; key names, phase tokens and gestu
 
 **The two barriers.** All validators speak, then one decision; then all terminals speak, then one decision. No validator's output is acted on until every validator of the phase has finished.
 
+**A validator with a condition.** A validation slot may carry `when`, a condition in plain words (`review.classes[<class>].experts.validation.<section-id>.when`); a slot without it is always woken.
+
+- A slot carries `when`: before the barrier is dispatched, judge the condition against the document and the product that owns it, from what the document, its folder and its `context/` files show.
+- The condition holds: wake the validator like any other.
+- The condition does not hold: do not wake that validator, and write nothing about it into `# History`.
+- The condition cannot be judged from what you can read: decide yourself whether to wake the validator, and write one `# History` line through `commit-doc --history` that names the slot, its expert, your decision and why.
+- The barrier is every validator you woke: "all validators speak" counts those alone, and a slot you did not wake holds neither the validator decision nor finalize.
+- Every slot of the phase went unwoken: the phase is drained, and the document proceeds as from a clean barrier.
+- A new barrier of the same document judges each condition again.
+
 **The validator decision**, on the collected body:
 
 - **Any validation section holds concerns** → first check the findings against the operator's text ("A finding against the operator's text"). Then increment `review_validation_round` (monotonic, never reset) and revert to main: drop `review_approved`, phase `main`, `review_main_done` empty; leave the concern sections in the body for the next main round to answer. No threshold: every concerns round reverts the same way. Under `review_autorun: running` the run carries on, count unchanged; without one, the operator meets the document at the next `awaiting-operator`, on the three-box banner.
@@ -224,7 +235,7 @@ The ladder is the coordinator's own reasoning; key names, phase tokens and gestu
 
 **Autorun.** `approve-autorun` lets main rounds and validator barriers follow each other without the operator. While `review_autorun` reads `running`:
 
-- **The automatic approve** — the one point the cap is checked. The main round closes (`review_main_done` covers every main writer): do not move to `awaiting-operator`; read the class's `autorun_max_cycles` from `review.classes[<i>]` (an integer ≥ 1, 7 when absent).
+- **The automatic approve** — the one point the cap is checked. The main round closes (`review_main_done` covers every main writer): do not move to `awaiting-operator`; read the class's `autorun_max_cycles` from `parse-note`'s `review_class` (an integer ≥ 1, 7 when absent).
   - `review_autorun_cycles` already equals it: stop at the cap — `review_autorun: cap`, phase `awaiting-operator`.
   - Otherwise: increment `review_autorun_cycles`, set `review_approved: true` and phase `validators`, dispatch the barrier. Never run `fold-markup`: markers accumulate until the next ready-to-approve banner, which shows the operator everything the run did.
 - **A question stops the run.** A landing, writer or validator, leaves an unanswered `[!question] #review/question` or `[!decision-candidate]`: set `review_autorun: question`; the banner is the ordinary `Action needed`. The answer arrives as an `operator-edit` and follows the ordinary ladder; the next ready-to-approve banner carries the three boxes and the stop line. A cycling signal (Chapter 9) during a run: the same stop, its question plus `review_autorun: question`.
@@ -274,24 +285,17 @@ The ladder is the coordinator's own reasoning; key names, phase tokens and gestu
 - on the ticked answer: remove the question block, then dispatch the same turn again or run `lazy-review.stop`; the chosen option enters no `# History` line;
 - a second refusal of the same kind on the re-dispatch: ask again with the new `error`.
 
-**What the verb answers.** One JSON object: `job_id`, `status` (`dispatched`, or `already-queued` when a section turn's job is still live under the same key), and `warnings`. Each warning names something the verb could not attach, or a stderr line a `context_from_verbs` verb printed. Journal every warning in `# History` on the dispatch; never drop one silently.
+**What the verb answers.** One JSON object: `job_id`, `status` (`dispatched`, or `already-queued` when a section turn's job is still live under the same key), and `warnings`. Each warning names something the verb could not attach, or a stderr line a `context_from_verbs` verb printed. Report every warning in the decision trace, never in `# History`; never drop one silently.
 
 **Waiting.** While `active_job` stands and its job is in flight, the turn is that job's: make no move on it. Still handle everything else — an operator gesture, a command callout, an escalation; a command runs on an otherwise stuck document (Chapter 5).
 
-**The postman.** `lazy-review.collect` runs on its own interval, with no scheduling judgement, and lands or commits nothing.
+**The postman.** `lazy-review.collect` runs on its own interval, with no scheduling judgement, and lands or commits nothing but a move it makes itself (landing playbook, "A landing the postman made").
 
 - For every document with at least one DONE, unconsumed job whose outcome `collect-job` consumes — `edited` or `empty`, nothing else — and whose coordinator is not busy, it clears `active_job`, raises the `job-done` pending wake, and dispatches the coordinator directly.
 - A coordinator still busy at the sweep: only `active_job` is cleared, no wake raised; the jobs stay DONE for a later sweep.
-- The first move of a job-done wake is `collect-job <file>`: it applies every finished payload to the working tree and consumes the jobs; the wake's settle writes go on top, and `commit-doc` lands both as one commit. Never reason about a document that does not yet contain the work.
+- The first move of a job-done wake without `landing` is `collect-job <file>`: it applies every finished payload to the working tree and consumes the jobs; the wake's settle writes go on top, and `commit-doc` lands both as one commit. Never reason about a document that does not yet contain the work.
 
-**A landing that could not finish.**
-
-- `collect-job` consumes only through the core queue, which can refuse. For a job whose result can be applied, its result is in the document if and only if the job is consumed; a job whose result cannot be applied is consumed and named under `failed`, nothing of it in the document.
-- A refused consume: the verb takes the unconsumed jobs' results back out, exits 1, prints the reason on stderr and on stdout the summary of what did land.
-- A non-zero exit: never commit the landing as complete. Read the stderr line and the summary, report the reason in the decision trace (never in `# History`), commit only what the summary says landed — the document and each `landed` path — and leave the rest to the next wake, which the still-finished jobs raise.
-- A document that is not UTF-8 text raises no wake: the sweep reports its jobs as a routine error on every sweep until the document is fixed.
-
-**Rarer landings.** A summary carrying `unfinished` or `unconsumed`, an attachment over a file git cannot give back, and a job the daemon's sandbox blocked live in `${CLAUDE_PLUGIN_ROOT}/references/lazy-review.landing-playbook.md`. Read it when `collect-job` exits non-zero or its summary carries `unfinished`, `unconsumed` or `failed`, or when `job_markers.active_job` names a job in a terminal state; where it and "A landing that could not finish" differ, it wins.
+**A landing that could not finish.** `collect-job` exits non-zero, its summary carries `unfinished`, `unconsumed` or `failed`, or `job_markers.active_job` names a job in a terminal state: read `${CLAUDE_PLUGIN_ROOT}/references/lazy-review.landing-playbook.md` before committing anything; never commit such a landing as complete.
 
 **Continuation on job-done.** Read the completing job's `response.json`, take what the expert produced as fact, and decide the next move by the ladder (Chapter 3): the next writer in the chain, the barrier that now holds, or a stop to wait on the operator. On an approved document check the barrier against the job queue first: a cleared marker means one job landed, not that the phase drained (Chapter 1).
 
@@ -302,9 +306,8 @@ The ladder is the coordinator's own reasoning; key names, phase tokens and gestu
 - A wake reading an `active_job` in `job_markers` whose job sits in a terminal state: decide — re-dispatch the same turn, escalate to the operator, or drop the turn and clear the marker. Deciding is mandatory: an uncleared marker never wakes on job-done again; a dead job never counts as having spoken.
 - Read the stuck job's `response.json` before deciding: a job the sandbox blocked is the operator's (`${CLAUDE_PLUGIN_ROOT}/references/lazy-review.landing-playbook.md`).
 - The sandbox-blocked question, recognised by its two options' meanings in any language (the path is granted, run the turn again / drop the turn): the turn is dispatched again only on the operator's tick of the first; a wake that finds it unanswered dispatches nothing for the turn.
-- A finished job whose result cannot be applied (a payload with broken frontmatter, a response of the wrong shape): `collect-job` retires it under `failed` with the reason; decide the turn the same three ways and report the reason in the decision trace, never in `# History`.
 
-**The operator wins over an in-flight pass.** The operator committed to the document after a job was dispatched: discard the pass — consume the stale jobs so they cannot re-fire — and re-plan against what the operator now says. "After" is anchored on the operator's commit sha recorded at dispatch, never the file's content hash.
+**The operator wins over an in-flight pass.** The operator committed to the document after a job was dispatched: discard the pass — consume the stale jobs so they cannot re-fire — and re-plan against what the operator now says. For a main writer `collect-job` does this itself and reports it as a `failed` entry with `stale: true` (`${CLAUDE_PLUGIN_ROOT}/references/lazy-review.landing-playbook.md`, "A stale main answer").
 
 **Selective respawn.** In the terminal phase, an operator commit touched one terminal's owned section: re-dispatch only that terminal. The phase stays `terminals`; the validator barrier does not re-open.
 

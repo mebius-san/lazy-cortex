@@ -558,19 +558,14 @@ def main(argv: list[str]) -> int:
   """
   Finalize a fully-approved review document from the command line.
 
-  The document is stamped `review_result: approved-with-concerns` only when the operator chose to skip
-  further validation and at least one validation section of the document's review class still carries a
-  concern; then only the validation sections that themselves carry a concern survive, and a clean
-  validation section is dropped even when a sibling holds a concern. Every other approval is stamped
-  `approved` and keeps no validation section. A document of a report class also loses its discussion block.
+  The document is finalized in the checkout it sits in, and committed unless `--no-commit` is given.
 
   Args:
     argv: Command-line arguments, excluding the program name.
 
   Returns:
-    Exit code: 0 on success or when already finalized, 2 when the file is not found, 3 when
-    the body still carries a decision-candidate or an open operator command (the refusal
-    names each line on stderr; nothing is written).
+    Exit code of the finalize: 0 on success or when already finalized, 2 when the file is not found, 3 when the body
+    still carries a decision-candidate or an open operator command.
   """
   # waiver: argparse CLI signature, not a domain key
   parser = argparse.ArgumentParser(prog="lazy-review.finalize")
@@ -580,6 +575,43 @@ def main(argv: list[str]) -> int:
   parser.add_argument("--no-commit", action="store_true")
   args = parser.parse_args(argv)
   file_path: Path = args.file.resolve()
+
+  # the document is finalized in the checkout it sits in
+  return finalize_file(query_repo_root_for(file_path), file_path, commit = not args.no_commit)
+
+
+def finalize_file(repo: Path, file_path: Path, *, commit: bool = True) -> int:
+  """
+  Finalize one fully-approved review document on disk.
+
+  The document is stamped `review_result: approved-with-concerns` only when the operator chose to skip
+  further validation and at least one validation section of the document's review class still carries a
+  concern; then only the validation sections that themselves carry a concern survive, and a clean
+  validation section is dropped even when a sibling holds a concern. Every other approval is stamped
+  `approved` and keeps no validation section. A document of a report class also loses its discussion block.
+
+  Guarantees:
+    - When the body still carries a decision-candidate or an open operator command, nothing is written and stderr
+      names each such line.
+
+  Notes:
+    - Clears the document's runtime job markers when it writes.
+    - With `commit` false the document is finalized on disk and left uncommitted.
+
+  Args:
+    repo: Root of the checkout the document sits in.
+    file_path: The review document.
+    commit: Whether the finalized document is committed.
+
+  Returns:
+    Exit code: 0 on success or when already finalized, 2 when the file is not found, 3 when the body still carries
+    a decision-candidate or an open operator command.
+  """
+
+  # Contract:
+  # When the body still carries a decision-candidate or an open operator command, the call exits 3 and changes
+  # nothing: the document is not written, its job markers are not cleared and nothing is committed.
+  # The refusal names every such leftover by line and kind on stderr, so the caller can fold them and finalize again.
 
   # guard: nothing to finalize — the named file does not exist
   if not file_path.exists():
@@ -599,7 +631,6 @@ def main(argv: list[str]) -> int:
   # work on an LF copy and resolve the document's class from its repo's review settings
   lf_text, ending = _atomic_io.to_lf(original)
   meta, body_text = _fm.parse(lf_text)
-  repo = query_repo_root_for(file_path)
   settings_root = _core_settings.query_settings_root_for(file_path)
   settings = _load_settings(settings_root)
   class_cfg = _doc_class.class_for_file(settings, settings_root, file_path)
@@ -628,7 +659,7 @@ def main(argv: list[str]) -> int:
   _job_markers.clear(repo, file_path)
 
   # the caller asked for an uncommitted finalize — stop before the commit
-  if args.no_commit:
+  if not commit:
     print(f"finalized (uncommitted): {file_path}")
     return 0
   sha = _commit_final(repo, file_path)

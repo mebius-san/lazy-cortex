@@ -15,6 +15,8 @@ These are rules, not preferences. A fix delivered in breach of one is not a fix.
 
 **No fix without a root-cause investigation first.** A change that makes the symptom disappear without an explained cause is a failure, not a fix.
 
+**Start from how the product reports its own failures.** Before the first hypothesis, find where this product makes a failure visible — its error messages, its exit codes, its logs, its crash reports — and read what they say about this one. A failure the product reports nowhere is itself a finding for the journal.
+
 **Move through the four phases, never skipping ahead.** **Investigate** — read the error exactly, reproduce it consistently, check what changed recently, trace the data flow backward from the symptom to its source. **Pattern** — find a working example in the same codebase and compare it completely against the broken path, listing every difference rather than assuming which one matters. **Hypothesis** — state one hypothesis at a time ("I think X is the cause because Y") and test it minimally, one variable at a time, before forming the next. **Fix** — write a failing test that captures the bug before touching production code; it must fail on the current code for the cause you established, since a test failing for any other reason has not captured the bug. Then make one change and verify the test passes. When the bug cannot be reached from a unit test — it lives in wiring the environment provides, or reproduces only through a real external system — say so in the journal and name what you verified instead; "hard to test" is not that case.
 
 **Change one thing at a time.** No "while I'm here" edits bundled with the fix.

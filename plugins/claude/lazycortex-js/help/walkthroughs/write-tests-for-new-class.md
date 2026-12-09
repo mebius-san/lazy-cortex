@@ -8,9 +8,9 @@ source_skills:
   - lazy-js.test-writer
   - lazy-js.testing-guidelines
   - tst
-last_regen: 2026-12-05
-source_sha: cf95eb83da500bc4f4222f77f654a6902ae998a4
-surface_sha: 306efb28309cc9146ec7e32fd9db9553a93f3c99928d042cf773e0e9f3926c86
+last_regen: 2026-12-09
+source_sha: 6b775f7f91bb1ee2fec376da10b05146a658d60e
+surface_sha: f686acfb7e8db0d4fec32ef18042d8bfa4bab4c3897cd0a50761e87845d6e747
 ---
 # Write tests for a new class
 

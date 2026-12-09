@@ -160,23 +160,44 @@ def _drop_review_callouts(text: str) -> str:
   return "\n".join(kept)
 
 
-def _drop_owned_sections(document: _parser.Document) -> str:
+def drop_owned_sections(document: _parser.Document, *, owner: str | None = None) -> str:
   """
-  Remove every H1 section an expert or another plugin owns, heading included.
+  Remove the H1 sections an ownership tag claims, heading included.
+
+  The text before the first H1 and every section no removal applies to always stay.
+
+  Guarantees:
+    - With `owner` given, only the sections that owner protects are removed; every other section, `#expert/…`
+      sections and other owners' protected sections included, stays byte for byte.
 
   Args:
     document: The parsed revision, its frontmatter already split off.
+    owner: The plugin owner whose protected sections (`#protected/<owner>/…`) are the only ones removed, every other
+      section staying, `#expert/…` sections included. Omitted, every section an `#expert/…` or `#protected/…` tag
+      claims is removed.
 
   Returns:
-    The body holding only the text before the first H1 and the sections no ownership tag claims.
+    The body holding the text before the first H1 and every section left in place.
   """
-  # the text before the first heading is the document's own; every section is kept only when no tag claims it; the
-  # sections come from the one parse that split the frontmatter off, so a body opening with a horizontal rule is
-  # never mistaken for a second frontmatter block
+
+  # Contract:
+  # With `owner` given, only the sections that owner protects are removed.
+  # Every other section stays byte for byte, `#expert/…` sections and other owners' protected sections included.
+  # Callers prove that another bot changed nothing outside its own sections by comparing two revisions in this form,
+  # so widening what `owner` removes would hide foreign edits.
+
+  # the text before the first heading is the document's own; the sections come from the one parse that split the
+  # frontmatter off, so a body opening with a horizontal rule is never mistaken for a second frontmatter block
   headings = _parser.find_all_h1_headings(document.body)
   kept = [ document.body[: headings[0][0]] if headings else document.body ]
   for section in document.sections:
-    if _body.owner_of_section(section.content) is None and _body.protected_section_owner(section.content) is None:
+    protector = _body.protected_section_owner(section.content)
+    # with an owner named only that owner's protected sections go; otherwise every section a tag claims goes
+    if owner is None:
+      is_dropped = _body.owner_of_section(section.content) is not None or protector is not None
+    else:
+      is_dropped = protector == owner
+    if not is_dropped:
       kept.append(section.heading_line + section.content)
   return "".join(kept)
 
@@ -204,7 +225,7 @@ def _extract_content_lines(text: str, *, fallback_style: str) -> list[str]:
   # split, so a later commit that repairs it is credited only with the lines it really added
   try:
     document = _parser.parse(text)
-    meta, owned_dropped = document.meta, _drop_owned_sections(document)
+    meta, owned_dropped = document.meta, drop_owned_sections(document)
   except ParseError:
     meta, owned_dropped = {}, text
 
@@ -261,6 +282,28 @@ def _is_under_review(text: str) -> bool:
   return str(meta.get(ReviewKey.ACTIVE, "")).strip().lower() == _TRUE
 
 
+def is_review_opening(record: _doc_history.RevisionRecord, parent: str, child: str) -> bool:
+  """
+  Report whether one commit of the document is the review bot opening the review.
+
+  The commit opens the review when the bot puts a document that was not under review under review.
+
+  Args:
+    record: The commit.
+    parent: The document's text in the commit's parent revision, empty when there is none.
+    child: The document's text in the commit's own revision.
+
+  Returns:
+    True when the commit is made under the review bot identity, its parent revision is not under review and its own
+    revision is.
+  """
+  # only the review bot's own address opens a review, and only by putting a document not under review under it
+  is_submit = _coordinator_dispatch.is_bot_email(
+      record.author_email, { BotIdentity.EMAIL },
+  )
+  return is_submit and _is_under_review(child) and not _is_under_review(parent)
+
+
 def _classify(
     record: _doc_history.RevisionRecord, parent: str, child: str, *, bot_emails: set[str],
 ) -> _OriginRecord | None:
@@ -288,10 +331,7 @@ def _classify(
   if _coordinator_dispatch.is_bot_email(record.author_email, bot_emails):
     if (command := _find_open_command(parent) if parent else None) is not None:
       return _OriginRecord(source = PassageKind.COMMAND, commit = record.sha, command = command)
-    is_submit = _coordinator_dispatch.is_bot_email(
-        record.author_email, { BotIdentity.EMAIL },
-    )
-    if is_submit and _is_under_review(child) and not _is_under_review(parent):
+    if is_review_opening(record, parent, child):
       return _OriginRecord(source = PassageKind.EDIT, commit = record.sha, command = None)
     return None
 

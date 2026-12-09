@@ -262,6 +262,11 @@ max_line_length = 117
 # Comment/docstring language admission by unicode script.
 allowed_languages = [ "english" ]
 
+# How a package `__init__.py` exports names. Absent: both layouts pass.
+# "wildcard": only `from .submodule import *`; "explicit": only explicit
+# name imports listed in `__all__`.
+# init_export_style = "wildcard"
+
 # Substrings rejected anywhere in a docstring body (D5 check).
 # Each entry must be a short, unambiguous phrase that signals
 # implementation-detail leakage or tautology.

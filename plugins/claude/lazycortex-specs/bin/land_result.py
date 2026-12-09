@@ -546,7 +546,7 @@ def _fix_links(body: str, names: list[str], job_dir: Path) -> str:
     name = match.group(_GROUP_NAME)
     linked.add(name)
 
-    # guard: the document points at a neighbour this response never delivered
+    # a link to a neighbour this response never delivered is reported, and the link still rewrites
     if name not in delivered:
       sys.stderr.write(f"land-result: {job_dir.name}: link to missing neighbour {name!r}\n")
     return f"{match.group(_GROUP_OPEN)}{name}"

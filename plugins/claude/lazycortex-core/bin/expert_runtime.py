@@ -43,7 +43,7 @@ from seeded_value import check_seeded  # pylint: disable=import-error
 from constants import (  # pylint: disable=import-error
   BOT_EMAIL_DOMAIN, DEFAULT_TIMEOUT_SEC, JOBS_BASE, PUMP_ROUTINE, ROUTINE_PROTOCOLS_ENV, ROUTINE_PROTOCOLS_SEP,
   HookName, IncidentActor, IncidentKey, IncidentKind, IncidentPhase, JobCollectKey, JobConfigKey,
-  JobErrorCategory, JobFile,
+  JobErrorCategory, JobFile, JobInputKey, JobInputKind,
   JobIODir, JobMarker, JobRequestKey, JobResponseKey, JobStatus,
   RepoDir, RoutineKey, RuntimeFile, SettingsFile, SettingsKey, WorkspaceMode,
 )
@@ -52,7 +52,7 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
   from typing import NotRequired
 
-  from collections.abc import Iterator
+  from collections.abc import Iterator, Sequence
 
 
 # Grace between SIGTERM and SIGKILL when cancel_job tears down a claimed job's processes.
@@ -241,6 +241,63 @@ def _with_routine_protocols(protocols: list[str] | None) -> list[str]:
   return merged
 
 
+# waiver: `object` is the honest type here — the list arrives from a caller's JSON and its shape is what this
+# function checks
+def _parse_protocol_links(protocols: object, *, inherit: bool) -> list[dict]:
+  """
+  Build the protocol links of a job from the caller's list and the dispatching routine's own protocols.
+
+  Args:
+    protocols: The caller's protocols, each a reference string or a `{"ref": "<reference>", "embed": <bool>}`
+      object, or `None` for none.
+    inherit: Whether the dispatching routine's own protocols lead the list.
+
+  Returns:
+    One link per distinct reference, the routine's own first and the caller's after them, each carrying the
+    `embed` mark only when the caller set it.
+
+  Raises:
+    ValueError: If `protocols` is not a list, an entry is neither a string nor an object with a string `ref`, or an
+      `embed` mark is not a boolean.
+  """
+  # guard: a bare string would otherwise be read one character per reference
+  if protocols is not None and not isinstance(protocols, ( list, tuple )):
+    raise ValueError(f"protocols must be a list of references, got {protocols!r}")
+
+  # the routine's own protocols lead the list a dispatcher extends, and each is delivered by name
+  marks: dict[str, bool] = dict.fromkeys(_with_routine_protocols(None), False) if inherit else {}
+
+  # Decision: a caller marks a protocol for embedding by naming it as an object with the reference and the mark,
+  # not through a second list of marked references beside `protocols` — the mark stands on the entry it describes,
+  # as it does on a source or context entry, and a bare string keeps meaning "by name", so every dispatcher that
+  # marks nothing sends the list it always sent. A reference the routine declares stays one link at the routine's
+  # position; the caller's mark on that reference still holds, because only the caller knows what its job always
+  # needs as text.
+
+  # the caller's protocols follow; a reference named twice is one link, embedded when any naming of it is marked
+  for entry in protocols or []:
+    ref = entry.get(JobInputKey.REF) if isinstance(entry, dict) else entry
+    embed = entry.get(JobInputKey.EMBED, False) if isinstance(entry, dict) else False
+
+    # guard: an entry that names no reference string names no protocol
+    if not isinstance(ref, str):
+      raise ValueError(f'protocols entries must be a reference string or {{"ref": "<string>"}}, got {entry!r}')
+
+    # guard: anything but a boolean would be read as truthy or falsy by accident
+    if not isinstance(embed, bool):
+      raise ValueError(f"protocols entry {entry!r}: {JobInputKey.EMBED} must be a boolean")
+    marks[ref] = marks.get(ref, False) or embed
+
+  # a mark is written only when it is set, so an unmarked protocol stays a bare reference
+  return [
+    {
+      JobInputKey.KIND: JobInputKind.PROTOCOL, JobInputKey.REF: ref,
+      **({ JobInputKey.EMBED: True } if embed else {}),
+    }
+    for ref, embed in marks.items()
+  ]
+
+
 def _list_queue(edir: Path) -> list[Path]:
   """
   List the entries of one expert's queue folder, yielding nothing when the folder cannot be listed.
@@ -292,9 +349,9 @@ def _read_active_dedup_key(jdir: Path) -> object:
     jdir: One entry of an expert's queue folder.
 
   Returns:
-    The key the entry's request carries when the entry is an active job: queued and neither dead, consumed nor
-    cancelled. `None` for an entry that is not an active job, and for a request that is missing, is not a JSON
-    object, or carries no key.
+    The key the entry's request carries, as written — a string or a list of strings — when the entry is an active
+    job: queued and neither dead, consumed nor cancelled. `None` for an entry that is not an active job, and for a
+    request that is missing, is not a JSON object, or carries no key.
 
   Raises:
     OSError: If a marker or the request cannot be looked at or read for any reason other than its absence.
@@ -317,6 +374,48 @@ def _read_active_dedup_key(jdir: Path) -> object:
   return existing.get(JobRequestKey.DEDUP_KEY) if isinstance(existing, dict) else None
 
 
+# waiver: `object` is the honest type here — a request's dedup key is whatever JSON value the dispatcher wrote
+def _held_keys(dedup_key: object) -> tuple[str, ...]:
+  """
+  Return the keys a dedup key value holds.
+
+  Args:
+    dedup_key: The dedup key as a request carries it.
+
+  Returns:
+    The one key of a string, every string of a list, in order; empty for any other value.
+  """
+  # a string key holds exactly itself
+  if isinstance(dedup_key, str):
+    return ( dedup_key, )
+
+  # a list holds each of its string members; anything else holds nothing
+  return tuple(key for key in dedup_key if isinstance(key, str)) if isinstance(dedup_key, list) else ()
+
+
+# waiver: `object` is the honest type here — the key arrives from a caller's JSON and its shape is what this
+# function checks
+def _validate_dedup_key(dedup_key: object) -> None:
+  """
+  Refuse a dedup key that is neither a string nor a non-empty list of strings.
+
+  Args:
+    dedup_key: The dedup key as the caller passed it, or `None` when it was omitted.
+
+  Raises:
+    ValueError: If the key is set and is neither a string nor a non-empty list of strings.
+  """
+  # guard: an omitted key and a string key are the two shapes that need no further look
+  if dedup_key is None or isinstance(dedup_key, str):
+    return
+
+  # guard: an empty list would match every queue vacuously, and a non-string member names no key
+  if not isinstance(dedup_key, list) or not dedup_key or not all(isinstance(key, str) for key in dedup_key):
+    raise ValueError(f"dedup_key must be a string or a non-empty list of strings, got {dedup_key!r}")
+
+
+# waiver: `object` is the honest type here — the command arrives from a caller's JSON and its shape is what this
+# function checks
 # waiver: `object` is the honest type here — the manifest arrives from a caller's JSON and its shape is what
 # this function checks
 def _parse_manifest_paths(label: str, manifest: object) -> list[str]:
@@ -351,18 +450,145 @@ def _parse_manifest_paths(label: str, manifest: object) -> list[str]:
   return paths
 
 
+# waiver: `object` is the honest type here — the manifest arrives from a caller's JSON and its shape is what
+# this function checks
+def _parse_input_links(kind: str, manifest: object, inline: dict[str, str] | None) -> list[dict]:
+  """
+  Build the input links of one bucket from its dispatch manifest.
+
+  Args:
+    kind: The bucket the entries belong to, `source` or `context`.
+    manifest: The caller's list of `{"path": "<string>"}` objects, each optionally marked `embed`, `optional` or
+      `command`.
+    inline: The inline texts the bucket also receives by filename, whose names no computed entry may take, or `None`
+      for none.
+
+  Returns:
+    One link per entry, in manifest order, carrying the kind, the path, and each mark or command the entry set.
+    A boolean mark is recorded only when true.
+
+  Raises:
+    ValueError: If the manifest is not a list of path objects, a mark is not a boolean, a `command` is not a
+      non-empty list of strings, a computed entry carries `embed` or `optional`, or its path is not
+      `<kind>/<filename>` or repeats a filename of `inline`.
+  """
+
+  # the path shape is checked first, and the same refusals as for any manifest apply
+  links: list[dict] = []
+  paths = _parse_manifest_paths(kind, manifest)
+  for entry, path in zip(manifest if isinstance(manifest, list) else [], paths, strict = True):
+    link: dict = { JobInputKey.KIND: kind, JobInputKey.PATH: path }
+    is_computed = JobInputKey.COMMAND in entry
+
+    # Decision: a link is marked with a positive `embed` flag, not a negative "do not embed" one — the default for
+    # a link nobody marked is by name, so an absent key means off and a job dispatched without marks is delivered
+    # exactly as before the flag existed.
+
+    # a mark is written only when it is set, so an unmarked entry stays a bare path
+    for mark in ( JobInputKey.EMBED, JobInputKey.OPTIONAL ):
+      # guard: an entry without this mark keeps the default
+      if mark not in entry:
+        continue
+
+      # guard: a computed entry is always embedded and always required, so a mark on it contradicts it
+      if is_computed:
+        raise ValueError(f"{kind} entry {entry!r} carries a command and may carry neither embed nor optional")
+
+      # guard: anything but a boolean would be read as truthy or falsy by accident
+      if not isinstance(entry[mark], bool):
+        raise ValueError(f"{kind} entry {entry!r}: {mark} must be a boolean")
+      if entry[mark]:
+        link[mark] = True
+
+    # a computed entry names the file its command's output is written to, inside the job's own bucket
+    if is_computed:
+      command = entry[JobInputKey.COMMAND]
+
+      # guard: the command is a `[<plugin>, *args]` vector, so it needs at least the plugin name and only strings
+      if not isinstance(command, list) or not command or not all(isinstance(arg, str) for arg in command):
+        raise ValueError(f"{kind} entry command must be a non-empty list of strings, got {command!r}")
+      prefix, _slash, name = path.partition("/")
+
+      # guard: anything but a plain filename directly under the entry's own bucket names no file of the job
+      if prefix != kind or not name or "/" in name or name in ( ".", ".." ):
+        raise ValueError(f"{kind} entry with a command must have the path '{kind}/<filename>', got {path!r}")
+
+      # guard: the command's output would overwrite the inline content written at dispatch
+      if name in (inline or {}):
+        raise ValueError(f"{kind} entry with a command names {path!r}, which inline content already takes")
+      link[JobInputKey.COMMAND] = list(command)
+    links.append(link)
+  return links
+
+
+def _parse_inline(kind: str, inline: dict[str, str | dict] | None) -> tuple[dict[str, str], list[dict]]:
+  """
+  Split one bucket's inline content into the texts to write and the links of the marked entries.
+
+  Args:
+    kind: The bucket the content belongs to, `source` or `context`.
+    inline: The caller's mapping of filename to text, or to an object carrying the text and an `embed` mark;
+      `None` for none.
+
+  Returns:
+    The text of every entry by filename, and one link per entry marked `embed`, in the caller's order.
+
+  Raises:
+    ValueError: If a value is neither a string nor an object, or an object carries no string `text`, an `embed`
+      that is not a boolean, or any other key.
+  """
+
+  # Decision: a caller marks inline content for embedding by naming it as an object with the text and the mark,
+  # not through a second mapping of filenames beside the bucket — the mark then cannot name a file the bucket does
+  # not carry, and a bare text keeps its meaning, so inline content of an unmarked dispatch is neither listed nor
+  # embedded, exactly as before the mark existed.
+
+  # every entry is written; only a marked one becomes a link the pump embeds
+  texts: dict[str, str] = {}
+  links: list[dict] = []
+  for name, value in (inline or {}).items():
+    # guard: a bare text is the unmarked form
+    if isinstance(value, str):
+      texts[name] = value
+      continue
+
+    # guard: anything but an object with exactly the text and the mark names no content
+    if not isinstance(value, dict) or not set(value) <= { JobInputKey.TEXT, JobInputKey.EMBED }:
+      raise ValueError(
+        f"{kind}_inline entry {name!r} must be a string or a "
+        f'{{"{JobInputKey.TEXT}": "<string>", "{JobInputKey.EMBED}": <bool>}} object, got {value!r}'
+      )
+    text = value.get(JobInputKey.TEXT)
+    embed = value.get(JobInputKey.EMBED, False)
+
+    # guard: the object carries the text itself
+    if not isinstance(text, str):
+      raise ValueError(f"{kind}_inline entry {name!r}: {JobInputKey.TEXT} must be a string")
+
+    # guard: anything but a boolean would be read as truthy or falsy by accident
+    if not isinstance(embed, bool):
+      raise ValueError(f"{kind}_inline entry {name!r}: {JobInputKey.EMBED} must be a boolean")
+    texts[name] = text
+    if embed:
+      links.append({
+        JobInputKey.KIND: kind, JobInputKey.PATH: f"{kind}/{name}", JobInputKey.EMBED: True,
+        JobInputKey.INLINE: True,
+      })
+  return texts, links
+
+
 def dispatch_job(repo: Path,
                  expert: str,
                  payload: dict,
                  *,
-                 protocols: list[str] | None = None,
+                 protocols: Sequence[str | dict] | None = None,
                  source: list[dict] | None = None,
                  context: list[dict] | None = None,
-                 source_inline: dict[str, str] | None = None,
-                 context_inline: dict[str, str] | None = None,
+                 source_inline: dict[str, str | dict] | None = None,
+                 context_inline: dict[str, str | dict] | None = None,
                  result: list[dict] | None = None,
                  job_id: str | None = None,
-                 dedup_key: str | None = None,
+                 dedup_key: str | list[str] | None = None,
                  dedup_fingerprint: str | None = None,
                  can_commit_in_repo: bool | None = None,
                  halt_exempt: bool = False,
@@ -371,25 +597,39 @@ def dispatch_job(repo: Path,
   """
   Create one job bundle atomically and queue it for the pump.
 
-  Writes `request.json` and `config.json` — the latter recording the `source`/`context`
-  paths, as plain path strings, and marking the bundle as reading them in place — plus any inline `source/`,
-  `context/`, and `result/` content, in pump-safe order, and touches the `READY` marker last so the pump
-  never observes a partial bundle.
+  Writes `request.json`, which always carries one link per protocol, `source` entry and `context` entry of the job
+  and per inline entry marked for embedding, and `config.json`, plus any inline `source/`, `context/`, and
+  `result/` content, in pump-safe order, and touches the `READY` marker last so the pump never observes a partial
+  bundle.
 
-  When `dedup_key` is set and an active job for the same `(expert, key)`
-  pair already exists, no new bundle is written and `already-queued` is
-  returned. An "active" job is one with `READY` present and neither
-  `DEAD`, `CONSUMED` nor `CANCELLED` markers — a job that has `response.json` (DONE)
-  but no `CONSUMED` is still active for dedup purposes. A bundle whose `request.json` is missing, or readable
-  but not a JSON object, never counts as a match; one that cannot be read refuses the dispatch.
+  A job holds its `dedup_key` when that is a string, or every key of it when it is a list. When every key the
+  dispatch names is already held by an active job for the same expert, no new bundle is written and
+  `already-queued` is returned, naming the holder of the first key; a list dispatch whose keys are only partly
+  held queues a fresh job, and a string key also matches an active job whose list holds it. An "active" job is one
+  with `READY` present and neither `DEAD`, `CONSUMED` nor `CANCELLED` markers — a job that has `response.json`
+  (DONE) but no `CONSUMED` is still active for dedup purposes. A bundle whose `request.json` is missing, or
+  readable but not a JSON object, never counts as a match; one that cannot be read refuses the dispatch.
 
   Guarantees:
     - `source`, `context` and `result` are accepted only as lists of `{"path": "<string>"}` objects, and a
       `result` path only as `result/<filename>`; anything else is refused before any job bundle is written.
-    - The declared `source` and `context` paths are recorded as manifests and the bundle is marked as reading
-      them in place; they are never copied into the bundle, and the expert reads them in its working directory as
-      they stand when it runs. Only `source_inline` and `context_inline` are written at dispatch, for content that
-      exists in no file.
+    - The declared `source` and `context` paths are recorded as links and never copied into the bundle; the expert
+      reads them in its working directory as they stand when it runs. Only `source_inline` and `context_inline`
+      are written at dispatch, for content that exists in no file.
+    - The request always carries the list of the job's input links, empty for a job that declares nothing: one
+      protocol link per protocol of the job, then one source link per `source` entry followed by one per marked
+      `source_inline` entry, then one context link per `context` entry followed by one per marked `context_inline`
+      entry, each group in the order given.
+    - An inline entry given as bare text is written and not listed among the input links; one given with `embed`
+      true is written the same way and also listed, as a link naming its file in the job directory.
+    - A `source` or `context` entry whose `embed` or `optional` mark is not a boolean, whose `command` is not a
+      non-empty list of strings, or that carries a `command` together with `embed` or `optional`, is refused with
+      `ValueError`, as is a `command` entry whose path is not `<its bucket>/<plain filename>` or whose filename
+      repeats an inline one; nothing is written.
+    - An inline value that is neither text nor an object holding a text and, optionally, a boolean `embed` is refused
+      with `ValueError`; nothing is written.
+    - A `payload` that already carries the reserved key of that list is refused with `ValueError`; nothing is
+      written.
     - The expert's configured `provider` entry, and the explicit `model` of a provider-bound
       expert, are resolved and validated before any job bundle is written, so a misconfigured
       provider or a non-tier `model` fails the dispatch loudly rather than surfacing later
@@ -408,41 +648,63 @@ def dispatch_job(repo: Path,
       with `OSError` and writes nothing, since an active job may already hold the key. Only a candidate that is
       not an active job, has no request, or has a readable request that is not a JSON object is skipped and
       never matches. A dispatch without a `dedup_key` is not affected.
-    - With `inherit_protocols` true, the `protocols` the job carries are the dispatching routine's own followed by
-      the caller's; with it false, they are exactly the caller's list and the routine's own are left out.
+    - A job holds its `dedup_key` when that is a string, and every key of it when it is a list. A string dispatch
+      answers `already-queued` when an active job of the same expert holds the string, including a job whose list
+      holds it. A list dispatch answers `already-queued` only when every one of its keys is held by active jobs,
+      possibly different ones, and names the holder of its first key; when only some keys are held, a new job is
+      queued.
+    - With `inherit_protocols` true, the protocol links of the request name the dispatching routine's own protocols
+      followed by the caller's; with it false, they name exactly the caller's list and the routine's own are left
+      out.
+    - A `dedup_key` that is neither a string nor a non-empty list of strings is refused with `ValueError` before
+      any job bundle is written.
+    - A `protocols` entry that is neither a reference string nor an object with a string `ref` and, optionally, a
+      boolean `embed`, and a `protocols` value that is not a list, are refused with `ValueError` before any job
+      bundle is written.
+    - A reference named more than once among the protocols is one link; when the dispatching routine also declares
+      it, that link stands at the routine's position and carries the caller's `embed` mark.
 
   Notes:
     - Records a best-effort `unpinned_model` incident on the error ledger when the model
       resolution chain yields no pin, without blocking or altering the rest of the dispatch.
-    - The protocols written to `config.json` are the dispatching routine's own, read from
+    - The protocol links are the dispatching routine's own protocols, read from
       the `LAZYCORTEX_ROUTINE_PROTOCOLS` environment variable, followed by whatever the
       caller passed; a caller adds to the routine's list and cannot replace it, unless it passes
       `inherit_protocols=False`, in which case the routine's protocols are never read.
+    - A protocol inherited from the routine is delivered by name; only a caller's `embed` mark makes the pump put a
+      protocol's text into the expert's first message.
 
   Args:
     repo: Absolute path to the repository that hosts the job queue.
     expert: Expert name as registered in `lazy.settings.json[experts]`.
-    payload: JSON-serializable request body written as `request.json`.
-    protocols: References the agent reads at spawn time on top of the dispatching
-      routine's own; empty for a caller that adds nothing of its own. With `inherit_protocols` false
-      they are the job's complete list.
-    source: List of `{"path": "<repo-relative path>"}` objects (an optional `description` is ignored); the paths
-      are recorded into `config.json` as plain strings under `source_paths`, never copied, checked by the pump
-      when it claims the job, and read by the expert in place.
-    context: List of `{"path": "<repo-relative path>"}` objects (an optional `description` is ignored); the paths
-      are recorded into `config.json` as plain strings under `context_paths`, never copied, checked by the pump
-      when it claims the job, and read by the expert in place.
-    source_inline: Mapping of filename to text written under `<job_dir>/source/` at
-      dispatch, for content that exists in no file.
-    context_inline: Mapping of filename to text written under `<job_dir>/context/` at
-      dispatch, for content that exists in no file.
+    payload: JSON-serializable request body written as `request.json`; it must not carry the reserved `_inputs`
+      key, which the dispatch adds.
+    protocols: References the job works by, each recorded as a protocol link, on top of the dispatching
+      routine's own; empty for a caller that adds nothing of its own. An entry is a reference string, delivered by
+      name, or a `{"ref": "<reference>", "embed": <bool>}` object, where `embed: true` has the pump put the
+      protocol's text into the expert's first message. With `inherit_protocols` false they are the job's complete
+      list.
+    source: List of `{"path": "<repo-relative path>"}` objects (an optional `description` is ignored); each path is
+      recorded as a source link, never copied, checked by the pump when it claims the job, and read by the expert
+      in place. An entry may add `embed: true` (the pump puts the file's text into the expert's first message),
+      `optional: true` (a path missing at claim is skipped), or `command: [<plugin>, *args]` (a computed entry whose
+      path is `source/<filename>`; the pump writes the command's output there at claim and embeds it).
+    context: List of the same entries as `source`, recorded as context links; a computed entry's path is
+      `context/<filename>`.
+    source_inline: Mapping of filename to content written under `<job_dir>/source/` at dispatch, for content that
+      exists in no file. A value is the text, which is not listed among the input links, or a
+      `{"text": "<string>", "embed": <bool>}` object, where `embed: true` also lists the file as a link the pump
+      puts into the expert's first message.
+    context_inline: Mapping of filename to content written under `<job_dir>/context/` at dispatch, in the same
+      forms as `source_inline`.
     result: List of `{"path": "result/<filename>"}` objects (an optional `description` is ignored); an empty
       placeholder is created under `<job_dir>/result/` for each filename, for the agent to fill.
     job_id: Caller-computed deterministic identifier; a 12-hex slice of
       a fresh UUID is used when omitted.
-    dedup_key: When set, embedded in the payload as `_dedup_key` and
-      short-circuits to `already-queued` on a pre-existing match, and refuses the dispatch when the queue
-      cannot be checked.
+    dedup_key: A string, or a non-empty list of strings naming several items one job works on; when set, embedded
+      in the payload as `_dedup_key`. A string short-circuits to `already-queued` when an active job holds it; a
+      list does so only when every one of its keys is held by active jobs. The dispatch is refused when the
+      queue cannot be checked.
     dedup_fingerprint: Identity token of the artifact the dedup key names; embedded in the
       payload as `_dedup_fingerprint` and handed back later by `completed_dedup_jobs`, so a
       caller that destroys its input on success can confirm the artifact is still the one
@@ -457,13 +719,13 @@ def dispatch_job(repo: Path,
       leaves its branch unmoved only when the branch existed before the job's first attempt (a continuation) and
       the run reports success; a first run on a fresh branch keeps its commit obligation. Only a dispatcher whose
       continuation may legitimately have nothing to commit passes it; the key is absent otherwise.
-    inherit_protocols: When false, `config.json` carries exactly the `protocols` the caller passed and the
+    inherit_protocols: When false, the job carries exactly the `protocols` the caller passed and the
       dispatching routine's own protocols are left out; only a dispatcher whose job names its complete protocol
       list passes it. When true, the routine's own protocols come first, as described in the Notes.
 
   Returns:
     `{job_id, queue_path}` on a fresh dispatch, or
-    `{job_id, status: "already-queued"}` on a dedup hit.
+    `{job_id, status: "already-queued"}` on a dedup hit, where `job_id` is the job holding the first dedup key.
 
   Raises:
     ProviderConfigError: If the expert's configured `provider` entry is missing, incomplete,
@@ -473,17 +735,33 @@ def dispatch_job(repo: Path,
     SessionTimeoutConfigError: If the expert's `timeout_sec` is not a positive integer.
     ValueError: If the expert's configured git author email lies outside the bot email domain, or if `source`,
       `context` or `result` is not a list of `{"path": "<string>"}` objects, or a `result` path is not
-      `result/<filename>`.
+      `result/<filename>`, or if a `source` or `context` entry carries a malformed `embed`, `optional` or
+      `command` mark or an invalid computed path, or if an inline value is neither a string nor an object with a
+      string `text` and an optional boolean `embed`, or if `payload` carries `_inputs`, or if `dedup_key` is neither
+      a string nor a non-empty list of strings, or if `protocols` is not a list or holds an entry that is neither a
+      reference string nor an object with a string `ref` and a boolean `embed`.
     json.JSONDecodeError: If the repository's tracked or local settings file is not valid JSON.
     OSError: If `dedup_key` is set and the expert's queue folder exists but cannot be listed, or a job in it
       cannot be looked at or read for any reason other than its absence.
   """
 
   # Contract:
-  # The declared `source` and `context` paths MUST be recorded here as manifests, with the bundle marked as reading
-  # its inputs in place, and never copied into the bundle: the expert reads them in its working directory as they
-  # stand when it runs. The `source_inline` and `context_inline` buckets carry content that exists in no file and
-  # are written now.
+  # The declared `source` and `context` paths MUST be recorded as links in `request.json` and never copied into the
+  # bundle: the expert reads them in its working directory as they stand when it runs. The `source_inline` and
+  # `context_inline` buckets carry content that exists in no file and are written at dispatch.
+
+  # Contract:
+  # The request's `_inputs` list MUST always be written, empty for a job that declares nothing. It holds one protocol
+  # link per protocol of the job, then one source link per `source` entry followed by one per `source_inline` entry
+  # marked `embed`, then one context link per `context` entry followed by one per `context_inline` entry marked
+  # `embed`, each group in the order given, so the pump finds every input of the job in this one list.
+
+  # Contract:
+  # An inline entry of `source_inline` or `context_inline` MUST always be written into the job directory. It is
+  # listed in the request's `_inputs` only when it is marked `embed`, as a link that names its file inside the job
+  # directory and is marked `inline`; an entry given as bare text, or as an object without `embed: true`, is NEVER
+  # listed. A value that is neither text nor an object holding a string `text` and, optionally, a boolean `embed`
+  # MUST be refused with `ValueError` before any job bundle is written.
 
   # Contract:
   # `source`, `context` and `result` MUST be lists of `{"path": "<string>"}` objects — the one
@@ -492,14 +770,30 @@ def dispatch_job(repo: Path,
   # manifest reaches the caller that built it instead of the pump that would later claim the job.
 
   # Contract:
-  # With `inherit_protocols` true, the `protocols` the job carries MUST be the dispatching routine's own protocols
-  # followed by the caller's. With it false, they MUST be exactly the caller's list, and the routine's own protocols
-  # are left out, so a dispatcher that names its job's complete protocol list never hands the job the playbooks of
-  # the routine that dispatched it.
+  # A `source` or `context` entry whose `embed` or `optional` mark is not a boolean, whose `command` is not a
+  # non-empty list of strings, or that carries a `command` together with `embed` or `optional`, MUST be refused with
+  # `ValueError` before any job bundle is written. The same holds for an entry with a `command` whose path is not
+  # `<its bucket>/<plain filename>` or whose filename repeats a filename of the same bucket's inline content.
+
+  # Contract:
+  # A `payload` that already carries the reserved `_inputs` key MUST be refused with `ValueError` before any job
+  # bundle is written, so a value of the caller is never silently replaced by the links of the job.
+
+  # Contract:
+  # With `inherit_protocols` true, the protocol links of the request MUST name the dispatching routine's own
+  # protocols followed by the caller's. With it false, they MUST name exactly the caller's list, and the routine's
+  # own protocols are left out, so a dispatcher that names its job's complete protocol list never hands the job
+  # the playbooks of the routine that dispatched it.
 
   # the manifests are checked first — nothing is on disk yet, so a refusal leaves no bundle behind
-  source_paths = _parse_manifest_paths(JobIODir.SOURCE, source)
-  context_paths = _parse_manifest_paths(JobIODir.CONTEXT, context)
+  source_texts, source_inline_links = _parse_inline(JobInputKind.SOURCE, source_inline)
+  context_texts, context_inline_links = _parse_inline(JobInputKind.CONTEXT, context_inline)
+  source_links = _parse_input_links(JobInputKind.SOURCE, source, source_texts)
+  context_links = _parse_input_links(JobInputKind.CONTEXT, context, context_texts)
+
+  # guard: the links key is the runtime's own, so a payload that brings one would be silently overwritten
+  if JobRequestKey.INPUTS in payload:
+    raise ValueError(f"payload must not carry the reserved key {JobRequestKey.INPUTS!r}")
 
   # a result entry names its placeholder the way a response names a result file: `result/<filename>`
   result_names: list[str] = []
@@ -514,7 +808,7 @@ def dispatch_job(repo: Path,
   # Domain(runtime.jobs):
   # # What counts as an active job for dedup matching
   # A dispatch naming a dedup key treats an existing bundle for the same expert as still active
-  # — and therefore a reason to skip a fresh dispatch — for as long as it has been queued and
+  # — and therefore as holding its keys against a fresh dispatch — for as long as it has been queued and
   # neither cancelled, permanently dead, nor already consumed by its caller. A bundle that
   # already finished but whose result nobody has consumed yet still counts as active: the dedup
   # key is only released once whoever asked for the job says they are done with the answer, not
@@ -529,8 +823,33 @@ def dispatch_job(repo: Path,
   # object is skipped, and it never matches.
   # A dispatch without `dedup_key` does not look at the queue and is not affected.
 
-  # dedup short-circuit: scan existing job bundles for a live `_dedup_key` match
+  # Contract:
+  # A `dedup_key` that is neither a string nor a non-empty list of strings MUST be refused with `ValueError`
+  # before any job bundle is written, so a malformed value reaches the caller that built it instead of silently
+  # matching nothing or reaching the pump.
+
+  # Contract:
+  # A job holds its `dedup_key` when that is a string, and every key of it when it is a list. A string dispatch
+  # answers `already-queued` when an active job of the same expert holds the string, including a job whose list
+  # holds it. A list dispatch answers `already-queued` only when EVERY one of its keys is held by active jobs, which
+  # may be several different ones, and names the holder of its first key; when only some keys are held, a new job
+  # MUST be queued.
+
+  # the protocols and the dedup key are checked as well — a refusal still leaves no bundle behind
+  protocol_links = _parse_protocol_links(protocols, inherit = inherit_protocols)
+  _validate_dedup_key(dedup_key)
+
+  # Domain(runtime.jobs):
+  # # A dedup key may name a set of items
+  # A job that works on several items at once holds the key of each of them, so a dispatch for any one of those
+  # items finds the work already queued. A dispatch naming several items joins the queued work only when every one
+  # of its items is already held by some active job, possibly different ones; when only some are, a new job is
+  # queued, and leaving out the items already held is the dispatcher's own business.
+
+  # dedup short-circuit: scan existing job bundles for live holders of every key the dispatch names
   if dedup_key is not None:
+    wanted = _held_keys(dedup_key)
+    holders: dict[str, str] = {}
     edir = Path(repo) / JOBS_BASE / expert
     if edir.exists():
       # a queue that cannot be listed may hold an active job under this key, so the dispatch is refused here,
@@ -552,8 +871,12 @@ def dispatch_job(repo: Path,
             f"job {expert}/{jdir.name} cannot be read, so it may hold dedup key {dedup_key!r}: "
             f"{type(error).__name__}: {error}"
           ) from error
-        if holder == dedup_key:
-          return { JobCollectKey.JOB_ID: jdir.name, JobCollectKey.STATUS: JobStatus.ALREADY_QUEUED }
+        for key in _held_keys(holder):
+          holders.setdefault(key, jdir.name)
+
+      # every key held by an active job is a hit, answered with the holder of the first key
+      if all(key in holders for key in wanted):
+        return { JobCollectKey.JOB_ID: holders[wanted[0]], JobCollectKey.STATUS: JobStatus.ALREADY_QUEUED }
 
   # resolve expert settings before any filesystem mutation so a misconfigured
   # expert surfaces at dispatch time rather than after partial setup
@@ -626,13 +949,13 @@ def dispatch_job(repo: Path,
   # auxiliary work files: `source` / `context` are manifests the pump copies when it claims
   # the job, so the expert starts from the tree as it stands then rather than as it stood at
   # dispatch; the `_inline` buckets carry content that exists in no file and is written now
-  if source_inline:
+  if source_texts:
     (bundle_dir / JobIODir.SOURCE).mkdir(exist_ok = True)
-    for fname, text in source_inline.items():
+    for fname, text in source_texts.items():
       (bundle_dir / JobIODir.SOURCE / fname).write_text(text, encoding = "utf-8")
-  if context_inline:
+  if context_texts:
     (bundle_dir / JobIODir.CONTEXT).mkdir(exist_ok = True)
-    for fname, text in context_inline.items():
+    for fname, text in context_texts.items():
       (bundle_dir / JobIODir.CONTEXT / fname).write_text(text, encoding = "utf-8")
   if result_names:
     (bundle_dir / JobIODir.RESULT).mkdir(exist_ok = True)
@@ -650,20 +973,11 @@ def dispatch_job(repo: Path,
   if model is None:
     _record_unpinned_model(repo, expert, agent_ref, bundle_dir)
 
-  # config.json derived purely from settings.experts[<expert>] plus the
-  # protocols of the dispatching routine and the caller together; pump reads
+  # config.json derived purely from settings.experts[<expert>]; pump reads
   # this at spawn time
   cfg_blob = {
     JobConfigKey.AGENT:             agent_ref,
-    # a dispatcher that names the job's complete protocol list switches the routine's union off
-    JobConfigKey.PROTOCOLS:         (
-      _with_routine_protocols(protocols) if inherit_protocols else list(protocols or [])
-    ),
-    # the pump checks these when it claims the job and the expert reads them where they stand — nothing is copied
-    JobConfigKey.SOURCE_PATHS:      source_paths,
-    JobConfigKey.CONTEXT_PATHS:     context_paths,
-    JobConfigKey.INPUTS_IN_PLACE:   True,
-    JobConfigKey.ASPECTS:           list(expert_entry.get(JobConfigKey.ASPECTS) or []),
+    JobConfigKey.ASPECTS:          list(expert_entry.get(JobConfigKey.ASPECTS) or []),
     JobConfigKey.ARGUMENTS:         dict(expert_entry.get(JobConfigKey.ARGUMENTS) or {}),
     JobConfigKey.GIT_AUTHOR:        expert_entry.get(JobConfigKey.GIT_AUTHOR, {}),
     JobConfigKey.MODEL:             model,
@@ -717,7 +1031,21 @@ def dispatch_job(repo: Path,
   if dedup_fingerprint is not None:
     out_payload[JobRequestKey.DEDUP_FINGERPRINT] = dedup_fingerprint
 
-  # the payload is complete only once both reserved keys have had their say
+  # Decision: the links to the job's input live in `request.json` under the reserved `_inputs` key, not in
+  # `config.json` — the request is the one file of the bundle that both the pump and the expert read, so a single
+  # entry settles the claim check and the way the input is delivered, and no second list of the same paths exists.
+
+  # the job's protocols lead the links: the routine's own and the caller's, or exactly the caller's when the
+  # dispatcher names the complete list; the pump checks and delivers every link when it claims the job
+  out_payload[JobRequestKey.INPUTS] = [
+    *protocol_links,
+    *source_links,
+    *source_inline_links,
+    *context_links,
+    *context_inline_links,
+  ]
+
+  # the payload is complete only once every reserved key has had its say
   (bundle_dir / JobFile.REQUEST).write_text(json.dumps(out_payload, indent = 2), encoding = "utf-8")
 
   # READY touched LAST — atomic activation marker; pump treats READY presence
@@ -1100,8 +1428,8 @@ def list_jobs(repo: Path, *, expert: str | None = None, status: str | None = Non
 
   Returns:
     A list of job descriptors, each carrying `expert`, `job_id`, `path`, and `status`, and, when
-    `with_dedup_key` is set, `dedup_key` — the key the job was dispatched under, or None when its request
-    carries none or cannot be read.
+    `with_dedup_key` is set, `dedup_key` — the key the job was dispatched under, a string or a list of strings as
+    written, or None when its request carries none or cannot be read.
   """
 
   # Contract:
@@ -1130,7 +1458,7 @@ def list_jobs(repo: Path, *, expert: str | None = None, status: str | None = Non
       # guard: bundle in an unrecognised shape is dropped from the listing
       if entry_status is None:
         continue
-      entry: dict[str, str | None] = {
+      entry: dict[str, str | list[str] | None] = {
         JobCollectKey.EXPERT: expert_name, JobCollectKey.JOB_ID: jdir.name, JobCollectKey.PATH: str(jdir),
         JobCollectKey.STATUS: entry_status,
       }
@@ -1146,7 +1474,7 @@ def list_jobs(repo: Path, *, expert: str | None = None, status: str | None = Non
   return out
 
 
-def _read_dedup_key(jdir: Path) -> str | None:
+def _read_dedup_key(jdir: Path) -> str | list[str] | None:
   """
   Read the dedup key a job bundle was dispatched under.
 
@@ -1154,7 +1482,8 @@ def _read_dedup_key(jdir: Path) -> str | None:
     jdir: Path to the bundle directory.
 
   Returns:
-    The request's dedup key, or None when the request carries none or cannot be read.
+    The request's dedup key — a string, or a list of strings as written — or None when the request carries none,
+    carries a value of another shape, or cannot be read.
   """
   try:
     request = json.loads((jdir / JobFile.REQUEST).read_text(encoding = "utf-8"))
@@ -1166,7 +1495,11 @@ def _read_dedup_key(jdir: Path) -> str | None:
   if not isinstance(request, dict):
     return None
   dedup_key = request.get(JobRequestKey.DEDUP_KEY)
-  return dedup_key if isinstance(dedup_key, str) else None
+
+  # a string key and a list of string keys are returned as written; any other value is no key
+  if isinstance(dedup_key, str) or (isinstance(dedup_key, list) and _held_keys(dedup_key) == tuple(dedup_key)):
+    return dedup_key
+  return None
 
 
 def read_job_status(jdir: Path) -> str | None:
@@ -1555,20 +1888,20 @@ def _is_blocked(jdir: Path) -> bool:
 
 def retire_completed_jobs(repo: Path, expert: str, dedup_key: str) -> list[str]:
   """
-  Retire every completed job bundle that shares the given dedup key.
+  Retire every completed job bundle that holds the given dedup key.
 
-  Marks each matching finished job as consumed so a later dispatch for the
-  same key is no longer refused as already-queued. A fire-and-forget
-  dispatcher whose jobs no other party consumes calls this before it
-  re-dispatches, so a finished prior attempt stops blocking the retry.
-  In-flight bundles, bundles already retired, bundles marked dead, and
+  A job holds the key when its own key equals the string or its list of keys contains it. Marks each matching
+  finished job as consumed so a later dispatch for the same key is no longer refused as already-queued. A
+  fire-and-forget dispatcher whose jobs no other party consumes calls this before it re-dispatches, so a finished
+  prior attempt stops blocking the retry. In-flight bundles, bundles already retired, bundles marked dead, and
   blocked bundles are left untouched.
 
   Guarantees:
     - A blocked bundle, a finished job whose response reports an error of the sandbox-denied category, is never
       retired: it waits for the operator and keeps holding its dedup key, so a later dispatch under that key still
       answers `already-queued` until the operator cancels the job.
-    - Every other finished job under the key is retired.
+    - Every other finished job holding the key is retired, whether its own key equals the string or its list of
+      keys contains it.
 
   Notes:
     - An expert queue folder that cannot be listed is named on stderr and read as empty.
@@ -1589,7 +1922,8 @@ def retire_completed_jobs(repo: Path, expert: str, dedup_key: str) -> list[str]:
   # Contract:
   # A finished job whose response reports an error of the sandbox-denied category is blocked and MUST NEVER be
   # retired: it waits for the operator, keeps holding its dedup key, and a later dispatch under that key still
-  # answers `already-queued` until the operator cancels the job. Every other finished job under the key is retired.
+  # answers `already-queued` until the operator cancels the job. Every other finished job holding the key is retired,
+  # whether its own key equals the string or its list of keys contains it.
 
   # the ids retired by this pass, collected in directory-iteration order
   retired: list[str] = []
@@ -1632,7 +1966,7 @@ def retire_completed_jobs(repo: Path, expert: str, dedup_key: str) -> list[str]:
     # guard: a request that is not an object carries no key and cannot match
     if not isinstance(existing, dict):
       continue
-    if existing.get(JobRequestKey.DEDUP_KEY) == dedup_key:
+    if dedup_key in _held_keys(existing.get(JobRequestKey.DEDUP_KEY)):
       consume_job(repo, expert, jdir.name)
       retired.append(jdir.name)
   return retired
@@ -1656,7 +1990,7 @@ def completed_dedup_jobs(repo: Path, expert: str) -> list[dict]:
 
   Returns:
     A list of `{job_id, dedup_key, dedup_fingerprint, status, category, age_sec, message}` dicts in
-    directory-iteration order.
+    directory-iteration order; `dedup_key` is returned as written, a string or a list of strings.
   """
   out: list[dict] = []
   edir = Path(repo) / JOBS_BASE / expert

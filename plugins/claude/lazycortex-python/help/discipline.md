@@ -1,7 +1,7 @@
 ---
 chapter_type: block
 summary: Four always-loaded rules shape every Python edit and every failing test; six reference guidelines back the writer agents and chk-py/tst-py.
-last_regen: 2026-12-06
+last_regen: 2026-12-09
 diagram_spec:
   - anchor: "Rules and the edit loop"
     request: "Architecture diagram showing four path-scoped rules (lazy-python.style on **/*.py, lazy-python.docstrings on **/*.py, lazy-python.failing-tests on **/*.py plus pytest config files, lazy-python.tests on tests/**/*.py) feeding into Claude's edit loop"
@@ -20,8 +20,8 @@ source_skills:
   - lazy-python.checking-guidelines
   - lazy-python.guidelines-index
   - lazy-python.failing-tests
-source_sha: 79af05be0237746b2979476b6f91bd9a56aa43db
-surface_sha: 79197127cdb2f2681f3ccd908407b4c53412fe7f8bb0c822ed1f913240b83b6f
+source_sha: f17852aa2d86c11cfc48a7a71da18b4e09b7e2eb
+surface_sha: 77fcb8f9e477c72fc740cecfaa2d3387eafb44e74f2b0b7565056ccbf310c0d9
 ---
 # Python coding discipline — rules and guidelines
 

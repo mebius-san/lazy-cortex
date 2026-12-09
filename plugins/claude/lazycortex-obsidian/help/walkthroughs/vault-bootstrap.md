@@ -1,7 +1,7 @@
 ---
 chapter_type: walkthrough
 summary: Go from a bare repo to a fully-wired Obsidian vault — tag pages, Iconize sync, diagram glue, click-to-zoom — one chained install.
-last_regen: 2026-12-02
+last_regen: 2026-12-09
 diagram_spec:
   anchor: "Journey at a glance"
   request: "Sequence diagram showing the vault bootstrap journey: user runs /lazy-obsidian.install, which installs Dataview, chains into /lazy-obsidian.iconize-install (installs folder-notes, obsidian-icon-folder, iconize-reloader, scaffolds icon-map and repaint routine), then itself syncs and enables its CSS snippets (mermaid-fit.css, ascii-fit.css, callouts.css) in appearance.json, and finally chains into /lazy-obsidian.diagram-install (installs mermaid-popup for click-to-zoom), ending with the user reloading Obsidian and verifying."
@@ -10,8 +10,8 @@ source_skills:
   - lazy-obsidian.iconize-install
   - lazy-obsidian.diagram-install
   - lazy-obsidian.gen-tag-pages
-source_sha: af5a0dfe3df9f5559a0f66dca0f5aee6f22e5cf0
-surface_sha: 7dac06d351ad4d89bfdd9e963d57b48254c0c242ddc6838d392c4f3134dca4e5
+source_sha: 7d3f93d5ad059c31841ffd5021da7f5d4a64dcf1
+surface_sha: 2bd02a24dc5231073afd26bee412fc3047f0b7e55dc6165daa51811c945ad236
 ---
 # How do I wire up a fresh vault from scratch?
 
@@ -37,7 +37,9 @@ After this walkthrough your vault has:
 - An icon-map scaffold at `.claude/iconize/obsidian-icon-map.json` ready for
   you to populate with role/path-to-icon rules via `/lazy-obsidian.iconize-config`,
   seeded with a `paint_roots` scope so icon painting stays confined to your
-  spec content root until you widen it.
+  spec content root until you widen it. A tracked snapshot of the shipped
+  template sits beside it at `.claude/iconize/obsidian-icon-map.base.json`;
+  later installs compare against it to tell your changes from the plugin's.
 - The `lazy-obsidian.repaint` routine registered (when the repo runs the
   lazycortex daemon), so icons reconcile after every commit.
 - `mermaid-fit.css`, `ascii-fit.css`, and `callouts.css` installed in
@@ -125,9 +127,17 @@ With the plugins in place, the chain scaffolds the three remaining artifacts:
 
 **Icon-map** — installs the starter template at
 `.claude/iconize/obsidian-icon-map.json`. If the file already exists (re-run
-scenario) the chain applies a three-way merge: keys only in the shipped template
-are added silently, keys only in your file are kept silently, and only a
-same-key value conflict prompts you. A schema-version mismatch triggers an
+scenario) the chain applies a three-way merge against the snapshot of the
+template your map was last merged from (`obsidian-icon-map.base.json`, kept
+beside the map and tracked in git). A value only the template changed takes the
+template's value, a value only you changed stays, a key the template removed
+and you left untouched is removed, and a key only the template added is added
+— all silently. A prompt appears only when both sides changed the same key
+(including a template removal of a key you changed), and you choose
+`keep-authored` or `take-shipped` per key. Without a snapshot (a map from an
+older install) the merge is two-way, so any key carrying different values on
+both sides is a conflict. Once the map is in place the chain records the
+current template as the new snapshot. A schema-version mismatch triggers an
 automatic in-place migration when the transform chain is complete.
 
 On a fresh install, the icon-map also gets a top-level `paint_roots` list — the
@@ -288,7 +298,9 @@ populate `Tags/` by itself. Ask Claude to regenerate tag pages (e.g.
 "regenerate tag pages") to dispatch the `lazy-obsidian.gen-tag-pages` agent —
 it scans every note's `tags:` frontmatter and creates, updates, or removes
 pages under `Tags/` to match. Existing summaries are kept, not overwritten;
-re-run it any time tags change.
+re-run it any time tags change. The agent writes the files but does not
+commit them; it reports the touched paths for you to commit. It refuses,
+writing nothing, if the tag-page template from Step 1 is missing.
 
 **Seed your icon registry.** The icon-map scaffold is intentionally empty.
 Run `/lazy-obsidian.iconize-config` to add role/path-to-icon rules — that skill

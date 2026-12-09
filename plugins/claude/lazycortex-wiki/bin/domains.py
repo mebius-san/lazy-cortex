@@ -120,6 +120,15 @@ FM_TAGS = "tags"
 DISCREPANCIES_HEADING = "## Discrepancies"
 DISCREPANCY_TAG       = "domains/discrepancy"
 
+# The section of a generated doc listing the unfinished code its block describes, and the tag the engine stamps
+# on exactly the docs that carry that section.
+UNFINISHED_HEADING = "## Unfinished"
+UNFINISHED_TAG     = "domains/unfinished"
+
+# The sections of the domain index the engine writes, in the order it writes them; every other section of the
+# index is the operator's.
+_ENGINE_HEADINGS = ( DISCREPANCIES_HEADING, UNFINISHED_HEADING )
+
 # Settings key carrying the repository-wide tag-axis vocabulary (`wiki.tag_axes`).
 _KEY_TAG_AXES = "tag_axes"
 
@@ -131,10 +140,23 @@ DOMAIN_HEADER_PATTERN   = r"\s*Domain\s*\(\s*([A-Za-z0-9_.-]+)\s*\)\s*:"
 CONTRACT_HEADER_PATTERN = r"\s*Contract:\s*$"
 DOMAIN_HEADER_RE = re.compile(DOMAIN_HEADER_PATTERN)
 
-# The ids the two markers travel under in a request to the language plugins, and the request's marker map.
+# Opening line of a comment that marks unfinished code, over the same content: the marker first on the line, its
+# note after the colon.
+TODO_HEADER_PATTERN = r"\s*TODO:"
+TMP_HEADER_PATTERN  = r"\s*TMP:"
+
+# The ids the two knowledge markers travel under in a request to the language plugins, and the marker map of a
+# request that asks for knowledge blocks alone.
 MARKER_DOMAIN   = "domain"
 MARKER_CONTRACT = "contract"
 MARKERS = { MARKER_DOMAIN: DOMAIN_HEADER_PATTERN, MARKER_CONTRACT: CONTRACT_HEADER_PATTERN }
+
+# The ids of the markers of unfinished code, and the marker map of the scanner's own request: the knowledge
+# blocks together with the notes of unfinished code standing around them.
+MARKER_TODO = "todo"
+MARKER_TMP  = "tmp"
+_UNFINISHED_MARKERS = ( MARKER_TODO, MARKER_TMP )
+SCAN_MARKERS = { **MARKERS, MARKER_TODO: TODO_HEADER_PATTERN, MARKER_TMP: TMP_HEADER_PATTERN }
 
 # The title line of a `Domain(…)` block, over a comment line's content: `# <heading>`, the first body line
 # after the header.
@@ -159,6 +181,7 @@ BLOCK_TEXT    = "text"
 BLOCK_SYMBOL  = "symbol"
 BLOCK_HEADING = "heading"
 BLOCK_OWNER   = "owner_digest"
+BLOCK_MARKERS = "markers"
 
 # Plan-dict field names (the `domain-plan` JSON contract).
 PLAN_CHANGED    = "changed_groups"
@@ -699,8 +722,9 @@ class DomainScanner:
 
     Returns:
       Mapping of group key to its block dicts (`group`, `path`, `line`, `text`, `heading`,
-      `owner_digest`), each list sorted by `(path, line)` for a stable order. `owner_digest` is the
-      digest of the code that owns the block, as the file's language plugin reports it.
+      `owner_digest`, `markers`), each list sorted by `(path, line)` for a stable order. `owner_digest` is the
+      digest of the code that owns the block, as the file's language plugin reports it. `markers` lists the
+      notes of unfinished code standing in the code the block describes.
 
     Raises:
       DomainScanError: When git cannot list the tracked files of the checkout.
@@ -827,7 +851,7 @@ class DomainScanner:
 
     # one request covers every file whose answer is missing or out of date
     if stale:
-      sweep = self._language.read(stale, MARKERS)
+      sweep = self._language.read(stale, SCAN_MARKERS)
       for warning in sweep.warnings:
         print(f"domain scan: {warning}", file = sys.stderr)
       for rel in stale:
@@ -1000,7 +1024,8 @@ class DomainScanner:
       entry: The language plugin's entry for the file.
 
     Returns:
-      List of block dicts in file order; empty when the file carries no `Domain(…)` block.
+      List of block dicts in file order, each text keeping the guarantees and the notes of unfinished code
+      that follow the block without a gap; empty when the file carries no `Domain(…)` block.
     """
 
     # Domain(wiki.domains):
@@ -1008,7 +1033,8 @@ class DomainScanner:
     # A knowledge block is a run of adjacent comment lines opened by a header naming the group the
     # knowledge belongs to. The run continues while the following lines are comments and ends at the
     # first line that is not one, or at the next header — one uninterrupted comment paragraph carries
-    # exactly one concept, so a blank line between two paragraphs separates two blocks. Every block is
+    # exactly one concept, so a blank line between two paragraphs separates two blocks. A note of unfinished
+    # code written inside the run stays part of the block's text and does not end the block. Every block is
     # recorded with the file and the line it was written at, so the published document can send a
     # reader back to the code the rule governs.
 
@@ -1026,7 +1052,7 @@ class DomainScanner:
       if not match:
         continue
 
-      # the block's own lines, which the guarantees found below may extend
+      # the block's own lines, which the guarantees and the notes of unfinished code found below may extend
       body = list(blk[_language.BLOCK_LINES])
 
       # Decision: a guarantee written right under a knowledge block, with no line between them, stays part of
@@ -1034,11 +1060,8 @@ class DomainScanner:
       # to the next knowledge header has always been the block, a group's digest is taken over it, and cutting
       # it would mark such a document stale although no wording moved.
 
-      # the guarantees that follow the block without a gap join its text
-      follower = by_line.get(blk[_language.BLOCK_LINE] + len(body))
-      while follower is not None and follower[_language.BLOCK_MARKER] == MARKER_CONTRACT:
-        body.extend(follower[_language.BLOCK_LINES])
-        follower = by_line.get(blk[_language.BLOCK_LINE] + len(body))
+      # the guarantees and the notes of unfinished code that follow the block without a gap join its text
+      cls._extend_run(body, blk, by_line = by_line, followers = ( MARKER_CONTRACT, *_UNFINISHED_MARKERS ))
 
       # Domain(wiki.domains):
       # # A block is named by its title line
@@ -1056,8 +1079,68 @@ class DomainScanner:
         BLOCK_TEXT:    cls._render_text(body),
         BLOCK_HEADING: title.group(1) if title else None,
         BLOCK_OWNER:   blk[_language.BLOCK_OWNER],
+        BLOCK_MARKERS: cls._find_all_markers(found, blk),
       })
     return blocks
+
+  @staticmethod
+  def _extend_run(body: list[str], blk: dict, *, by_line: dict[int, dict], followers: tuple[str, ...]) -> None:
+    """
+    Extend a block's lines with the blocks of the named markers that follow it without a gap.
+
+    Args:
+      body: The block's own lines, extended in place.
+      blk: The language plugin's block the lines belong to.
+      by_line: Every block of the file by the line its header sits on.
+      followers: Marker ids of the blocks that join the run.
+    """
+    # a follower starts on the line right after the run so far; the run grows until none does
+    follower = by_line.get(blk[_language.BLOCK_LINE] + len(body))
+    while follower is not None and follower[_language.BLOCK_MARKER] in followers:
+      body.extend(follower[_language.BLOCK_LINES])
+      follower = by_line.get(blk[_language.BLOCK_LINE] + len(body))
+
+  @classmethod
+  def _find_all_markers(cls, found: list[dict], blk: dict) -> list[dict]:
+    """
+    List the notes of unfinished code that sit in the code one knowledge block describes.
+
+    Args:
+      found: Every block the language plugin returned for the file, in file order.
+      blk: The knowledge block's own entry among them.
+
+    Returns:
+      One `{line, text}` dict per note, in file order; empty when the code carries none.
+    """
+
+    # Domain(wiki.domains):
+    # # Which unfinished code belongs to a knowledge block
+    # Code is marked unfinished by a comment that opens with one of two markers: one says the code is not written
+    # yet, the other says it is a temporary simplification. Such a note belongs to a knowledge block when it
+    # stands in the code that block describes: in the same construct the block is written in, or in a construct
+    # nested inside it, as a method is nested in its class. A note elsewhere in the file, or in another file,
+    # belongs to other knowledge or to none. A note is found only when it stands on a line of its own.
+
+    # the construct the block describes: its name, when it has one, and the digest of its code
+    symbol = blk[_language.BLOCK_SYMBOL]
+    owner = blk[_language.BLOCK_OWNER]
+    markers: list[dict] = []
+    for other in found:
+      # not a note of unfinished code — keep sweeping
+      if other[_language.BLOCK_MARKER] not in _UNFINISHED_MARKERS:
+        continue
+
+      # the note stands in the very construct the block describes — the same name and the same code, since two
+      # constructs of one shape share a digest — or in one nested inside it
+      inner = other[_language.BLOCK_SYMBOL]
+      is_same = owner is not None and other[_language.BLOCK_OWNER] == owner and inner == symbol
+      is_nested = symbol is not None and inner is not None and inner.startswith(f"{symbol}.")
+      if is_same or is_nested:
+        markers.append({
+          BLOCK_LINE: other[_language.BLOCK_LINE],
+          BLOCK_TEXT: cls._render_text(other[_language.BLOCK_LINES]),
+        })
+    return markers
 
   @staticmethod
   def attribute_contracts(blocks: list[dict], contracts: list[dict]) -> list[list[dict]]:
@@ -1156,8 +1239,9 @@ class DomainScanner:
       entry: The language plugin's entry for the file.
 
     Returns:
-      List of block dicts in file order; empty when the file carries no `Contract:` block, or carries no
-      `Domain(…)` header to attribute one to.
+      List of block dicts in file order, each text keeping the notes of unfinished code that follow the
+      block without a gap; empty when the file carries no `Contract:` block, or carries no `Domain(…)`
+      header to attribute one to.
     """
     found = entry[_language.ENTRY_BLOCKS]
 
@@ -1185,6 +1269,9 @@ class DomainScanner:
     # means "a real group not yet known"; a file with zero Domain headers drops its
     # contracts above rather than parking them, since nothing would ever refile them.
 
+    # every block of the file by the line its header sits on, to find what a guarantee is followed by
+    by_line = { blk[_language.BLOCK_LINE]: blk for blk in found }
+
     # record each contract under its resolved group, with the anchor its Contracts entry needs
     contracts: list[dict] = []
     for blk in found:
@@ -1197,11 +1284,17 @@ class DomainScanner:
       nearest = min(
         (abs(line - blk[_language.BLOCK_LINE]), idx) for idx, (line, _group) in enumerate(domain_lines)
       )[1]
+
+      # the notes of unfinished code that follow the guarantee without a gap stay part of its text
+      body = list(blk[_language.BLOCK_LINES])
+      cls._extend_run(body, blk, by_line = by_line, followers = _UNFINISHED_MARKERS)
+
+      # the guarantee as the planner files it: its group, its place, its text and the code it is anchored to
       contracts.append({
         BLOCK_GROUP:  domain_lines[nearest][1],
         BLOCK_PATH:   rel,
         BLOCK_LINE:   blk[_language.BLOCK_LINE],
-        BLOCK_TEXT:   cls._render_text(blk[_language.BLOCK_LINES]),
+        BLOCK_TEXT:   cls._render_text(body),
         BLOCK_SYMBOL: blk[_language.BLOCK_SYMBOL],
         BLOCK_OWNER:  blk[_language.BLOCK_OWNER],
       })
@@ -1425,13 +1518,13 @@ class DomainIndex:
   """
   Renderer of the `domains.md` index inside the output directory.
 
-  Owns the title, the group listing — one line per group folder note, linking its group
-  key with the dictionary gloss — and the `## Discrepancies` list of docs whose body has a
-  `## Discrepancies` section; the rest of the file is operator territory.
+  Owns the generated head of the index, which lists the groups and the docs that need a reader's
+  attention; the rest of the file is operator territory.
 
   Guarantees:
-    - Preserves everything from the first `##` heading other than `## Discrepancies`
-      onward verbatim across rebuilds.
+    - Preserves everything from the first `##` heading other than `## Discrepancies` and `## Unfinished`
+      onward verbatim across rebuilds; both of those lists are rewritten on every rebuild, so a section the
+      operator heads with either name before any heading of their own is rewritten too.
     - Seeds a brand-new index with a `## Context map` stub.
     - Renders the index and the section notes only from a dictionary that was read: an absent or unreadable
       dictionary raises `DomainDictionaryError` and never yields an index that lists no group.
@@ -1440,8 +1533,10 @@ class DomainIndex:
   """
 
   # Contract:
-  # Everything from the index's first `##` heading other than the engine's own
-  # `## Discrepancies` list onward is operator territory and MUST survive every rebuild verbatim.
+  # Everything from the index's first `##` heading other than the engine's own `## Discrepancies` and
+  # `## Unfinished` lists onward is operator territory and MUST survive every rebuild verbatim. Both engine
+  # lists are rewritten on every rebuild, so a section the operator heads with either name before any
+  # heading of their own is the engine's and is rewritten too.
 
   # Contract:
   # An index rendered where none existed ALWAYS carries a `## Context map` stub,
@@ -1490,9 +1585,10 @@ class DomainIndex:
 
     Returns:
       The complete index file content, listing every dictionary group whose
-      folder note exists and every doc whose body has a `## Discrepancies` section (a doc that cannot be
-      read keeps the line its own Discrepancies section of the index already carries for it), with the preserved
-      (or stub) tail sections appended.
+      folder note exists, every doc whose body has a `## Discrepancies` section, and in a list of its own
+      after it every doc whose body has an `## Unfinished` section (a doc that cannot be read keeps the line
+      the matching list of the index already carries for it), with the preserved (or stub) tail sections
+      appended.
 
     Raises:
       DomainDictionaryError: When the group dictionary is absent, cannot be read, or is not valid UTF-8.
@@ -1505,10 +1601,11 @@ class DomainIndex:
     # head: the title, the self-describing line in the language the documents are written in, one entry
     # per listed group whose folder note already exists, each carrying the gloss the dictionary gave it,
     # and the list of documents whose own Discrepancies section says they disagree with the code they
-    # describe. A document that cannot be read, because its bytes are not text or the read fails, says
-    # nothing about whether it still has that section, and a failed read is not evidence that the
-    # disagreement is gone: such a document keeps the entry the index already carries for it, and gains
-    # none it did not have, until it can be read again. Everything from the
+    # describe, followed by the list of documents whose own Unfinished section lists the unfinished code
+    # they describe. A document that cannot be read, because its bytes are not text or the read fails, says
+    # nothing about whether it still has the section a list is built from, and a failed read is not evidence
+    # that the disagreement or the unfinished code is gone: in each list such a document keeps the entry the
+    # index already carries for it, and gains none it did not have, until it can be read again. Everything from the
     # first other section heading onward belongs to the operator: cross-domain relationships that no
     # block states on its own are written there by hand and survive every rebuild. The head, like the
     # section notes, is rendered only from a dictionary that was read: a dictionary that is missing or
@@ -1533,10 +1630,11 @@ class DomainIndex:
     explainer = _explainers.explainer_line(_explainers.SURFACE_DOMAINS_INDEX, self._cfg.language_code)
     head = self._TITLE + "\n" + explainer + "\n\n" + "\n".join(listing) + "\n"
 
-    # the engine's list of docs with a Discrepancies section, only when there is one
-    marked = self._render_discrepancy_lines()
-    if marked:
-      head += "\n" + DISCREPANCIES_HEADING + "\n\n" + "\n".join(marked) + "\n"
+    # the engine's lists of docs with a Discrepancies and with an Unfinished section, each only when it has a doc
+    for heading in _ENGINE_HEADINGS:
+      marked = self._render_marked_lines(heading)
+      if marked:
+        head += "\n" + heading + "\n\n" + "\n".join(marked) + "\n"
 
     # the operator's tail survives as it is; a brand-new index gets the stub in its place
     tail = self._read_preserved_tail()
@@ -1544,18 +1642,21 @@ class DomainIndex:
       return head + "\n" + tail
     return head + "\n" + self._CONTEXT_HEADING + "\n\n" + self._STUB + "\n"
 
-  def _render_discrepancy_lines(self) -> list[str]:
+  def _render_marked_lines(self, heading: str) -> list[str]:
     """
-    List every generated doc whose body has a `## Discrepancies` section.
+    List every generated doc whose body has the section a heading names.
+
+    Args:
+      heading: The heading of the section, one of the engine's own lists of the index.
 
     Returns:
       One `- [<title>](<path>)` line per doc with that section, sorted by path, the path
       relative to the output directory and the title taken from the doc's H1. The doc's
       tags play no part in the selection. A doc that cannot be read, being undecodable or unreadable, keeps only
-      the entry that the engine's own Discrepancies section of the current index carries for it (the first such
-      entry) and gains no entry it did not have there. That section is looked for only before the operator's
-      preserved tail, so a line elsewhere in the index, including a section the operator wrote in the tail under
-      the same heading, is never taken. A doc is listed at most once.
+      the entry that the engine's own section under that heading in the current index carries for it (the first
+      such entry) and gains no entry it did not have there. That section is looked for only before the
+      operator's preserved tail, so a line elsewhere in the index, including a section the operator wrote in the
+      tail under the same heading, is never taken. A doc is listed at most once.
     """
     output_abs = self._cfg.repo / self._cfg.output
 
@@ -1572,16 +1673,16 @@ class DomainIndex:
     # only the engine's half of the index is read, cut where the operator's preserved tail begins: a section the
     # operator wrote there under the same heading is the operator's
     for line in index_lines[ : self._find_tail_start(index_lines) ]:
-      # the engine's own heading opens its section
+      # a heading opens a section; only the one asked for is read
       if line.startswith(self._SECTION_PREFIX):
-        is_engine_section = True
+        is_engine_section = line.strip() == heading
         continue
 
       # an entry of the engine's section, kept under the doc it links to; the first one stands
       if is_engine_section and line.startswith("- [") and line.endswith(")") and "](" in line:
         current.setdefault(line[line.rfind("](") + 2 : -1], line)
 
-    # every markdown doc of the tree with a section of its own listing disagreements, titled by its own H1
+    # every markdown doc of the tree that carries the section asked for, titled by its own H1
     lines: list[tuple[str, str]] = []
     for base, _dirs, files in os.walk(str(output_abs)):
       for fname in files:
@@ -1603,8 +1704,8 @@ class DomainIndex:
             lines.append(( link, current[link] ))
           continue
 
-        # only a doc that carries disagreements is listed
-        if not DomainPlanner.has_discrepancies(text):
+        # only a doc that carries the section is listed
+        if not any(line.rstrip() == heading for line in text.splitlines()):
           continue
 
         # the doc's own H1 names it, its file stem when it has none
@@ -1747,7 +1848,7 @@ class DomainIndex:
 
     Returns:
       The preserved tail text, or an empty string when the index does not
-      exist or carries no `##` section other than the engine's own discrepancy list.
+      exist or carries no `##` section other than the engine's own lists.
     """
     index_abs = self._cfg.repo / self.index_rel()
 
@@ -1769,12 +1870,12 @@ class DomainIndex:
       lines: The index content, line by line.
 
     Returns:
-      The position of the first section heading that is not the engine's own discrepancy list, or the number of
+      The position of the first section heading that is not one of the engine's own lists, or the number of
       lines when the index carries no such heading.
     """
     for idx, line in enumerate(lines):
-      # not a section heading, or the engine's own discrepancy list — keep looking
-      if not line.startswith(cls._SECTION_PREFIX) or line.strip() == DISCREPANCIES_HEADING:
+      # not a section heading, or one of the engine's own lists — keep looking
+      if not line.startswith(cls._SECTION_PREFIX) or line.strip() in _ENGINE_HEADINGS:
         continue
       return idx
     return len(lines)
@@ -1794,10 +1895,10 @@ class DomainLanding:
 
   Places a returned document at the path its dispatch named — a block doc or a folder note —
   stamped with the digest the dispatch carries for that path, the configured explainer line
-  under the title heading, and a discrepancy tag that follows the document's own
-  `## Discrepancies` section. The bullet of a contract citation the dispatch attributed nothing to
-  is removed from the document before it lands. It never refreshes the index and never
-  commits — the caller owns both.
+  under the title heading, and the discrepancy and unfinished tags that follow the document's own
+  `## Discrepancies` and `## Unfinished` sections. The bullet of a contract citation the dispatch
+  attributed nothing to is removed from the document before it lands. It never refreshes the index
+  and never commits — the caller owns both.
 
   Guarantees:
     - Writes only a doc inside a group folder of the configured output tree, never the
@@ -1806,7 +1907,8 @@ class DomainLanding:
       writer's value, and the explainer line under the title heading is always the configured
       one for the doc's kind.
     - The landed doc carries the `domains/discrepancy` tag exactly when its body has a
-      `## Discrepancies` section; every other tag is kept as the writer returned it.
+      `## Discrepancies` section, and the `domains/unfinished` tag exactly when its body has an
+      `## Unfinished` section; every other tag is kept as the writer returned it.
     - A returned document that cannot be stamped (no `domain_hash` key in a leading frontmatter
       block, no title heading, or no digest in the payload for its path) is refused, and
       nothing is written.
@@ -1828,7 +1930,8 @@ class DomainLanding:
 
   # Contract:
   # A landed doc carries the `domains/discrepancy` tag exactly when its body has a
-  # `## Discrepancies` section, whatever tags the writer returned; every other tag is kept.
+  # `## Discrepancies` section, and the `domains/unfinished` tag exactly when its body has an
+  # `## Unfinished` section, whatever tags the writer returned; every other tag is kept.
 
   # Contract:
   # A returned document that cannot be stamped is refused and nothing is written: one with no
@@ -1907,7 +2010,7 @@ class DomainLanding:
     # the stamps: the payload's digest and the configured explainer line replace the writer's own
     stamped = DomainPlanner.stamp_hash(body, self._read_digest(payload, doc_rel))
     stamped = self._stamp_explainer(stamped, rel)
-    stamped = DomainPlanner.stamp_discrepancy_tag(stamped)
+    stamped = DomainPlanner.stamp_unfinished_tag(DomainPlanner.stamp_discrepancy_tag(stamped))
 
     # the whole document replaces whatever the previous generation left
     target = self._cfg.repo / rel
@@ -2285,7 +2388,10 @@ class DomainPlanner:
         attributed contract, and the code that owns each of them. Edits to code outside
         those owners never change it. In a file that parses as Python, reformatting,
         comments outside the blocks, docstrings and line positions of the owning code
-        never change it. A file that does not parse as Python is compared whole.
+        never change it, with one exception: a note of unfinished code standing in the
+        code a block describes changes it when added, removed or reworded, though never
+        by its line position, and a block with no such note keeps the digest it had
+        before. A file that does not parse as Python is compared whole.
       - Moving a contract's file without touching its text or its enclosing symbol
         never changes the hash; moving it to another symbol does.
 
@@ -2303,8 +2409,10 @@ class DomainPlanner:
     # attributed contract, and the code that owns each of those blocks and contracts.
     # Edits to code outside those owners never change it. In a file that parses as
     # Python, reformatting, comments outside the blocks, docstrings and line positions
-    # of the owning code never change it. A file that does not parse as Python is
-    # compared whole.
+    # of the owning code never change it, with one exception: a note of unfinished code
+    # standing in the code a block describes changes it when added, removed or reworded,
+    # though never by its line position, and a block with no such note keeps the digest
+    # it had before. A file that does not parse as Python is compared whole.
 
     # Contract:
     # A contract's file path is NEVER part of the digest: moving the file that
@@ -2322,7 +2430,10 @@ class DomainPlanner:
     # The code is compared by its structure, never by its text. Formatting, comments, docstrings and
     # line positions never count as a change, and neither does moving a whole file to another place
     # in the tree: a file move is a filing change, not a knowledge change, and the anchor the
-    # published document prints is repaired in place instead. A file that cannot be read as code is
+    # published document prints is repaired in place instead. One comment does count: a note of
+    # unfinished code standing in the code a block describes changes the digest when it is added,
+    # removed or reworded, though never by its line position, and a block with no such note is measured
+    # exactly as before. A file that cannot be read as code is
     # compared whole. Moving a guarantee to another symbol does change the digest, because the
     # guarantee then governs a different piece of code. The digest of the last generation is kept
     # inside the document itself, so deciding what is stale needs no record outside the checkout.
@@ -2357,10 +2468,16 @@ class DomainPlanner:
       block: The block dict, carrying `owner_digest` when the scanner resolved one.
 
     Returns:
-      `text` followed by the owner digest, or `text` alone for a block without one.
+      `text` followed by the owner digest, or `text` alone for a block without one; the notes of
+      unfinished code follow either form when the block carries any.
     """
     owner = block.get(BLOCK_OWNER)
-    return f"{text}\x01{owner}" if owner else text
+    joined = f"{text}\x01{owner}" if owner else text
+
+    # the notes of unfinished code join only when there are any, so a block without them keeps its digest; they
+    # join sorted by their text, so moving a note inside the code never changes the result
+    notes = sorted(marker[BLOCK_TEXT] for marker in block.get(BLOCK_MARKERS) or [])
+    return joined + "".join(f"\x02{note}" for note in notes)
 
   def plan(self, group: str | None = None) -> dict:
     """
@@ -2760,15 +2877,17 @@ class DomainPlanner:
 
     Meant for a one-off run after the digest rule changes: every block doc and folder note
     whose group still has blocks in code is taken as current as written, re-anchored to
-    the new digest, and has its discrepancy tag brought in line with its own section. A group
+    the new digest, and has its discrepancy and unfinished tags brought in line with its own sections. A group
     held back because part of its blocks sit in an unreadable code file is neither stamped
     nor re-anchored.
 
     Guarantees:
       - No doc is created or regenerated; only the `domain_hash` frontmatter line, the
-        `domains/discrepancy` tag and the stale contract anchors of existing docs are rewritten.
+        `domains/discrepancy` and `domains/unfinished` tags and the stale contract anchors of existing docs
+        are rewritten.
       - Afterwards a restamped doc carries the `domains/discrepancy` tag exactly when its body
-        has a `## Discrepancies` section; every other tag is kept.
+        has a `## Discrepancies` section, and the `domains/unfinished` tag exactly when its body has an
+        `## Unfinished` section; every other tag is kept.
       - A group with blocks in a code file the scan could not read is held back as `plan` holds it back: it is not
         stamped or re-anchored at all. A file nothing can be known about (it could not be opened at all, or its
         bytes are not line text) holds back every group. The result names the held groups under `held_groups` and
@@ -2795,9 +2914,11 @@ class DomainPlanner:
 
     # Contract:
     # No doc is ever created or regenerated by a restamp; only the `domain_hash`
-    # frontmatter line, the `domains/discrepancy` tag and the stale contract anchors of docs
-    # that already exist change. A restamped doc carries the tag exactly when its body has a
-    # `## Discrepancies` section; every other tag is kept.
+    # frontmatter line, the `domains/discrepancy` and `domains/unfinished` tags and the stale
+    # contract anchors of docs that already exist change. A restamped doc carries the
+    # `domains/discrepancy` tag exactly when its body has a `## Discrepancies` section, and the
+    # `domains/unfinished` tag exactly when its body has an `## Unfinished` section; every
+    # other tag is kept.
 
     # Contract:
     # A restamp holds back the same groups a plan holds back: a group with blocks in a code file the scan
@@ -2826,7 +2947,7 @@ class DomainPlanner:
       # the stamps: the doc as it stands, re-anchored to the current digest and tagged by its own section
       doc_file = TextFile(path = self.cfg.repo / doc_rel)
       text = doc_file.read()
-      stamped = self.stamp_discrepancy_tag(self.stamp_hash(text, digest))
+      stamped = self.stamp_unfinished_tag(self.stamp_discrepancy_tag(self.stamp_hash(text, digest)))
 
       # both stamps are already current — the anchors above were the whole change
       if stamped == text:
@@ -3471,28 +3592,82 @@ class DomainPlanner:
     """
 
     # Domain(wiki.domains):
-    # # A document's discrepancy mark follows its section
+    # # A document's marks follow its sections
     # A generated document disagrees with its code exactly when it lists the disagreements in its own
-    # Discrepancies section. The mark that lets a reader filter such documents by tag is derived from
-    # that section, never authored: a document carrying the section gets the mark, one without it loses
-    # the mark, and every other tag stays where it was. A folder note follows the same rule: without a
+    # Discrepancies section, and it describes unfinished code exactly when it lists that code in its own
+    # Unfinished section. The marks that let a reader filter such documents by tag are derived from
+    # those sections, never authored: a document carrying a section gets its mark, one without it loses
+    # that mark, and every other tag stays where it was. A folder note follows the same rule: without a
     # section of its own it carries no mark, even when a document inside its folder does.
 
     # Contract:
     # The stamped text carries `domains/discrepancy` exactly when its body has a `## Discrepancies`
     # section; every other tag keeps its place and the rest of the text keeps its bytes.
 
-    # the tags the text carries now, and whether its own section calls for the mark
+    # the mark follows the document's own section
+    return cls._stamp_section_tag(text, DISCREPANCY_TAG, wanted = cls.has_discrepancies(text))
+
+  @staticmethod
+  def has_unfinished(text: str) -> bool:
+    """
+    Tell whether a document's body has a `## Unfinished` section.
+
+    Args:
+      text: The full document text.
+
+    Returns:
+      `True` when a line of the text is exactly the `## Unfinished` heading, trailing
+      whitespace aside; `False` otherwise.
+    """
+    return any(line.rstrip() == UNFINISHED_HEADING for line in text.splitlines())
+
+  @classmethod
+  def stamp_unfinished_tag(cls, text: str) -> str:
+    """
+    Bring a document's `domains/unfinished` tag in line with its own `## Unfinished` section.
+
+    Guarantees:
+      - Every tag other than `domains/unfinished` is kept, and the rest of the text is unchanged.
+      - The result carries the tag exactly when its body has a `## Unfinished` section.
+
+    Args:
+      text: The full document text.
+
+    Returns:
+      The text with the tag added when the body has the section and the tag is missing, or
+      removed when the body lacks the section and the tag is present; the text itself when
+      the tag already matches.
+    """
+
+    # Contract:
+    # The stamped text carries `domains/unfinished` exactly when its body has a `## Unfinished`
+    # section; every other tag keeps its place and the rest of the text keeps its bytes.
+
+    # the mark follows the document's own section
+    return cls._stamp_section_tag(text, UNFINISHED_TAG, wanted = cls.has_unfinished(text))
+
+  @classmethod
+  def _stamp_section_tag(cls, text: str, tag: str, *, wanted: bool) -> str:
+    """
+    Add or remove one engine tag so that it matches whether the document's section calls for it.
+
+    Args:
+      text: The full document text.
+      tag: The tag the engine derives from a section.
+      wanted: Whether the document's body has that section.
+
+    Returns:
+      The text with the tag added or removed; the text itself when the tag already matches.
+    """
     tags = cls.parse_text_tags(text)
-    wanted = cls.has_discrepancies(text)
 
     # the mark already matches the section — the text stays byte-identical
-    if (DISCREPANCY_TAG in tags) == wanted:
+    if (tag in tags) == wanted:
       return text
 
     # the mark is appended after the other tags, or removed from among them
-    kept = [ tag for tag in tags if tag != DISCREPANCY_TAG ]
-    return _nodes.set_tags_field(text, [ *kept, DISCREPANCY_TAG ] if wanted else kept)
+    kept = [ other for other in tags if other != tag ]
+    return _nodes.set_tags_field(text, [ *kept, tag ] if wanted else kept)
 
   @classmethod
   def parse_text_tags(cls, text: str) -> list[str]:

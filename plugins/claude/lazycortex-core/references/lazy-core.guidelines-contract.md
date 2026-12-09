@@ -17,7 +17,7 @@ A declaration is the optional `provides_guidelines` field of a plugin manifest:
 
 It maps a role name to an ordered list of entries. A role is the free-form label a collector derives for a job (`architect`, `developer`, `reviewer`, …); the field names only the roles the plugin has canon for. A plugin without the field, or without a key for the job's role, contributes nothing and produces no warning.
 
-The same entry grammar applies to the `guidelines` lists a caller reads from its own settings (`spec.guidelines`, `products.<key>.guidelines`, `asset_types.<type>.guidelines` in `lazy.settings.json`), so a settings list may name a plugin's canon by key.
+The same entry grammar applies to the `guidelines` lists a caller reads from its own settings (`spec.guidelines`, `products.<key>.guidelines`, `asset_types.<type>.guidelines`), so a settings list may name a plugin's canon by key.
 
 ---
 

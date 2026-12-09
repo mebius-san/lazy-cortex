@@ -1,7 +1,7 @@
 ---
 chapter_type: walkthrough
 summary: Take one document through a full review cycle from opt-in to finalize.
-last_regen: 2026-12-06
+last_regen: 2026-12-09
 diagram_spec:
   anchor: "How the review loop flows"
   request: "Sequence diagram showing: operator runs /lazy-review.start → banner inserted + commit → daemon dispatches expert jobs per section → operator reads suggestions and ticks approve → operator checks status via /lazy-review.status → all sections approved → operator runs /lazy-review.finalize → finalized commit with Doc-Review-Phase: finalize trailer"
@@ -10,8 +10,8 @@ source_skills:
   - lazy-review.start
   - lazy-review.status
   - lazy-review.finalize
-source_sha: 9d9d6fd4bb799e634607683ef935649671177aaf
-surface_sha: edaa95480ffb1cee3eb5d08a61130e3e9ebd3d75fce9aee175b17130098a55fe
+source_sha: f405d62254bc50d0e48b0cd74bc653d8ebc6adcf
+surface_sha: 3f215a4f5f87b989914bca1f901a4b9131cbfdcbbdafaacbfb07d11271588153
 ---
 # Run a document through the review loop
 

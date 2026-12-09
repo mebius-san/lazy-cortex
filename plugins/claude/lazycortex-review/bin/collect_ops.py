@@ -2,9 +2,9 @@
 
 `collect-tick` (the routine sweep) walks `<repo>/.experts/.jobs/<expert>/<job_id>/` for
 DONE-and-not-CONSUMED job bundles and, per target document, clears the runtime `active_job`
-marker, raises the `job-done` pending wake, and dispatches the coordinator directly — the
-sweep itself no longer lands payloads and no longer commits.
-The landing happens inside the coordinator's own wake, via `collect-job`: payloads are
+marker, raises the `job-done` pending wake, and dispatches the coordinator directly.
+The sweep lands and commits only through `review_continuation`, for a document whose next move it sets out to
+make itself. Otherwise the landing happens inside the coordinator's own wake, via `collect-job`: payloads are
 applied via `reapply.reapply`, the `active_job` marker is cleared, the document is written,
 and only then is each applied job consumed — a failed write consumes nothing. The
 coordinator's single `commit-doc` carries payload and settle together — `collect-job` itself
@@ -136,6 +136,11 @@ import review_coordinator_dispatch as _coordinator_dispatch  # noqa: E402
 import reapply as _reapply  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
+# the two modules name each other, so each reads the other's members only when called, never at import
+# pylint: disable-next=import-error,wrong-import-position
+import review_continuation as _continuation  # noqa: E402
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
 from keys import (  # noqa: E402  # pylint: disable=import-error,wrong-import-position
     CoreCommand, EnvVar, JobFile, JobKey, JobMarker, JobStatus, Outcome, Paths, Phase, ReportVerdictKind, ReviewKey,
     Tag,
@@ -143,7 +148,9 @@ from keys import (  # noqa: E402  # pylint: disable=import-error,wrong-import-po
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
 # pylint: disable-next=import-error,wrong-import-position
-from errors import GitOpsError, JobConsumeError, PayloadError, SettingsReadError  # noqa: E402
+from errors import (  # noqa: E402
+    GitOpsError, JobConsumeError, MarkerStoreCorruptError, PayloadError, SettingsReadError,
+)
 
 
 # A link target pointing into the job's own result dir — what a writer spells when it references
@@ -190,6 +197,13 @@ _UNASKED_ATTACHMENT_REASON = "held back, git was not asked about an attachment p
 # document.
 _ORPHAN_REVIEW_REASON = "a review job whose document nothing names; kept for the operator"
 
+# The reason a main writer's job is retired with when the operator committed to the document after its dispatch.
+_STALE_REASON = "the operator committed to the document after this job was dispatched"
+
+# The key a `failed` entry of the `collect-job` result carries, set to true, when the job was retired because the
+# operator committed to the document after its dispatch; absent on every other entry.
+_STALE = "stale"
+
 # The `collect-job` result key naming, as `<expert>/<job id>`, the finished jobs this call left unconsumed because
 # one of their attachments could not be put back to its earlier state; present only when there is such a job.
 _UNFINISHED = "unfinished"
@@ -197,6 +211,15 @@ _UNFINISHED = "unfinished"
 # The `collect-job` result key naming, as `<expert>/<job id>` in landing order, the jobs whose results are in the
 # document while unconsumed; present only when the results could not be taken out again.
 _UNCONSUMED = "unconsumed"
+
+# The key of a sweep's summary that counts the documents whose next move the sweep made itself.
+_CONTINUED = "continued"
+
+# The fields of a continuation's result the sweep reads: which way the turn went, the value of a move the sweep
+# made itself, and whether the coordinator was already queued with the landing.
+_TURN_PATH = "path"
+_TURN_MECHANICAL = "mechanical"
+_TURN_HANDED_OVER = "handed_over"
 
 # Frontmatter key marking a spec catalog's own canonical or status note — a file a landing
 # may never overwrite, whoever else's plugin owns it.
@@ -264,6 +287,93 @@ def _is_report_document(file_path: Path) -> bool:
   return bool(_doc_class.is_report_class(settings, settings_root, file_path))
 
 
+def _query_operator_overtook(repo: Path, file_path: Path, dispatch_sha: str | None) -> bool:
+  """
+  Tell whether the operator committed to the document after its main writer was dispatched.
+
+  Notes:
+    - A recorded commit that is not in the document's history is named on stderr.
+
+  Args:
+    repo: Absolute path to the repository root.
+    file_path: The review document.
+    dispatch_sha: The document's newest commit recorded at the dispatch, or `None` when none was recorded.
+
+  Returns:
+    True when a commit newer than `dispatch_sha` on the document has an author outside the review system; False
+    when none has, when no commit was recorded, or when the recorded commit is not in the document's history.
+
+  Raises:
+    ValueError: When the settings naming the system's authors, or the document's history, cannot be read.
+  """
+  # guard: a dispatch that recorded no commit gives nothing to compare with
+  if not dispatch_sha:
+    return False
+
+  # the system's own author addresses and the document's history are both needed to judge a commit
+  try:
+    bot_emails = _coordinator_dispatch.collect_bot_emails(
+        _coordinator_dispatch.load_settings(_core_settings.query_settings_root_for(file_path)),
+    )
+    history = _git_ops.read_history_for_file(repo, file_path)
+  except (GitOpsError, RuntimeError, OSError) as error:
+    raise ValueError(f"whether the operator committed after the dispatch cannot be told: {error}") from error
+
+  # newest first: every commit above the recorded one came after the dispatch
+  newer: list[str] = []
+  for record in history:
+    if record.sha == dispatch_sha:
+      return any(not _coordinator_dispatch.is_bot_email(email, bot_emails) for email in newer)
+    newer.append(record.author_email)
+
+  # the recorded commit is not in the history, so nothing can be told from it
+  sys.stderr.write(f"collect-job: {file_path}: dispatch commit {dispatch_sha} is not in the document's history\n")
+  return False
+
+
+def _has_main_job(candidates: list[Path]) -> bool:
+  """
+  Tell whether any of the finished jobs was asked of a main writer.
+
+  Args:
+    candidates: The job-bundle directories about to be landed.
+
+  Returns:
+    True when a request among them names the main mode; a request that cannot be read right now, or that is no
+    JSON object, names none.
+  """
+  for jdir in candidates:
+    # a request that cannot be read right now is left to the per-job boundary, which traces it
+    try:
+      request = _read_json_object(jdir / JobFile.REQUEST)
+    except OSError:
+      continue
+    if (request or {}).get(JobKey.MODE) == Phase.MAIN:
+      return True
+  return False
+
+
+def _read_dispatch_sha(repo: Path, file_path: Path) -> str | None:
+  """
+  Read the commit recorded at the dispatch of the document's main writer.
+
+  Args:
+    repo: Absolute path to the repository root.
+    file_path: The review document.
+
+  Returns:
+    The recorded sha, or `None` when none is recorded.
+
+  Raises:
+    ValueError: When the job markers cannot be read or are no store, so what was recorded is unknown.
+  """
+  # markers that cannot be read say nothing; reading them as "nothing recorded" would land an answer unjudged
+  try:
+    return _job_markers.read_checked(repo, file_path)[JobMarker.DISPATCH_SHA]
+  except (OSError, MarkerStoreCorruptError) as error:
+    raise ValueError(f"the job markers cannot be read, so the dispatch commit is unknown: {error}") from error
+
+
 def _verdict_failure(response: dict) -> str | None:
   """
   Judge the plan verdict a report's main writer gave in its response.
@@ -321,7 +431,7 @@ def _job_target(repo: Path, jdir: Path, data: dict) -> Path | None:
   return repo / key
 
 
-def _job_dirs_for_file(repo: Path, file_path: Path) -> list[Path]:
+def find_job_dirs_for_file(repo: Path, file_path: Path) -> list[Path]:
   """
   Return the finished, unconsumed job bundles under `.experts/.jobs/` that target `file_path`.
 
@@ -1141,6 +1251,13 @@ def collect_for_file(repo: Path, file_path: Path) -> dict:
       The key is absent from every summary without a double fault, so a document whose summary carries it must not
       be committed. The attachments of those jobs stay beside the document so its links to them hold, stderr names
       the jobs, and a later pass may apply them a second time.
+    - A main writer's finished job does not land when the document's `dispatch_sha` marker is set and a later commit
+      on the document has an author outside the review system: nothing of it is written, it is consumed, and its
+      `failed` entry carries `stale: true`. With the marker absent, or with only system commits after it, the job
+      lands as any other; jobs of every other mode are not judged by the marker, and a batch holding none of a
+      main writer's jobs is never refused on its account. With such a job in the batch, job markers that cannot
+      be read refuse the call with `ValueError`, and so do, with the marker set, settings or a history that cannot
+      be read: nothing is written and no job is consumed. The marker is only read: a landing never clears it.
 
   Args:
     repo: Absolute path to the repository root.
@@ -1152,7 +1269,8 @@ def collect_for_file(repo: Path, file_path: Path) -> dict:
     attachments beside the document carries the additional `"landed"` key listing their repo-relative paths; a
     batch that landed none omits the key entirely, so a document-only landing reports the summary it always
     has. When some job's result could not be applied, the summary also carries a `"failed"` key listing one
-    `{job_id, reason}` entry per such job, and omits it otherwise; the reason of a job whose attachment would
+    `{job_id, reason}` entry per such job (plus `stale: true` for a main writer's job the operator overtook), and
+    omits it otherwise; the reason of a job whose attachment would
     replace a file git cannot give back names each such repo-relative path. This holds for the
     `{"collected": 0}` result too. When some finished job was left unconsumed because an attachment of it could
     not be put back, the summary also carries an `"unfinished"` key listing them as `<expert>/<job id>`, and omits
@@ -1173,7 +1291,8 @@ def collect_for_file(repo: Path, file_path: Path) -> dict:
       nothing is written and no job is consumed.
     ValueError: When the document has finished jobs and its review settings cannot be read, or when the document is
       not UTF-8 text (`UnicodeDecodeError`), or when its folder is not inside the repository, as given or once its
-      links are followed, or cannot be resolved, or git cannot be launched or fails; nothing is written, nothing is
+      links are followed, or cannot be resolved, or git cannot be launched or fails, or when the system's author
+      settings or the document's history cannot be read for a main writer's job; nothing is written, nothing is
       applied and no job is consumed.
   """
 
@@ -1205,7 +1324,7 @@ def collect_for_file(repo: Path, file_path: Path) -> dict:
   rel_folder = _folder_in_repo(repo, file_path)
 
   # every DONE bundle targeting the document is a landing candidate
-  candidates =[jdir for jdir in _job_dirs_for_file(repo, file_path) if read_job_status(jdir) == JobStatus.DONE]
+  candidates =[jdir for jdir in find_job_dirs_for_file(repo, file_path) if read_job_status(jdir) == JobStatus.DONE]
 
   # Contract:
   # Before anything is written, git is asked once about every path an attachment of a main writer's completed edit
@@ -1248,6 +1367,33 @@ def collect_for_file(repo: Path, file_path: Path) -> dict:
   verdict: str | None = None
 
   # Contract:
+  # A main writer's finished job (outcome `edited` or `empty`) MUST NOT land when the document's `dispatch_sha`
+  # marker is set and a commit newer than it on the document has an author outside the review system: nothing of
+  # the job is written, it is consumed, and its `failed` entry carries `stale: true`. With the marker absent, or
+  # with only system commits after it, the job lands as any other. Jobs of every other mode are not judged by the
+  # marker, and a batch holding none of a main writer's jobs is never refused on its account. With such a job in
+  # the batch, job markers that cannot be read refuse the whole call with `ValueError`, and so do, with the marker
+  # set, settings or a history that cannot be read: nothing is written and no job is consumed. The marker is only
+  # read: a landing NEVER clears it.
+
+  # Domain(review.jobs):
+  # # The operator wins over a main writer's answer written before the operator spoke
+  # A main writer replaces the whole document with its answer. When the operator changed the document after that
+  # writer was asked and before its answer came back, the answer was written without the operator's change and
+  # would erase it. Such an answer is thrown away: nothing of it reaches the document, the job is closed so it
+  # cannot come back, and the review is told the answer was stale so the writer is asked again on the document as
+  # it now stands. Changes the review system made itself in between do not make an answer stale. A writer asked
+  # before this safeguard existed carries no remembered revision, and its answer lands as it always did. Writers of
+  # a single section are not judged this way, because their answers replace only their own section.
+
+  # only a batch holding a main writer's job is judged by the dispatch commit; a request that cannot be read
+  # names no mode here and is judged where its job is opened
+  has_main = _has_main_job(candidates)
+
+  # whether the operator overtook the main writer is asked once, before any job, so a refusal stops the whole call
+  is_overtaken = has_main and _query_operator_overtook(repo, file_path, _read_dispatch_sha(repo, file_path))
+
+  # Contract:
   # A DONE job with `outcome == "empty"` is consumed and counted with the document left
   # byte-identical: no text change is applied for it, and a batch of only-empty jobs still
   # clears the `active_job` marker — the round closes instead of stranding the marker until
@@ -1273,10 +1419,19 @@ def collect_for_file(repo: Path, file_path: Path) -> dict:
       # under `failed` with a reason naming the field, and nothing of it lands. On any other class, and on any
       # other mode, the field is ignored.
 
-      # a report's main writer owes a plan verdict, and a job that withholds it lands nothing
+      # what the job is: whether its outcome is one the landing consumes, and whether a main writer gave it
       job_verdict: str | None = None
       is_consumable = response.get(JobKey.OUTCOME) in (Outcome.EDITED, Outcome.EMPTY)
-      if is_report and is_consumable and request.get(JobKey.MODE) == Phase.MAIN:
+      is_main_job = is_consumable and request.get(JobKey.MODE) == Phase.MAIN
+
+      # guard: a main writer's answer the operator overtook lands nothing and is retired as stale
+      if is_overtaken and is_main_job:
+        sys.stderr.write(f"collect-job: {jdir}: {_STALE_REASON}\n")
+        failed.append(( jdir, _STALE_REASON ))
+        continue
+
+      # a report's main writer owes a plan verdict, and a job that withholds it lands nothing
+      if is_report and is_main_job:
         reason = _verdict_failure(response)
         # guard: a missing or unknown verdict retires the job as failed, and nothing of it lands
         if reason is not None:
@@ -1574,7 +1729,8 @@ def _summarize(consumed: int, landed: list[str], failures: list[dict], unfinishe
   Args:
     consumed: The number of jobs consumed.
     landed: The repo-relative paths of the attachments put beside the document.
-    failures: One `{job_id, reason}` entry per job whose result could not be applied.
+    failures: One `{job_id, reason}` entry per job whose result could not be applied, plus `stale: true` for a job
+      the operator overtook.
     unfinished: The jobs left unconsumed because an attachment could not be put back, as `<expert>/<job id>`; a
       landing carrying them is not to be committed.
 
@@ -1609,7 +1765,8 @@ def _retire_failed(
       `<expert>/<job id>`.
 
   Returns:
-    The landing's summary, listing the retired jobs under `failed` and the unconsumed ones under `unfinished`.
+    The landing's summary, listing the retired jobs under `failed` and the unconsumed ones under `unfinished`; the
+    entry of a job retired because the operator overtook it carries `stale: true`.
 
   Raises:
     JobConsumeError: When core refuses to consume one of the jobs; its `summary` lists only the failed jobs
@@ -1624,7 +1781,9 @@ def _retire_failed(
     except JobConsumeError as error:
       error.summary = _summarize(consumed, landed, failures, unfinished)
       raise
-    failures.append({ JobKey.JOB_ID: jdir.name, _FAILED_REASON: reason })
+    failures.append({
+        JobKey.JOB_ID: jdir.name, _FAILED_REASON: reason, **({ _STALE: True } if reason == _STALE_REASON else {}),
+    })
   return _summarize(consumed, landed, failures, unfinished)
 
 
@@ -1841,21 +2000,27 @@ def _require_results_readable(jdir: Path, response: dict) -> None:
 
 def collect_tick(repo: Path) -> dict:
   """
-  Wake and dispatch the coordinator for each review document with finished work and no live coordinator job.
+  Carry the finished work of each review document to its next move when no coordinator job is live for it.
 
   Finished work reaches the coordinator of its review document whenever no coordinator job is live for that
-  document. The sweep itself lands no payload and commits nothing: the coordinator lands the payload inside its
-  wake. Problems are reported in the summary's `error` and never stop the rest of the batch.
+  document, unless the next move follows plainly from the document's state and the sweep makes it itself. The sweep
+  lands a payload and commits only when it makes such a move or hands a landing over to the coordinator; for every
+  other document it lands no payload and commits nothing, and the coordinator lands the payload inside its wake.
+  Problems are reported in the summary's `error` and never stop the rest of the batch.
 
   Guarantees:
+    - The summary always carries `continued`, also when the sweep ends early.
+    - A document counted in `continued`, and a document named in `error` because its landing was left uncommitted,
+      never gets a wake raised and never gets a coordinator dispatched by the sweep.
     - A document whose coordinator job is still live never gets a wake raised and never gets a coordinator
       dispatched: only its `active_job` marker is cleared. It is counted in `files` but not in `dispatched`, and its
       jobs stay DONE, so the first sweep after that coordinator job has finished, died or been cancelled dispatches
       them. A document whose job-marker sidecar cannot be read at that check is named in `error`, with no wake
       raised and no coordinator dispatched.
-    - A document whose dispatch raises is logged to stderr, named in the summary's `error` and retried on a future
-      sweep: its finished jobs are not consumed, and the `job-done` wake raised before the dispatch stays raised.
-      One failing target never stops the other targets of the sweep.
+    - A document whose dispatch raises is logged to stderr and named in the summary's `error`. The failed dispatch
+      consumes no job: every finished job the sweep did not land stays finished, so a future sweep meets the
+      document again, and the `job-done` wake raised before the dispatch stays raised. One failing target never
+      stops the other targets of the sweep.
     - A finished bundle with no `response.json` is skipped silently: it is not counted, not named in `error`, not
       written to stderr and never consumed by the sweep. It stays in place for the sanitizer to judge.
     - One bundle or target document that cannot be read never stops the sweep: a bundle is named in the summary's
@@ -1915,18 +2080,25 @@ def collect_tick(repo: Path) -> dict:
     repo: Absolute path to the repository root.
 
   Returns:
-    `{"files": N, "dispatched": M}` — N is the number of distinct target files that carried
-    at least one finished job, M is how many coordinator jobs this sweep queued. Carries an
+    `{"files": N, "dispatched": M, "continued": K}` — N is the number of distinct target files that carried
+    at least one finished job, M is how many coordinator jobs the sweep queued or the continuation queued after
+    landing, K is how many documents the continuation moved on itself with no coordinator. Carries an
     additional `"error"` field summarizing the failures when one or more targets could not
-    be processed, when a review bundle's document is named by nothing, when the job queue root could not be listed,
+    be processed, when a landing was left uncommitted, when a review bundle's document is named by nothing, when
+    the job queue root could not be listed,
     or when a job-marker sidecar could not be read or set aside (the error-ledger contract — a failed sweep must not
     report success via exit 0).
   """
+
+  # Contract:
+  # The summary ALWAYS carries `continued`, also when the sweep ends early.
+
+  # the queue of expert jobs is where finished work waits for its sweep
   jobs_root = repo / JobFile.EXPERTS_DIR / JobFile.JOBS_DIR
 
   # guard: no job queue at all — nothing to sweep, though a corrupt marker store is still set aside
   if not jobs_root.is_dir():
-    return _set_aside_corrupt_markers(repo, {"files": 0, "dispatched": 0})
+    return _set_aside_corrupt_markers(repo, {"files": 0, "dispatched": 0, _CONTINUED: 0})
 
   # Domain(review.jobs):
   # # Only a landable verdict earns a wake
@@ -1943,7 +2115,7 @@ def collect_tick(repo: Path) -> dict:
   # writer (the pump's retry ladder owns it), and a response-less bundle would never be
   # consumed — counting them would re-dispatch the coordinator every tick forever (found live:
   # 16 self-fed coordinator wakes).
-  targets: dict[Path, list[str]] = {}
+  targets: dict[Path, list[Path]] = {}
   broken: list[str] = []
 
   # the orphan review jobs earlier sweeps already named, each named once only
@@ -1961,7 +2133,10 @@ def collect_tick(repo: Path) -> dict:
     # trace the failure and end the sweep with it named in the result
     sys.stderr.write(f"collect-tick: {jobs_root}: {type(error).__name__}: {error}\n")
     return _set_aside_corrupt_markers(
-        repo, {"files": 0, "dispatched": 0, JobKey.ERROR: f"job queue cannot be listed: {jobs_root}: {error}"},
+        repo, {
+            "files": 0, "dispatched": 0, _CONTINUED: 0,
+            JobKey.ERROR: f"job queue cannot be listed: {jobs_root}: {error}",
+        },
     )
   for expert_dir in expert_dirs:
     # only expert subdirectories hold job bundles
@@ -2156,7 +2331,7 @@ def collect_tick(repo: Path) -> dict:
         if response is None:
           sys.stderr.write(f"collect-tick: {jdir}: {JobFile.RESPONSE} is not a readable response object\n")
           broken.append(str(jdir))
-        targets.setdefault(resolved, []).append(jdir.name)
+        targets.setdefault(resolved, []).append(jdir)
       # waiver: the per-bundle boundary catches every failure type on purpose — a narrower list is
       # what let a wrong-shaped or non-UTF-8 file stop the whole sweep
       except Exception as error:  # pylint: disable=broad-exception-caught
@@ -2165,8 +2340,9 @@ def collect_tick(repo: Path) -> dict:
 
   # raise the wake and dispatch the coordinator per target; one bad target logs and continues
   dispatched = 0
+  continued = 0
   failed: list[str] = []
-  for doc, job_ids in sorted(targets.items()):
+  for doc, job_dirs in sorted(targets.items()):
     try:
 
       # Contract:
@@ -2191,6 +2367,37 @@ def collect_tick(repo: Path) -> dict:
         _job_markers.update(repo, doc, { JobMarker.ACTIVE_JOB: None })
         continue
 
+      # Contract:
+      # A document whose next move the continuation made itself is counted in `continued`: no wake is raised for it
+      # and no coordinator is dispatched.
+      # A document the continuation left with its landing uncommitted is named in `error`, with no wake raised and
+      # no coordinator dispatched.
+
+      # Domain(review.jobs):
+      # # Finished work whose next move is plain goes on without the coordinator
+      # When finished work comes in for a document nobody is working on, the sweep first asks whether the next move
+      # follows from how the document's class is set up and from the state the review keeps on the document, with
+      # nothing of the operator's to read. If it does, the sweep takes the work in, makes that move and records it,
+      # and the coordinator is not woken. In every other case, and whenever anything about the move goes wrong, the
+      # coordinator is woken as before, so finished work is never left without someone to decide on it.
+
+      # the continuation either makes the move, hands a landing over, or leaves the plain wake to this sweep
+      turn = _continuation.continue_job_done(repo, doc, job_dirs)
+      if turn.get(_TURN_PATH) == _TURN_MECHANICAL:
+        continued += 1
+        continue
+
+      # guard: a landing left uncommitted is reported and gets no wake; the dirty tree stops the daemon
+      if turn.get(_UNFINISHED):
+        sys.stderr.write(f"collect-tick: {doc}: landing left uncommitted: {turn.get(_FAILED_REASON)}\n")
+        failed.append(str(doc))
+        continue
+
+      # guard: the coordinator is already queued with the landing named in its request
+      if turn.get(_TURN_HANDED_OVER):
+        dispatched += 1
+        continue
+
       # the wake goes up before the dispatch, so a failed dispatch leaves it for a later tick
       _job_markers.update(
           repo, doc,
@@ -2199,15 +2406,16 @@ def collect_tick(repo: Path) -> dict:
       # waiver: type: ignore — review_coordinator_dispatch is a deferred/late-bound sibling import; mypy cannot
       # resolve it
       result = _coordinator_dispatch.dispatch_job_done(  # type: ignore[attr-defined]
-          repo, doc, "+".join(sorted(job_ids)),
+          repo, doc, "+".join(sorted(jdir.name for jdir in job_dirs)),
       )
     # waiver: this sweep's per-target error boundary — one bad target must not stop the rest
     except Exception as error:
 
       # Contract:
-      # A document whose dispatch raises is logged to stderr, named in the summary's `error` and retried on a
-      # future sweep: its finished jobs are not consumed, and the `job-done` wake raised before the dispatch
-      # stays raised. One failing target NEVER stops the other targets of the sweep.
+      # A document whose dispatch raises is logged to stderr and named in the summary's `error`. The failed
+      # dispatch consumes no job: every finished job the sweep did not land stays finished, so a future sweep meets
+      # the document again, and the `job-done` wake raised before the dispatch stays raised. One failing target
+      # NEVER stops the other targets of the sweep.
 
       # trace the failure and keep the document for the result, then go on with the other targets
       sys.stderr.write(f"collect-tick: {doc}: {error}\n")
@@ -2217,9 +2425,9 @@ def collect_tick(repo: Path) -> dict:
     if result.get("action") == "dispatched":
       dispatched += 1
 
-  # the "error" field is additive — a clean sweep's summary stays exactly the two keys above
+  # the "error" field is additive — a clean sweep's summary holds the three counters and nothing else
   # waiver: 'files'/'dispatched' are this sweep's own wire-shape keys, not keys.py-promoted constants
-  summary: dict[str, int | str] = {"files": len(targets), "dispatched": dispatched}
+  summary: dict[str, int | str] = {"files": len(targets), "dispatched": dispatched, _CONTINUED: continued}
   errors = broken + failed
 
   # the orphans named so far are remembered, and those whose bundle is gone are forgotten
@@ -2275,6 +2483,8 @@ def main_tick(argv: list[str]) -> int:
   """
   Run `collect_tick` and print its summary.
 
+  Prints one JSON line with the sweep's `files`, `dispatched` and `continued` counts.
+
   Args:
     argv: Command-line arguments, excluding the program name; `--repo` names a directory inside the repository
       (default: `$LAZY_REPO_ROOT`, then the working directory); the sweep covers the root of the checkout that
@@ -2293,7 +2503,9 @@ def main_tick(argv: list[str]) -> int:
   # sweep the checkout root of --repo, $LAZY_REPO_ROOT or the cwd; the CLI's whole contract is this one summary line
   summary = collect_tick(_review_locator.query_repo_root(args.repo))
   # waiver: 'files'/'dispatched' are collect_tick's own wire-shape keys, not keys.py-promoted constants
-  print(json.dumps({"files": summary["files"], "dispatched": summary["dispatched"]}))
+  print(json.dumps({
+      "files": summary["files"], "dispatched": summary["dispatched"], _CONTINUED: summary[_CONTINUED],
+  }))
   return 1 if JobKey.ERROR in summary else 0
 
 

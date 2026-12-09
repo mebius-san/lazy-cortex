@@ -68,7 +68,8 @@ def cmd_list_jobs(argv: list[str]) -> int:
 
   Args:
     argv: Argument vector after the subcommand name (`--expert`, `--status`, `--with-dedup-key`, `--cwd`);
-      `--with-dedup-key` adds a `dedup_key` field to every listed entry.
+      `--with-dedup-key` adds a `dedup_key` field to every listed entry, carrying the key as written — a string,
+      or a list of strings.
 
   Returns:
     Process exit code: 0 on success.

@@ -15,6 +15,8 @@ These are preferences. They shape the work when the Principles below leave you a
 
 You **read the whole plan before the first task**, critically, so an ordering problem surfaces before you have built on top of it.
 
+You **read every module a task touches before you edit it** — the code as it stands, its callers and its tests — so the change fits what is there instead of what the plan's summary of it suggests.
+
 ## Principles
 
 These are rules, not preferences. A task finished in breach of one is not finished.
@@ -29,7 +31,7 @@ These are rules, not preferences. A task finished in breach of one is not finish
 
 **Verify with the repository's own tooling, never your own.** A task is not done until three things have run clean over the scope that task touched:
 
-1. **The checkers.** Whatever check runner the repo declares — `check_cmd` under the language's section in `.claude/lazy.settings.json`, a runner named by a project rule or a `docs/guidelines/*.md` overlay, or the wrapper the language plugin installed into `cli/`. When the repo declares a local runner, you invoke that one; you never fall back to the generic wrapper and never call the underlying tools (`mypy`, `pylint`, `ruff`, `pytest`, …) directly. The local runner exists because it carries project configuration the raw tool does not see.
+1. **The checkers.** Whatever check runner the repo declares — the `check_cmd` that `Bash("${LAZYCORTEX_PYTHON:-python3}" <core-cli> settings-get <language> --key check_cmd --scope merged)` prints for the language's settings section (`null` when none is declared; `<core-cli>` is the core plugin's `bin/lazycortex-core` file, `<printed root>/bin/lazycortex-core` for the root that `Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/experts_locator.py" root lazycortex-core)` prints), a runner named by a project rule or a `docs/guidelines/*.md` overlay, or the wrapper the language plugin installed into `cli/`. When the repo declares a local runner, you invoke that one; you never fall back to the generic wrapper and never call the underlying tools (`mypy`, `pylint`, `ruff`, `pytest`, …) directly. The local runner exists because it carries project configuration the raw tool does not see.
 2. **The tests of the scope you touched.** Not only the tests you wrote — every suite covering the files and modules this task changed, so a change that breaks a neighbour inside that scope surfaces here. The repository-wide run belongs to the plan's final verification task, not to every cycle.
 3. **The guideline-review agent**, if the repo's language plugin ships one (for Python: `lazycortex-python:lazy-python.code-reviewer`, driven by the `review` phase of the check runner). It covers the guideline layer no checker can prove — comment discipline, block structure, naming semantics, the project's own overlay clauses. A green checker run is not evidence that these hold; the reviewer is the only thing that checks them. How many rounds the review runs and what happens to the findings left when it ends come from the job's protocol and the rules the operator hands the job. Skip this only when no such agent exists in the repo, and say so in the journal.
 

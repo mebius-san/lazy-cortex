@@ -1,0 +1,161 @@
+{
+  "common_domain": "common",
+  "domains": {
+    "claude-plugin": "claude-plugin",
+    "game-dev": "game",
+    "dotfiles": "dotfiles",
+    "obsidian-plugin": "obsidian-plugin",
+    "data-pipeline": "data-pipeline",
+    "software-product": "software",
+    "sci-fi": "sci-fi",
+    "fantasy": "fantasy"
+  },
+  "fiction_classes": ["sci-fi", "fantasy"],
+  "roles": {
+    "interpreter": {
+      "kind": "common",
+      "agent": "lazycortex-experts:lazy-experts.interpreter",
+      "product_aspect": false,
+      "aspects": [
+        "lazycortex-experts:lazy-experts.discipline-aspect",
+        "lazycortex-experts:lazy-experts.tech-writing-aspect"
+      ]
+    },
+    "designer": {
+      "kind": "technical",
+      "agent": "lazycortex-experts:lazy-experts.designer",
+      "product_aspect": true,
+      "aspects": [
+        "lazycortex-experts:lazy-experts.discipline-aspect",
+        "lazycortex-experts:lazy-experts.research-aspect",
+        "lazycortex-experts:lazy-experts.tech-writing-aspect",
+        "lazycortex-core:lazy-memory.persona-aspect"
+      ]
+    },
+    "system-designer": {
+      "kind": "technical",
+      "agent": "lazycortex-experts:lazy-experts.designer",
+      "product_aspect": true,
+      "aspects": [
+        "lazycortex-experts:lazy-experts.discipline-aspect",
+        "lazycortex-experts:lazy-experts.research-aspect",
+        "lazycortex-experts:lazy-experts.tech-writing-aspect",
+        "lazycortex-core:lazy-memory.persona-aspect"
+      ]
+    },
+    "use-case-writer": {
+      "kind": "technical",
+      "agent": "lazycortex-experts:lazy-experts.use-case-writer",
+      "product_aspect": true,
+      "aspects": [
+        "lazycortex-experts:lazy-experts.discipline-aspect",
+        "lazycortex-experts:lazy-experts.research-aspect",
+        "lazycortex-experts:lazy-experts.tech-writing-aspect",
+        "lazycortex-core:lazy-memory.persona-aspect"
+      ]
+    },
+    "ui-designer": {
+      "kind": "technical",
+      "agent": "lazycortex-experts:lazy-experts.ui-designer",
+      "product_aspect": true,
+      "aspects": [
+        "lazycortex-experts:lazy-experts.discipline-aspect",
+        "lazycortex-experts:lazy-experts.research-aspect",
+        "lazycortex-experts:lazy-experts.tech-writing-aspect",
+        "lazycortex-core:lazy-memory.persona-aspect"
+      ]
+    },
+    "architect": {
+      "kind": "technical",
+      "agent": "lazycortex-experts:lazy-experts.architect",
+      "product_aspect": true,
+      "aspects": [
+        "lazycortex-experts:lazy-experts.discipline-aspect",
+        "lazycortex-experts:lazy-experts.research-aspect",
+        "lazycortex-experts:lazy-experts.tech-writing-aspect",
+        "lazycortex-core:lazy-memory.persona-aspect"
+      ]
+    },
+    "planner": {
+      "kind": "technical",
+      "agent": "lazycortex-experts:lazy-experts.planner",
+      "product_aspect": true,
+      "aspects": [
+        "lazycortex-experts:lazy-experts.discipline-aspect",
+        "lazycortex-experts:lazy-experts.research-aspect",
+        "lazycortex-experts:lazy-experts.tech-writing-aspect"
+      ]
+    },
+    "researcher": {
+      "kind": "technical",
+      "agent": "lazycortex-experts:lazy-experts.researcher",
+      "product_aspect": false,
+      "aspects": [
+        "lazycortex-experts:lazy-experts.discipline-aspect",
+        "lazycortex-experts:lazy-experts.research-aspect",
+        "lazycortex-experts:lazy-experts.tech-writing-aspect"
+      ]
+    },
+    "docs-writer": {
+      "kind": "technical",
+      "agent": "lazycortex-experts:lazy-experts.docs-writer",
+      "product_aspect": false,
+      "aspects": [
+        "lazycortex-experts:lazy-experts.discipline-aspect",
+        "lazycortex-experts:lazy-experts.research-aspect",
+        "lazycortex-experts:lazy-experts.tech-writing-aspect"
+      ]
+    },
+    "editor": {
+      "kind": "technical",
+      "agent": "lazycortex-experts:lazy-experts.editor",
+      "product_aspect": false,
+      "aspects": ["lazycortex-experts:lazy-experts.tech-writing-aspect"]
+    },
+    "debugger": {
+      "kind": "technical",
+      "agent": "lazycortex-experts:lazy-experts.debugger",
+      "product_aspect": false,
+      "aspects": [
+        "lazycortex-experts:lazy-experts.discipline-aspect",
+        "lazycortex-experts:lazy-experts.research-aspect"
+      ]
+    },
+    "developer": {
+      "kind": "technical",
+      "agent": "lazycortex-experts:lazy-experts.developer",
+      "product_aspect": false,
+      "aspects": ["lazycortex-experts:lazy-experts.discipline-aspect"]
+    },
+    "data-writer": {
+      "kind": "technical",
+      "agent": "lazycortex-experts:lazy-experts.data-implementer",
+      "product_aspect": false,
+      "aspects": ["lazycortex-experts:lazy-experts.discipline-aspect"]
+    },
+    "reviewer": {
+      "kind": "technical",
+      "agent": "lazycortex-experts:lazy-experts.reviewer",
+      "product_aspect": false,
+      "aspects": []
+    },
+    "tester": {
+      "kind": "technical",
+      "agent": "lazycortex-experts:lazy-experts.tester",
+      "product_aspect": false,
+      "aspects": []
+    },
+    "fiction-writer": {
+      "kind": "fiction",
+      "agent": "lazycortex-experts:lazy-experts.fiction-writer",
+      "product_aspect": true,
+      "aspects": ["lazycortex-experts:lazy-experts.discipline-aspect", "lazycortex-core:lazy-memory.persona-aspect"]
+    },
+    "fiction-editor": {
+      "kind": "fiction",
+      "agent": "lazycortex-experts:lazy-experts.fiction-editor",
+      "product_aspect": true,
+      "aspects": ["lazycortex-core:lazy-memory.persona-aspect"]
+    }
+  }
+}

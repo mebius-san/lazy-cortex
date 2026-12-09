@@ -5,7 +5,7 @@ always_loaded: "Constrains every git index verb; keeps an agent commit from swee
 
 # `lazy-core.git` — the shared index
 
-The operator and every Claude session on a checkout share **one git index**; a bare `git commit` snapshots all of it. The `lazy-core.git-guard` hook enforces one of the two sections below, as `.claude/lazy.settings.json["git"]` selects.
+The operator and every Claude session on a checkout share **one git index**; a bare `git commit` snapshots all of it. The `lazy-core.git-guard` hook enforces one of the two sections below, as the `git` settings section selects.
 
 A `permissionDecision: deny` means you broke the discipline: rephrase. Never retry verbatim, never bypass with `--no-verify` or a raw wrapper.
 

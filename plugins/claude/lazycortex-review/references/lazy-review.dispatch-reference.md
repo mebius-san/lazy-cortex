@@ -29,7 +29,8 @@ The verb refuses before it writes anything when:
 - `--section` or `--position` comes without `--section-id`;
 - `--repair` comes with a section flag;
 - a `--context` path does not exist or lies outside the repository;
-- on a main writer dispatch, the class's `context_from_frontmatter` is not a list of key names, or a verb of the class's `context_from_verbs` cannot be found, cannot start, exits non-zero, runs past its time limit or answers nothing ("Verb context", below);
+- on a main writer dispatch, the class's `context_from_frontmatter` is not a list of key names;
+- on a main or barrier (`validation` / `terminal`) writer dispatch, a verb of the class's `context_from_verbs` cannot be found, cannot start, exits non-zero, runs past its time limit or answers nothing ("Verb context", below);
 - two inline context files — a verb answer or a repair's defect report — share a name, because those land flat in the job's `context/` by name; repository files never clash, since each is named by its own path.
 
 A refusal prints `{"error": …}`, exits 2, and leaves no marker and no job. With `--repair` the frontmatter, `review_active`, `review_round`, class and chain checks do not apply, because the document being repaired may not parse.
@@ -85,7 +86,7 @@ On every main or barrier (`validation` / `terminal`) writer dispatch — never o
 - A canon entry is an absolute path into a plugin tree, every other entry a repo-relative path.
 - The verb names every repo-relative path in the bundle's `context` list as a `{"path": "<repo-relative path>"}` object, which the pump checks at claim, and adds the matching `{"path": "<repo-relative path>", "root": "repo"}` entry to the payload's `context` field; two guidelines of one basename in different folders, such as a JavaScript and a Python `coding_guidelines.md`, travel side by side.
 - An absolute path cannot travel that way — the pump checks `context` against the work tree and the verb refuses a context path outside the repository — so the verb lists every absolute path, in order, in the payload's `guidelines` field, and the expert reads each file in place; the field is absent when there is none.
-- A warning names a declared path or key with no file behind it, an enabled plugin that cannot be located or whose manifest is unreadable, a refused `spec.vault_root` that left the product guidelines uncollected, or a core verb that could not run — then the product's existing repo-relative guidelines still go out and only the plugin canon is missing. The verb returns it in `warnings`, and the coordinator journals it in `# History` on the dispatch, never drops it silently.
+- A warning names a declared path or key with no file behind it, an enabled plugin that cannot be located or whose manifest is unreadable, a refused `spec.vault_root` that left the product guidelines uncollected, or a core verb that could not run — then the product's existing repo-relative guidelines still go out and only the plugin canon is missing. The verb returns it in `warnings`, and the coordinator reports it in the decision trace, never in `# History`, and never drops it silently.
 - This is the same fold-in a launch-checkbox job gets from the spec coordinator, so a design's author reads the guidelines its product declares exactly as an implementer does.
 
 ### Decisions-registry context
@@ -94,7 +95,7 @@ On every main or barrier (`validation` / `terminal`) writer dispatch — never o
 
 - The reviewed document sits inside a spec asset folder: the list holds whichever of the two exists. A missing `decisions.md` is normal — it is created lazily by the first decision recorded into it — and is omitted silently, never a warning.
 - Outside a spec asset folder and outside a product root: the field is absent.
-- A refused `spec.vault_root` leaves the owning product's root unknown, so the product registry is located without it; the verb returns that warning in `warnings`, and the coordinator journals it in `# History` on the dispatch, never drops it silently.
+- A refused `spec.vault_root` leaves the owning product's root unknown, so the product registry is located without it; the verb returns that warning in `warnings`, and the coordinator reports it in the decision trace, never in `# History`, and never drops it silently.
 - The registries are not in the `context` list: a registry is a living file other jobs keep writing to, and the payload's own field carries the order that tells the two apart. The expert opens each path in the working tree when it runs.
 
 ### Extra context
@@ -111,7 +112,7 @@ On a main writer dispatch the verb also reads the class's `context_from_frontmat
 
 ### Verb context
 
-On a main writer dispatch the verb also runs the class's `context_from_verbs`, a list of entries `{"name": "<file name>", "command": ["<plugin-cli>", "<arg>", …]}`, such as `{"name": "specialists.json", "command": ["lazycortex-specs", "resolve-product", "specialists-by-path", "{doc}"]}`.
+On every main or barrier (`validation` / `terminal`) writer dispatch — never on `doc_doctor`'s repair dispatch — the verb also runs the class's `context_from_verbs`, a list of entries `{"name": "<file name>", "command": ["<plugin-cli>", "<arg>", …]}`, such as `{"name": "specialists.json", "command": ["lazycortex-specs", "resolve-product", "specialists-by-path", "{doc}"]}`.
 
 - `command[0]` is a bare `lazycortex-<x>` CLI name, found through `$LAZYCORTEX_PLUGIN_DIRS`, then the dev-vault sibling tree, then the install the registry records for this repository or the user — never another project's. The repository's own `plugins/claude/<x>/` tree is never a stage of its own.
 - The CLI runs under the verb's own interpreter, from the repository root, with `{doc}` in an argument replaced by the document's repo-relative path, and gets 60 seconds.
@@ -119,7 +120,7 @@ On a main writer dispatch the verb also runs the class's `context_from_verbs`, a
 - Any failure refuses the dispatch before the job marker is written: a malformed entry, a CLI no stage finds, a non-zero exit, a timeout, an empty answer, or a name shared with another inline context file.
 - A non-zero exit's refusal names the entry's file name and command, the exit code and the verb's own `error` — read from its stdout answer when that is a JSON object carrying a non-empty one, else from its stderr, else from a stdout that is no JSON object, and stated as no reason given when none of these holds one — and the coordinator escalates it ("A refused dispatch", Chapter 4).
 - On a successful run every non-empty line the verb printed on stderr — the specialists verb names a declared guideline path with no file this way — becomes one entry of the dispatch's `warnings`, naming the verb's file name, and is journaled like every other warning.
-- A class without the field runs nothing. Section writers and the repair dispatch never run the verbs.
+- A class without the field runs nothing. The repair dispatch never runs the verbs, so a failing verb never blocks a repair.
 
 ### Section writer and main writer fields
 

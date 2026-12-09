@@ -150,7 +150,7 @@ def _find_repo_root_for(node_path: Path) -> Path | None:
   return _wiki_locator.find_checkout_toplevel(node_path.resolve().parent)
 
 
-def resolve_see_also_target(target: str, node_path: Path) -> Path | None:
+def resolve_see_also_target(target: str, node_path: Path, *, repo: Path | None = None) -> Path | None:
   """
   Resolve a same-repo See-also target against every base the wiki has ever written.
 
@@ -166,6 +166,8 @@ def resolve_see_also_target(target: str, node_path: Path) -> Path | None:
   Args:
     target: Raw link target string from a See-also entry.
     node_path: Absolute path of the node file carrying the link.
+    repo: Resolved root of the repository that holds the node, when the caller already knows it; looked up from
+      the node's place when not given.
 
   Returns:
     Absolute path of the existing target file, or `None` when the target
@@ -184,7 +186,8 @@ def resolve_see_also_target(target: str, node_path: Path) -> Path | None:
   # # Where a link between nodes is written from
   # A link is addressed relative to the node that carries it, so one and the same edge between two nodes is
   # spelled differently in every node that holds it. That node-relative spelling is the canonical one, and it
-  # is the only one curation ever writes.
+  # is the only one curation ever writes. A curator's own input names a target relative to the scope's catalog
+  # instead; it is read from there and only then stored in the node-relative spelling.
   # Older addressing forms wrote the target against a coarser starting point — the root of the scope or of the
   # repository — and those links still name a real neighbour. A target is therefore looked for from the node's
   # own place first and then from ever wider surroundings, the nearest one that finds a real file winning. The
@@ -194,8 +197,9 @@ def resolve_see_also_target(target: str, node_path: Path) -> Path | None:
   # Comparing links stated by different nodes needs one shared spelling, so an edge is identified by the place
   # of its target within the repository — the same string no matter which node states the link.
 
-  # every base is bounded by the repository, so a node outside one has nothing to resolve against
-  repo = _find_repo_root_for(node_path)
+  # every base is bounded by the repository, so a node outside one has nothing to resolve against; a caller
+  # that resolves many targets of one repository names its root once instead of having it looked up each time
+  repo = repo or _find_repo_root_for(node_path)
 
   # guard: node lives outside any repository — no base to try
   if repo is None:

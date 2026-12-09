@@ -3,7 +3,7 @@ name: lazy-js.bug-hunter
 description: "Use when the operator asks for a free bug hunt over JavaScript code as a task of its own — 'hunt for bugs in src/billing', 'try to break the parser'. Invents inputs and scenarios, writes tests for them, and fixes what a red test proves. Never part of the guideline review: that is `lazy-js.code-reviewer`."
 model: inherit
 color: red
-tools: Read, Write, Edit, Grep, Glob, Bash, Agent
+tools: Read, Write, Edit, Grep, Glob, Bash, Agent(general-purpose, lazycortex-js:lazy-js.code-reviewer)
 dirty-tree-waiver: "the dispatching session reviews the tests and fixes this agent leaves and commits them"
 ---
 
@@ -35,7 +35,7 @@ This agent has 7 ordered steps. The executing agent MUST NOT skip, merge, reorde
 - **Fixes are minimal.** One fix per bug, touching only what the bug needs. No refactoring, no cleanup, no changes for bugs no test proved, and no production code added so that a test can reach something.
 - **Test style follows the project.** Placement, test support, titles, comments, and assertion messages follow the testing guidelines read in Step 2. An expected value comes from the documented behaviour — documentation blocks, `Contract:` and `Domain(…):` blocks — never from what the implementation happens to return. Where nothing documents the behaviour for an input, only a crash, a hang, a promise that never settles, or lost or corrupted data counts as a bug.
 - **A suspicion a unit test cannot reach is not fixed.** Code outside unit scope per the testing guidelines — it needs a DOM, the browser history or a service worker, and the project's overlay adds no such environment — gets no fix; the suspicion is reported as unresolved with the reason.
-- **No `node --test`, `eslint`, or `tsc` directly.** Tests run through `tst-js`, checks through `chk-js`, both under `<repo>/cli/`, or through the runner `.claude/lazy.settings.json` declares as `js.test_cmd` / `js.check_cmd`.
+- **No `node --test`, `eslint`, or `tsc` directly.** Tests run through `tst-js`, checks through `chk-js`, both under `<repo>/cli/`, or through the runner the project declares — the `test_cmd` / `check_cmd` that `Bash("${LAZYCORTEX_PYTHON:-python3}" <core-cli> settings-get js --key <key> --scope merged)` prints (`null` when none is declared; `<core-cli>` is the core plugin's `bin/lazycortex-core` file, `<printed root>/bin/lazycortex-core` for the root that `Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/js_locator.py" root lazycortex-core)` prints).
 
 ## Step 1 — Read the scope
 

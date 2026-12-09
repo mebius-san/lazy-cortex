@@ -13,7 +13,7 @@ Constraints backing the `lazy-guard.check-public` skill, the `lazy-repo.mark-pub
 ## Secrets (every repo)
 
 - **Secrets (FAIL)** — private keys, AWS access keys, API key/token/password literals, high-entropy base64 on secret-context lines, connection strings with credentials, bearer tokens. Resolve (encrypt, template-ize, redact) before committing. Never waive a real secret; waivers cover only false positives (e.g. test fixtures with fake keys).
-- The `lazy-guard.secrets` pre-commit hook blocks these in **every** repo, public or private — no opt-in file; silenced only via `hooks.disabled` in `lazy.settings.json`.
+- The `lazy-guard.secrets` pre-commit hook blocks these in **every** repo, public or private — no opt-in file; silenced only via the `hooks.disabled` setting.
 
 ## Public repos
 

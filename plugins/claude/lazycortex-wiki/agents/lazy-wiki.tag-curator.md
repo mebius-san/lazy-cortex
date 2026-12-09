@@ -1,7 +1,8 @@
 ---
 name: lazy-wiki.tag-curator
 description: "Dispatch when one tag surface's axis values need consolidating into a canon (kind=normalize-tags) — a wiki scope or the generated domain-doc tree — from the `tag-tick` schedule or `/lazy-wiki.relink` mid-run. Classifying and See-also linking a single node is the sibling `lazy-wiki.curator`'s job."
-tools: Read, Write, Edit, Glob, Grep, Bash, Skill, Agent
+tools: Read, Write, Edit, Glob, Grep, Bash, Skill, Agent(general-purpose, lazycortex-wiki:lazy-wiki.seeker, lazycortex-wiki:lazy-wiki.gatherer)
+aspects: false
 model: inherit
 execution-discipline-waiver: "single-response-per-job expert — one job dir in, one response.json out; the dispatching routine + tag-curator protocol are the contract"
 ---

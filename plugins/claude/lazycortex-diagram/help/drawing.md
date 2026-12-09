@@ -1,7 +1,7 @@
 ---
 chapter_type: block
 summary: Insert new diagrams and re-conform existing ones — dispatcher picks kind/format, writer agents render against shipped templates and schemes.
-last_regen: 2026-11-25
+last_regen: 2026-12-09
 diagram_spec:
   anchor: "How draw and fix route a request"
   request: "Flow showing the dispatch path: user invokes draw or fix → dispatcher validates inputs and resolves kind/format → format-compatibility check → writer agent selected (mermaid or ASCII) → byte-compare → fence written or skipped. Include skipped-below-threshold as an exit branch. When the writer answers split-into-N, the dispatcher splits the anchor section into part headings, moves the prose into them, and draws one diagram per part automatically (a part that still exceeds the bound ends as failed:split-not-converged); show that as a loop back through the writer, not as a dead-end exit."
@@ -10,8 +10,8 @@ source_skills:
   - lazy-diagram.fix
   - lazy-diagram.draw-mermaid
   - lazy-diagram.draw-ascii
-source_sha: 88d47d0ab4a4435e3073f0c0cd294cb8c976cd21
-surface_sha: 93c993788c84a642fb423dab379c0de7c3e229cf283579475a38bfae577b0418
+source_sha: aaffa6660f55cadc516568f5883196c660edad31
+surface_sha: 672ddb485455882156e9c750ba0ac7642ec7fe4fb8d8623dbfb775238bd49be0
 ---
 # Insert and refresh diagrams in your documentation
 

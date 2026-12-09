@@ -91,7 +91,7 @@ def launch(self, *, db = None) -> None:
 - **A project's language governs generated documents, not code.** The domain-spec writer reads a group's `Domain(…)` blocks and materialises them in the configured language, so the translation lives in the generated doc; the block it was translated from stays English. Writing the source in the target language moves the translation to the wrong end of the pipeline — the docs regenerate from scratch, the code does not.
 - **Why English holds even in a single-language team:** the toolchain, the traceback, the library names, and every third-party reader are English, so a mixed file forces a reader to switch alphabets mid-line; and `ruff`'s `RUF003` flags any comment word whose letters have Latin lookalikes, which most Cyrillic prose does.
 - A quoted foreign-language literal the code genuinely handles (a user-facing string, a test fixture, a term being matched) is data, not prose, and stays as it is.
-- A letter in a comment or a docstring that belongs to no language of `[tool.pcf] allowed_languages` is a finding (check `language`).
+- A letter in a comment or a docstring that belongs to no language the project allows — the list `"${LAZYCORTEX_PYTHON:-python3}" <python-cli> config-get pcf --key allowed_languages` prints — is a finding (check `language`). `<python-cli>` is the plugin's `bin/lazycortex-python` file under the root `"${LAZYCORTEX_PYTHON:-python3}" cli/cortex/lazy_python_locator.py root lazycortex-python` prints.
 
 ## Code Style Philosophy
 - Prioritize readability and maintainability over brevity.
@@ -150,7 +150,7 @@ def launch(self, *, db = None) -> None:
 ## Function/Method Signatures — Multi-line Wrapping
 - Keep the function name and opening parenthesis on the same line. Do not place the opening parenthesis on its own line.
 - If parameters do not fit on one line (or the line would exceed the line-length limit), break after self, * (or after * for functions) and put one parameter per line. End each line with a comma.
-- The line-length limit, `max_line_length` in `[tool.pcf]`, covers every line, comment-only lines included (plain comments, `Domain(…)` and `Contract:` blocks). Outside docstrings, exempt are a line carrying a URL (`http://`, `https://` or `file://` anywhere in it) and a line that starts, after its indentation, with a string literal's opening quote; a docstring line has no exemption (check `line-length`).
+- The line-length limit, what `"${LAZYCORTEX_PYTHON:-python3}" <python-cli> config-get pcf --key max_line_length` prints, covers every line, comment-only lines included (plain comments, `Domain(…)` and `Contract:` blocks). Outside docstrings, exempt are a line carrying a URL (`http://`, `https://` or `file://` anywhere in it) and a line that starts, after its indentation, with a string literal's opening quote; a docstring line has no exemption (check `line-length`).
 - Keep * after cls/self on its own line, put * on a separate line if there are other positional parameters.
 - Vertically align all continued parameters to the same column.
 - Place the closing parenthesis `)` on the same line as the last parameter, followed by the return annotation and the colon on that same line.
@@ -358,10 +358,12 @@ Organize modules in the following order:
 - **No module-level (global) mutable variables.** Do not create mutable variables at module scope. Module-level constants, TypeVars, TypeAliases, and enums are permitted.
 
 ## __init__.py File Patterns
-- Use wildcard imports for module exports: `from .submodule import *`.
-  - This import MUST go first before any other imports, except  `from __future__ import annotations`
+- A package exports the names of its modules in one of two layouts; both are legal unless the project settles on one:
+  - **Wildcard**: `from .submodule import *`. This import MUST go first before any other imports, except `from __future__ import annotations`.
+  - **Explicit**: each name is imported explicitly, `from .submodule import (Name, …)`, and the package lists its public names in `__all__`. The explicit imports sit in the local-module block, in the usual block order, and `__all__` follows the imports after two blank lines, as any code does.
+- A project settles on one layout with the `pcf` setting `init_export_style`, which `"${LAZYCORTEX_PYTHON:-python3}" <python-cli> config-get pcf --key init_export_style` prints: `"wildcard"` accepts no explicit name import from the package's own modules and no `__all__`; `"explicit"` accepts no wildcard import and requires `__all__` in a package that imports names from its own modules (check `import-form`). Imports from outside the package are judged by neither. An import counts as the package's own only when it is relative to the package itself (`from .submodule import …`) and stands at the top level of the file — inside any compound statement there too (a condition, a `try`, a `with` block, a `match` case), the `else` branch of a `TYPE_CHECKING` guard included, but not in the guard's own body, a function or a class. With the key absent both layouts pass; a value that names neither layout, a non-string one included, is itself a finding on every package init.
 - **A module never defines or imports a public name equal to its own name.** `from .builder import *` rebinds `builder` from the module to the object it exports, so the package can no longer reach the module. Name the object after its class or its action (`chapter_builder` for the `ChapterBuilder` singleton, `profile_call` for the profiling decorator), never after the module.
-- A new module that carries a public class or function should be wired into its package `__init__.py` export chain (`from .module import *`) in the same change that adds it; a public symbol not reachable from its package escapes the package's public API. Private-only modules (all names underscore-prefixed) have nothing to export.
+- A new module that carries a public class or function should be wired into its package `__init__.py` export chain (`from .module import *`, or an explicit import with its `__all__` entry) in the same change that adds it; a public symbol not reachable from its package escapes the package's public API. Private-only modules (all names underscore-prefixed) have nothing to export.
 - Group imports logically (core functionality first, then extensions).
 - Do not add `from __future__ import annotations` if the file has no other imports and no meaningful code lines.
 - Every source `__init__.py` under the main project package(s) must have a module-level docstring describing the
@@ -658,13 +660,13 @@ if TYPE_CHECKING:
 ## Magic Literals
 - **Every magic numeric or string literal used inline must be moved to an Enum or a class-level constants container, or carry a `# waiver: <reason>` comment on the preceding line.** A "magic literal" is a value that encodes structural or domain meaning (a prefix, a tag, a threshold, a naming convention) but appears as a bare `'...'` or number at the use site. Declare it once — as an `Enum` / `IntEnum` / `StrEnum` member when the value belongs to a finite named set, or as a class attribute on a dedicated constants-container class when it is a singleton value (check `magic-literal`).
 - **Applies to**: method-call arguments, comparisons, dict/attribute lookups, return values, augmented-assign RHS, binary operations with a non-constant operand, and subscript slices beyond the trivial set.
-- **Auto-exempt numeric values** (no constant required): `-1`, `0`, `0.25`, `0.5`, `1`, `2`, `4`, and their float equivalents. Extend per-project with `[tool.pcf] allowed_magic_numbers` (merged onto this set — use for domain constants like angles `[45, 90, 180, 270, 360]`).
+- **Auto-exempt numeric values** (no constant required): `-1`, `0`, `0.25`, `0.5`, `1`, `2`, `4`, and their float equivalents. Extend per-project with `[tool.pcf] allowed_magic_numbers` (merged onto this set — use for domain constants like angles `[45, 90, 180, 270, 360]`); `"${LAZYCORTEX_PYTHON:-python3}" <python-cli> config-get pcf --key allowed_magic_numbers` prints what the project lists.
 - **Auto-exempt strings** (no constant required):
   - Empty string `''`.
   - Underscore markers: `'_'`, `'__'`.
   - Strings made entirely of whitespace or punctuation (e.g., `' '`, `', '`, `': '`, `'.'`, `'\n'`, `'/'`, `'/'`).
   - Strings containing `{`, `}`, or `%` (format placeholders).
-  - `'None'`, `'set()'`, `'null'` (repr/serializer idioms). Extend per-project with `[tool.pcf] allowed_magic_strings` (merged onto this set).
+  - `'None'`, `'set()'`, `'null'` (repr/serializer idioms). Extend per-project with `[tool.pcf] allowed_magic_strings` (merged onto this set); `"${LAZYCORTEX_PYTHON:-python3}" <python-cli> config-get pcf --key allowed_magic_strings` prints what the project lists.
 - **Auto-exempt contexts** (no constant required — the checker mirrors this list exactly):
   - Function/method default argument values (`def f(x = 'foo')`), including keyword-only defaults.
   - `dataclasses.field(default = …)` / `default_factory`, `pydantic.Field(…)`, `attrs.field(…)`, `msgspec.field(…)`.

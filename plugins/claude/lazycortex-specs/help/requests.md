@@ -1,7 +1,7 @@
 ---
 chapter_type: block
 summary: Ingest free-form requests and route them into the spec tree: classify, find candidates, attach, spawn, or link via a deterministic worker.
-last_regen: 2026-12-06
+last_regen: 2026-12-09
 diagram_spec:
   anchor: "How the block flows"
   request: "Flow diagram showing the requests block pipeline: the catalog-root routing coordinator orchestrates — it calls lazy-spec.request-classify (returns a class token), then lazy-spec.request-find-candidates (returns a ranked candidate list), then writes only structural routing fields (verb, kind, slug, product/path/targets/drop) into the routing decision — no per-target prose. Show an operator confirmation step whose \"different routing\" answer re-opens the review and loops back to the routing coordinator for a new round, then a single lazy-spec.request-apply node that branches internally into attach (folds the request onto an existing entity's primary doc) or spawn (scaffolds a new entity's folder and status note only, documents seeded later per launch checkbox) — both paths converge into 'doc's own writer builds from source in its review job'."
@@ -10,8 +10,8 @@ source_skills:
   - lazy-spec.catalog-coordinator
   - lazy-spec.request-classify
   - lazy-spec.request-find-candidates
-source_sha: d68a8a1d7b86ade0241a3e5e79ed749ac925abca
-surface_sha: fbc90da6fcc87c262255ca6293962eaec83909aca173111e04047404350e23b8
+source_sha: 8ba64f1966a728c11dbaf754c1edf8bb97a5da45
+surface_sha: 00400b79a14833fc5f06dfaf77cbe798422625d044478b1275759dfc40e17d1d
 ---
 # Requests
 
@@ -34,7 +34,7 @@ The pipeline starts before the routing block fires. You create a request file wi
 
 Once the review cycle on the request file closes, the request reaches the terminal group of its own review, and the catalog-root coordinator fires its routing mode there. It works in two sub-skill calls, then surfaces its proposal for your confirmation.
 
-**Classify.** The routing coordinator calls `/lazy-spec.request-classify` to determine what kind of work the request represents. The classifier reads the body and resolves the valid class set dynamically from `lazy.settings.json`: the closed meta classes (`task` / `spec` / `plan` / `feedback` / `unknown`) plus the asset types visible on the target product — the plugin's shipped `feature` / `change` / `bug` / `content` / `research` with the product's own `asset_types` merged over them key-by-key, so a type declared via `/lazy-spec.add-asset-type` (`characters`, `scenes`, …) shows up alongside them. The classifier applies a priority rubric (bug beats change beats the product's own declared types, and so on down to `feedback` and `unknown`) and returns one lowercase token. The routing coordinator uses that value verbatim; it never invents a label outside the resolved set. If the class comes back `unknown`, it surfaces a `[!question]` callout asking you to clarify before candidate search proceeds.
+**Classify.** The routing coordinator calls `/lazy-spec.request-classify` to determine what kind of work the request represents. The classifier reads the body and resolves the valid class set dynamically from `lazy.settings.json`: the closed meta classes (`task` / `spec` / `plan` / `feedback` / `unknown`) plus the asset types visible on the target product — the plugin's shipped `feature` / `change` / `bug` / `content` / `research` with the product's own `asset_types` merged over them key-by-key, so a type declared via `/lazy-spec.add-asset-type` (`characters`, `scenes`, …) shows up alongside them. The classifier applies a priority rubric — first match wins, in the order `bug`, `change`, the product's own declared types, `plan`, `spec`, `task`, `feature`, `feedback`, with `unknown` as the terminal fallback — and returns one lowercase token. The routing coordinator uses that value verbatim; it never invents a label outside the resolved set. If the class comes back `unknown`, it surfaces a `[!question]` callout asking you to clarify before candidate search proceeds.
 
 **Find candidates.** With the class in hand, the routing coordinator calls `/lazy-spec.request-find-candidates`, which searches the content root for existing entities that could be attach targets. Search scope is filtered by class — a `bug` request searches only the product's bugs folder; a `task` request searches across features, changes, and bugs. Each candidate is scored by term overlap against the entity's primary doc, title overlap against the entity's folder name and heading, and whether the entity already lists a related request in its `## Source requests` block (a strong "continuation" signal). The routing coordinator receives a ranked list of up to five candidates with a one-sentence rationale per entry.
 
@@ -73,7 +73,7 @@ No document's prose is ever assembled from the routing decision itself. What act
 
 ## Common adjustments
 
-**Scope to a product.** When the vault holds multiple products and the request body doesn't make the product obvious, pass `--product <key>` to `/lazy-spec.request-classify` — the classifier scopes the asset-type half of the valid set to that product's visible `asset_types` instead of unioning across all products.
+**Scope to a product.** When the classifier is handed a request file that sits under a product's folder, it takes the product from the path. When it is handed bare text and the vault holds multiple products, the asset-type half of the valid set is the union across every configured product unless `--product <key>` is passed to `/lazy-spec.request-classify` — then it is scoped to that product's visible `asset_types`.
 
 **Correct a wrong class.** There's no pre-set frontmatter shortcut — `request_class` stays `unknown` in the file until the apply worker stamps it post-finalize, and the routing coordinator always calls the classifier itself. If the proposed class is wrong, edit the routing prose in place before ticking the confirm callout's "Apply" option, or tick "I want a different routing" to re-open review and describe the correct class in prose for the next round.
 

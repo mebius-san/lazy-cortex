@@ -45,7 +45,7 @@ Wrong — the loop body sits in the column of the loop:
 
 ### Line length (`line-length`)
 
-- At most `max_line_length` characters (`[html.hcf]` of `project.toml`).
+- At most `max_line_length` characters — the limit `"${LAZYCORTEX_PYTHON:-python3}" <html-cli> config-get hcf --key max_line_length` prints (`<html-cli>` is the plugin's `bin/lazycortex-html` file under the root `"${LAZYCORTEX_PYTHON:-python3}" cli/cortex/lazy_html_locator.py root lazycortex-html` prints).
 - A line whose overflow is one unbreakable token — a URL, a data URI — is accepted as it is. Everything else is wrapped, a long attribute value included: an SVG path continues on the next lines inside its quotes.
 
 ### Wrapping an opening tag (`tag-wrap`)

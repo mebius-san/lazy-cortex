@@ -1,7 +1,7 @@
 ---
 chapter_type: troubleshooting
 summary: Symptoms, causes, and fixes for lazycortex-python install, audit, style checks, the guideline-review gate, and writer agents.
-last_regen: 2026-12-06
+last_regen: 2026-12-09
 diagram_spec:
   - anchor: "Audit check failures"
     request: "Decision-tree routing /lazy-python.audit failures: branch splits on check number (check-crash, check1 drift, check2 broken-pointer, check3 artifact-missing, check4 placeholder, check10 invalid-json, check11 venv-degraded, domain-groups-dictionary-missing routed to lazy-wiki.audit and lazy-wiki.knowledge-sweep); each leaf names the fix action"
@@ -27,8 +27,8 @@ source_skills:
   - lazy-python.code-reviewer
   - lazy-python.domain-writer
   - lazy-python.contract-writer
-source_sha: 65e76988b6d2d4ce0ccfe201b82eaef5ac30f2e6
-surface_sha: 9b13af37851d07d49cb9269c1415419d1b673a451805c59c3a7d31be550833e7
+source_sha: c656988fc23f45f5b14cf24d7d3f06fd84c3b9b8
+surface_sha: 78eb6ac4f02d75411b3cd1d3d1cdd908ce06a7e6648ef2c9d3787632384a98fd
 ---
 # Troubleshooting
 
@@ -212,19 +212,19 @@ Re-run `chk-py all -q` after saving; the newly-declared config keys restore the 
 
 **Symptom**: Running `chk-py pch <file>.py` exits immediately with a message that `inspect.sh` was not found. `/lazy-python.audit` reports `check6 WARN`.
 
-**Likely cause**: PyCharm is not installed, or its `inspect.sh` script is not on `$PATH`. The `pch` component of the aggregator depends on this script to run PyCharm's offline inspections.
+**Likely cause**: PyCharm is not installed, or the checker cannot find it. `chk-py pch` and audit check 6 look for `inspect.sh` the same way: first under the directory named by the `PYCHARM_HOME` environment variable (`$PYCHARM_HOME/bin/inspect.sh`), then in the standard PyCharm app bundles (`PyCharm.app` and `PyCharm Professional.app`, under `/Applications` or `~/Applications`). An `inspect.sh` that is only on `$PATH` does not count, so a PyCharm installed somewhere else is still reported as missing. The `pch` component of the aggregator depends on this script to run PyCharm's offline inspections.
 
-**Fix**: The rest of the checker stack (`pcf`, `toi`, `mypy`, `pylint`, `pytest`, `ruff`, `review`) is unaffected. Install PyCharm and ensure its `bin/inspect.sh` is on `$PATH` if full `pch` coverage is needed. Until then, `check6 WARN` is expected and safe to ignore.
+**Fix**: The rest of the checker stack (`pcf`, `toi`, `mypy`, `pylint`, `pytest`, `ruff`, `review`) is unaffected. Install PyCharm in one of the standard locations, or set `PYCHARM_HOME` to the PyCharm install directory, if full `pch` coverage is needed. No skill in this plugin installs PyCharm. Re-run `/lazy-python.install` afterwards so it deploys the `[tool.pch]` section (install adds it only when it finds PyCharm). Until then, `check6 WARN` is expected and safe to ignore.
 
 ---
 
 ## `/lazy-python.install` Step 6 scaffold-sync fails or skips
 
-**Symptom**: After install, `cli/chk-py` and the rules are in place, but new `*.py` files are not being matched to the Python scaffold template by `lazy-core.scaffold`. The audit's `check8` reports `WARN` (scaffold registry entry absent).
+**Symptom**: After install, `cli/chk-py` and the rules are in place, but new `*.py` files are not being matched to the Python scaffold template by `lazy-core.scaffold`. The audit's `check8` reports `WARN`: the scaffold registry has no `python-template.py` entry, lists it under a path other than the consumer-local `.claude/templates/python/python-template.py`, cannot be read as a registry, or `lazycortex-core` could not answer at all.
 
-**Likely cause**: Step 6 runs the `scaffold sync-plugin` verb that `lazycortex-core` ships, and the verb asks nothing. If `lazycortex-core` is not installed or cannot be reached, the registry entry in `.claude/rules/lazy-core.scaffold.md` is never written. The verb prints one JSON line: a `status` of `collision` or `error`, or exit code 3 with a `failed` list naming a template whose write did not verify, means the copy or the registration did not land. The install step succeeds only when the verb's `status` came back, so a missing reply is a failed step, not a silent skip.
+**Likely cause**: Audit check 8 reads the scaffold registry file `.claude/scaffold.registry.json` through the `scaffold list` verb that `lazycortex-core` ships, so it needs core installed and enabled. Step 6 runs the `scaffold sync-plugin` verb from the same plugin, and that verb asks nothing. If `lazycortex-core` is not installed or cannot be reached, the registry entry is never written and the check cannot read the registry either. The verb prints one JSON line: a `status` of `collision` or `error`, or exit code 3 with a `failed` list naming a template whose write did not verify, means the copy or the registration did not land. The install step succeeds only when the verb's `status` came back, so a missing reply is a failed step, not a silent skip.
 
-**Fix**: Verify `lazycortex-core` is installed and enabled, then re-run `/lazy-python.install`. Step 6 runs the verb again, copies the Python templates into `.claude/templates/python/`, and upserts the `python-template.py` entry. If the reply names a failed template, fix the write problem it points at (for example a read-only target) before re-running.
+**Fix**: Verify `lazycortex-core` is installed and enabled, then re-run `/lazy-python.install`. Step 6 runs the verb again, copies the Python templates into `.claude/templates/python/`, and upserts the `python-template.py` entry. If the reply names a failed template, fix the write problem it points at (for example a read-only target) before re-running. If check 8 says the registry file cannot be read as a registry, the file itself is damaged and has to be repaired by hand, since it also holds your own entries beside the plugins'.
 
 ---
 

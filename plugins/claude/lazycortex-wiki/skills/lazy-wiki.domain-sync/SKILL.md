@@ -9,7 +9,7 @@ Regenerate the domain-spec tree without the runtime daemon — entirely in the c
 
 Invocation: `/lazy-wiki.domain-sync [<group-key>]` — with a group key, only that group's folder is written and cleaned; the index is still rebuilt from the whole tree.
 
-Prerequisites: `/lazy-wiki.install` has run and `wiki.domains` is configured in `.claude/lazy.settings.json` (via `/lazy-wiki.configure domains`). The working tree should be clean for the output paths — this skill writes and commits doc files and `domains.md`.
+Prerequisites: `/lazy-wiki.install` has run and `wiki.domains` is configured (via `/lazy-wiki.configure domains`). The working tree should be clean for the output paths — this skill writes and commits doc files and `domains.md`.
 
 ## Execution discipline (MANDATORY — read before any action)
 
@@ -56,7 +56,7 @@ It prints `{"payload": <path>, "files": [<names>]}` — `files` are the file nam
 
 ```
 Agent(subagent_type: "lazycortex-wiki:lazy-wiki.domain-spec-writer",
-      prompt: "kind=domain-spec, tail=false. repo_root=<settings-root>, payload_path=<the printed payload path>, output_dir=<repo-root>/.runtime/lazy-wiki.domain-sync/<group>/out. Write every file named here into output_dir: <the printed files>. Never write into the working tree and never run git. Report the files written and every discrepancy between the comments and the code.")
+      prompt: "kind=domain-spec, tail=false. repo_root=<settings-root>, payload_path=<the printed payload path>, output_dir=<repo-root>/.runtime/lazy-wiki.domain-sync/<group>/out. Write every file named here into output_dir: <the printed files>. Never write into the working tree and never run git. Report the files written, every discrepancy between the comments and the code, and every unfinished note listed.")
 ```
 
 Before landing anything, confirm that every name in `files` exists in the output directory and is not empty (`Bash(wc -c <repo-root>/.runtime/lazy-wiki.domain-sync/<group>/out/<name>)` per name: the file is missing when the command fails with "No such file or directory", empty when it prints a count of 0). When any is missing or empty, land none of the group's files: surface the reason, skip the group, and continue — a half-landed group would carry a folder note describing documents that were not rewritten. Then land every returned file. Each name in `files` lands at the path the plan gives it — the entry's `folder_note_path` for the first name, the matching `docs[].doc_path` for the rest:
@@ -65,7 +65,7 @@ Before landing anything, confirm that every name in `files` exists in the output
 Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-wiki" domain-land <path> --from <repo-root>/.runtime/lazy-wiki.domain-sync/<group>/out/<name> --payload <the printed payload path> --repo <settings-root>)
 ```
 
-`domain-land` writes only a doc inside a group folder of the output tree, and stamps the doc's `domain_hash` from the payload and the explainer line under its H1; it refuses (exit 1, reason on stderr) an empty return, a return without a `domain_hash` frontmatter key or an H1, a path the payload names no digest for, or a path outside the tree, and writes nothing then. When the writer reports an error, surface it and skip the group. When a landing still refuses after the check above, surface the reason, restore every file of that group this step already landed with `Bash(git restore --worktree -- <path>)` (or `Bash(rm <path>)` for a path that did not exist before), and continue; the group is re-detected on the next run. Track every landed path for the Step 6 commit, and register each path that did not exist before with `Bash(git add -N <path>)` so the commit pathspec can see it. Carry the discrepancies each writer reported to the Report step.
+`domain-land` writes only a doc inside a group folder of the output tree, and stamps the doc's `domain_hash` from the payload and the explainer line under its H1; it refuses (exit 1, reason on stderr) an empty return, a return without a `domain_hash` frontmatter key or an H1, a path the payload names no digest for, or a path outside the tree, and writes nothing then. When the writer reports an error, surface it and skip the group. When a landing still refuses after the check above, surface the reason, restore every file of that group this step already landed with `Bash(git restore --worktree -- <path>)` (or `Bash(rm <path>)` for a path that did not exist before), and continue; the group is re-detected on the next run. Track every landed path for the Step 6 commit, and register each path that did not exist before with `Bash(git add -N <path>)` so the commit pathspec can see it. Carry the discrepancies and the unfinished notes each writer reported to the Report step.
 
 Outcome: `written:<n groups>/<m files>` (or `empty-set`).
 
@@ -117,7 +117,7 @@ Outcome: `committed` / `unchanged`.
 
 ## Report
 
-One line per task in the canonical list, with its outcome word. A missing line is a bug. Append the `unknown_groups` list and the `untitled_blocks` list (when non-empty) so the operator can fix the code or the dictionary, the `unlisted_docs` list (when non-empty) naming every doc deleted because its group left the dictionary, and every discrepancy the writers reported, each as comment claim, code behaviour, and anchor.
+One line per task in the canonical list, with its outcome word. A missing line is a bug. Append the `unknown_groups` list and the `untitled_blocks` list (when non-empty) so the operator can fix the code or the dictionary, the `unlisted_docs` list (when non-empty) naming every doc deleted because its group left the dictionary, every discrepancy the writers reported, each as comment claim, code behaviour, and anchor, and every unfinished note they listed, each as note, code behaviour, and anchor.
 
 ## Failure modes
 

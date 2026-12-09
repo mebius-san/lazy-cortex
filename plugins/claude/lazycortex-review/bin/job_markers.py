@@ -15,7 +15,9 @@ POSIX path:
         "active_job":      "<job id>" | null,
         "pending_wake":    "job-done" | null,
         "last_seen_sha":   "<commit sha>" | null,
-        "verdict":         "sufficient" | "new-plan" | null
+        "verdict":         "sufficient" | "new-plan" | null,
+        "retried_sha":     "<commit sha>" | null,
+        "dispatch_sha":    "<commit sha>" | null
       }
     }
 
@@ -64,7 +66,7 @@ from errors import MarkerStoreCorruptError  # noqa: E402  # pylint: disable=impo
 # never becomes state.
 _FIELDS = (
     JobMarker.COORDINATOR_JOB, JobMarker.ACTIVE_JOB, JobMarker.PENDING_WAKE,
-    JobMarker.LAST_SEEN_SHA, JobMarker.VERDICT,
+    JobMarker.LAST_SEEN_SHA, JobMarker.VERDICT, JobMarker.RETRIED_SHA, JobMarker.DISPATCH_SHA,
 )
 
 # Maps the `mark-job` CLI's kind token to the entry field it writes.

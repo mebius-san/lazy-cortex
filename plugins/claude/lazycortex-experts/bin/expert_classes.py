@@ -36,7 +36,7 @@ _ASPECT_SUFFIX = "-aspect.md"
 _AGENT_SUFFIX = ".md"
 
 # The aspects composed onto experts of every class, never a class of their own.
-CROSS_CUTTING = frozenset({ "discipline", "research", "tech-writing", "terms", "structure" })
+CROSS_CUTTING = frozenset({ "discipline", "research", "tech-writing" })
 
 # The answer's wire-shape keys and outcomes.
 _OUTCOME_KEY = "outcome"
@@ -103,10 +103,10 @@ def read_classes(root: Path) -> dict[str, str | list[str]]:
 
   # Domain(experts.composition):
   # # Expert classes and cross-cutting aspects
-  # An expert class is a domain aspect, such as a plugin-authoring or a fiction genre; every expert is composed from
-  # one class. The cross-cutting aspects (discipline, research, tech-writing, terms, structure) compose onto experts
-  # of every class and are never a class themselves. A plugin root that ships no class, or no role to seed experts
-  # from, is an incomplete install and cannot be used to compose experts.
+  # An expert class is a product aspect, such as plugin authoring or a fiction genre. The cross-cutting aspects
+  # (discipline, research and tech-writing) belong to no product: each composes onto the roles it is assigned to
+  # and is never a class itself. A plugin root that ships no class, or no role to seed experts from, is an
+  # incomplete install and cannot be used to compose experts.
 
   # classes are the aspects that are not cross-cutting
   classes = [
@@ -135,6 +135,9 @@ def main(argv: list[str]) -> int:
 
   Returns:
     0 for the `ok` answer, 1 for `plugin-cache-incomplete`.
+
+  Raises:
+    SystemExit: With code 2, when an argument is unknown or malformed.
   """
   # waiver: argparse CLI signature -- program name shown in --help / usage
   parser = argparse.ArgumentParser(prog = "lazycortex-experts list-classes")

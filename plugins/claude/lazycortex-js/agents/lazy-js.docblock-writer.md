@@ -3,7 +3,7 @@ name: lazy-js.docblock-writer
 description: "Use when classes, functions, methods, accessors, fields or type definitions in JavaScript need JSDoc documentation blocks added or fixed under the `lazy-js.*` documentation conventions — 'write doc blocks for this class'."
 model: inherit
 color: cyan
-tools: Read, Edit, Grep, Bash, Agent
+tools: Read, Edit, Grep, Bash, Agent(general-purpose)
 dirty-tree-waiver: "edits documentation blocks inside source files the dispatching session is working on; that session commits them together with the code they document"
 ---
 

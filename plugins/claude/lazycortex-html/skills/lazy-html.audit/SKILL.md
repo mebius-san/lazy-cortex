@@ -86,13 +86,13 @@ Outcome: `PASS` / `WARN` (fewer than three quarters of the overlays are bad: an 
 
 ## Check 8: Scaffold registry entries
 
-The registry block of `<consumer>/.claude/rules/lazy-core.scaffold.md` carries the `lazycortex-html` key, every template path the plugin's `templates/html/scaffold.entries.json` declares stands under that key, and each template file exists under `<consumer>/.claude/templates/html/`. An entry under another plugin's key does not count.
+The scaffold registry file `<consumer>/.claude/scaffold.registry.json`, read through the core plugin's `scaffold list` verb, carries the `lazycortex-html` key, every template path the plugin's `templates/html/scaffold.entries.json` declares stands under that key, and each template file exists under `<consumer>/.claude/templates/html/`. An entry under another plugin's key does not count.
 
 ```
 Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/html_audit_checks.py" check8 ${CLAUDE_PROJECT_DIR})
 ```
 
-Outcome: `PASS` / `WARN` (the scaffold rule, the key, a template entry or a template file is missing → re-run `/lazy-html.install`) / `FAIL` (the scaffold rule cannot be read as UTF-8 text → fix the file by hand, it holds the operator's own entries; the plugin's `scaffold.entries.json` cannot be read or does not hold `templates` as an object → update or reinstall the lazycortex-html plugin).
+Outcome: `PASS` / `WARN` (the registry file, the key, a template entry or a template file is missing → re-run `/lazy-html.install`; the core plugin cannot answer → install or enable the lazycortex-core plugin, then re-run `/lazy-html.install`) / `FAIL` (the registry file cannot be read as a registry → fix the file by hand, it holds the operator's own entries; the plugin's `scaffold.entries.json` cannot be read or does not hold `templates` as an object → update or reinstall the lazycortex-html plugin).
 
 ## Check 10: Edit hook manifest
 
@@ -116,7 +116,7 @@ Outcome: `PASS` / `INFO` (no pinned `djlint` on `PATH`; the phase runs it throug
 
 ## Check 16: Code-reviewer expert registered
 
-Verify `.claude/lazy.settings.json` (its local overlay `.claude/lazy.settings.local.json` merged on top) registers the expert `html.code-reviewer` that install Step 8 writes, and that the two install-managed fields of the entry, `agent` and `aspects`, hold what the plugin ships. Every other field of the entry is the operator's and is not judged. Without a whole entry the review phase is not dispatchable from the expert runtime.
+Verify with the `check16` verb below that the merged project settings (the local overlay on top of the tracked layer) register under `experts` the expert `html.code-reviewer` that install Step 8 writes, and that the two install-managed fields of the entry, `agent` and `aspects`, hold what the plugin ships. Every other field of the entry is the operator's and is not judged. Without a whole entry the review phase is not dispatchable from the expert runtime.
 
 ```
 Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/html_audit_checks.py" check16 ${CLAUDE_PROJECT_DIR})
@@ -136,7 +136,7 @@ Outcome: `PASS` (every dispatchable agent of the plugin has a tier) / `INFO` (th
 
 ## Check 21: Seeded checker settings present
 
-Verify the `[html.hcf]` table of `<consumer>/project.toml` carries every key the install seeds from the plugin's `templates/project-defaults.toml`. Only the presence of a key is checked: its value is the project's own, and install never changes one. A key that is absent means the checker runs on its built-in default for it and a later change of the shipped default would reach this project unseen.
+Verify with the `check21` verb below that the `[html.hcf]` checker settings table at the consumer root carries every key the install seeds from the plugin's `templates/project-defaults.toml`. Only the presence of a key is checked: its value is the project's own, and install never changes one. A key that is absent means the checker runs on its built-in default for it and a later change of the shipped default would reach this project unseen.
 
 ```
 Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/html_audit_checks.py" check21 ${CLAUDE_PROJECT_DIR})
@@ -156,7 +156,7 @@ Outcome: `PASS` (current and executable) / `INFO` (missing, different from the s
 
 ## Check 23: Checker settings valid
 
-The `[html.hcf]` table of `<consumer>/project.toml` reads the way `chk-html` reads it: `exclude` and `allowed_languages` are lists of strings, every language is a known one, `max_line_length` is a positive integer. A missing file, table or key is valid and means the default.
+The `check23` verb below loads the `hcf` checker settings table at the consumer root the way `chk-html` loads it and verifies every key: `exclude` and `allowed_languages` are lists of strings, every language is a known one, `max_line_length` is a positive integer. A missing file, table or key is valid and means the default.
 
 ```
 Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/html_audit_checks.py" check23 ${CLAUDE_PROJECT_DIR})

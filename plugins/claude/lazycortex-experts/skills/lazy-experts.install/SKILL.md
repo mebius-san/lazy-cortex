@@ -5,7 +5,7 @@ allowed-tools: Read, Write, Edit, Glob, AskUserQuestion, Bash(mkdir -p *), Bash(
 ---
 # Install lazycortex-experts
 
-Seed two things into the consumer's `lazy.settings.json` so dispatch routing works out of the box: agent-model tiers (so each generic agent gets the right Claude tier) and composed expert entries per the class map (Step 5), every entry carrying the persona aspect so the expert accumulates private memory under `.memory/<self>/`. No rules to sync — this plugin ships none. Both shapes are **dispatch-routing config consumed by interactive flows (spec / review / direct expert dispatch) as well as the daemon**, so neither is gated on `daemon.enabled`.
+Seed three things so dispatch routing works out of the box: the rule this plugin ships, copied into the consumer's rules directory; agent-model tiers in `lazy.settings.json` (so each generic agent gets the right Claude tier); and composed expert entries per the role table (Step 5), each carrying the aspects its role composes and no other. Both settings shapes are **dispatch-routing config consumed by interactive flows (spec / review / direct expert dispatch) as well as the daemon**, so neither is gated on `daemon.enabled`.
 
 ## Execution discipline (MANDATORY — read before any action)
 
@@ -13,7 +13,7 @@ This skill has 7 ordered steps. The executing agent MUST NOT skip, merge, reorde
 
 1. **Before calling any other tool**, write out the step ledger — one line per step below, each marked `pending` — no merging, no abbreviation, no renaming. The canonical list (use these titles verbatim):
    - `Step 1 — Detect install scope`
-   - `Step 2 — Determine target paths`
+   - `Step 2 — Determine target paths and sync the rule`
    - `Step 3 — Determine expert classes`
    - `Step 4 — Seed agent_models`
    - `Step 5 — Seed expert entries`
@@ -27,10 +27,10 @@ This skill has 7 ordered steps. The executing agent MUST NOT skip, merge, reorde
 
 This skill is **idempotent and quiet on re-run**. It asks exactly one thing, and only on a fresh project:
 
-- **Expert classes** — which domain aspects to register (e.g. `claude-plugin`, `game-dev`, `dotfiles`, `obsidian-plugin`, `data-pipeline`, `software-product`, `sci-fi`, `fantasy`). Asked ONLY when the `experts` section holds no domain-class entries — a fresh project, or one that so far carries only system experts seeded by sibling plugins (`wiki.curator`, `review.doc_doctor`, …). When domain-class entries exist, the skill derives the classes already present from their `aspects` and completes those — never re-asking, never silently dragging in classes you didn't choose.
+- **Expert classes** — which product classes to register (e.g. `claude-plugin`, `game-dev`, `dotfiles`, `obsidian-plugin`, `data-pipeline`, `software-product`, `sci-fi`, `fantasy`). Asked ONLY when the `experts` section holds no domain-class entries — a fresh project, or one that so far carries only system experts seeded by sibling plugins (`wiki.curator`, `review.doc_doctor`, …). When domain-class entries exist, the skill derives the classes already present from their keys and completes those — never re-asking, never silently dragging in classes you didn't choose.
 - **Install scope** is derived from where the plugin is *enabled* (see Step 1); a project-scope enablement wins even when the install record's `scope` is `user`.
 - **Expert git identity** is a deterministic bot id (`{name: <title-cased expert>, email: <expert-key>@bot.invalid}`), never the operator's `git config`.
-- **Existing entries are never overwritten**, including hand-customized composed experts. A missing mandatory cross-cutting aspect is appended to `aspects[]` and nothing else is touched — completing a mandatory list is not overwriting a choice (Step 5).
+- **Existing entries are never overwritten**, including hand-customized composed experts. Their `aspects` are never edited here: an aspect an older install seeded and the role no longer composes is removed by the plugin's migration step, which `/lazy-core.setup` runs after the install chain.
 - **No daemon gate.** Experts and `agent_models` tiers are dispatch-routing config used outside the daemon too (interactive `Agent` dispatch, spec / review writers), so this skill seeds them regardless of `daemon.enabled`. Nothing this plugin family installs is daemon-gated — the flag reaches only the supervisor unit and metrics endpoint `/lazy-core.daemon-setup` installs.
 
 ## Step 1: Detect install scope
@@ -60,60 +60,74 @@ The scope is derived — do NOT ask. Abort **only** on `not-installed` (the shar
 
 Outcome: `scope-detected: <user|project>`.
 
-## Step 2: Determine target paths
+## Step 2: Determine target paths and sync the rule
 
-| Scope | `lazy.settings.json` path |
-|---|---|
-| `user` | `~/.claude/lazy.settings.json` |
-| `project` | `<repo-root>/.claude/lazy.settings.json` (`<repo-root>` as Step 1 resolved it) |
+| Scope | Rules dir | `lazy.settings.json` path |
+|---|---|---|
+| `user` | `~/.claude/rules/` | `~/.claude/lazy.settings.json` |
+| `project` | `<repo-root>/.claude/rules/` | `<repo-root>/.claude/lazy.settings.json` (`<repo-root>` as Step 1 resolved it) |
 
 `<settings-flag>` is the settings-layer flag every `settings-get` / `settings-set` call of this skill carries: `--home` at `user` scope, `--cwd <repo-root>` at `project` scope. Without it the verb resolves `$LAZY_REPO_ROOT` or the process cwd, which under a `repo=`-targeted run is the coordinator's repo.
 
 The `lazycortex-core` defaults file (`default-tiers.json`, the tier SOT) is located by the seeding primitive itself in Step 4 — this step only resolves the target `lazy.settings.json` path from the scope.
 
-Outcome: `target-resolved: <path>`.
+### Sync the rule
+
+`<installPath>` is what `Bash("${LAZYCORTEX_PYTHON:-python3}" <core-cli> plugin-root lazycortex-experts --cwd <repo-root>)` prints; Step 3 says why it is never read from `installed_plugins.json` by hand.
+
+The rules this plugin ships (`lazy-experts.expert-writing.md`) are install-managed mirrors: the plugin owns them, and a consumer who wants different content writes a rule of their own. So absent → copy, byte-identical → nothing, different → overwrite from the shipped source, with no question:
+
+```
+Bash("${LAZYCORTEX_PYTHON:-python3}" <core-cli> file-sync --src <installPath>/rules --dst <rulesDir> --copy-diverged --owned-glob 'lazy-experts.*.md')
+```
+
+The command creates the destination directory, copies absent targets (**installed**), byte-compares the rest (**unchanged**), overwrites every stale target from the shipped source (**refreshed**), and reports owned targets with no source as **kept-orphan** (left in place, never deleted). Exit code 3 with a non-empty `failed` array means a write did not verify — report it as **failed**, never as applied. Target files outside the `lazy-experts` namespace are never touched.
+
+Outcome: `target-resolved: <path>`, plus one line per rule: `<name>.md: <state>`.
 
 ## Step 3: Determine expert classes
 
-The expert "classes" are the domain aspects this plugin ships. Enumerate the available classes, then decide which to register based on whether the project already has experts. This is the skill's only interactive decision — and only on a fresh (empty) experts list.
+The expert "classes" are the product aspects this plugin ships. Enumerate the available classes and the role table, then decide which classes to register based on whether the project already has experts. This is the skill's only interactive decision — and only on a fresh (empty) experts list.
 
 ### Enumerate available classes and roles
 
 - `<installPath>` is what `"${LAZYCORTEX_PYTHON:-python3}" <core-cli> plugin-root lazycortex-experts --cwd <repo-root>` prints: the `$LAZYCORTEX_PLUGIN_DIRS` entry first, then the dev-vault sibling, then the repo's own `plugins/claude/lazycortex-experts/`, and last the `installPath` the install `~/.claude/plugins/installed_plugins.json` records. Never read `installed_plugins.json` for it by hand — in a repo that authors the plugin that hands back the previous publish instead of the sources at hand, and every role, rule, template, or tier row added since is silently missed.
-- List both sets in one call — the verb does the listing, so no file search precedes it:
+- List the shipped files and the role table, one call each — the verbs do the listing, so no file search precedes them:
 
 ```
 Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-experts" list-classes --root <installPath>)
+Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-experts" list-roles --root <installPath>)
 ```
 
-- **Classes (domain aspects)**: the answer's `classes` — the `lazy-experts.*-aspect.md` files of `<installPath>/references/`, minus the cross-cutting aspects `discipline`, `research`, `tech-writing`, `terms`, and `structure` (they compose onto experts, they are not classes). The class key is the basename minus the `lazy-experts.` prefix and the `-aspect.md` suffix — currently `claude-plugin`, `game-dev`, `dotfiles`, `obsidian-plugin`, `data-pipeline`, `software-product`, `sci-fi`, `fantasy`.
-- **Roles (agents)**: the answer's `roles` — the `lazy-experts.*.md` files of `<installPath>/agents/`, keyed by basename minus the `lazy-experts.` prefix and `.md` suffix — currently `interpreter`, `designer`, `architect`, `planner`, `use-case-writer`, `ui-designer`, `developer`, `data-implementer`, `docs-writer`, `debugger`, `researcher`, `reviewer`, `tester`, `editor`, `fiction-writer`, `fiction-editor`. Which roles a class seeds — and which agent each role resolves to (two roles map onto an agent of a different basename, see Step 5's mapping table) — is decided by the class map in Step 5.
+- **Classes (product aspects)**: the first answer's `classes` — the `lazy-experts.*-aspect.md` files of `<installPath>/references/`, minus the aspects the role table assigns to roles (they compose onto experts, they are not classes). The class key is the basename minus the `lazy-experts.` prefix and the `-aspect.md` suffix.
+- **Agents**: the first answer's `roles` — the `lazy-experts.*.md` files of `<installPath>/agents/`, keyed by basename minus the `lazy-experts.` prefix and `.md` suffix.
+- **The role table**: the second answer. `roles` maps every role to its `kind` (`technical`, `fiction` or `common`), its `agent` ref, whether it takes the class's product aspect (`product_aspect`), and its own `aspects` refs in order. `domains` maps every class to the domain its expert keys carry. `fiction_classes` lists the fiction classes; every other class is technical. `common_domain` is the domain of the roles registered once per project.
 
-The verb prints `{"outcome": "ok", "classes", "roles"}` and exits 0. When either set comes out empty it prints `{"outcome": "plugin-cache-incomplete", "missing": <dir>}` and exits 1: abort with `plugin-cache-incomplete: <missing>`.
+The first verb prints `{"outcome": "ok", "classes", "roles"}` and exits 0. When either set comes out empty it prints `{"outcome": "plugin-cache-incomplete", "missing": <dir>}` and exits 1: abort with `plugin-cache-incomplete: <missing>`. The second verb prints `{"outcome": "ok", …}` with the table's keys and exits 0, or `{"outcome": "table-unreadable", "message"}` and exits 1: abort with `plugin-cache-incomplete: <message>`.
 
 ### Decide the class set
 
 Load the `experts` section: `Bash("${LAZYCORTEX_PYTHON:-python3}" <core-cli> settings-get experts <settings-flag>)`. Partition the entries (besides `_version`) into two groups:
 
-- **Domain entries** — entries whose `aspects` list contains at least one ref of the form `lazycortex-experts:lazy-experts.<domain>-aspect`, excluding the cross-cutting aspects `discipline`, `research`, `tech-writing`, `terms`, and `structure` (they compose onto every technical expert and are not classes). These are the working expert sets this skill owns.
+- **Domain entries** — entries whose key is `<domain>.<role>` with `<role>` a role of the table (the role is the key's part after its first dot), `<domain>` a value of the table's `domains` map or its `common_domain`, and whose `agent` is a `lazycortex-experts:` ref. These are the working expert sets this skill owns.
 - **System entries** — everything else: experts seeded by sibling plugins (`wiki.curator`, `review.doc_doctor`, `spec.coordinator`, `runtime.doctor`, …). They never count toward the class decision.
 
-Decide on the **domain entries only**:
+Decide on the **domain entries of a product domain only** — an entry under `common_domain` belongs to no class:
 
-- **No domain entries** (fresh project, or only system experts so far) → ask the operator which classes to register:
+- **No such entries** (fresh project, or only system experts so far) → ask the operator which classes to register:
 
 ```
 Context (print before asking):
 - Where: /lazy-experts.install · Step 3 — Determine expert classes; target <lazy.settings.json path from Step 2>
-- Found: experts section <absent | holds only system entries: <keys>>; no domain-class entry on record; available classes <list from the references glob>
+- Found: experts section <absent | holds only system entries: <keys>>; no domain-class entry on record; available classes <the `classes` list>
 - Why asking: which domains this project works in is project config nothing on disk derives
-- Answers: each selected class — Step 5 seeds one expert per role the class map assigns (technical classes: every engineering role the class map's technical row lists; sci-fi / fantasy: fiction-writer and fiction-editor) into experts now; the set is sticky — later runs derive it from the entries and never re-ask; a class added later is registered by hand (see Notes)
-AskUserQuestion: header "Expert classes", question "Which expert classes should <lazy.settings.json path> register for this project?", multiSelect, one option per available class (`claude-plugin`, `game-dev`, `dotfiles`, `obsidian-plugin`, `data-pipeline`, `software-product`, `sci-fi`, `fantasy`), each described as the domain aspect the generic experts load for it.
+- Answers: each selected class — Step 5 seeds one expert per role the table assigns to the class's kind into experts now; the set is sticky — later runs derive it from the entries and never re-ask; a class added later is registered by hand (see Notes)
+AskUserQuestion: header "Expert classes", question "Which expert classes should <lazy.settings.json path> register for this project?", multiSelect, one option per available class, each described as the product aspect the generic experts load for it.
 ```
 
   The chosen classes are the class set. State `asked: <classes>`.
 
-- **Domain entries exist** → do NOT ask. Derive the class set from them: collapse each entry's `lazycortex-experts:lazy-experts.<domain>-aspect` refs to a set of `<domain>` values. That derived set is the class set — Step 5 completes any missing roles for exactly those classes and adds no others. State `derived: <classes>`.
+- **Such entries exist** → do NOT ask. Derive the class set from their keys: map each entry's `<domain>` back to its class through the table's `domains` map. That derived set is the class set — Step 5 completes any missing roles for exactly those classes and adds no others. State `derived: <classes>`.
 
 Outcome: `classes: <comma-list> (asked|derived)`.
 
@@ -131,61 +145,29 @@ Outcome: `seeded` (the verb answered `seeded-N`) or `unchanged` (it answered `un
 
 ## Step 5: Seed expert entries
 
-Seed one composed expert entry per (class × role) pair from the **class map** below, for the class set from Step 3. Every seeded entry also carries `lazycortex-core:lazy-memory.persona-aspect` (memory subsystem opt-in) and the cross-cutting aspects the map assigns.
+Seed the expert entries the **role table** from Step 3 prescribes for the class set: one entry per (class × role) pair for the roles of the class's kind, and one entry per project for every role of kind `common`.
 
-### The class map
+### The role table
 
-| Class kind | Classes | Roles seeded | Cross-cutting aspects (appended after the domain aspect) |
-|---|---|---|---|
-| technical | `claude-plugin`, `game-dev`, `dotfiles`, `obsidian-plugin`, `data-pipeline`, `software-product`, and any future class not listed as fiction | `interpreter`, `designer`, `system-designer`, `architect`, `planner`, `use-case-writer`, `ui-designer`, `developer`, `data-writer`, `docs-writer`, `debugger`, `researcher`, `reviewer`, `tester`, `editor` | `lazy-experts.discipline-aspect`, `lazy-experts.research-aspect`, `lazy-experts.tech-writing-aspect`, `lazy-experts.terms-aspect`, `lazy-experts.structure-aspect`, `lazy-memory.persona-aspect` |
-| fiction | `sci-fi`, `fantasy` | `fiction-writer`, `fiction-editor` | `lazy-experts.discipline-aspect`, `lazy-experts.research-aspect`, `lazy-memory.persona-aspect` |
-
-`data-writer` seeds with every technical class — writing data files against an approved design is a general genre, not a game-dev particularity.
-
-Each row seeds the editor of its own kind, because an editing pass over what another expert wrote is a general need rather than a property of one domain. `editor` reads the technical row's prose canon and corrects technical documents; `fiction-editor` reads the class's genre aspect and edits literary text. Neither crosses to the other row: the technical canon's bans contradict literary craft, and a genre aspect has nothing to say about a plan.
-
-Technical classes never seed a fiction role (`fiction-writer`, `fiction-editor`); fiction classes never receive `lazy-experts.tech-writing-aspect` (its bans contradict literary craft) or `lazy-experts.terms-aspect` (an obligation to call a thing by its registered term, read literally inside a scene, replaces pronouns and descriptive phrases with the entity name) or `lazy-experts.structure-aspect` (a repository map has nothing to say inside a scene). The fiction row is the closed list above; a future genre aspect extends it in the same edit that ships the aspect.
+- A technical class seeds every role of kind `technical`; a fiction class (one listed in `fiction_classes`) seeds every role of kind `fiction`. Neither crosses to the other kind.
+- A role of kind `common` is seeded once for the whole project, under `common_domain`, whatever the class set: its input is shared by every product, so it belongs to no class.
+- An entry's aspects are the product aspect of its class, `lazycortex-experts:lazy-experts.<class>-aspect`, when the role's `product_aspect` is true, followed by the role's own `aspects` in the table's order. A role whose `product_aspect` is false, and every role of kind `common`, carries no product aspect.
+- An aspect the table does not give a role is never added to its entry. What belongs in an aspect and why a role gets one is stated by the rule `lazy-experts.expert-writing`.
 
 ### Compose
 
-For each `(class, role)` pair from the class map (restricted to the Step 3 class set), build the expert key by domain-mapping the class to its short form:
+For each `(class, role)` pair, the expert key is `<domain>.<role>` — dot-separated — with `<domain>` the value the table's `domains` map holds for the class (a class the map does not list uses its own name). For a role of kind `common` the key is `<common_domain>.<role>`. Examples: `claude-plugin.designer`, `game.planner`, `common.interpreter`. This is the marketplace-wide expert-key convention `<domain>.<role>` (cf. `review.doc_doctor`, `wiki.curator`, `spec.coordinator`).
 
-| Class (aspect basename suffix) | Expert-key domain |
-|---|---|
-| `claude-plugin` | `claude-plugin` |
-| `game-dev` | `game` |
-| `dotfiles` | `dotfiles` |
-| `obsidian-plugin` | `obsidian-plugin` |
-| `data-pipeline` | `data-pipeline` |
-| `software-product` | `software` |
-| `sci-fi` | `sci-fi` |
-| `fantasy` | `fantasy` |
-| *(other / future)* | `<class>` (verbatim) |
-
-The expert key is `<domain>.<role>` — dot-separated. Examples: `claude-plugin.designer`, `game.interpreter`, `dotfiles.planner`. The domain map is closed-set for the eight shipped classes (six technical + two fiction); future classes fall through to the verbatim class name. This is the marketplace-wide expert-key convention `<domain>.<role>` (cf. `review.doc_doctor`, `wiki.curator`, `spec.coordinator`).
-
-Two roles do not share their agent's basename — the role names the job, the agent stays under its own name:
-
-| Role | Agent |
-|---|---|
-| `data-writer` | `lazycortex-experts:lazy-experts.data-implementer` |
-| `system-designer` | `lazycortex-experts:lazy-experts.designer` |
-
-Every other role's agent is `lazycortex-experts:lazy-experts.<role>` verbatim.
+The entry's `agent` is the role's `agent` ref from the table: two roles run an agent of another basename, and the table names it.
 
 The composed entry's shape:
 
 ```jsonc
 "<expert-key>": {
-  "agent": "lazycortex-experts:lazy-experts.<role>",   // or the mapped agent from the table above
+  "agent": "<the role's agent ref>",
   "aspects": [
-    "lazycortex-experts:lazy-experts.<class>-aspect",
-    "lazycortex-experts:lazy-experts.discipline-aspect",
-    "lazycortex-experts:lazy-experts.research-aspect",
-    "lazycortex-experts:lazy-experts.tech-writing-aspect",   // technical classes only — omit for fiction classes
-    "lazycortex-experts:lazy-experts.terms-aspect",          // technical classes only — omit for fiction classes
-    "lazycortex-experts:lazy-experts.structure-aspect",      // technical classes only — omit for fiction classes
-    "lazycortex-core:lazy-memory.persona-aspect"
+    "lazycortex-experts:lazy-experts.<class>-aspect",   // only when the role's `product_aspect` is true
+    "<the role's own aspects, in the table's order>"
   ],
   "git_author": {
     "name": "<title-case-with-spaces>",
@@ -195,6 +177,8 @@ The composed entry's shape:
   "can_commit_in_repo": true   // writing roles only (see below) — omit for interpreter/reviewer/editor/fiction-writer/fiction-editor
 }
 ```
+
+**A common role waits for its migration.** When the `experts` section holds an entry `<domain>.<role>` of a `common` role under a product domain — an older install seeded one per class — do not seed `<common_domain>.<role>`: the plugin's migration step builds it from that entry, so the operator's edits to it survive. State `pending-migration: <common_domain>.<role>`.
 
 The `git_author.name` is the expert key with the `.` separator and any `-` replaced by spaces, title-cased (e.g. `claude-plugin.designer` → `Claude Plugin Designer`, `game.interpreter` → `Game Interpreter`). The email pins the canonical local domain so commits attributed to the expert are visibly distinct from operator commits.
 
@@ -226,25 +210,17 @@ Bash("${LAZYCORTEX_PYTHON:-python3}" <core-cli> seed-value experts --key <expert
 Ensure `experts` exists as an object with `_version: 1` (create if absent — never overwrite). For each composed entry, per-key semantics:
 
 - **absent** → add the entry verbatim. State `added`.
-- **present** (any shape) → leave every field the operator owns untouched. State `kept-local`. Do NOT overwrite a differing `agent` ref, `git_author`, `workspace`, or the domain aspect — operators may have customized. Two exceptions complete what an older run left out rather than overriding anything: the mandatory cross-cutting aspects below, and a `workspace` key absent from one of the four isolated roles (above). Both are gaps, not choices — a differing value is a choice and stays.
+- **present** (any shape) → leave every field the operator owns untouched. State `kept-local`. Do NOT overwrite a differing `agent` ref, `git_author`, `workspace`, or `aspects` — operators may have customized. Two exceptions complete what an older run left out rather than overriding anything: a `workspace` key absent from one of the four isolated roles (above), and an absent `can_commit_in_repo` (below). Both are gaps, not choices — a differing value is a choice and stays.
 
-### Complete the mandatory cross-cutting aspects
+### Complete the commit flag
 
-Five cross-cutting aspects are **mandatory on every domain-class entry**, whenever that entry was created: `lazy-experts.discipline-aspect` and `lazy-experts.research-aspect` on every entry regardless of class kind, plus `lazy-experts.tech-writing-aspect`, `lazy-experts.terms-aspect`, `lazy-experts.structure-aspect` on **technical**-class entries only, per the class map in Step 5. An entry created before one of them shipped is not a customized entry — it is an incomplete one, and leaving it that way means an expert seeded a year ago silently writes to a different contract than the one seeded today.
+An existing writing-role entry (per the role list above) that carries NO `can_commit_in_repo` key at all gets `true` seeded — the absence is an incomplete entry from before the flag shipped, and without it the expert's own branch work never lands. An explicit `false` is an operator's choice and stays untouched, exactly like a customized `workspace`.
 
-So for every existing entry that references a domain aspect of this plugin — technical or fiction — append `lazy-experts.discipline-aspect` and `lazy-experts.research-aspect` when missing from its `aspects` array; for every entry that references a **technical**-class domain aspect specifically, also append each of `lazy-experts.tech-writing-aspect`, `lazy-experts.terms-aspect`, `lazy-experts.structure-aspect` that is missing. Appending only: order is preserved, nothing is reordered, nothing is removed, and no other field is touched. Fiction-class entries receive `discipline` and `research` alone — `tech-writing`, `terms`, and `structure` never compose onto them.
-
-`can_commit_in_repo` follows the same completion rule: an existing writing-role entry (per the role list in Step 5) that carries NO `can_commit_in_repo` key at all gets `true` seeded — the absence is an incomplete entry from before the flag shipped, and without it the expert's own branch work never lands. An explicit `false` is an operator's choice and stays untouched, exactly like a customized `workspace`.
-
-This narrows the "existing entries are never overwritten" promise rather than breaking it: completing a mandatory list is not overwriting a choice. An operator who deliberately dropped one of the five sees it named in the report and can drop it again; there is no opt-out marker, and adding one would be config for a case nobody has had.
-
-State one line per touched entry: `experts.<expert-key> (completed: <aspect>[, <aspect>…])` — a seeded commit flag is reported the same way (`completed: can_commit_in_repo`).
+State one line per touched entry: `experts.<expert-key> (completed: can_commit_in_repo)`.
 
 Every write goes through `Bash("${LAZYCORTEX_PYTHON:-python3}" <core-cli> settings-set <section> --key '<key>' --value '<json>' <settings-flag>)`, which reads and writes the tracked file only, so the local overlay never leaks into it and the `_version` stamp of `agent_models` and `experts` is preserved.
 
 Outcome (one line per composed entry): `experts.<expert-key> (<state>)`.
-
-The completion pass above replaces the counting this step used to do for `research` and `tech-writing`: those two are now appended, not tallied.
 
 ## Step 6: Check system experts
 
@@ -285,17 +261,18 @@ Outcome: `system-experts: complete` or `system-experts: <N> missing`.
 
 ## Step 7: Verify / Report
 
-- Read back each written section with `Bash("${LAZYCORTEX_PYTHON:-python3}" <core-cli> settings-get <section> <settings-flag>)` (`agent_models`, `experts`) and confirm it parses + contains the `lazycortex-experts:*` keys under `agent_models.lazycortex` (one per shipped generic agent — the Step 3 `roles` list) AND the expert keys the Step 5 class map prescribes for the class set under `experts`.
-- For each seeded expert, confirm every aspect ref the class map assigns resolves: the class aspect (already proved by the Step 3 `classes` list), `lazy-experts.discipline-aspect`, `lazy-experts.research-aspect`, and — for technical-class experts — `lazy-experts.tech-writing-aspect`, `lazy-experts.terms-aspect`, and `lazy-experts.structure-aspect` (all under `<installPath>/references/`), and `lazy-memory.persona-aspect` (under `<core-root>/references/`, where `<core-root>` is what `"${LAZYCORTEX_PYTHON:-python3}" <core-cli> plugin-root lazycortex-core --cwd <repo-root>` prints). Each is one `Bash(ls -d <dir>/<aspect>.md)`: the aspect resolves when the command lists it, and is missing when it fails with "No such file or directory".
-- For each seeded expert, confirm its `agent` ref resolves to an existing file under `<installPath>/agents/`: the ref's `lazy-experts.<name>` part, minus the prefix, is in the Step 3 `roles` list. A missing agent file is a `verify-failed: agent-ref-unresolved <expert-key>` outcome — unless a migration step of this plugin is still pending, because `/lazy-core.setup` runs the migrations after the install chain and a step may be the one that rewrites a retired agent ref. On the first unresolved ref, run `Bash("${LAZYCORTEX_PYTHON:-python3}" <core-cli> migrate-plan --plugin lazycortex-experts --repo <repo-root>)` once. Each entry of its `plugins.lazycortex-experts.applicable` array carries the step's `path` and its expanded `writes` list; count only the entries whose `writes` names `.claude/lazy.settings.json` — a step that writes nothing there cannot rewrite an agent ref. When at least one such entry exists, every unresolved ref is reported as `pending-migration: <expert-key> (agent <ref>; steps <basename>[, <basename>…])`, listing the basenames of those entries' `path`, and is not a verify failure. When none exists, or the `migrate-plan` call fails (a non-zero exit, or an `error` key in its JSON), every unresolved ref stays `verify-failed: agent-ref-unresolved <expert-key>`.
+- Read back each written section with `Bash("${LAZYCORTEX_PYTHON:-python3}" <core-cli> settings-get <section> <settings-flag>)` (`agent_models`, `experts`) and confirm it parses + contains the `lazycortex-experts:*` keys under `agent_models.lazycortex` (one per shipped generic agent — the Step 3 `roles` list) AND the expert keys the Step 5 role table prescribes for the class set under `experts`, a key reported as `pending-migration` excepted.
+- For each seeded expert, confirm every aspect ref the role table gave it resolves: the class aspect (already proved by the Step 3 `classes` list), each `lazycortex-experts:` ref of the role (under `<installPath>/references/`), and each `lazycortex-core:` ref (under `<core-root>/references/`, where `<core-root>` is what `"${LAZYCORTEX_PYTHON:-python3}" <core-cli> plugin-root lazycortex-core --cwd <repo-root>` prints). Each is one `Bash(ls -d <dir>/<aspect>.md)`: the aspect resolves when the command lists it, and is missing when it fails with "No such file or directory".
+- For each seeded expert, confirm its `agent` ref resolves to an existing file under `<installPath>/agents/`: the ref's `lazy-experts.<name>` part, minus the prefix, is in the Step 3 agents list. A missing agent file is a `verify-failed: agent-ref-unresolved <expert-key>` outcome — unless a migration step of this plugin is still pending, because `/lazy-core.setup` runs the migrations after the install chain and a step may be the one that rewrites a retired agent ref. On the first unresolved ref, run `Bash("${LAZYCORTEX_PYTHON:-python3}" <core-cli> migrate-plan --plugin lazycortex-experts --repo <repo-root>)` once. Each entry of its `plugins.lazycortex-experts.applicable` array carries the step's `path` and its expanded `writes` list; count only the entries whose `writes` names `.claude/lazy.settings.json` — a step that writes nothing there cannot rewrite an agent ref. When at least one such entry exists, every unresolved ref is reported as `pending-migration: <expert-key> (agent <ref>; steps <basename>[, <basename>…])`, listing the basenames of those entries' `path`, and is not a verify failure. When none exists, or the `migrate-plan` call fails (a non-zero exit, or an `error` key in its JSON), every unresolved ref stays `verify-failed: agent-ref-unresolved <expert-key>`.
 - Report to the user:
   - Scope detected.
   - Plugin version + commit synced from (from `installed_plugins.json`).
   - Class set + whether it was `asked` or `derived` (Step 3).
   - The `agent_models` seed result: fold in the Step 4 verb's answer (its `sot` path, its `outcome`, and one line per `entries` key). If the `outcome` is a refusal or `no-entries`, surface that line prominently.
-  - Per-key outcome for `experts`. Every technical class set includes `<domain>.data-writer`, `<domain>.use-case-writer`, `<domain>.ui-designer`, `<domain>.researcher`, and `<domain>.editor`, seeded by the class map's technical row; every fiction class set includes `<domain>.fiction-editor` beside `<domain>.fiction-writer`.
+  - The rule sync result of Step 2, one line per rule.
+  - Per-key outcome for `experts`, a `pending-migration` key included.
   - System-expert check result (Step 6): the `system-experts:` outcome plus one line per missing/unknown key.
-  - One line per entry the Step 5 completion pass touched, naming the aspects appended: `experts.<expert-key> (completed: <aspect>[, <aspect>…])`.
+  - One line per entry the Step 5 completion pass touched: `experts.<expert-key> (completed: can_commit_in_repo)`.
   - One line per unresolved agent ref deferred to a pending migration step: the `pending-migration: <expert-key> (…)` lines above.
 
 Outcome: `verified`, `verified-pending-migration` (every check passed except agent refs reported as `pending-migration`), or `verify-failed: <reason>`.
@@ -308,13 +285,13 @@ One line per task in the canonical list above, with its outcome word.
 
 - **`/lazy-experts.install` aborts: "plugin not enabled"** — `lazycortex-experts@lazycortex` has no entry in `~/.claude/plugins/installed_plugins.json` → add `"lazycortex-experts@lazycortex": true` to `enabledPlugins` in `settings.json`, restart Claude Code, re-run.
 - **`/lazy-experts.install` aborts: "lazycortex-core not installed"** — Step 4's `agent-models-seed` verb answered `sot-missing` → install `lazycortex-core` first (`/plugin install lazycortex/lazycortex-core`), then re-run.
-- **`/lazy-experts.install` aborts: "plugin-cache-incomplete"** — the agents or references glob under `<installPath>` returned nothing → run `/plugin update lazycortex-experts@lazycortex` to restore the cache, then re-run.
+- **`/lazy-experts.install` aborts: "plugin-cache-incomplete"** — the agents or references glob under `<installPath>` returned nothing, or the role table under its `references/` cannot be read → run `/plugin update lazycortex-experts@lazycortex` to restore the cache, then re-run.
 
 ## Notes
 
-- **Idempotent**: re-running this skill is safe. Entries are only added when absent; an existing entry keeps every field the operator owns, and the only thing a re-run changes on it is appending a mandatory cross-cutting aspect it lacks — so a second run right after the first changes nothing.
+- **Idempotent**: re-running this skill is safe. Entries are only added when absent; an existing entry keeps every field the operator owns, its `aspects` included — so a second run right after the first changes nothing.
 - **Class set is sticky once seeded**: with no domain-class entries (fresh project, or system experts only) the skill prompts for classes; once domain entries exist it derives the classes already present and completes their roles. To ADD a new class to an already-populated project, register one expert of that class by hand (or remove all domain entries and re-run to be re-prompted — system entries don't block the prompt).
-- **Re-run after `/plugin update`**: `/plugin update` refreshes the plugin cache but does not re-sync settings. Re-run if `default-tiers.json` shipped new `lazycortex-experts:*` rows OR a new role agent shipped — Step 5 fills the missing entries the class map prescribes for the existing class set.
+- **Re-run after `/plugin update`**: `/plugin update` refreshes the plugin cache but does not re-sync settings. Re-run if `default-tiers.json` shipped new `lazycortex-experts:*` rows OR a new role agent shipped — Step 5 fills the missing entries the role table prescribes for the existing class set.
 - **Scope independence**: project-scope installs do not affect global config.
 - **Not daemon-gated**: experts and tiers are routing config used by interactive dispatch too, so this skill seeds them whether or not the project runs the daemon. The daemon only affects whether *routines* fire (registered by `lazy-core.install` and the routine-owning plugins).
-- **Memory side-effect**: every seeded expert carries `lazycortex-core:lazy-memory.persona-aspect`, which lets the expert write to `.memory/<self>/` via `lazy-memory.write`. `lazy-core.install` ensures the `.memory/` directory exists. Removing the persona aspect from a seeded expert is supported (the expert just stops growing memory) — the install skill never re-adds it on re-run.
+- **Memory side-effect**: an expert whose role the table gives `lazycortex-core:lazy-memory.persona-aspect` writes to `.memory/<self>/` via `lazy-memory.write`; the other roles keep no memory. `lazy-core.install` ensures the `.memory/` directory exists. Removing the persona aspect from a seeded expert is supported (the expert just stops growing memory) — the install skill never re-adds it on re-run.

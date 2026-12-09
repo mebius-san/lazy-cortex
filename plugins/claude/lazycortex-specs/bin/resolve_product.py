@@ -16,7 +16,9 @@ walking a whole chain reads the settings file once rather than per link.
 
 The CLI exposes one verb per kind of answer and prints one JSON line. Record verbs answer with the raw registry
 record or the inherited one, by key or by path; a reader that acts on a product's configuration wants the
-inherited record, and only a caller that writes the record back wants the raw one.
+inherited record, and only a caller that writes the record back wants the raw one. Writer-context verbs answer for a
+path with its owning product's key beside either the project's check and test commands or the chain of products
+enclosing it.
 """
 from __future__ import annotations
 
@@ -46,12 +48,17 @@ import spec_locator  # noqa: E402  # pylint: disable=import-error,wrong-import-p
 # sys.path
 # pylint: disable-next=import-error,wrong-import-position
 from spec_paths import (  # noqa: E402
-    SettingsError, _vault_root_value, find_settings_root, read_merged_sections, read_settings, spec_content_root,
+    SettingsError, _vault_root_value, find_settings_root, read_merged_sections, read_settings, resolve_wikilink,
+    spec_content_root,
 )
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
 # pylint: disable-next=import-error,wrong-import-position
-from spec_keys import ReleaseConfigKey  # noqa: E402
+from spec_keys import Gate, ReleaseConfigKey, ReleaseKey  # noqa: E402
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
+# pylint: disable-next=import-error,wrong-import-position
+import spec_frontmatter  # noqa: E402
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
 # pylint: disable-next=import-error,wrong-import-position
@@ -72,6 +79,8 @@ _MODE_OWN_SOURCE_CONFLICTS = "own-source-conflicts"
 _MODE_RELEASE_IMPLEMENTER = "release-implementer"
 _MODE_SPECIALISTS = "specialists"
 _MODE_SPECIALISTS_BY_PATH = "specialists-by-path"
+_MODE_RUNNERS_BY_PATH = "runners-by-path"
+_MODE_CHAIN_BY_PATH = "chain-by-path"
 _EXPERTS_SECTION = "experts"
 _AGENT_KEY = "agent"
 _EXPERT_KEY_SEP = "."
@@ -95,6 +104,25 @@ _ANSWER_SPECIALISTS = "specialists"
 _ANSWER_IMPLEMENTER = "implementer"
 _ANSWER_WARNINGS = "warnings"
 _ANSWER_ERROR = "error"
+_ANSWER_RUNNERS = "runners"
+_ANSWER_CHAIN = "chain"
+# The design material of a document, inside the chain answer: the top-level files of its products and the folders
+# of the assets its release includes.
+_ANSWER_MATERIAL = "material"
+_ANSWER_FILES = "files"
+_ANSWER_FOLDERS = "folders"
+# The pieces of an included asset's wikilink, a note's suffix, a hidden file's prefix and the truth literal.
+_WIKILINK_OPEN = "[["
+_WIKILINK_CLOSE = "]]"
+_WIKILINK_DISPLAY = "|"
+_WIKILINK_ANCHOR = "#"
+_MD_SUFFIX = ".md"
+_HIDDEN_PREFIX = "."
+_TRUE = "true"
+# The local overlay of the settings file, merged on top of the tracked file.
+_LOCAL_SETTINGS_REL = Path(".claude") / "lazy.settings.local.json"
+# The keys by which a settings section names the project's own check and test commands.
+_RUNNER_KEYS = ( "check_cmd", "test_cmd" )
 _IMPLEMENTER_CHAIN_KEY = "implementer_chain"
 _ASSET_TYPES_KEY = "asset_types"
 _GUIDELINES_KEY = "guidelines"
@@ -1008,6 +1036,308 @@ def build_specialists_by_path(vault: Path, rel_path: str) -> dict:
   return build_specialists(vault, owner, settings = settings)
 
 
+def find_runner_sections(vault: Path) -> list[str]:
+  """
+  Find the top-level settings sections that name a project check or test runner.
+
+  A section names a runner when it is an object carrying `check_cmd` or `test_cmd` in the tracked settings file or
+  in the local overlay file. A layer file absent from disk contributes nothing.
+
+  Args:
+    vault: Vault root directory holding `.claude/lazy.settings.json` and its local overlay.
+
+  Returns:
+    The section names, the tracked file's sections first in file order, then the sections only the overlay has;
+    each name once.
+
+  Raises:
+    ValueError: If a layer on disk cannot be read as a JSON object; a `spec_paths.SettingsError` naming the file.
+  """
+
+  # each settings layer may name a runner; the tracked file's sections come first, then the overlay's own
+  names: list[str] = []
+  for rel in ( _SETTINGS_REL, _LOCAL_SETTINGS_REL ):
+    # guard: a layer that is not on disk names no section
+    if not (vault / rel).is_file():
+      continue
+
+    # a section joins once, when it is an object carrying at least one runner key in this layer
+    for name, section in read_settings(vault / rel).items():
+      if name not in names and isinstance(section, dict) and any( key in section for key in _RUNNER_KEYS ):
+        names.append(name)
+  return names
+
+
+def build_runners(vault: Path) -> dict[str, dict]:
+  """
+  Build the project's check and test commands per settings section.
+
+  Reads the merged settings, the tracked file with the local overlay merged on, so a command the overlay sets or
+  replaces is the one reported.
+
+  Guarantees:
+    - Every section that sets a runner is answered, whatever its name; the sections are never limited to a fixed
+      list of languages.
+    - Every answered section carries both `check_cmd` and `test_cmd`, a key the section does not set being None.
+    - The values are those of the merged view, the local overlay over the tracked file.
+
+  Notes:
+    - Runs one core CLI subprocess per candidate section and can block while it waits.
+
+  Args:
+    vault: Vault root directory holding `.claude/lazy.settings.json` and its local overlay.
+
+  Returns:
+    Section name to `{ "check_cmd": …, "test_cmd": … }` for every section that sets at least one of the two; a
+    key the section does not set is None and the section's other keys are not carried. Empty when no section sets a
+    runner.
+
+  Raises:
+    ValueError: If the settings cannot be read; a `spec_paths.SettingsError` naming the settings file, also when no
+      core CLI resolves.
+  """
+
+  # Contract:
+  # Every settings section that sets a check or test command is answered, whatever its name; the sections never
+  # come from a fixed list of languages. Each answered section carries both `check_cmd` and `test_cmd`, a key the
+  # section does not set being None, and the values are those of the merged view, the local overlay over the
+  # tracked file.
+
+  # Domain(spec.config):
+  # # Project runners replace the default check and test commands of a language
+  # A project may replace the default check and test commands of a language by declaring its own check command
+  # and, independently, its own test command in that language's section of the settings. A writer of a code
+  # plan needs all of them. Which sections count is decided by the settings alone: any top-level section that
+  # declares either command is a language section for this purpose. There is no fixed list of languages, so a
+  # language added later is picked up with no change. The local overlay is merged over the tracked settings, so
+  # a machine-local replacement wins and a section declared only in the overlay counts. A command the section
+  # does not declare is reported as absent, and the language's default stays in force for it. The runners
+  # belong to the project, not to a product: a document outside every product gets the same answer as one
+  # inside.
+
+  # the merged view decides the commands, so a runner the overlay sets or replaces is the one printed
+  merged = read_merged_sections(vault, *find_runner_sections(vault))
+
+  # a section whose runner keys are all null in the merged view sets no runner and is left out
+  return {
+      name: { key: section.get(key) for key in _RUNNER_KEYS }
+      for name, section in merged.items() if any( section.get(key) is not None for key in _RUNNER_KEYS )
+  }
+
+
+def build_runners_by_path(vault: Path, rel_path: str) -> dict:
+  """
+  Answer which product owns a path, together with the project's check and test commands.
+
+  The runners belong to the project and do not depend on the owner; a path no product covers still carries them.
+
+  Guarantees:
+    - A path no product covers is answered with a None key and the runners still present; it never raises.
+    - The runners are the project's own and are identical whichever product owns the path.
+    - The settings are read from the settings root of `vault`, which the command line finds from `--cwd`, never from
+      the directory of the document.
+
+  Notes:
+    - Runs one core CLI subprocess per candidate section and can block while it waits.
+
+  Args:
+    vault: Vault root directory holding `.claude/lazy.settings.json`; products are taken from the settings as the
+      expert runtime dispatches from them, the local overlay merged on.
+    rel_path: Doc path, content-root-relative or repo-relative as `resolve_product_by_path` reads it.
+
+  Returns:
+    `{ "key", "runners" }` — the owning product's key, None when no product covers the path, and the runners as
+    `build_runners` gives them.
+
+  Raises:
+    ValueError: If the settings cannot be read; a `spec_paths.SettingsError` naming the settings file, also when no
+      core CLI resolves.
+  """
+
+  # Contract:
+  # A path no product covers is answered, never raised: the key is None and the runners are still present.
+
+  # Contract:
+  # The runners are the project's own and are identical whichever product owns the path.
+
+  # Contract:
+  # The settings are read from the settings root of `vault`, which the command line finds from `--cwd`,
+  # never from the directory of the document.
+
+  # the runners are read first: they belong to the project, whichever product owns the path
+  runners = build_runners(vault)
+
+  # the owner is looked up in the registry the runtime dispatches from; a path no product covers has a null key
+  key, _record = resolve_product_by_path(vault, rel_path, products = read_runtime_products(vault))
+  return { _ANSWER_KEY: key, _ANSWER_RUNNERS: runners }
+
+
+def build_chain_by_path(vault: Path, rel_path: str) -> dict:
+  """
+  List the products enclosing a document, with the product that owns it last.
+
+  Guarantees:
+    - The chain lists the enclosing products outermost first and ends with the owner named by `key`.
+    - A path no product covers is answered with a None key and an empty chain; it never raises.
+    - The settings are read from the settings root of `vault`, which the command line finds from `--cwd`, never from
+      the directory of the document.
+
+  Args:
+    vault: Vault root directory holding `.claude/lazy.settings.json`; products are taken from the settings as the
+      expert runtime dispatches from them, the local overlay merged on.
+    rel_path: Doc path relative to the vault root; the design material is found by this form alone.
+
+  Returns:
+    `{ "key", "chain", "material" }` — the owning product's key, a list of `{ "key", "spec_path" }` links,
+    outermost product first and the owner last, each `spec_path` the one registered for that product, and the design
+    material of the document as `build_design_material` answers it. Key None, an empty chain and empty material
+    when no product covers the path.
+
+  Raises:
+    ValueError: If the merged settings cannot be read; a `spec_paths.SettingsError` naming the settings file, also
+      when no core CLI resolves.
+  """
+
+  # Contract:
+  # The chain lists the enclosing products outermost first and ends with the owner named by `key`.
+
+  # Contract:
+  # A path no product covers is answered, never raised: the key is None and the chain is empty.
+
+  # Contract:
+  # The settings are read from the settings root of `vault`, which the command line finds from `--cwd`,
+  # never from the directory of the document.
+
+  # Domain(spec.config):
+  # # The product chain of a document runs from the broadest context to the most specific
+  # A document belongs to the innermost product whose tree contains it, and the products whose trees enclose
+  # that product form its chain. The chain is listed from the outermost product down to the owner, each with
+  # its tree path, so a reader can walk from the broadest context to the most specific one. A document outside
+  # every product has no owner and an empty chain; that is an answer, not an error.
+
+  # the owner is looked up in the registry the runtime dispatches from
+  registry = read_runtime_products(vault)
+  key, _record = resolve_product_by_path(vault, rel_path, products = registry)
+
+  # guard: a path no product covers has no owner and no enclosing product
+  if key is None:
+    return { _ANSWER_KEY: None, _ANSWER_CHAIN: [], _ANSWER_MATERIAL: { _ANSWER_FILES: [], _ANSWER_FOLDERS: [] } }
+
+  # the enclosing products from the outermost down, then the owner itself
+  chain = [
+      { _ANSWER_KEY: link, _SPEC_PATH_KEY: registry[link][_SPEC_PATH_KEY] }
+      for link in ( *ancestor_chain(vault, key, products = registry), key )
+  ]
+  return { _ANSWER_KEY: key, _ANSWER_CHAIN: chain, _ANSWER_MATERIAL: build_design_material(vault, rel_path,
+                                                                                           products = registry) }
+
+
+def build_design_material(vault: Path, rel_path: str, *, products: dict | None = None) -> dict:
+  """
+  List the design material a writer or a job working on a document is handed.
+
+  Guarantees:
+    - `files` holds every file that lies directly in the folder of the product owning the document, never a file of
+      a sub-folder, the products in order and each product's files by name.
+    - For a document of a release, `folders` holds the folder of every included asset that is not cancelled, in the
+      order the release lists them, and `files` also holds the top-level files of each product between the
+      release's product and the product owning such an asset.
+    - A path no product covers is answered with two empty lists; it never raises.
+
+  Args:
+    vault: Vault root directory holding `.claude/lazy.settings.json`.
+    rel_path: Doc path relative to the vault root.
+    products: An already-loaded products registry; None reads the one the expert runtime dispatches from.
+
+  Returns:
+    `{ "files", "folders" }` — two lists of paths relative to the vault root.
+
+  Raises:
+    ValueError: If the merged settings cannot be read.
+  """
+
+  # Contract:
+  # `files` holds every file that lies directly in the folder of the product owning the document and never a file
+  # of a sub-folder. For a document of a release, `folders` holds the folder of every included asset that is not
+  # cancelled, in the order the release lists them, and `files` also holds the top-level files of every product
+  # between the release's product and the product owning such an asset. A path no product covers is answered with
+  # two empty lists.
+
+  # Domain(spec.dispatch):
+  # # The design material of a release
+  # Whoever plans, builds or tests a release works from the whole design of what it ships, so each of them is
+  # handed the same material. It is the folder of every asset the release includes, whole, with every document and
+  # every attachment of any kind in it, and every file that lies directly in the folder of the product: its own
+  # documents and the attachments beside them. The product's sub-folders are not part of it, because they hold its
+  # assets and releases, and the included ones arrive as folders already. When an included asset belongs to a
+  # nested product, the files of each product from the release's own down to that one are part of it too. A
+  # cancelled asset is built into nothing and brings nothing.
+
+  registry = products if products is not None else read_runtime_products(vault)
+  owner, _record = resolve_product_by_path(vault, rel_path, products = registry)
+
+  # guard: a path no product covers has no material
+  if owner is None:
+    return { _ANSWER_FILES: [], _ANSWER_FOLDERS: [] }
+
+  # the owning product first, then the products down to each included asset's own
+  keys = [ owner ]
+  folders: list[str] = []
+  for note in _find_all_live_members(vault, rel_path):
+    note_rel = note.resolve().relative_to(vault.resolve()).as_posix()
+    folders.append(posixpath.dirname(note_rel))
+    member, _member_record = resolve_product_by_path(vault, note_rel, products = registry)
+
+    # guard: a member no product covers adds no product
+    if member is None:
+      continue
+    lineage = [ *ancestor_chain(vault, member, products = registry), member ]
+    keys += lineage[lineage.index(owner) + 1:] if owner in lineage else [ member ]
+
+  # every file directly in each product's folder, the products in order and each one's files by name
+  files: list[str] = []
+  content_root = spec_content_root(vault)
+  for key in dict.fromkeys(keys):
+    product_dir = content_root / str(registry[key].get(_SPEC_PATH_KEY) or "")
+    if product_dir.is_dir():
+      files += [ entry.resolve().relative_to(vault.resolve()).as_posix() for entry in sorted(product_dir.iterdir())
+                 if entry.is_file() and not entry.name.startswith(_HIDDEN_PREFIX) ]
+  return { _ANSWER_FILES: list(dict.fromkeys(files)), _ANSWER_FOLDERS: list(dict.fromkeys(folders)) }
+
+
+def _find_all_live_members(vault: Path, rel_path: str) -> list[Path]:
+  """
+  List the status notes of the assets a release includes that are not cancelled.
+
+  Args:
+    vault: Vault root directory.
+    rel_path: Path of the release note or of a document in the release's folder, relative to the vault root.
+
+  Returns:
+    The notes that exist and do not read `spec_cancelled: true`, in the order the release lists them; empty when
+    the path is no file of a folder whose own note lists included assets.
+  """
+  doc = vault / rel_path
+  note = doc.parent / f"{doc.parent.name}{_MD_SUFFIX}"
+
+  # guard: a folder without a note of its own is no release
+  if not note.is_file():
+    return []
+  members: list[Path] = []
+
+  # each member loses its brackets, then whatever follows the target inside them
+  for link in spec_frontmatter.read_list(note.read_text(encoding = _ENCODING), ReleaseKey.INCLUDES):
+    bare = link.strip().removeprefix(_WIKILINK_OPEN).removesuffix(_WIKILINK_CLOSE)
+    member = resolve_wikilink(bare.split(_WIKILINK_DISPLAY, 1)[0].split(_WIKILINK_ANCHOR, 1)[0].strip(), vault)
+
+    # a member whose note is gone, or that is cancelled, brings nothing
+    if member.is_file():
+      values = spec_frontmatter.parse(member.read_text(encoding = _ENCODING))[0]
+      if str(values.get(Gate.SPEC_CANCELLED, "")).strip().lower() != _TRUE:
+        members.append(member)
+  return members
+
+
 def _source_paths(record: object) -> list[str]:
   """
   Read a product record's source paths, each normalised.
@@ -1287,6 +1617,9 @@ def main(argv: list[str]) -> int:
     - A failure of `specialists`, `specialists-by-path` or `release-implementer` exits 1 and prints an object whose
       `specialists` (`implementer` for `release-implementer`) is null and whose `error` carries the reason, never
       an empty answer; the result is read only on exit 0.
+    - The `runners-by-path` and `chain-by-path` verbs exit 0 for a path no product covers, with a null `key`; they
+      exit 1 only when the settings cannot be read, printing an object whose `key` and answer field (`runners` or
+      `chain`) are null and whose `error` carries the reason; the result is read only on exit 0.
 
   Notes:
     - The `specialists` and `specialists-by-path` verbs print each guideline warning to standard error, never
@@ -1301,7 +1634,9 @@ def main(argv: list[str]) -> int:
     information, or when one of those verbs or `release-implementer` meets an unreadable or malformed settings
     file, after printing `{"key", "specialists": null, "error"}`, or `{"key", "implementer": null, "error"}` for
     `release-implementer`; `key` is the asked key, except null for an unreadable settings file under
-    `specialists-by-path`.
+    `specialists-by-path`. `runners-by-path` and `chain-by-path` exit 0 for a path no product covers and exit 1
+    only for an unreadable or malformed settings file, after printing `{"key": null, "runners": null, "error"}`
+    or `{"key": null, "chain": null, "error"}`.
 
   Raises:
     SystemExit: When the command line is not a valid verb with its positional argument.
@@ -1312,6 +1647,11 @@ def main(argv: list[str]) -> int:
   # the verb exits 1 and prints an object whose `specialists` (or, for `release-implementer`, `implementer`) is
   # null and whose `error` carries the reason, so a caller tells a failure from an empty list or a product with
   # no implementer by the exit code and the null value, and reads the result only on exit 0.
+
+  # Contract:
+  # The `runners-by-path` and `chain-by-path` verbs exit 0 for a path no product covers, with the key null. They
+  # exit 1 only when the settings cannot be read, printing an object whose `key` and answer field (`runners` or
+  # `chain`) are null and whose `error` carries the reason; a caller reads the result only on exit 0.
 
   # waiver: argparse CLI signature -- program name shown in --help / usage
   parser = argparse.ArgumentParser(prog = "lazycortex-specs resolve-product")
@@ -1325,6 +1665,7 @@ def main(argv: list[str]) -> int:
       (_MODE_EFFECTIVE, "key"), (_MODE_EFFECTIVE_BY_PATH, "relpath"),
       (_MODE_ANCESTOR_CHAIN, "key"), (_MODE_OWN_SOURCE_CONFLICTS, ""), (_MODE_RELEASE_IMPLEMENTER, "key"),
       (_MODE_SPECIALISTS, "key"), (_MODE_SPECIALISTS_BY_PATH, "relpath"),
+      (_MODE_RUNNERS_BY_PATH, "relpath"), (_MODE_CHAIN_BY_PATH, "relpath"),
   ):
     # waiver: argparse CLI signature -- subcommand and its positional argument name
     parsed = sub.add_parser(verb)
@@ -1378,6 +1719,20 @@ def main(argv: list[str]) -> int:
     # a declared guideline with no file is reported beside the answer, never inside it
     for warning in answer.pop(_ANSWER_WARNINGS):
       print(warning, file = sys.stderr)
+    print(json.dumps(answer))
+    return 0
+
+  # the writer-context verbs answer a path no product covers with a null key; only unreadable settings fail them
+  if args.mode in (_MODE_RUNNERS_BY_PATH, _MODE_CHAIN_BY_PATH):
+    field = _ANSWER_RUNNERS if args.mode == _MODE_RUNNERS_BY_PATH else _ANSWER_CHAIN
+    try:
+      if args.mode == _MODE_RUNNERS_BY_PATH:
+        answer = build_runners_by_path(vault, args.relpath)
+      else:
+        answer = build_chain_by_path(vault, args.relpath)
+    except SettingsError as error:
+      print(json.dumps({ _ANSWER_KEY: None, field: None, _ANSWER_ERROR: str(error) }))
+      return 1
     print(json.dumps(answer))
     return 0
 

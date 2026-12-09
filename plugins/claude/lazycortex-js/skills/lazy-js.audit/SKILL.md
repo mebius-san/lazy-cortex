@@ -128,7 +128,7 @@ Outcome: `PASS` (all four headers correct) / `WARN` (one or two overlay files mi
 
 ## Check 8 — Scaffold registry entry
 
-Verify `<repo-root>/.claude/rules/lazy-core.scaffold.md` registers the consumer-local copies of the JavaScript templates the plugin's `templates/js/scaffold.entries.json` names. Absence means the install did not run, or the registry rule was hand-edited.
+Verify the scaffold registry file `<repo-root>/.claude/scaffold.registry.json`, read through the core plugin's `scaffold list` verb, registers under some key the consumer-local copies of the JavaScript templates the plugin's `templates/js/scaffold.entries.json` names. Absence means the install did not run, or the registry file was hand-edited.
 
 Run:
 
@@ -136,7 +136,7 @@ Run:
 Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/js_audit_checks.py" check8 <repo-root>)
 ```
 
-Outcome: `PASS` (every template registered) / `WARN` (`lazy-core.scaffold.md` is missing, or does not register a template the message names → run `/lazy-js.install`) / `FAIL` (the plugin's own `scaffold.entries.json` is unreadable → update or reinstall the lazycortex-js plugin).
+Outcome: `PASS` (every template registered) / `WARN` (the registry file is missing, or does not register a template the message names → run `/lazy-js.install`; the registry file cannot be read as a registry → fix the file by hand; the core plugin cannot answer → install or enable the lazycortex-core plugin, then run `/lazy-js.install`) / `FAIL` (the plugin's own `scaffold.entries.json` is unreadable → update or reinstall the lazycortex-js plugin).
 
 ## Check 9 — CLAUDE.md pointer
 
@@ -176,7 +176,7 @@ Outcome: `PASS` (`node_modules` usable with a current stamp, or creatable on the
 
 ## Check 14 — Job worktrees reach node_modules
 
-A daemon job of an expert with `workspace: branch` (`lazy.settings.json[experts][<key>].workspace`) runs in a fresh git worktree that holds only tracked files. The project's `node_modules` reaches such a worktree only when its repo-relative path is listed in `daemon.git.worktree_links`, or when `daemon.git.worktree_bootstrap_cmd` builds it there — by naming the path as a shell word of its own, by calling `cfg-js`, or by calling `npm` with an install verb (`ci`, `install`, `i`). With neither, the runners must install the modules inside every such job, or fail where installing is forbidden. The tracked settings file is read with its local overlay merged on top, as the runtime merges them (objects key by key, lists appended, any other overlay value replaces the tracked one); `daemon.git.worktree_bootstrap_cmd` is read from the local overlay `.claude/lazy.settings.local.json` alone, because the runtime ignores a tracked one.
+A daemon job of an expert with `workspace: branch` (the `workspace` key of its entry in the `experts` settings section) runs in a fresh git worktree that holds only tracked files. The project's `node_modules` reaches such a worktree only when its repo-relative path is listed in `daemon.git.worktree_links`, or when `daemon.git.worktree_bootstrap_cmd` builds it there — by naming the path as a shell word of its own, by calling `cfg-js`, or by calling `npm` with an install verb (`ci`, `install`, `i`). With neither, the runners must install the modules inside every such job, or fail where installing is forbidden. The `check14` command below takes these keys from the tracked settings with the local overlay merged on top, as the runtime merges them (objects key by key, lists appended, any other overlay value replaces the tracked one), and `daemon.git.worktree_bootstrap_cmd` from the local overlay alone, because the runtime ignores a tracked one.
 
 Run:
 
@@ -188,7 +188,7 @@ Outcome: `PASS` (no `workspace: branch` expert, or `node_modules` reaches the wo
 
 ## Check 16 — Code-reviewer expert registered
 
-Verify `.claude/lazy.settings.json` (its local overlay merged on top) registers the expert `js.code-reviewer` that install Step 7.6 writes, and that the two install-managed fields of the entry, `agent` and `aspects`, hold what the plugin ships. Every other field of the entry is the operator's and is not judged. Without a whole entry the review phase is not dispatchable from the expert runtime.
+The `check16` command below verifies that the `experts` settings section (the local overlay merged on top) registers the expert `js.code-reviewer` that install Step 7.6 writes, and that the two install-managed fields of the entry, `agent` and `aspects`, hold what the plugin ships. Every other field of the entry is the operator's and is not judged. Without a whole entry the review phase is not dispatchable from the expert runtime.
 
 Run:
 
@@ -224,7 +224,7 @@ Outcome: `PASS` (the line is there) / `WARN` (no `.gitignore`, or none of the sp
 
 ## Check 19 — js.env_source script exists
 
-Verify the bootstrap script `js.env_source` names in `<repo-root>/.claude/lazy.settings.json` is a file, resolved the way the runners resolve it (a relative path from the directory holding the settings). The runners abort before any checker or test when the key names no file, so this is the one check whose defect stops every run. A key that is absent, null or blank is fine: nothing is sourced.
+The `check19` command below verifies that the bootstrap script the settings key `js.env_source` names is a file, resolved the way the runners resolve it (a relative path from the directory holding the settings). The runners abort before any checker or test when the key names no file, so this is the one check whose defect stops every run. A key that is absent, null or blank is fine: nothing is sourced.
 
 Run:
 
@@ -248,7 +248,7 @@ Outcome: `PASS` (a requirement is stated) / `WARN` (no `package.json`, or no `en
 
 ## Check 21 — Seeded checker settings present
 
-Verify `package.json["lazy-js"]["jscf"]` carries every key the install seeds from the plugin's `templates/package-defaults.json`. Only the presence of a key is checked: its value is the project's own, and install never changes one. A key that is absent means the format checker runs on its built-in default for it and a later change of the shipped default would reach this project unseen.
+The `check21` command below verifies that the `jscf` checker settings carry every key the install seeds from the plugin's `templates/package-defaults.json`. Only the presence of a key is checked: its value is the project's own, and install never changes one. A key that is absent means the format checker runs on its built-in default for it and a later change of the shipped default would reach this project unseen.
 
 Run:
 

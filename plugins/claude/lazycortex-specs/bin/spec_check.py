@@ -42,7 +42,17 @@ import spec_paths  # noqa: E402  # pylint: disable=import-error,wrong-import-pos
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
 # pylint: disable-next=import-error,wrong-import-position
-from spec_keys import AttachmentKey, Section, SpecKey, StageKey  # noqa: E402
+from spec_keys import (  # noqa: E402
+  AssetState,
+  AttachmentKey,
+  Gate,
+  Section,
+  SpecKey,
+  SpecStateKey,
+  SpecValue,
+  Stage,
+  StageKey,
+)
 
 
 # The closed set of finding kinds.
@@ -51,6 +61,29 @@ STAGE_TAG_MIRROR = "stage-tag-mirror"
 ATTACHMENT_STAGE_MIRROR = "attachment-stage-mirror"
 GATE_BLOCK_UNLABELLED = "gate-block-unlabelled"
 CHECKBOX_OUTSIDE_GATE = "checkbox-outside-gate"
+STATE_NOT_DEFERRED = "state-not-deferred"
+STATE_DEFERRED_LIVE = "state-deferred-live"
+STATE_NOT_IN_REVIEW = "state-not-in-review"
+STATE_IN_REVIEW_IDLE = "state-in-review-idle"
+STATE_NOT_DONE = "state-not-done"
+STATE_DONE_UNRELEASED = "state-done-unreleased"
+
+# The kinds that report an asset's `spec_state` disagreeing with its documents or gates.
+STATE_KINDS = frozenset({
+    STATE_NOT_DEFERRED, STATE_DEFERRED_LIVE, STATE_NOT_IN_REVIEW, STATE_IN_REVIEW_IDLE, STATE_NOT_DONE,
+    STATE_DONE_UNRELEASED,
+})
+
+# The details of the two state findings whose text names no value read from the note.
+_IDLE_DETAIL = "`spec_state` is `in-review` but no document is under review"
+_UNRELEASED_DETAIL = "`spec_state` is `done` but `spec_released` is not true"
+# The states the value table ranks below `in-review`, which a document under review contradicts.
+_BELOW_IN_REVIEW = frozenset({ AssetState.DRAFT, AssetState.IMPLEMENTATION, AssetState.TESTING, AssetState.DONE })
+# The states that cannot hold once the asset is released: drafting, building, testing or waiting for a release.
+_UNRELEASED_STATES = frozenset({
+    AssetState.DRAFT, AssetState.IMPLEMENTATION, AssetState.TESTING, AssetState.AWAITING_RELEASE,
+    AssetState.IN_RELEASE,
+})
 
 # The keys of one finding.
 _PATH = "path"
@@ -259,12 +292,133 @@ def _find_all_gate_findings(rel: str, text: str) -> list[dict[str, str]]:
   return found
 
 
+def _find_all_state_findings(repo: Path, path: Path, rel: str, values: dict) -> list[dict[str, str]]:
+  """
+  Report an asset whose `spec_state` contradicts its documents or its gates.
+
+  Args:
+    repo: The settings root of the repository.
+    path: The asset's status note.
+    rel: The note path relative to the scanned root.
+    values: The note's parsed frontmatter.
+
+  Returns:
+    The state findings of the asset, empty when its state agrees with what can be read mechanically.
+  """
+
+  # Domain(spec.lifecycle):
+  # # Parked asset
+  # An asset is parked only when it has at least one document that carries a stage and every such document is
+  # deferred. An asset with no stage-bearing document is never parked, and one live document keeps the asset
+  # active. A parked asset's state must read deferred, and a deferred state must have every stage-bearing document
+  # parked. The read-only check reports an asset that is parked while its state says otherwise, and a deferred
+  # state beside a document that is still live, on that document. It never corrects the state: only the asset's
+  # coordinator writes it.
+
+  # Domain(spec.lifecycle):
+  # # Asset state against review
+  # A document under review means the asset is in review. While any document of the asset is under review, its
+  # state cannot be one ranked below in-review: draft, implementation, testing or done. Conversely, an in-review
+  # state with no document under review is wrong. The read-only check reports the contradiction and never
+  # corrects it: only the asset's coordinator writes the state.
+
+  # Domain(spec.lifecycle):
+  # # Asset state against the released gate
+  # A set released gate means the work is done. While it is set, the asset's state cannot be draft, implementation,
+  # testing, awaiting-release or in-release: an asset past release is no longer being drafted, built, tested or
+  # waiting for a release, and re-approving its start document turns the released gate off again. Conversely, a done
+  # state without the released gate is wrong. The read-only check reports the contradiction and never corrects it:
+  # only the asset's coordinator writes the state.
+
+  # Domain(spec.lifecycle):
+  # # Which asset states are checked mechanically
+  # Only a state that documents and gates alone can contradict is checked. A state that depends on the note's
+  # checkboxes, its open questions or its releases cannot be judged from them, so the check never decides whether an
+  # asset is waiting on the operator, waiting for a release or in an open release. It never reports an asset for
+  # lacking those states, nor for claiming them while the evidence for them is absent. Like any state that cannot
+  # hold once the work is released, awaiting-release and in-release are still reported when the released gate is
+  # set. A cancelled asset is exempt entirely: its state describes work that was frozen, which its cancelled
+  # documents do not show.
+
+  # guard: a cancelled asset's state describes the frozen work, which its cancelled documents do not show
+  if _is_true(values, Gate.SPEC_CANCELLED):
+    return []
+
+  # the stage of every stage-bearing sibling, and whether any sibling is under review
+  stages: dict[str, str] = {}
+  reviewed = False
+  for name in sorted(os.listdir(path.parent)):
+    sibling = path.parent / name
+    # guard: only a sibling markdown document can carry a stage or a review
+    if sibling == path or not name.endswith(_MD) or name.startswith(_HIDDEN) or not sibling.is_file():
+      continue
+
+    # the sibling's frontmatter, read once for its review flag and its stage
+    sibling_values = spec_frontmatter.parse(spec_paths.read_text(sibling))[0]
+    reviewed = reviewed or _is_true(sibling_values, SpecKey.REVIEW_ACTIVE)
+
+    # guard: only a document of a staged type counts toward the stages
+    doc_type = spec_doc_types.doc_type_of(sibling)
+    if not doc_type or not _is_staged_type(repo, sibling.relative_to(repo).as_posix(), doc_type):
+      continue
+
+    # the stage the document carries, empty when it has none
+    stages[name] = str(sibling_values.get(StageKey.STAGE, ""))
+
+  # the state against the parked documents, the reviews and the released gate
+  state = str(values.get(SpecStateKey.STATE) or "")
+  shown = state or "absent"
+  parked = bool(stages) and all(stage == Stage.DEFERRED for stage in stages.values())
+  found: list[dict[str, str]] = []
+
+  # parked documents and the deferred state must agree both ways
+  if parked and state != AssetState.DEFERRED:
+    found.append(_build_finding(rel, STATE_NOT_DEFERRED,
+                                f"every stage-bearing document is deferred but `spec_state` is `{shown}`"))
+  if state == AssetState.DEFERRED:
+    folder = rel.rsplit("/", 1)[0] + "/" if "/" in rel else ""
+    found.extend(
+        _build_finding(f"{folder}{name}", STATE_DEFERRED_LIVE,
+                       f"the asset's `spec_state` is `deferred` but the document sits at `{stage or 'absent'}`")
+        for name, stage in stages.items() if stage != Stage.DEFERRED
+    )
+
+  # a document under review and the in-review state must agree both ways
+  if reviewed and state in _BELOW_IN_REVIEW:
+    found.append(_build_finding(rel, STATE_NOT_IN_REVIEW,
+                                f"a sibling document is under review but `spec_state` is `{shown}`"))
+  if state == AssetState.IN_REVIEW and not reviewed:
+    found.append(_build_finding(rel, STATE_IN_REVIEW_IDLE, _IDLE_DETAIL))
+
+  # the released gate and the done state must agree both ways
+  if _is_true(values, Gate.RELEASED) and state in _UNRELEASED_STATES:
+    found.append(_build_finding(rel, STATE_NOT_DONE, f"`spec_released` is true but `spec_state` is `{shown}`"))
+  if state == AssetState.DONE and not _is_true(values, Gate.RELEASED):
+    found.append(_build_finding(rel, STATE_DONE_UNRELEASED, _UNRELEASED_DETAIL))
+  return found
+
+
+def _is_true(values: dict, key: str) -> bool:
+  """
+  Tell whether a frontmatter boolean reads as true.
+
+  Args:
+    values: The parsed frontmatter.
+    key: The key to read.
+
+  Returns:
+    True when the value is the literal `true`, in any case.
+  """
+  return str(values.get(key, "")).strip().lower() == _TRUE
+
+
 def _scan_file(repo: Path, root: Path, path: Path) -> list[dict[str, str]]:
   """
   Collect the findings of one markdown file.
 
-  Gate findings apply when the file's `spec_role` is status, product or catalog. Stage and attachment findings apply
-  only when its `spec_doc_type` is declared with `stages: true`.
+  Gate findings apply when the file's `spec_role` is status, product or catalog. State findings apply when it is an
+  asset's status note. Stage and attachment findings apply only when its `spec_doc_type` is declared with
+  `stages: true`.
 
   Args:
     repo: The settings root of the repository.
@@ -282,6 +436,10 @@ def _scan_file(repo: Path, root: Path, path: Path) -> list[dict[str, str]]:
   # a coordination folder-note's launch-checkbox blocks
   if values.get(SpecKey.ROLE) in _NOTE_ROLES:
     found.extend(_find_all_gate_findings(rel, text))
+
+  # an asset status note's state against its documents and gates
+  if values.get(SpecKey.ROLE) == SpecValue.ROLE_STATUS:
+    found.extend(_find_all_state_findings(repo, path, rel, values))
 
   # the document's declared type
   doc_type = spec_doc_types.doc_type_of(path)

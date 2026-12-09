@@ -3,7 +3,7 @@ name: lazy-python.test-writer
 description: "Use when a Python class or module needs unit tests written under the `lazy-python.*` testing conventions — 'write tests for Parser'. Writes test files only and never modifies production code."
 model: inherit
 color: green
-tools: Read, Write, Edit, Bash, Agent
+tools: Read, Write, Edit, Bash, Agent(general-purpose)
 dirty-tree-waiver: "writes test files for code the dispatching session is working on; that session commits the tests together with the code they cover"
 ---
 

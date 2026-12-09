@@ -7,9 +7,9 @@ diagram_spec:
 source_skills:
   - lazycortex-html
   - html_blocks.py
-last_regen: 2026-12-03
-source_sha: bcbf35409a05e8ec42761163dbc70046e5205245
-surface_sha: 38caf9e7a9ce197957e1cfbd8631275a4d2e78b9e0c72ad7e53222b3a5d63f2a
+last_regen: 2026-12-09
+source_sha: c25786a85519d72cf2b845b121797500fedce1b2
+surface_sha: b4384dcf8cf43f38e24b5ca7c665e225f93e0c6f9bd48b30d1d57bd35e562cce
 ---
 
 # Knowledge
@@ -20,7 +20,7 @@ You do not run this block by hand in everyday work. It runs when a consumer such
 
 ## What's in this block
 
-**The plugin command line.** The plugin ships one command-line entry point with four subcommands: `knowledge-blocks`, `changed-files`, `drop-settings-section` and `rewrite-overlay-stubs`. Run with no arguments or with a help flag, it prints its usage text. An unknown subcommand prints that text to the error stream and exits with code 2. It is a Python file, so you run it through your interpreter and never as a bare command name: `"${LAZYCORTEX_PYTHON:-python3}" <path-to-cli> knowledge-blocks`. This block is about the first subcommand. `changed-files` belongs to the checker side and is covered with the `checkers` block. The other two, `drop-settings-section` and `rewrite-overlay-stubs`, are upkeep helpers for state an earlier plugin version left behind (an old `html` section in the project settings file and the overlay stubs an earlier install wrote); the update and install flow runs them, so you do not call them by hand for knowledge blocks.
+**The plugin command line.** The plugin ships one command-line entry point with five subcommands: `knowledge-blocks`, `changed-files`, `drop-settings-section`, `rewrite-overlay-stubs` and `config-get`. Run with no arguments or with a help flag, it prints its usage text. An unknown subcommand prints that text to the error stream and exits with code 2. It is a Python file, so you run it through your interpreter and never as a bare command name: `"${LAZYCORTEX_PYTHON:-python3}" <path-to-cli> knowledge-blocks`. This block is about the first subcommand. `changed-files` and `config-get` belong to the checker side and are covered with the `checkers` block; `config-get` prints the settings the `hcf` checker runs on, read from the nearest `project.toml`, with the checker's own defaults for absent keys, so an agent reads a setting through the command instead of opening the file. Two others, `drop-settings-section` and `rewrite-overlay-stubs`, are upkeep helpers for state an earlier plugin version left behind (an old `html` section in the project settings file and the overlay stubs an earlier install wrote); the update and install flow runs them, so you do not call them by hand for knowledge blocks.
 
 **The `knowledge-blocks` reader.** This is the language provider itself. It takes one request on standard input and prints one answer as a single line of JSON; an optional `--cwd` argument names a directory whose checkout root the request's paths are relative to. The request names the files to scan, as paths relative to the repository root, and the header pattern of each marker that opens a block. For every file it returns the blocks it found. The reader is standard-library Python and needs no extra install.
 

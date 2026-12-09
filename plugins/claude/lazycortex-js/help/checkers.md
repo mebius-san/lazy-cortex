@@ -17,9 +17,9 @@ source_skills:
   - jscf.cjs
   - modules_check.py
   - modules_spec.py
-last_regen: 2026-12-05
-source_sha: abaa0422eb6a3c9940d4b50e59ebd6f32bda45db
-surface_sha: 01faf3cf91e8702fd01723f9c7fb02df26dd42884c66f60c0746a30ac20f8b0d
+last_regen: 2026-12-09
+source_sha: 93690bdb804595dc980233957a339c1b182d4726
+surface_sha: b5b641672b668c79b0eddf0855644684a6ecbc9cc4eb3032385fed97dff96eef
 ---
 # Checkers: one gate for format, syntax, types, lint and tests
 
@@ -30,9 +30,9 @@ JavaScript without a build step has no compiler to say a change is wrong, so the
 **`chk-js`** is the checker. `chk-js all` runs the gate in a fixed order and stops at the first phase that fails:
 
 - `jscf` is the plugin's own JavaScript code-format checker. It covers blank lines and separators, comments and knowledge markers, documentation blocks, naming, magic literals and line length. It needs only Node, not `node_modules`.
-- `cmp` is a `node --check` syntax pass over every `.js`, `.mjs` and `.cjs` file. It also needs only Node.
+- `cmp` is a `node --check` syntax pass over the `.js`, `.mjs` and `.cjs` files under the paths, skipping what the project's `jscf` excludes name. It also needs only Node.
 - `tsc` type-checks the plain JavaScript through its documentation blocks, using your project's `tsconfig.json`. Path arguments are not passed on: the tsconfig decides what is checked.
-- `eslint` applies the shipped rule set through your project's `eslint.config.mjs`.
+- `eslint` applies the shipped rule set through your project's `eslint.config.mjs`. It lints the same file set `cmp` checks, so a file the `jscf` excludes name is never linted.
 
 Inside a git checkout, a directory you name stands for the files git knows below it, tracked or untracked but not ignored. A gitignored file is checked only when you name it yourself. When a phase fails, a closing `chk all:` line names it and every phase that did not run after it. The default path is `.`, and `-q` is accepted and changes nothing.
 
@@ -66,7 +66,7 @@ Reach for the members like this:
 - For a one-off IDE inspection, run `chk-js pch <path>`.
 - When a checker complains and the code is right, fix the root cause or ask. Weakening the `jscf` settings, `tsconfig.json` or `eslint.config.mjs` to silence a phase needs your explicit approval, and so does excluding a test from the run.
 
-The `jscf` exclude list in your project settings is seeded by `/lazy-js.install` (`~archive`, `~sandbox`, `tests`, `vendor/`, `.venv`, `.claude`, `.obsidian/`). Naming an excluded directory on the command line, as in `chk-js jscf tests/<module>/`, checks it anyway for that run.
+The `jscf` exclude list in your project settings is seeded by `/lazy-js.install` (`~archive`, `~sandbox`, `tests`, `vendor/`, `.venv`, `.claude`, `.obsidian/`). The `cmp` and `eslint` phases follow the same list, so a directory it names is neither syntax-checked nor linted when you give `chk-js` a parent directory. Naming an excluded directory or file on the command line, as in `chk-js jscf tests/<module>/`, checks it anyway for that run.
 
 ## Where this fits
 

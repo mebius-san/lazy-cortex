@@ -16,9 +16,9 @@ source_skills:
   - lazy-data.audit
   - data_install_phases.py
   - data_audit_checks.py
-last_regen: 2026-12-06
-source_sha: 5799f8c41b79ed9ce83f765682fc5f6d4a482d18
-surface_sha: 01ac4036acdb5deb70050f7430e4b9a8c9b7b18173b4dd22cff6bff2ee971f9e
+last_regen: 2026-12-09
+source_sha: 9ccbab11d148516abb2f561becc5f17d835df0bb
+surface_sha: 268b62099150198e77966e5e35437ede4507543206628d8a690f484022b4ea1d
 ---
 
 # Install and audit
@@ -50,7 +50,7 @@ Files fall into two groups. The rule mirrors, the wrapper, the locator copy, the
 | 3 — Artifacts present | The plugin tree on this machine is complete: manifest, rules, references, agents, hook, checker files, wrapper and file templates. |
 | 4 — Wrappers deployed | `cli/chk-data` exists, opens with a shebang and holds no unsubstituted placeholder; the locator copy in `cli/cortex/` equals the shipped one. |
 | 7 — Overlay stub headers | Each overlay under `docs/guidelines/data/` opens with its `Project additions to <topic> guidelines` header. |
-| 8 — Scaffold registry entries | The scaffold registry carries the plugin's key, every template path it declares, and each template file exists. |
+| 8 — Scaffold registry entries | The scaffold registry file `.claude/scaffold.registry.json`, read through the core plugin's `scaffold list` verb, carries the plugin's key and every template path it declares, and each template file exists under `.claude/templates/data/`. An entry under another plugin's key does not count. |
 | 10 — Edit hook manifest | The plugin's `hooks/hooks.json` parses and declares the `PostToolUse` entry that runs the check-style script. |
 | 12 — yamllint installed | A yamllint at the pinned version is on `PATH`. |
 | 16 — Code-reviewer expert registered | The `data.code-reviewer` entry exists and its `agent` and `aspects` fields hold what the plugin ships. |
@@ -70,7 +70,8 @@ Reach for the audit when the surface silently isn't working: `chk-data` missing 
 A few findings are not repaired by install, and the audit says so in the message:
 
 - **The plugin tree is incomplete or a manifest is broken** (checks 3 and 10): update or reinstall the plugin, because the problem is on the plugin side, not in your repository.
-- **A file that holds your own text cannot be read or has the wrong header** (the overlays, check 7; the scaffold rule, check 8): fix the file by hand, because install never overwrites your files.
+- **A file that holds your own text cannot be read or has the wrong header** (the overlays, check 7; the scaffold registry file, check 8): fix the file by hand, because install never overwrites your files.
+- **The core plugin cannot answer** (check 8 reports `WARN` because the scaffold registry cannot be read through `lazycortex-core`): install or enable the `lazycortex-core` plugin, then re-run `/lazy-data.install`.
 - **`project.toml` does not parse or holds a value the checker refuses** (checks 21 and 23): fix the file by hand. Check 23 matters most, because `chk-data` exits 2 on every run until it is repaired.
 - **No yamllint and no `uvx` reachable** (check 12): install `uv`, then re-run install. The `dcf` phase of `chk-data` still works without yamllint; only the `yml` phase stops.
 
@@ -88,7 +89,7 @@ Install can also end in a state it cannot finish alone, and each step names it i
 
 ## Where this fits
 
-Install sits at the start of every other block: the rules it mirrors are the ones the discipline block describes, the wrapper it deploys is the checker, the stubs it scaffolds are the overlay, the templates it syncs are the scaffold block, and the expert it registers is the reviewer agent. Install needs `lazycortex-core` enabled, because the scaffold sync, the model-tier seeding and the expert registry go through core. The hook needs no install step: it registers from the plugin's own manifest when the plugin is enabled, and the audit only verifies that manifest.
+Install sits at the start of every other block: the rules it mirrors are the ones the discipline block describes, the wrapper it deploys is the checker, the stubs it scaffolds are the overlay, the templates it syncs are the scaffold block, and the expert it registers is the reviewer agent. Install needs `lazycortex-core` enabled, because the scaffold sync, the model-tier seeding and the expert registry go through core, and so does the audit's scaffold check. The hook needs no install step: it registers from the plugin's own manifest when the plugin is enabled, and the audit only verifies that manifest.
 
 For a guided first run that goes from install to a clean file, see the install-and-first-check walkthrough.
 

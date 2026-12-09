@@ -80,6 +80,15 @@ Return only the matched slice to the caller. Never paste the full `docs/structur
 
 Outcome: `answered: <path-or-top-level>` or `no-match` or `no-map`.
 
+## Rules for the caller of a query
+
+- The map says where a kind of thing belongs: place new work there.
+- The map offers two plausible homes: name the choice and the reason in the document you write.
+- The map's entry contradicts what is on disk: trust the disk, and write nothing about the stale entry; the curator and `rebuild` own the repair.
+- The answer is `no-map`, or no `structure` section, and the caller is an expert job or a subagent: ground the same answer by reading the tree (`Glob` the relevant subtree, `Read` its entry points) and write nothing about the missing map in the document.
+- The caller wants the whole map: query the top level, then a slice; never `Read` `docs/structure.md` whole.
+- The caller is not this skill's `rebuild` mode or the structure curator: never write to `docs/structure.md`, not to enter a file about to be created and not to fix a stale entry.
+
 ## Report
 
 One line per task in the canonical list, with its outcome word.

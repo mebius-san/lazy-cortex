@@ -103,7 +103,7 @@ Outcome: `PASS` (all six always-on sections present) / `WARN` (1-2 sections miss
 
 ## Check 6: PyCharm inspect.sh available
 
-Probe for the PyCharm `inspect.sh` script on `$PATH`. The check is informational — `pch.py` won't run without it, but the rest of the stack (`pcf`, `toi`, `mypy`, `pylint`, `pytest`) is unaffected. Absence is `WARN`, never `FAIL`.
+Probe for the PyCharm `inspect.sh` launcher the way `chk-py pch` finds it — `PYCHARM_HOME` counts, then the PyCharm app bundles; an `inspect.sh` that is only on `$PATH` does not. The check is informational — `pch.py` won't run without it, but the rest of the stack (`pcf`, `toi`, `mypy`, `pylint`, `pytest`) is unaffected. Absence is `WARN`, never `FAIL`.
 
 Run:
 
@@ -111,7 +111,7 @@ Run:
 Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/audit_checks.py" check6 ${CLAUDE_PROJECT_DIR})
 ```
 
-Outcome: `PASS` (`inspect.sh` found) / `WARN` (not on `$PATH`, so `pch.py` stays skipped while the rest of the stack runs → put PyCharm's `inspect.sh` on `$PATH` on this host; no skill in this plugin installs it).
+Outcome: `PASS` (`inspect.sh` found) / `WARN` (no launcher found, so `pch.py` stays skipped while the rest of the stack runs → install PyCharm or set `PYCHARM_HOME` on this host; no skill in this plugin installs it).
 
 ## Check 7: Overlay scaffolding headers
 
@@ -127,7 +127,7 @@ Outcome: `PASS` (all four headers correct) / `WARN` (1-2 overlay files under `<c
 
 ## Check 8: Scaffold registry entry
 
-Verify `<consumer>/.claude/rules/lazy-core.scaffold.md` mentions the `python-template.py` entry (typically under the `_local:` section). Absence means `/lazy-python.install` did not run, or the consumer hand-edited the rule.
+Verify the scaffold registry file `<consumer>/.claude/scaffold.registry.json`, read through the core plugin's `scaffold list` verb, registers the consumer-local template `.claude/templates/python/python-template.py` under some key. Absence means `/lazy-python.install` did not run, or the registry file was hand-edited.
 
 Run:
 
@@ -135,7 +135,7 @@ Run:
 Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/audit_checks.py" check8 ${CLAUDE_PROJECT_DIR})
 ```
 
-Outcome: `PASS` (entry present) / `WARN` (`<consumer>/.claude/rules/lazy-core.scaffold.md` is missing, or carries no `python-template.py` entry → re-run `/lazy-python.install` (idempotent; it overwrites the mirror artifacts)).
+Outcome: `PASS` (entry present) / `WARN` (the registry file is missing, carries no `python-template.py` entry, or names it by another path than the consumer-local one → re-run `/lazy-python.install` (idempotent; it overwrites the mirror artifacts); the registry file cannot be read as a registry → fix the file by hand; the core plugin cannot answer → install or enable the lazycortex-core plugin, then re-run `/lazy-python.install`).
 
 ## Check 9: CLAUDE.md pointer (informational)
 
@@ -187,7 +187,7 @@ Outcome: `PASS` (plugin listed, shim present and current) / `WARN` (`[tool.mypy]
 
 ## Check 14: Job worktrees reach the project venv
 
-A daemon job of an expert with `workspace: branch` (`lazy.settings.json[experts][<key>].workspace`) runs in a fresh git worktree that holds only tracked files. A project venv inside the checkout — `[tool.lazy-python].venv`, else `<consumer>/.venv` — reaches such a worktree only when its repo-relative path is listed in `daemon.git.worktree_links` or `daemon.git.worktree_bootstrap_cmd` names it as a shell word of its own (its relative or absolute path, normalised; a longer word such as `.venv-tools` does not count, and neither does the word right after `-m`, which is a Python module name: `python -m venv venv` names the venv `venv`, `python -m venv .other` does not); with neither, `chk-py` / `tst-py` break inside the job. The tracked settings file is read with its local overlay merged on top, as the runtime merges them (objects key by key, lists appended, any other overlay value replaces the tracked one); `daemon.git.worktree_bootstrap_cmd` is read from the local overlay `.claude/lazy.settings.local.json` alone, because the runtime ignores a tracked one. A venv at an absolute path outside the checkout needs neither: each worktree's own `pyproject.toml` points at it. A relative venv path that climbs out of the checkout is out of reach: each worktree resolves it against its own root, and `worktree_links` carries no path outside the repository.
+A daemon job of an expert with `workspace: branch` (the `workspace` key of its entry in the `experts` settings section) runs in a fresh git worktree that holds only tracked files. A project venv inside the checkout — `[tool.lazy-python].venv`, else `<consumer>/.venv` — reaches such a worktree only when its repo-relative path is listed in `daemon.git.worktree_links` or `daemon.git.worktree_bootstrap_cmd` names it as a shell word of its own (its relative or absolute path, normalised; a longer word such as `.venv-tools` does not count, and neither does the word right after `-m`, which is a Python module name: `python -m venv venv` names the venv `venv`, `python -m venv .other` does not); with neither, `chk-py` / `tst-py` break inside the job. The `check14` command below takes these keys from the tracked settings with the local overlay merged on top, as the runtime merges them (objects key by key, lists appended, any other overlay value replaces the tracked one), and `daemon.git.worktree_bootstrap_cmd` from the local overlay alone, because the runtime ignores a tracked one. A venv at an absolute path outside the checkout needs neither: each worktree's own `pyproject.toml` points at it. A relative venv path that climbs out of the checkout is out of reach: each worktree resolves it against its own root, and `worktree_links` carries no path outside the repository.
 
 Run:
 
@@ -211,7 +211,7 @@ Outcome: `PASS` (no overlay at the legacy path) / `WARN` (a legacy overlay the m
 
 ## Check 16: Code-reviewer expert registered
 
-Verify `.claude/lazy.settings.json` (its local overlay merged on top) registers the expert `python.code-reviewer` that install Step 7.6 writes, and that the two install-managed fields of the entry, `agent` and `aspects`, hold what the plugin ships. Every other field of the entry is the operator's and is not judged. Without a whole entry the review phase is not dispatchable from the expert runtime.
+The `check16` command below verifies that the `experts` settings section (the local overlay merged on top) registers the expert `python.code-reviewer` that install Step 7.6 writes, and that the two install-managed fields of the entry, `agent` and `aspects`, hold what the plugin ships. Every other field of the entry is the operator's and is not judged. Without a whole entry the review phase is not dispatchable from the expert runtime.
 
 Run:
 
@@ -247,7 +247,7 @@ Outcome: `PASS` (the line is there) / `WARN` (no `.gitignore`, or none of the sp
 
 ## Check 19: python.env_source script exists
 
-Verify the bootstrap script `python.env_source` names in `<consumer>/.claude/lazy.settings.json` is a file, resolved the way the runners resolve it (a relative path from the directory holding the settings). The runners abort before any checker or test when the key names no file, so this is the one check whose defect stops every run. A key that is absent, null or blank is fine: nothing is sourced.
+The `check19` command below verifies that the bootstrap script the settings key `python.env_source` names is a file, resolved the way the runners resolve it (a relative path from the directory holding the settings). The runners abort before any checker or test when the key names no file, so this is the one check whose defect stops every run. A key that is absent, null or blank is fine: nothing is sourced.
 
 Run:
 

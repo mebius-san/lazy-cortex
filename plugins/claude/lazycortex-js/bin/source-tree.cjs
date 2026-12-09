@@ -2,6 +2,9 @@ const childProcess = require("node:child_process");
 const nodeFs = require("node:fs");
 const path = require("node:path");
 
+// waiver: the index of jscf/ loads the command, which loads this lister; the settings class is taken directly
+const { JscfConfig } = require("./jscf/config.cjs");
+
 /**
  * @import { SpawnSyncOptionsWithStringEncoding, SpawnSyncReturns } from "node:child_process"
  */
@@ -13,8 +16,9 @@ const path = require("node:path");
  *
  * Inside a git checkout the files of a directory are the ones git knows there: tracked ones and untracked ones
  * its ignore rules do not cover. What a project ignores it declares not its own, and is never listed, unless the
- * named directory itself is ignored as a whole. Outside a checkout every file of the tree is listed. Run as a
- * script, it prints the files of every target, each ended by a NUL character, for the shell runners.
+ * named directory itself is ignored as a whole. Outside a checkout every file of the tree is listed. Asked to, it
+ * lists a directory without what its project's settings exclude. Run as a script, it prints the files of every
+ * target, each ended by a NUL character, for the shell runners.
  */
 class SourceTree
 {
@@ -52,8 +56,11 @@ class SourceTree
   // Flag of the script that adds one excluded path part; it takes a value.
   static FLAG_EXCLUDE = "--exclude";
 
+  // Flag of the script that makes every directory target follow the excludes of its project's settings.
+  static FLAG_PROJECT_EXCLUDES = "--project-excludes";
+
   // Usage line of the script.
-  static USAGE = "usage: source-tree.cjs [--exclude SUBSTRING]... TARGET...\n";
+  static USAGE = "usage: source-tree.cjs [--project-excludes] [--exclude SUBSTRING]... TARGET...\n";
 
   // Exit code of a finished listing.
   static EXIT_OK = 0;
@@ -207,21 +214,32 @@ class SourceTree
    *   - Writes the listing to stdout, and the usage line to stderr for a command line without a target.
    *   - Runs `git` as blocking subprocesses for every directory target, and may write to stderr, as `listFiles`
    *     does.
+   *   - With `--project-excludes`, reads the nearest `package.json` of every directory target from disk and runs
+   *     `git` as a blocking subprocess to find the checkout root.
    *
-   * @param {readonly string[]} argv - Arguments after the script name: `--exclude <part>` pairs and the targets.
+   * @param {readonly string[]} argv - Arguments after the script name: `--exclude <part>` pairs, the flag
+   *   `--project-excludes`, which lists every directory target without what its own project's settings exclude,
+   *   and the targets.
+   * @param {string} cwd - Directory the script runs in; project settings are looked up for targets resolved
+   *   against it.
    * @returns {number} Exit code of the run: 0 after the listing, 2 for a command line without a target.
    */
-  static main(argv) {
+  static main(argv, cwd) {
     // the excluded parts and the targets, in the order given
     /** @type {string[]} */
     const excludes = [];
     /** @type {string[]} */
     const targets = [];
+    let isFollowingProject = false;
     let index = 0;
     while (index < argv.length) {
       if (argv[index] === SourceTree.FLAG_EXCLUDE && index + 1 < argv.length) {
         excludes.push(argv[index + 1]);
         index += 2;
+      }
+      else if (argv[index] === SourceTree.FLAG_PROJECT_EXCLUDES) {
+        isFollowingProject = true;
+        index += 1;
       }
       else {
         targets.push(argv[index]);
@@ -236,9 +254,47 @@ class SourceTree
     }
 
     // NUL-ended so that any file name survives the shell's read loop
-    const listed = targets.flatMap((target) => [ ...SourceTree.listTarget(target, excludes) ]);
+    const listed = targets.flatMap((target) => {
+      const fromProject = isFollowingProject ? SourceTree.listProjectExcludes(target, cwd) : [];
+      return [ ...SourceTree.listTarget(target, [ ...fromProject, ...excludes ]) ];
+    });
     process.stdout.write(listed.map((filePath) => `${filePath}${SourceTree.GIT_PATH_END}`).join(""));
     return SourceTree.EXIT_OK;
+  }
+
+
+  /**
+   * List the excludes of a target's project that apply to a scan of it.
+   *
+   * Guarantees:
+   *   - The result is always empty for a target that is not a directory, so a file named explicitly is listed
+   *     whatever the project's settings exclude.
+   *   - For a directory the result is exactly what the settings of the directory's own project give for it.
+   *
+   * Notes:
+   *   - Reads the file system and the nearest `package.json` of the target directory.
+   *   - Runs `git` as a blocking subprocess to find the checkout root.
+   *
+   * @param {string} target - File or directory path, as the caller spelled it.
+   * @param {string} cwd - Directory the path is relative to.
+   * @returns {string[]} The excludes of the settings of the project the target directory sits in that apply to a
+   *   scan of it; empty for a target that is not a directory, so a file named explicitly is listed whatever the
+   *   excludes say.
+   */
+  static listProjectExcludes(target, cwd) {
+    // Contract:
+    // For a target that is not a directory the result is ALWAYS empty, so a file named explicitly is listed
+    // whatever the project's settings exclude. For a directory the result is exactly what the settings of that
+    // directory's own project give for it, and no other exclude list contributes to it.
+
+    // guard: only a directory is scanned through its project's excludes; a named file is listed as named
+    const targetPath = path.resolve(cwd, target);
+    if (SourceTree.#statOf(targetPath)?.isDirectory() !== true) {
+      return [];
+    }
+
+    // the settings are looked up from the target, so a nested run finds the settings of its own project
+    return JscfConfig.load(targetPath).listExcludesFor(cwd, targetPath);
   }
 
 
@@ -420,5 +476,5 @@ module.exports.SourceTree = SourceTree;
 
 // run as a script, the module prints the listing; required as a module, it has no effect
 if (require.main === module) {
-  process.exitCode = SourceTree.main(process.argv.slice(2));
+  process.exitCode = SourceTree.main(process.argv.slice(2), process.cwd());
 }

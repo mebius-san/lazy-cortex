@@ -1,7 +1,7 @@
 ---
 chapter_type: troubleshooting
 summary: Common failure modes across lazycortex-core skills — symptoms, likely causes, and fixes.
-last_regen: 2026-12-06
+last_regen: 2026-12-09
 diagram_spec:
   anchor: "Diagnostic flowchart"
   request: "Top-level router for the lazycortex-core troubleshooting entries: one root decision node asking which symptom group the reader is in, branching to ten group nodes and stopping there — no per-entry leaves. The groups are: install-or-setup (Python floor, plugin cache, settings writes, daemon supervisor and run_here map, scaffold registry, generic iteration loops, audit and doctor findings), agent-models (tier routing, scope flags, floor env, duplicate keys, seed data gaps), mcp-or-security (allow-mcp server resolution, mark-public gates, pre-commit hook), git-coordination (staging lock, pathspec discipline), expert-runtime (dispatch payloads, collect and cancel status, preflight validation, spawn timeouts, stream-idle watchdog re-spawns, unpinned models, plugin-path resolution, stale source paths at claim time), routines (register and unregister, name format, protocol offers), daemon-or-runtime (stale daemon, halts and recovery, remote-sync backoff, post-push hook), memory (persona marking, note frontmatter, index and reflect sources, worker import errors), log-clean (log dir resolution, commit recording), and migration (moving off the retired lazycortex-log plugin). Each group node names the section of this page the reader should jump to; the individual entry headings on the page are the leaves and are not repeated in the diagram."
@@ -42,8 +42,8 @@ source_skills:
   - lazy-runtime.preflight
   - lazy-runtime.recover
   - lazy-runtime.tick
-source_sha: 10059b9a2d2c3c71a610021180fc8265a2cfdb1e
-surface_sha: 493d94acd157f78011e671cc6071cf41e47cbfdc21c37e5ec85aa460d6cb9883
+source_sha: 275a8792bb606368f9fd907844a60292a53ceba3
+surface_sha: 845e6f3dc5f213eba292f3005ffa1aaa4d26561b931d52d214a7802c122b29d4
 ---
 # Troubleshooting
 
@@ -1262,7 +1262,17 @@ Restart Claude Code, then re-run `/lazy-core.install`. For a cache problem, run 
 
 **Likely cause**: A `source` or `context` file named in the dispatch was deleted or renamed in the window between dispatch and the daemon pump actually claiming the job — the runtime resolves those paths only when it claims the job, not at dispatch time.
 
-**Fix**: Re-dispatch pointing at the path the file lives at now, or — when no file will reliably hold the content by the time the job is claimed — pass the content directly via `source_inline` / `context_inline` instead of a file path.
+**Fix**: Re-dispatch pointing at the path the file lives at now, or — when no file will reliably hold the content by the time the job is claimed — pass the content directly via `source_inline` / `context_inline` instead of a file path. If the job can legitimately run without that file, mark the entry `"optional": true` — a path missing at claim is then left out and the job runs; without the flag a missing path fails the job.
+
+---
+
+## `/lazy-expert.dispatch-job` refuses a `source_inline`, `context_inline`, or `protocols` value
+
+**Symptom**: `/lazy-expert.dispatch-job` returns an error about an inline value or a protocol entry, and no job is queued.
+
+**Likely cause**: A `source_inline` / `context_inline` value must be either the text itself or an object `{"text": "<text>", "embed": true}`. An object without a string `text`, with an `embed` that is not a boolean, or with any other key is refused, as is any other value type. A `protocols` entry must be a reference string or `{"ref": "<reference>", "embed": true}`.
+
+**Fix**: Pass plain text, or an object carrying exactly `text` (a string) and optionally `embed` (`true` or `false`). With `embed: true` the expert receives the text in its prompt at claim; with plain text it only finds the file in the job's `source/` or `context/` folder under the name you gave it. Then re-dispatch.
 
 ---
 

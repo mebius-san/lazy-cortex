@@ -335,7 +335,8 @@ class SettingsLocalizer:
       True when anything was added, False when the overlay already held the whole value.
 
     Raises:
-      ValueError: If the overlay holds a non-object on the way to the key.
+      ValueError: If the overlay holds a non-object on the way to the key, or at the key where the tracked value is
+        an object.
     """
     node = doc
     for part in key_path[:-1]:
@@ -352,6 +353,11 @@ class SettingsLocalizer:
     if leaf not in node:
       node[leaf] = copy.deepcopy(value)
       return True
+
+    # guard: an overlay non-object where the tracked object goes would drop that object with nothing to replace it
+    if isinstance(value, dict) and not isinstance(node[leaf], dict):
+      raise ValueError(f"local overlay holds {'.'.join(key_path)} as a non-object; "
+                       "it cannot take the tracked object")
     if isinstance(node[leaf], dict) and isinstance(value, dict):
       return cls._fill_missing(node[leaf], value)
     return False

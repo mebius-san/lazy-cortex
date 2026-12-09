@@ -133,7 +133,7 @@ conventions.
 
 ## Code Formatting
 - Use two spaces for indentation (except for continuation lines in parameter and argument lists, which align — see Multi-line Wrapping).
-- The line length limit is `max_line_length` in `package.json` → `"lazy-js"` → `"jscf"`, for code, comments and documentation blocks alike.
+- The line length limit is what `"${LAZYCORTEX_PYTHON:-python3}" <js-cli> config-get jscf --key max_line_length` prints (`<js-cli>` is the plugin's `bin/lazycortex-js` file under the root `"${LAZYCORTEX_PYTHON:-python3}" cli/cortex/lazy_js_locator.py root lazycortex-js` prints), for code, comments and documentation blocks alike.
 - In array literals, object literals, destructuring patterns and the braces of `import` / `export`, always put a space after the opening bracket and before the closing bracket. An empty literal has none.
 - Correct: `[ 1, 2, 3 ]`, `{ key: val }`, `[ ...items, last ]`, `const { mode, store } = options`, `import { readFile } from "node:fs/promises"`, `[]`, `{}`.
 - Incorrect: `[1, 2, 3]`, `{key: val}`, `[...items, last]`, `const {mode, store} = options`, `import {readFile} from "node:fs/promises"`, `[ ]`.
@@ -931,13 +931,13 @@ import {
 ## Magic Literals
 - **Every magic numeric or string literal used inline must be moved to an enum or a constant, or carry a `// waiver: <reason>` comment on the preceding line.** A "magic literal" is a value that encodes structural or domain meaning (a prefix, a tag, a threshold, a selector, a naming convention) but appears as a bare `"..."` or number at the use site. Declare it once — as an enum member when the value belongs to a finite named set, as a `static` constant of the class that owns it, or as a module-level constant when no class owns it.
 - **Applies to**: call arguments, comparisons, property and `Map` lookups, return values, compound-assignment right-hand sides, binary operations with a non-constant operand, and index or slice bounds beyond the trivial set. The value of an option in an object literal handed directly to a call is a call argument passed by name (`run({ timeoutMs: 5000 })`), and an operand of `||` / `&&` / `??` or a branch of a conditional expression is judged where the whole expression stands (`return isWide ? 9 : columns`).
-- **Auto-exempt numeric values** (no constant required): `-1`, `0`, `0.25`, `0.5`, `1`, `2`, `4`. Extend per-project with `allowed_magic_numbers` under `package.json["lazy-js"]["jscf"]` (merged onto this set — use for domain constants like angles `[ 45, 90, 180, 270, 360 ]`).
+- **Auto-exempt numeric values** (no constant required): `-1`, `0`, `0.25`, `0.5`, `1`, `2`, `4`. Extend per-project with `allowed_magic_numbers` under `package.json["lazy-js"]["jscf"]` (merged onto this set — use for domain constants like angles `[ 45, 90, 180, 270, 360 ]`); `"${LAZYCORTEX_PYTHON:-python3}" <js-cli> config-get jscf --key allowed_magic_numbers` prints what the project lists.
 - **Auto-exempt strings** (no constant required):
   - Empty string `""`.
   - Underscore markers: `"_"`, `"__"`.
   - Strings made entirely of whitespace or punctuation (e.g., `" "`, `", "`, `": "`, `"."`, `"\n"`, `"/"`).
   - Strings containing `{`, `}`, or `%` (format placeholders).
-  - `"null"`, `"undefined"`, `"NaN"` (serializer idioms). Extend per-project with `allowed_magic_strings` (merged onto this set).
+  - `"null"`, `"undefined"`, `"NaN"` (serializer idioms). Extend per-project with `allowed_magic_strings` under `package.json["lazy-js"]["jscf"]` (merged onto this set); `"${LAZYCORTEX_PYTHON:-python3}" <js-cli> config-get jscf --key allowed_magic_strings` prints what the project lists.
 - **Auto-exempt contexts** (no constant required — the checker mirrors this list exactly):
   - Default values of parameters and of destructured options (`{ mode = "strict" } = {}`).
   - Module specifiers of `import`, `export … from` and `import()`, and directives (`"use strict"`).

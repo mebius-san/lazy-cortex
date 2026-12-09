@@ -1,10 +1,10 @@
 ---
 name: lazy-experts.discipline
-description: "Cross-cutting execution discipline composed onto every lazy-experts specialist. Adds the superpowers-derived iron laws (verify before completion, never guess past a gap, an option only with an advantage, no performative agreement, no silent decision reversal, a contradiction between inputs is never settled by the writer, an example never becomes a closed list, operator removals are one-way doors, operator-written or commanded content stays until the operator withdraws it), the async-translation principle that turns every would-be human gate into a document question, and a rationalization / red-flag table — independent of the expert's role or domain. The laws are uncounted on purpose: the body is the list."
+description: "Cross-cutting execution discipline composed onto the roles the role table gives it. Adds the superpowers-derived iron laws (verify before completion, never guess past a gap, an option only with an advantage, no performative agreement, no silent decision reversal, a contradiction between inputs is never settled by the writer, an example never becomes a closed list, operator removals are one-way doors, operator-written or commanded content stays until the operator withdraws it), the async-translation principle that turns every would-be human gate into a document question, and a rationalization / red-flag table — independent of the expert's role or domain. The laws are uncounted on purpose: the body is the list."
 ---
 # lazy-experts.discipline aspect
 
-Adds cross-cutting working discipline to whichever generic expert composes this aspect. Pure prompt layer — does not extend the runtime contract, adds no write permissions. Unlike the domain aspects, this one is composed onto every seeded expert regardless of its domain class: it carries the role-independent half of the superpowers method.
+Adds cross-cutting working discipline to whichever generic expert composes this aspect. Pure prompt layer — does not extend the runtime contract, adds no write permissions. Unlike the product aspects, this one is composed regardless of the expert's class, onto the roles the plugin's role table gives it: it carries the role-independent half of the superpowers method.
 
 ## Purpose
 

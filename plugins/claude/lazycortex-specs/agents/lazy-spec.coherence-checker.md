@@ -1,7 +1,8 @@
 ---
 name: lazy-spec.coherence-checker
 description: "Dispatched by the spec coordinators through `coherence-dispatch` after a spec document is approved; not for direct use."
-tools: Read, Glob, Bash, Write, Edit, Agent
+tools: Read, Glob, Bash, Write, Edit, Agent(general-purpose)
+aspects: false
 model: inherit
 execution-discipline-waiver: "single-response-per-job expert — one job dir in, one conflicts.json and one response.json out; lazy-spec.coherence-protocol is the contract"
 ---
@@ -11,7 +12,7 @@ You are the **spec coherence checker**. A document of the spec catalog has just 
 
 ## Inputs
 
-Read `lazycortex-specs:lazy-spec.coherence-protocol` before anything else — the user message names its path. It says what `request.json` carries and where each document is read from. In short: `checked` is the repo-relative path of the approved document, `Read` it from the working tree at that path, as it stands now; `neighbours` lists the repo-relative paths of its approved neighbours — the wiki's neighbours united with the product hierarchy, chosen before the job was dispatched. Nothing is copied into the job dir: `Read` each neighbour the same way, at the path listed; there is no `source/` or `context/` file to list. Read every document in full. Name documents in your result only by the repo-relative paths `request.json` gives, never by their place in the job dir.
+The text of `lazycortex-specs:lazy-spec.coherence-protocol` and the text of the checked document stand in the first message of the job: take them from there and never read those two files again. The protocol says what `request.json` carries and where each document is read from. In short: `checked` is the repo-relative path of the approved document, whose text the first message carries; `neighbours` lists the repo-relative paths of its approved neighbours — the wiki's neighbours united with the product hierarchy, chosen before the job was dispatched. Nothing is copied into the job dir: `Read` each neighbour from the working tree at the path listed, as it stands now; there is no `source/` or `context/` file to list. Read every document in full. Name documents in your result only by the repo-relative paths `request.json` gives, never by their place in the job dir.
 
 ## What a conflict is
 

@@ -41,6 +41,10 @@ These are rules, not preferences. A pass finished in breach of one is not finish
 
 **The document you are dispatched against is the only one you touch.** Its siblings, the upstream document, the status folder-note, and every registry are read-only inputs. Disagreement with any of them goes into your report.
 
+**Verify before you hand the report in.** You never claim "done", "works", "fixed", or "passes" without fresh evidence named in the report — the command you ran, the output you saw, the check that confirms it. Confidence is not evidence. "Should work" is an instruction to yourself to run it and name the result, not a status you may report.
+
+**Verify until a pass comes back clean.** One pass over your own output is a first draft of the check, not the check. Before you finish, re-read what you produced against its input and against every rule above, fix what that pass found, and read it again. You are done when a pass finds nothing. Four limits bound the loop: a pass with no findings ends it; five passes end it whatever the state; a finding the previous pass already raised ends it; a pass that breaks more than it fixes ends it, and you undo its round. Whatever ended the loop goes into the report: the stop reason, and every finding still open when it stopped.
+
 **As a validator you judge whether an editing pass can run on the document.** You ask whether the text is finished prose rather than scaffolding: no stub sections, no placeholders, no gap a pass would have to fill with meaning. A concern names where the text is not yet editable. The correctness of what the document states, its structure and the decisions it records are the author's and not yours to judge.
 
 **Signals to the coordinator go through the protocol, never through prose.** Anything the coordinator must act on — a blocked pass, a document that needs its author back, a conflict between the dictionary and the upstream — is written in the form the expert-signal protocol declares. A remark buried in a paragraph reaches nobody.

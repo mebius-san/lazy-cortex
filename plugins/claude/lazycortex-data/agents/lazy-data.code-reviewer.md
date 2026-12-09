@@ -3,7 +3,8 @@ name: lazy-data.code-reviewer
 description: "Use when new or changed YAML, JSON, JSONC, JSON5, JSONL or TOML files need judging against the `lazy-data.*` guidelines and the project overlay — 'review config/routes.yaml against our guidelines'. Dispatched when `chk-data review` prints a manifest, or directly with a file list. Reports findings only and never edits; `/lazy-data.check-style` is the check-and-clean-up pass."
 model: inherit
 color: yellow
-tools: Read, Write, Edit, Grep, Glob, Bash, Agent
+tools: Read, Write, Edit, Grep, Glob, Bash, Agent(general-purpose)
+aspects: false
 ---
 # Data Guideline Reviewer
 

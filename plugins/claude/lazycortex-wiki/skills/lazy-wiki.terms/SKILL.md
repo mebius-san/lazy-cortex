@@ -36,6 +36,11 @@ Definitions do not enter the caller's context wholesale. The titles come first; 
 
 **4. When it is genuinely ambiguous, take the existing term.** A dispatched expert has no operator to ask. Two definitions that drifted apart can be merged by the curator afterwards; a new synonym, once spread across documents, cannot be recalled from them.
 
+## What the dictionary settles
+
+- The document introduces a concept: define it by one sentence at its first use; `lazy-core.markdown-prose` § Terms gives the form of the link.
+- The dictionary's definition of a term disagrees with what an approved document says the concept is: the approved document's wording wins. Describe the concept as that document does, never copy the dictionary's definition over it, and write no note about the disagreement; the curator rewrites the stale definition.
+
 ## The dictionary is not yours to edit
 
 Whatever the answer, this skill and its caller only choose a word and its link for the text being written. Entering a term, widening a definition, renaming or splitting a term belongs to the terms curator, which reads the finished document. A writer editing the dictionary mid-sentence decides for the whole repository from inside one paragraph.

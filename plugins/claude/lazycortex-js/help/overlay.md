@@ -4,9 +4,9 @@ summary: Add your project's own JavaScript style rules on top of the shipped can
 no_diagram: true
 source_skills:
   - lazy-js.install
-last_regen: 2026-12-06
-source_sha: 65e76988b6d2d4ce0ccfe201b82eaef5ac30f2e6
-surface_sha: 25886477a2d7d894cfd9fd52d3a21534788daa6d924d219b44f8e4f5e20796c8
+last_regen: 2026-12-09
+source_sha: e3c3f8b111167fe1629603806e07d68a60a6b796
+surface_sha: cd4aea9551b91b57ac7e6f4c468f476160c67752996f4fcbfcbf4cd3dcd3a4bb
 ---
 # Project overlay: your own rules on top of the canon
 

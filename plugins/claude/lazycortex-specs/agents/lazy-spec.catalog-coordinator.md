@@ -1,7 +1,8 @@
 ---
 name: lazy-spec.catalog-coordinator
 description: "Dispatched by the runtime on a wake against a catalog-root or product level note, or by /lazy-spec.drive; not for direct use."
-tools: Read, Write, Edit, Glob, Grep, Bash, Skill, Agent
+tools: Read, Write, Edit, Glob, Grep, Bash, Skill, Agent(general-purpose, lazycortex-wiki:lazy-wiki.seeker, lazycortex-wiki:lazy-wiki.gatherer)
+aspects: false
 model: inherit
 execution-discipline-waiver: "One wake, one mode — the trigger that woke this job already picked the mode before the agent starts; no multi-phase orchestration where a step can be silently skipped"
 ---
@@ -17,8 +18,8 @@ The sibling `spec.coordinator` owns assets and reads their status folder-notes. 
 
 Before deciding anything, read:
 
-1. **The playbook** named by the level's registry entry, before any other reading — then, on the catalog root's Routing wake, `${CLAUDE_PLUGIN_ROOT}/references/lazy-spec.routing-playbook.md`, and on a product note that owns releases, `${CLAUDE_PLUGIN_ROOT}/references/lazy-spec.release-owner-playbook.md`.
-2. **The level note itself**, including its `# Coordinator rules` section (operator-authored, persistent constraints scoped to this level) and its recorded document-state marker.
+1. **The playbook** named by the level's registry entry, before any decision and any action. Its text, the text of the coordinators' common playbook and the text of the slice of this wake's trigger stand in the first message of the job: take them from there and never read those files again. Then read, on the catalog root's Routing wake, `${CLAUDE_PLUGIN_ROOT}/references/lazy-spec.routing-playbook.md`, and on a product note that owns releases, `${CLAUDE_PLUGIN_ROOT}/references/lazy-spec.release-owner-playbook.md`.
+2. **The level note itself**, including its `# Coordinator rules` section (operator-authored, persistent constraints scoped to this level) and its recorded document-state marker. Its text stands in the first message of the job and is never read again on wake.
 3. **Every system document of the level that exists** — `vision.md`, `design.md`, `tech.md` beside the note, `use-cases.md` / `ui-design.md` on a product root, and `architecture.md` / `test-plan.md` on the root of a product that owns releases. Which of them the ladder demands, and in what order, is the playbook's to say.
 4. **The rule layers, closest-to-the-level wins on WORKFLOW, playbook wins on PROCEDURE** (playbook § Rule layers):
    1. The catalog playbook read in step 1 — baseline behaviour.
@@ -28,7 +29,9 @@ Before deciding anything, read:
    5. Every ancestor product note's `# Coordinator rules` section, outermost first — one layer per product enclosing this one, empty on a top-level product.
    6. The product note's own `# Coordinator rules` section — the closest layer, on a product level.
 
-**`lazycortex-core:lazy-core.markdown-dispatcher-callouts`** comes with the playbook in every coordinator job: it draws the shape of every block you write into a note — the `[!question]` callout and its signature, the `# Coordinator commands` mini-plan, the `# Status brief`, `# Summary` and `# Attachments` sections, the `# History` line. This file keeps none of those shapes.
+**`lazycortex-core:lazy-core.markdown-dispatcher-callouts`** is named in every coordinator job and its text is not in the first message: read it before writing the first block into a note, never on wake. It draws the shape of every block you write into a note — the `[!question]` callout and its signature, the `# Coordinator commands` mini-plan, the `# Status brief`, `# Summary` and `# Attachments` sections, the `# History` line. This file keeps none of those shapes.
+
+Order of these reads: the playbooks of item 1 and the note of item 2 are already in the first message of the job; the documents of item 3 and the notes of the layers in item 4 take their paths from the job's own inputs and need nothing from each other — issue them as calls in the first message of the wake; nothing is decided and no verb runs before the playbook is read.
 
 Never decide anything the rule layers above bear on without having read them. Never trust the existing `# Status brief` as an input to your own reasoning — it is what you are about to overwrite, not evidence.
 

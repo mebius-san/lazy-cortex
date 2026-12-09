@@ -39,7 +39,7 @@ workers:
 
 ### Line length (`line-length`)
 
-- At most `max_line_length` characters (`[data.dcf]` of `project.toml`).
+- At most `max_line_length` characters — the limit `"${LAZYCORTEX_PYTHON:-python3}" <data-cli> config-get dcf --key max_line_length` prints (`<data-cli>` is the plugin's `bin/lazycortex-data` file under the root `"${LAZYCORTEX_PYTHON:-python3}" cli/cortex/lazy_data_locator.py root lazycortex-data` prints).
 - A line whose overflow is one unbreakable token — a URL, a hash — is accepted as it is. Everything else is wrapped: a long text goes into a block scalar.
 - The content of a literal or folded block scalar is the author's own layout and is not checked.
 

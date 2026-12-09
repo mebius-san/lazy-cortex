@@ -161,6 +161,20 @@ _TRIGGER_PROTOCOLS: dict[str, tuple[str, ...]] = {
 }
 # The protocols of a coordinator job whose trigger has no slice of its own.
 _COMMON_PROTOCOLS: tuple[str, ...] = ( ReviewProtocol.COORDINATION_PLAYBOOK, ReviewProtocol.DISPATCHER_CALLOUTS )
+# The protocols a coordinator job is handed by name; every other protocol of the job is handed over as text.
+_NAMED_PROTOCOLS: frozenset[str] = frozenset({ ReviewProtocol.DISPATCHER_CALLOUTS })
+
+# The keys of a bundle entry the dispatcher marks so the runtime hands it to the expert as text: a protocol named as
+# an object carries its reference and the mark, and a source path entry carries the mark beside its path.
+_LINK_REF = "ref"
+_LINK_EMBED = "embed"
+
+# The payload key naming the wake trigger a coordinator job was queued for.
+PAYLOAD_TRIGGER = "trigger"
+# The payload key naming the failed coordinator job a repair dispatch replaces.
+RETRY_OF = "retry_of"
+# The trigger a repair dispatch carries when the failed job's own trigger cannot be read.
+DEFAULT_RETRY_TRIGGER = _Trigger.OPERATOR_EDIT
 
 
 # --------------------------------------------------------------- settings + bot-identity
@@ -414,10 +428,8 @@ def _has_buried_operator_commit(repo: Path,
     if record.sha == last_seen:
       return False
 
-    # a commit by the coordinator or the review bot proves everything older in the window was already handled
-    # limit: with two coordinator commits in one watch tick, the older one ends the scan even when its wake
-    # began before an operator edit committed ahead of it, so that edit is never rescued; have the coordinator
-    # carry the sha its wake judged in a commit trailer and end the scan at that sha, not at the first boundary
+    # the newest commit by the coordinator or the review bot ends the scan: its wake counts as having judged the rest
+    # limit: one coordinator commit per watch tick, else end the scan at a judged-sha trailer the coordinator writes
     if is_bot_email(record.author_email, boundary_emails):
       return False
 
@@ -899,12 +911,21 @@ def _is_under_review(current_report: dict, markers: dict) -> bool:
       markers.get(JobMarker.PENDING_WAKE))
 
 
-def _dispatch(repo: Path, asset_note: Path, trigger: str, dedup_key: str) -> dict:
+def _dispatch(repo: Path,
+              asset_note: Path,
+              trigger: str,
+              dedup_key: str,
+              *,
+              retry_of: str | None = None,
+              landing: dict | None = None) -> dict:
   """
   Queue one coordinator job for `asset_note` and stamp the runtime marker.
 
-  The queued job carries the common coordinator playbook and, when the wake's trigger has one, the playbook slice
-  that trigger needs.
+  The queued job carries the common coordinator playbook, the playbook slice the wake's trigger needs when it has
+  one, and the landing playbook when the wake carries a `landing`.
+
+  The runtime hands the expert as text those playbooks and the note itself; the dispatcher-callouts protocol is
+  handed over by name.
 
   Notes:
     - Stamps the `coordinator_job` marker with the queued job; for a `job-done` trigger the same write consumes the
@@ -915,6 +936,10 @@ def _dispatch(repo: Path, asset_note: Path, trigger: str, dedup_key: str) -> dic
     asset_note: The reviewed document's path.
     trigger: The `_Trigger` token this wake carries.
     dedup_key: Caller-built dedup key for the core queue.
+    retry_of: The id of the failed coordinator job this one replaces, carried in the payload; `None` for a first
+      dispatch.
+    landing: The landing the postman already made and committed for this wake, carried in the payload under
+      `landing`; `None` for a wake without one, whose payload then has no `landing` key.
 
   Returns:
     `{"action": "dispatched", "trigger", "job_id"}`.
@@ -930,9 +955,13 @@ def _dispatch(repo: Path, asset_note: Path, trigger: str, dedup_key: str) -> dic
   # assemble and queue the coordinator job's wire bundle
   bundle = {
       JobKey.EXPERT: _COORDINATOR_EXPERT,
-      JobKey.PAYLOAD: { JobKey.TARGET_FILE: str(asset_note), "trigger": trigger },
+      JobKey.PAYLOAD: {
+          JobKey.TARGET_FILE: str(asset_note), PAYLOAD_TRIGGER: trigger,
+          **({ RETRY_OF: retry_of } if retry_of else {}),
+          **({ JobKey.LANDING: landing } if landing is not None else {}),
+      },
       # the note is named, never copied: the pump checks it at claim and the doctor sees it vanish
-      JobKey.SOURCE: [ { JobKey.PATH: _to_repo_rel(asset_note, repo).as_posix() } ],
+      JobKey.SOURCE: [ { JobKey.PATH: _to_repo_rel(asset_note, repo).as_posix(), _LINK_EMBED: True } ],
       JobKey.DEDUP_KEY: dedup_key,
 
       # Domain(review.coordinator):
@@ -941,13 +970,29 @@ def _dispatch(repo: Path, asset_note: Path, trigger: str, dedup_key: str) -> dic
       # operator's channel, and the playbook slice its trigger alone needs. The opening rules are the slice of a
       # review entry, the command chapter the slice of a command wake. A job-done or operator-edit job has no
       # slice of its own and is handed the common playbook and the markdown shapes alone.
-      # The remaining slices (report, landing, dispatch reference) are never handed over up front; the
-      # coordinator reads them on demand when a condition the common playbook names calls for them.
+      # The one exception is the landing slice. When the wake's request carries a landing, the finished work was
+      # already landed and committed before the coordinator was woken, and the wake tells the coordinator so; such
+      # a job is handed the landing slice up front, beside the common playbook, the markdown shapes and the
+      # trigger's own slice, and only then. A wake without a landing is handed the common playbook, the markdown
+      # shapes and its trigger's own slice, and nothing else.
+      # The report slice and the dispatch reference are never handed over up front, and neither is the landing
+      # slice on a wake that carries no landing; the coordinator reads them on demand when a condition the common
+      # playbook names calls for them.
+      # The common playbook, the trigger's slice, the landing slice when it applies and the document under review
+      # are handed to the coordinator as text in its first message. The markdown shapes of the operator's channel
+      # are handed by name: the coordinator reads them before it writes its first block.
 
-      # the common playbook, the channel's markdown part and the trigger's own slice, folded into the job's
-      # config.json on top of whatever the daemon already unions in from the routine registration
+      # the common playbook, the channel's markdown part and the trigger's own slice, plus the landing playbook
+      # when the wake carries a landing, folded into the job's config.json on top of whatever the daemon already
+      # unions in from the routine registration
       # (`dev.plugin-boundaries.md` § 1c)
-      JobKey.PROTOCOLS: list(_TRIGGER_PROTOCOLS.get(trigger, _COMMON_PROTOCOLS)),
+      JobKey.PROTOCOLS: [
+          ref if ref in _NAMED_PROTOCOLS else { _LINK_REF: ref, _LINK_EMBED: True }
+          for ref in (
+              *_TRIGGER_PROTOCOLS.get(trigger, _COMMON_PROTOCOLS),
+              *([ ReviewProtocol.LANDING_PLAYBOOK ] if landing is not None else []),
+          )
+      ],
   }
   job_id = str(core_dispatch_job(repo, bundle).get(JobKey.JOB_ID, ""))
 
@@ -962,17 +1007,86 @@ def _dispatch(repo: Path, asset_note: Path, trigger: str, dedup_key: str) -> dic
   return { "action": "dispatched", "trigger": trigger, "job_id": job_id }
 
 
-def dispatch_job_done(repo: Path, asset_note: Path, dedup_hint: str) -> dict:
+def dispatch_retry(repo: Path,
+                   asset_note: Path,
+                   trigger: str,
+                   failed_job: str,
+                   *,
+                   landing: dict | None = None) -> dict:
+  """
+  Queue a coordinator job again in place of one that ended without a result.
+
+  Guarantees:
+    - The queued job's payload names the failed job under `retry_of`, so a later sweep can tell a replacement from a
+      first dispatch and never replaces the same job twice.
+    - No second coordinator job is queued while a live one owns the document: the call returns
+      `{"action": "noop"}` and queues nothing.
+    - A `landing` given to the call travels verbatim in the replacement's payload under `landing`, beside `retry_of`,
+      and the replacement is handed the landing playbook; without `landing` the payload has no `landing` key and the
+      playbooks are exactly those of the trigger. The retry path reads that key from a failed job's request to hand
+      the same landing on.
+
+  Notes:
+    - Reads the document's marker store to look for a live coordinator job before anything is queued.
+    - Queues the replacement job through the `lazycortex-core` CLI.
+    - Writes the document's `coordinator_job` marker with the new job id once the job is queued; no document
+      write and no commit happens.
+
+  Args:
+    repo: Repository root.
+    asset_note: The reviewed document's path.
+    trigger: The wake trigger the failed job carried.
+    failed_job: The id of the failed coordinator job, carried in the new job's payload under `retry_of`.
+    landing: The landing the failed job's request held, carried in the new job's payload beside `retry_of` so the
+      retry sees what the first attempt saw; `None` when the failed job carried none, and the payload then has no
+      `landing` key.
+
+  Returns:
+    `{"action": "noop"}` when a live coordinator job already owns the document, else
+    `{"action": "dispatched", "trigger", "job_id"}`.
+
+  Raises:
+    RuntimeError: When the `lazycortex-core` CLI cannot be resolved or its dispatch call exits non-zero.
+    OSError: When the marker store cannot be read to look for a live coordinator, the `lazycortex-core` CLI cannot
+      be launched, or the marker cannot be written once the job is queued.
+    ValueError: When the document lies outside the repository or the queue call's answer cannot be read.
+  """
+
+  # Contract:
+  # The queued job's payload MUST name the failed job under `retry_of`; callers read that key to tell a
+  # replacement from a first dispatch and to never replace the same failed job twice.
+
+  # Contract:
+  # A retry NEVER queues a second coordinator job while a live one owns the document: it returns
+  # `{"action": "noop"}` and queues nothing.
+
+  # Contract:
+  # A `landing` given to the call travels verbatim in the replacement job's request payload under `landing`,
+  # beside `retry_of`, and the replacement is handed the landing playbook; a call without `landing` queues a
+  # replacement whose payload has no `landing` key and whose playbooks are exactly those of its trigger. The retry
+  # path reads that key from a failed job's request to hand the same landing on, so a replacement sees what the
+  # first attempt saw.
+
+  # guard: a live coordinator job already owns the document; at most one runs per document
+  if query_live_coordinator(repo, asset_note):
+    return { "action": "noop" }
+
+  # one queued replacement per failed job, so a re-run of the same repair folds into it
+  return _dispatch(repo, asset_note, trigger, f"retry:{failed_job}", retry_of = failed_job, landing = landing)
+
+
+def dispatch_job_done(repo: Path, asset_note: Path, dedup_hint: str, *, landing: dict | None = None) -> dict:
   """
   Dispatch a `job-done` coordinator wake directly, without a git item.
 
   The postman calls this for a document whose coordinator job is not live once a writer's job
   goes DONE: no payload commit is made any more, so no git-watch item can carry the wake — the
-  postman raises the sidecar flag and queues the coordinator itself. The coordinator lands the payload with
-  `collect-job` inside its own wake and commits once.
+  postman raises the sidecar flag and queues the coordinator itself. A wake without `landing` has the coordinator
+  land the payload with `collect-job` inside its own wake and commit once; a wake with `landing` hands over a
+  landing the postman already made and committed.
 
   Guarantees:
-    - At most one coordinator job runs per document across both dispatch paths: a live
+    - At most one coordinator job runs per document across every dispatch path: a live
       tracked job blocks a new dispatch, and a terminal or vanished one is cleared before
       this call queues its own job.
     - The decision NEVER reads a failed lookup as "no job is running": when the marker store exists but cannot be
@@ -980,11 +1094,18 @@ def dispatch_job_done(repo: Path, asset_note: Path, dedup_hint: str) -> dict:
       anything is queued; the `OSError` propagates, the core dispatch is not called and nothing is written.
     - The pending wake is consumed only once the coordinator job is queued: when the queue call raises, the wake
       is still raised, so a later tick dispatches it.
+    - A `landing` given to the call travels verbatim in the queued job's payload under `landing`, and the job is
+      handed the landing playbook; without `landing` the payload has no `landing` key and the playbooks are exactly
+      those of the trigger. The coordinator reads the presence of that key to know the finished jobs are already
+      landed and committed.
 
   Args:
     repo: Repository root.
     asset_note: The reviewed document's path.
     dedup_hint: Stable token for the core queue's dedup key (e.g. the DONE job ids).
+    landing: The landing the postman already made and committed, carried in the job's payload under `landing` with
+      the landing playbook attached; `None` for a wake the coordinator lands itself, whose payload then has no
+      `landing` key.
 
   Returns:
     `{"action": "noop"}` when a live coordinator job already owns the document, or
@@ -999,13 +1120,19 @@ def dispatch_job_done(repo: Path, asset_note: Path, dedup_hint: str) -> dict:
   """
 
   # Contract:
-  # At most one coordinator job runs per document across both dispatch paths: a
+  # At most one coordinator job runs per document across every dispatch path: a
   # `coordinator_job` marker naming a bundle that is still running blocks a new dispatch,
   # while one naming a finished, dead, cancelled, or vanished bundle is cleared before this
   # call queues its own job. The decision NEVER reads a failed lookup as "no job is running": when the marker store
   # exists but cannot be read, or reads but is no store (not UTF-8 text, not valid JSON, not a JSON object), the wake
   # is refused before anything is queued; the `OSError` propagates, the core dispatch is not called and nothing is
   # written.
+
+  # Contract:
+  # A `landing` given to the call travels verbatim in the queued job's request payload under the key `landing`,
+  # and the job is handed the landing playbook; a call without `landing` queues a job whose payload has no
+  # `landing` key and whose playbooks are exactly those of its trigger. The coordinator reads the presence of that
+  # key to know the finished jobs are already landed and committed.
 
   # same one-live-job mutex as the git path: a running bundle keeps the turn, a terminal
   # one is cleared and this same call goes on to dispatch; a sidecar that cannot be read refuses the wake
@@ -1025,7 +1152,7 @@ def dispatch_job_done(repo: Path, asset_note: Path, dedup_hint: str) -> dict:
   # wake MUST still be raised, so a later tick dispatches it.
 
   # queue the coordinator job; only a queued job consumes the wake
-  return _dispatch(repo, asset_note, _Trigger.JOB_DONE, dedup_key)
+  return _dispatch(repo, asset_note, _Trigger.JOB_DONE, dedup_key, landing = landing)
 
 
 def _dispatch_path(repo: Path, raw_path: str, item: dict) -> dict:

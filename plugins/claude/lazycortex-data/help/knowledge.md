@@ -5,9 +5,9 @@ no_diagram: true
 source_skills:
   - lazycortex-data
   - data_blocks.py
-last_regen: 2026-12-03
-source_sha: 63a88d1c17b361b34ade8cf72619d720861f2434
-surface_sha: 3c14663dcbbb976d2b16d2dea917f4c524bffc0acbce7bd3ef9af4029df3d873
+last_regen: 2026-12-09
+source_sha: 8ad72feda85dd0966b9e7067577a6281904f9dcd
+surface_sha: 7a7ae9cf9261e76d447ed669cd0fef630abbdd86c6ac20aa7ebf62725c610538
 ---
 
 # Knowledge blocks in data files
@@ -18,7 +18,7 @@ You rarely call it yourself. The wiki's domain tooling calls it when it reads yo
 
 ## What's in this block
 
-**The `knowledge-blocks` verb of the plugin CLI** is the one entry point of the provider. Given a list of files and the comment headers that open a block, it reads each file and answers, per file, which blocks it holds and what each block describes. It finds `Contract:` and `Domain(...):` blocks written in `#` comments, in `//` comments and in `/* */` comments, so it covers every file type the plugin claims: `.yaml` and `.yml`, `.json`, `.jsonc`, `.json5`, `.jsonl` and `.toml`. Plain JSON has no comments, so in practice the blocks come from YAML, TOML, JSONC and JSON5 files.
+**The `knowledge-blocks` verb of the plugin CLI** is the one entry point of the provider. Given a list of files and the comment headers that open a block, it reads each file and answers, per file, which blocks it holds and what each block describes. It finds `Contract:` and `Domain(...):` blocks written in `#` comments, in `//` comments and in `/* */` comments, so it covers every file type the plugin claims: `.yaml` and `.yml`, `.json` (and `.webmanifest`, which is read as JSON), `.jsonc`, `.json5`, `.jsonl` and `.toml`. Plain JSON has no comments, so in practice the blocks come from YAML, TOML, JSONC and JSON5 files.
 
 **`data_blocks.py`** is the module behind the verb. It does the reading: it finds each marked block, works out which entry the block describes, and computes a fingerprint of that entry so a later reader can tell whether the entry changed since the block was written. Its answer is plain data, so the wiki's domain tooling never has to parse YAML, JSON or TOML itself.
 
@@ -56,7 +56,7 @@ Every block comes back with a digest of the entry it describes. The digest is bu
 The verb never fails a request because of one bad file. Each requested file gets its own entry in the answer:
 
 - A file that reads and parses carries its blocks.
-- A file that reads but does not parse is marked as not parsed and still carries its blocks, each with no entry name and the digest of the whole text.
+- A file that reads but does not parse, or a YAML file whose structure the reader cannot follow, is marked as not parsed and still carries its blocks, each with no entry name and the digest of the whole text.
 - A file that cannot be opened, is not valid UTF-8, or sits outside the repository (an absolute path, or one that leaves the repository root through `..`) is marked unreadable and carries no blocks. A path outside the repository is never opened at all.
 - For a file that is not valid text but is mostly lines of text, the answer also lists the headers it could still read around the damage. For a file that cannot be opened, or one in a wide encoding such as UTF-16, the header list is absent, and an absent list is never the same as an empty one: it means the file may hold anything.
 
@@ -70,7 +70,7 @@ The request is one JSON object on standard input: the list of files, relative to
 "${LAZYCORTEX_PYTHON:-python3}" <path-to-cli> knowledge-blocks --cwd <directory>
 ```
 
-The CLI file carries no exec bit and is not on `PATH`, so it is always run through an interpreter. Each file's entry holds whether it was readable and parsed and its list of blocks. A block carries its marker name, the editor line of its header, the comment lines, the name of the entry it describes and the entry's digest. Lines are counted the way an editor and git count them: only a line feed ends a line.
+The CLI file carries no exec bit and is not on `PATH`, so it is always run through an interpreter. The same CLI also serves two other verbs, `changed-files` and `config-get`, which belong to the checking side of the plugin (the checkers block) and are not part of this provider. Each file's entry holds whether it was readable and parsed and its list of blocks. A block carries its marker name, the editor line of its header, the comment lines, the name of the entry it describes and the entry's digest. Lines are counted the way an editor and git count them: only a line feed ends a line.
 
 ## How they work together
 

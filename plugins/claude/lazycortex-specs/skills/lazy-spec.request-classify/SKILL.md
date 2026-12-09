@@ -20,7 +20,7 @@ A markdown body OR a file path, optionally scoped to a product. The caller passe
 
 Closed meta classes are fixed: `task`, `spec`, `plan`, `feedback`, `unknown`. They never change between runs.
 
-Asset types are read at dispatch time from two layers: the plugin's shipped declarations in `${CLAUDE_PLUGIN_ROOT}/references/lazy-spec.asset-types.json` (`feature`, `change`, `bug`, `content`, `research`) and a product's own `products[<key>].asset_types` in `lazy.settings.json`, merged over the shipped set key-by-key. Operator-declared types appear alongside the shipped ones once `lazy-spec.add-asset-type` has written them (typical for non-software products: `characters`, `scenes`, `chapters`).
+Asset types are read at dispatch time from two layers: the plugin's shipped declarations in `${CLAUDE_PLUGIN_ROOT}/references/lazy-spec.asset-types.json` (`feature`, `change`, `bug`, `content`, `research`) and a product's own `asset_types` — the field of the record `"${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-specs" resolve-product effective <key>` prints — merged over the shipped set key-by-key. Operator-declared types appear alongside the shipped ones once `lazy-spec.add-asset-type` has written them (typical for non-software products: `characters`, `scenes`, `chapters`).
 
 Resolution rules:
 

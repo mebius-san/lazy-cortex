@@ -30,7 +30,7 @@ if TYPE_CHECKING:
 
 
 # waiver: the CLI entry names the marketplace ships, not reusable domain keys
-_CLI_NAMES = "core|specs|wiki|review|obsidian|experts|python"
+_CLI_NAMES = "core|specs|wiki|review|obsidian|experts|python|js|html|data"
 # a bare or path-prefixed CLI name followed by a verb; a `lazycortex-x:agent` reference has no
 # space after the name and never matches
 _BARE = re.compile(rf'(?<![\w/.-])(?:[^\s"\'`()]*/)?lazycortex-(?:{_CLI_NAMES})\s+(?P<verb>[a-z][a-z-]*)')

@@ -94,6 +94,9 @@ DECODE_ERRORS = "replace"
 # The lowest Node major version the plugin supports
 NODE_FLOOR = 24
 
+# Seconds a started subprocess may run before the check reads it as failed to answer
+SUBPROCESS_TIMEOUT = 30
+
 # The consumer settings files: the tracked one and its local overlay
 SETTINGS_REL = ".claude/lazy.settings.json"
 SETTINGS_LOCAL_REL = ".claude/lazy.settings.local.json"
@@ -503,6 +506,7 @@ class Check3ArtifactsPresent:
     "bin/js_review.py", "bin/js_install_phases.py", "bin/js_audit_checks.py", "bin/js_check_style_hook.py",
     "bin/js_blocks.py", "bin/js-blocks-parse.cjs", "bin/js_locator.py", "bin/source-tree.cjs",
     "bin/js_pch.py", "bin/lazycortex-js", "bin/js_changed_files.py", "bin/modules_spec.py", "bin/modules_check.py",
+    "bin/js_config_get.py", "bin/jscf/config-get.cjs",
     "bin/_cfg_modules.sh", "bin/_ensure_modules.sh", "bin/_ensure_env.sh", "bin/_job_cache.sh",
     "bin/tst-reporter.mjs", "bin/tst-cpu-yield.mjs", "bin/vendor/acorn/acorn.js", "bin/vendor/acorn/LICENSE",
     "bin/vendor/acorn/AUTHORS", "bin/vendor/acorn/VENDOR.md", "bin/vendor/acorn/acorn.d.ts",
@@ -836,18 +840,37 @@ class Check7Overlay:
 # ----------------------------------------------------------------------------------------
 class Check8Scaffold:
   """
-  Verify the scaffold registry rule registers the consumer-local copies of the JavaScript templates.
+  Audit check of the scaffold registry entries for the consumer-local copies of the JavaScript templates.
+
+  Reports whether the scaffold registry of the consumer repository lists every template path the plugin's own
+  manifest names. The registry belongs to the core plugin, which answers for the repository; a template counts
+  under any key of the registry.
+
+  Responsibilities:
+    - Read the plugin's manifest of consumer-local template paths.
+    - Start the core plugin's command line to obtain the registry.
 
   Attributes:
-    RULE_REL: Repo-relative path of the scaffold registry rule.
+    REGISTRY_REL: Repo-relative path of the scaffold registry file, as the core plugin names it.
     ENTRIES_REL: Plugin-relative path of the manifest naming the consumer-local template paths.
     TEMPLATES_KEY: The manifest key holding the template paths.
+    CORE_PLUGIN: Name of the core plugin that owns the verb.
+    CORE_CLI_REL: Path of the core command line inside the core plugin root.
+    VERB_ARGV: Command-line arguments that print the registry of a repository.
+    STATUS_KEY: Key of the outcome word in the verb's answer.
+    REGISTRY_KEY: Key of the registry in the verb's answer.
+    REASON_KEY: Key of the reason in the answer of a verb that could not read the registry file.
+    STATUS_ERROR: Outcome word of a registry file the verb could not read.
     consumer_dir: Absolute path to the consumer repository root.
   """
 
-  RULE_REL = ".claude/rules/lazy-core.scaffold.md"
+  REGISTRY_REL = ".claude/scaffold.registry.json"
   ENTRIES_REL = "templates/js/scaffold.entries.json"
   TEMPLATES_KEY = "templates"
+  CORE_PLUGIN = "lazycortex-core"
+  CORE_CLI_REL = Path("bin") / "lazycortex-core"
+  VERB_ARGV = ( "scaffold", "list", "--scope", "project", "--cwd" )
+  STATUS_KEY, REGISTRY_KEY, REASON_KEY, STATUS_ERROR = "status", "registry", "message", "error"
 
   def __init__(self, *, consumer_dir: Path) -> None:
     """
@@ -858,13 +881,53 @@ class Check8Scaffold:
     """
     self.consumer_dir: Path = consumer_dir
 
+  def _list_registry(self) -> dict:
+    """
+    Ask the core plugin for the scaffold registry of the repository.
+
+    Notes:
+      - Starts the core plugin's command line as a subprocess.
+
+    Returns:
+      The core plugin's answer as a JSON object, which reports instead of a registry when the registry file cannot
+      be read.
+
+    Raises:
+      CoreVerbError: The core plugin cannot be located, its verb cannot be started or does not answer in time, or its
+        answer is not a JSON object.
+    """
+    # guard: without the core plugin nobody reads the registry
+    try:
+      core, _stage = js_locator.plugin_root(self.CORE_PLUGIN, self.consumer_dir, sibling_base = PLUGIN_ROOT.parent)
+      argv = [ sys.executable, str(core / self.CORE_CLI_REL), *self.VERB_ARGV, str(self.consumer_dir) ]
+      done = subprocess.run(argv, capture_output = True, text = True, check = False, encoding = "utf-8",
+                            timeout = SUBPROCESS_TIMEOUT)
+    except (js_locator.PluginNotFoundError, OSError, subprocess.TimeoutExpired) as error:
+      raise CoreVerbError(str(error)) from error
+
+    # the answer is one JSON object, printed whether the verb could read the registry file or not
+    try:
+      answer = json.loads(done.stdout)
+    except ValueError as error:
+      raise CoreVerbError(done.stderr.strip() or f"scaffold list printed no JSON answer ({error})") from error
+
+    # guard: an answer of another shape holds no registry
+    if not isinstance(answer, dict):
+      raise CoreVerbError("scaffold list printed no JSON object")
+    return answer
+
   @answer_unreadable
   def run(self) -> Finding:
     """
-    Check that the scaffold rule body registers every consumer-local JavaScript template path.
+    Check that the scaffold registry lists every consumer-local JavaScript template path of the manifest.
+
+    Notes:
+      - Reads the plugin's scaffold manifest and starts the core plugin's command line as a subprocess.
 
     Returns:
-      Finding with severity PASS, WARN, or FAIL: FAIL when the plugin's own manifest is unreadable.
+      Finding with severity PASS, WARN or FAIL. FAIL when the plugin's own manifest is unreadable. WARN when the
+      core plugin cannot answer, the registry file cannot be read as a registry, or a template path of the manifest
+      is listed under no key of the registry.
     """
     # guard: without the shipped manifest the expected entries are unknown
     try:
@@ -873,10 +936,18 @@ class Check8Scaffold:
       return make_finding(Severity.FAIL, f"the plugin's {self.ENTRIES_REL} is unreadable: {error} — "
                                          f"{ROUTE_PLUGIN}")
 
-    # guard: the mirrored rule file is absent, so the install never ran here
-    rule = self.consumer_dir / self.RULE_REL
-    if not rule.exists():
-      return make_finding(Severity.WARN, f"{self.RULE_REL} not found — {ROUTE_INSTALL}")
+    # guard: a core verb that cannot answer leaves the registry unread, and its reason is told
+    try:
+      answer = self._list_registry()
+    except CoreVerbError as error:
+      return make_finding(Severity.WARN, f"cannot ask {self.CORE_PLUGIN} for the scaffold registry: {error} — "
+                                         f"install or enable the {self.CORE_PLUGIN} plugin, then {ROUTE_INSTALL}")
+
+    # guard: the registry file holds the operator's own entries beside the plugins', so one that cannot be read is
+    # repaired by hand
+    if answer.get(self.STATUS_KEY) == self.STATUS_ERROR:
+      return make_finding(Severity.WARN, f"{self.REGISTRY_REL} cannot be read as a registry: "
+                                         f"{answer.get(self.REASON_KEY)} — {ROUTE_BY_HAND}")
 
     # Domain(install.reconciliation):
     # # Scaffold registry entries for JavaScript templates hold literal consumer paths
@@ -885,11 +956,15 @@ class Check8Scaffold:
     # consumer; only the path of the consumer's own copy of a template, written at install time,
     # works. Which templates must be registered is whatever the plugin's own manifest lists.
 
-    # every consumer-local template path the manifest lists must stand in the rule body
-    body = read_consumer_text(rule)
-    absent = [ path for path in ( templates if isinstance(templates, dict) else {} ) if path not in body ]
+    # every template path any key lists; a repository with no registry file lists none
+    registry = answer.get(self.REGISTRY_KEY)
+    listed = { template for entries in ( registry.values() if isinstance(registry, dict) else () )
+               if isinstance(entries, dict) for template in entries }
+
+    # every consumer-local template path the manifest lists must stand in the registry
+    absent = [ path for path in ( templates if isinstance(templates, dict) else {} ) if path not in listed ]
     if absent:
-      return make_finding(Severity.WARN, f"{self.RULE_REL} does not register {absent} — {ROUTE_INSTALL}")
+      return make_finding(Severity.WARN, f"{self.REGISTRY_REL} does not register {absent} — {ROUTE_INSTALL}")
     return make_finding(Severity.PASS, f"scaffold registry registers the JavaScript templates of {self.ENTRIES_REL}")
 
 
@@ -1066,8 +1141,8 @@ class Check11Modules:
     # a node that does not tell its version is not judged: the runners decide when they run
     try:
       reported = subprocess.run([ node, self.VERSION_FLAG ], capture_output = True, text = True, check = False,
-                                encoding = "utf-8").stdout.strip()
-    except OSError:
+                                encoding = "utf-8", timeout = SUBPROCESS_TIMEOUT).stdout.strip()
+    except (OSError, subprocess.TimeoutExpired):
       return None, None
     version = reported.removeprefix(self.VERSION_PREFIX)
     major = version.partition(".")[0]
@@ -1422,15 +1497,16 @@ class Check17AgentModels:
       The verb's answer.
 
     Raises:
-      CoreVerbError: The core plugin cannot be located, its verb cannot be started or refuses, or its answer is
-        not a JSON object.
+      CoreVerbError: The core plugin cannot be located, its verb cannot be started, does not answer in time or
+        refuses, or its answer is not a JSON object.
     """
     # guard: without the core plugin nobody can tell which agents are dispatchable
     try:
       core, _stage = js_locator.plugin_root(self.CORE_PLUGIN, self.consumer_dir, sibling_base = PLUGIN_ROOT.parent)
       argv = [ sys.executable, str(core / self.CORE_CLI_REL), *self.VERB_ARGV, str(self.consumer_dir) ]
-      done = subprocess.run(argv, capture_output = True, text = True, check = False, encoding = "utf-8")
-    except (js_locator.PluginNotFoundError, OSError) as error:
+      done = subprocess.run(argv, capture_output = True, text = True, check = False, encoding = "utf-8",
+                            timeout = SUBPROCESS_TIMEOUT)
+    except (js_locator.PluginNotFoundError, OSError, subprocess.TimeoutExpired) as error:
       raise CoreVerbError(str(error)) from error
 
     # guard: a verb that refused says why on its stderr

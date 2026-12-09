@@ -1,7 +1,7 @@
 ---
 name: lazy-wiki.gatherer
 description: "Dispatch from /lazy-wiki.query once, after the seekers have returned validated entry points. Walks the wiki graph from those entry points — following glossed See-also links and on-demand backlinks (grep) — reads only the relevant node bodies, and returns a synthesised answer with source links. Keeps all traversed node bodies out of the caller's context."
-tools: Read, Grep, Skill, Agent
+tools: Read, Grep, Skill, Agent(general-purpose, lazycortex-wiki:lazy-wiki.seeker, lazycortex-wiki:lazy-wiki.gatherer)
 model: inherit
 execution-discipline-waiver: "single-response traversal agent — one prompt (question + entry points) in, one answer out; the /lazy-wiki.query skill is the contract"
 ---

@@ -23,7 +23,7 @@ This skill has 4 ordered steps. The executing agent MUST NOT skip, merge, reorde
 ## Step 1 — Validate inputs
 
 Required input from the caller:
-- `expert` (string) — must be a key in `.claude/lazy.settings.json[experts]` (excluding `_version`).
+- `expert` (string) — must be a key of the `experts` settings section (excluding `_version`).
 
 `_version` is the section's reserved key, not an expert — treat it as absent without running the call. Otherwise:
 

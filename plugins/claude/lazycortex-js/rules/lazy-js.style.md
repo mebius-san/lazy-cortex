@@ -14,7 +14,7 @@ Critical JavaScript-discipline reminders for any `.js` / `.mjs` / `.cjs` file. R
 
 ## Top-violated style rules
 
-- **2-space indentation**, **line length within `max_line_length`** (`package.json` → `"lazy-js"` → `"jscf"`), **double quotes**, **a semicolon after every statement**.
+- **2-space indentation**, **line length within `max_line_length`** (the limit `"${LAZYCORTEX_PYTHON:-python3}" <js-cli> config-get jscf --key max_line_length` prints), **double quotes**, **a semicolon after every statement**.
 - **Spaces inside brackets and braces**: `[ 1, 2 ]`, `{ key: val }`, `import { readFile } from "node:fs/promises"`; an empty literal has none. Call parentheses are not padded.
 - **Braces on every body; `else` / `catch` / `finally` start a line of their own**, never `} else {`. A class's `{` stands on its own line under `class`; every other brace ends its line.
 - **Modern forms only** — `const` by default, never `var`; `===`; `??` / `?.`, never a defaulting `||`; `for … of`, never `for … in` or `forEach`; ES modules with full specifiers (`"./types.js"`).
@@ -53,7 +53,7 @@ The moment of the work decides the scope of each run.
 | Before any commit | whole project (step 2) | local (step 3) |
 | Final gate (step 5) | whole project | whole suite |
 
-**Project-runner precedence.** `.claude/lazy.settings.json` may declare `js.check_cmd` / `js.test_cmd` — when either key is set, that command replaces `chk-js` / `tst-js` at every step below. A project rule or a `docs/guidelines/js/*.md` overlay declaring its own runner has the same effect; only the command differs, never the order.
+**Project-runner precedence.** The project may declare its own runner: `"${LAZYCORTEX_PYTHON:-python3}" <core-cli> settings-get js --key <key> --scope merged` prints it for the keys `check_cmd` and `test_cmd`, `null` when none is declared. A declared runner replaces `chk-js` / `tst-js` at every step below. A project rule or a `docs/guidelines/js/*.md` overlay declaring its own runner has the same effect; only the command differs, never the order. `<core-cli>` and `<js-cli>` are the `bin/lazycortex-core` and `bin/lazycortex-js` files under the roots `"${LAZYCORTEX_PYTHON:-python3}" cli/cortex/lazy_js_locator.py root <plugin>` prints for `lazycortex-core` and `lazycortex-js`.
 
 1. **`chk-js all <file>.js -q`** — the local check (jscf + cmp + tsc + eslint), after every task and every fix, on the files edited; for more than 3 files in one directory, `chk-js all <module-dir>/ -q`. Fix every violation before moving on, including the ones that were there before your edit. `jscf` findings are `note:` lines that leave the exit code at 0 — read the output.
 2. **`chk-js all -q`** — the whole-project check: when the implementation is complete, after each cycle of review and fixes, and before any commit — not after a single task or fix. No further work until clean.
@@ -75,7 +75,7 @@ One review dispatch carries the entire guideline canon regardless of how many fi
 
 - **Never run `eslint` / `tsc` / `node --check` directly** — all style/type validation goes through `chk-js`, which runs the pipeline in order with shared config. `chk-js pch <file>` (JetBrains IDE inspections) is outside `all` and runs only by hand: an expert job never runs it.
 - **Never run `node --test` directly** — use `tst-js`. The wrapper verifies the environment, refuses an empty scope and prints a stable summary.
-- **Name only the project's runners when telling the user how to run tests or checks** — `chk-js` / `tst-js` or the runner `js.check_cmd` / `js.test_cmd` declares. No alternative suggestions, no environment-setup lines beside them.
+- **Name only the project's runners when telling the user how to run tests or checks** — `chk-js` / `tst-js` or the declared runner. No alternative suggestions, no environment-setup lines beside them.
 - **`-q` on `chk-js` / `tst-js`: accepted, changes nothing** — both runners are quiet by themselves; the flag keeps one command line across the language plugins.
 - **Never disable or relax a checker rule without explicit user approval given in this conversation for that exact change** — `package.json["lazy-js"]["jscf"]` overrides, `check_*` set to `false`, `exclude` lists; a rule switched off, an `ignores` entry or a per-path override in `eslint.config.mjs`; `exclude`, a narrowed `include` or a relaxed strictness option in `tsconfig.json`; an edit to the install-managed bases under `cli/eslint/` and `cli/tsconfig/`; disabling a hook or a checker phase. The same holds per line (`// eslint-disable-next-line`, `// @ts-expect-error`); `/* eslint-disable */`, `// @ts-ignore` and `// @ts-nocheck` are never written. Fix the root cause; if the code is right and the checker is wrong, propose a narrow waiver and ask. Existing suppressions are not precedent.
 - **Never fix a bug before a test reproduces it.** The test runs red against the unchanged code first, failing for the cause the report describes. When a unit test genuinely cannot reach the defect (environment wiring, DOM-only code, a real external system), say so, name how you verified the fix instead, and keep that verification reproducible. Full policy: `${CLAUDE_PLUGIN_ROOT}/references/lazy-js.testing-guidelines.md` *Fixing a Bug*.

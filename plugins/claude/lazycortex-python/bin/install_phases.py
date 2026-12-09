@@ -46,6 +46,9 @@ import python_locator  # noqa: E402  # pylint: disable=import-error,wrong-import
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
 from venv_spec import VenvSpec  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
+import pch  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 
 
 # Location of the plugin tree (this file lives at .../bin/install_phases.py)
@@ -1098,19 +1101,41 @@ class Phase3Pyproject(BaseInstallPhase):
 class Phase4Pch(BaseInstallPhase):
   """
   Install phase that probes for the PyCharm `inspect.sh` CLI tool and reports its availability.
+
+  Attributes:
+    READY: Status line of a host where the launcher was found, formatted with its path.
+    MISSING: Status line of a host where no launcher was found.
   """
+
+  # Status line of a host where the launcher was found; its first word is what the install skill reads
+  READY = "pch-ready: inspect.sh found at {inspect_sh}"
+  # Status line of a host where no launcher was found; its first word is what the install skill reads
+  MISSING = ("pch-missing-inspect-sh: chk-py pch needs PyCharm — install PyCharm, or set PYCHARM_HOME "
+             "(warn only).")
 
   def run(self) -> int:
     """
-    Check whether `inspect.sh` is available on PATH and emit a status word to stdout.
+    Check whether the PyCharm launcher the inspection run can use is on this host and print one status line.
+
+    Guarantees:
+      - Reports ready exactly when the inspection run's own finder locates a launcher; an `inspect.sh` that
+        finder does not look at never makes the phase ready.
+      - The status line starts with `pch-ready:` when a launcher is found and with `pch-missing-inspect-sh:`
+        when none is.
 
     Returns:
-      0 always; absence of `inspect.sh` is a warning, not a failure.
+      0 always; absence of a launcher is a warning, not a failure.
     """
-    if shutil.which("inspect.sh"):
-      print("pch-ready: inspect.sh found on PATH")
-    else:
-      print("pch-missing-inspect-sh: pch.py requires PyCharm's inspect.sh on PATH (warn only).")
+
+    # Contract:
+    # The phase reports ready exactly when the inspection run's own finder locates a launcher, so the install,
+    # the audit and `chk-py pch` MUST agree on one host; an `inspect.sh` that finder does not look at never
+    # makes the phase ready. The status line starts with `pch-ready:` when a launcher is found and with
+    # `pch-missing-inspect-sh:` when none is; the install skill gates the inspection settings on that first word.
+
+    # the same finder the inspection run and the audit ask
+    inspect_sh = pch.find_inspect_sh()
+    print(self.MISSING if inspect_sh is None else self.READY.format(inspect_sh = inspect_sh))
     return 0
 
 

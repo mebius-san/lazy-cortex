@@ -14,7 +14,7 @@ Without this aspect, an expert is stateless across runs — each job is fresh, e
 
 The universal expert-runtime contract forbids writes outside the job dir. This aspect carves out one exception:
 
-- The expert MAY write to: `.memory/<self>/` (where `<self>` is the expert's name as registered in `lazy.settings.json[experts]`), **only** via the `lazycortex-core:lazy-memory.write` skill. Direct `Write` / `Edit` to anything under `.memory/` is forbidden — the writer skill handles tag-file regeneration atomically and would silently desync otherwise.
+- The expert MAY write to: `.memory/<self>/` (where `<self>` is the name the expert is registered under, the key of its `experts` settings entry), **only** via the `lazycortex-core:lazy-memory.write` skill. Direct `Write` / `Edit` to anything under `.memory/` is forbidden — the writer skill handles tag-file regeneration atomically and would silently desync otherwise.
 - The expert MUST NOT write to: `.memory/<other-expert>/` (peer privacy), `.memory/.tags/` directly (regenerated from local `.tags/` files), or anywhere else outside `.experts/.jobs/<self>/<job-id>/` and `.memory/<self>/`.
 
 ## Kind / role / outcome additions
@@ -45,11 +45,9 @@ Cross-expert reads are explicit (`Read .memory/<other>/<slug>.md`) — no ambien
 
 ## Language
 
-`<core-cli>` stands for the core plugin's `bin/lazycortex-core` file — the copy under `~/.claude/plugins/cache/lazycortex/lazycortex-core/<version>/` that `~/.claude/plugins/installed_plugins.json` records as installed, or `plugins/claude/lazycortex-core/` in a checkout that authors the plugin. Every verb runs through the interpreter, `"${LAZYCORTEX_PYTHON:-python3}" <core-cli> <verb>`: the file carries no exec bit and is not on `PATH`.
-
-Memory notes are written in the repository's storage language. Before composing a note body, run `"${LAZYCORTEX_PYTHON:-python3}" <core-cli> resolve-language` and write the note's prose in the code it returns — never in the language of the job payload you happened to receive, and never in the language of the document you were working on. A `.memory/` tree half in one language and half in another is unreadable to the next run that globs it.
-
-Frontmatter keys and values, tag slugs, the note `slug`, file paths, expert keys, and identifiers are never translated. When updating an existing note, keep the language it is already written in.
+- A memory note: its prose is written in English, whatever the language of the job payload or of the document worked on.
+- An existing note in another language that the job updates: its prose is rewritten in English.
+- Frontmatter keys and values, tag slugs, the note `slug`, file paths, expert keys and identifiers: never translated.
 
 ## Obligations
 

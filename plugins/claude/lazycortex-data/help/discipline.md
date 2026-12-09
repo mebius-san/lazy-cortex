@@ -13,9 +13,9 @@ source_skills:
   - lazy-data.comment-guidelines
   - lazy-data.checking-guidelines
   - lazy-data.guidelines-index
-last_regen: 2026-12-03
-source_sha: 2a89f52dbbe1f7a37301735774505c2fc82a3482
-surface_sha: e6451f36bc4be4573c836ae46dcc54c99a89e28be9a5ff95247f26e37ff533db
+last_regen: 2026-12-09
+source_sha: 8ad72feda85dd0966b9e7067577a6281904f9dcd
+surface_sha: 34a472a229a79fd42d443bdce931307c79052025639cbaf77bae2b35a668fceb
 ---
 
 # Data-file discipline
@@ -24,15 +24,15 @@ Claude writes data files the way the project wants them only if the standard is 
 
 ## What's in this block
 
-**`lazy-data.style`** is the layout-and-process rule. It loads for every `.yaml`, `.yml`, `.json`, `.jsonc`, `.json5`, `.jsonl` and `.toml` file. It carries the most-violated layout rules (two-space indentation, one member per line in multi-line JSON objects, one space on each side of `=` in TOML, `true` and `false` as the only YAML truth values, one blank line between blocks, exactly one newline at the end of a file), the rules about keys that carry nothing or repeat a value, the verification order, the cadence of the guideline review, and the hard prohibitions around checks. It tells Claude to read the full canon before a non-trivial change.
+**`lazy-data.style`** is the layout-and-process rule. It loads for every `.yaml`, `.yml`, `.json`, `.webmanifest`, `.jsonc`, `.json5`, `.jsonl` and `.toml` file. It carries the most-violated layout rules (two-space indentation, one member per line in multi-line JSON objects, one space on each side of `=` in TOML, `true` and `false` as the only YAML truth values, one blank line between blocks, exactly one newline at the end of a file), the rules about keys that carry nothing or repeat a value, the verification order, the cadence of the guideline review, and the hard prohibitions around checks. It tells Claude to read the full canon before a non-trivial change.
 
 **`lazy-data.comments`** is the comment rule. It loads only for the formats that can hold comments: YAML, TOML, JSONC and JSON5. It states which comment syntax each format uses, that a comment stands on lines of its own, that comments are English whatever language the values hold, and that every block after a blank line opens with a purpose comment. It lists the markers (`TODO:`, `TMP:`, `DBG:`, `ref:`, `opt:`, `limit:`, `Decision:`, `waiver:`), each of which needs a clause after the colon. It covers where a `waiver:` goes and how far it reaches, and the shape and placement of `Domain(<group>):` and `Contract:` knowledge blocks.
 
-**`lazy-data.yaml-guidelines`**, **`lazy-data.json-guidelines`** and **`lazy-data.toml-guidelines`** are the per-format canon. Each covers layout (indentation, line length, blank lines, whitespace), structure, and an "AI output contract" for files Claude writes. The JSON guideline also defines the variants: a `.json` file is strict JSON with no comments or trailing commas, and a file that needs comments is `.jsonc` or `.json5`. A JSON Lines file holds one value per line. The YAML guideline covers the syntax the `yml` phase enforces, such as truth values, octal numbers and flow-brace spacing. Rules are tagged with the check that enforces them; a rule with no tag is judged in review.
+**`lazy-data.yaml-guidelines`**, **`lazy-data.json-guidelines`** and **`lazy-data.toml-guidelines`** are the per-format canon. Each covers layout (indentation, line length, blank lines, whitespace), structure, and an "AI output contract" for files Claude writes. The JSON guideline also defines the variants: a `.json` file, like a `.webmanifest` file, is strict JSON with no comments or trailing commas, and a file that needs comments is `.jsonc` or `.json5`. A JSON Lines file holds one value per line. The YAML guideline covers the syntax the `yml` phase enforces, such as truth values, octal numbers and flow-brace spacing. Rules are tagged with the check that enforces them; a rule with no tag is judged in review.
 
 **`lazy-data.comment-guidelines`** is the full comment canon behind the comments rule: which syntax to use, what a purpose comment must say, every marker, the waiver mechanism and its waivable findings, the `Domain(…):` and `Contract:` block formats, and the language rule.
 
-**`lazy-data.checking-guidelines`** documents the `chk-data` runner: the `dcf` and `yml` phases, every check, the verification order, the guideline review phase, configuration (`exclude`, `allowed_languages`, `max_line_length`) and the optional project runner.
+**`lazy-data.checking-guidelines`** documents the `chk-data` runner: the `dcf` and `yml` phases, every check, the verification order, the guideline review phase, configuration (`exclude`, `allowed_languages`, `max_line_length`) and the optional project runner. It also covers how a file's ending picks its format: a file named on the command line whose ending names no format stops the check with a setup error instead of passing silently, and `--format <name>` tells the check which format to treat that file as. A named file inside a folder that is never checked, such as a dependency folder, is refused the same way.
 
 **`lazy-data.guidelines-index`** is the entry point. It lists the sub-files and says which to read for which job: writing YAML, writing JSON or JSONC, writing TOML, running checks, reviewing.
 

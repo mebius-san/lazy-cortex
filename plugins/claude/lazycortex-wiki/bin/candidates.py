@@ -12,6 +12,7 @@ the sibling `nodes` / `scope` bin-modules rather than reaching into core.
 """
 from __future__ import annotations
 
+import math
 import re
 import sys
 from pathlib import Path
@@ -58,6 +59,13 @@ _MIN_TOKEN_LEN = 3
 
 # Tokeniser: split on any run of non-alphanumeric characters.
 _TOKEN_SPLIT_RE = re.compile(r"[\W_]+")
+
+# Share of the graph signal each of its two measures carries; together they never exceed one shared topic.
+_GRAPH_SHARE = 0.5
+# Personalized PageRank over the See-also graph: the chance to follow a link rather than return to the target,
+# and the number of power-iteration steps.
+_PPR_DAMPING = 0.85
+_PPR_STEPS = 20
 
 # Markdown See-also list item: `- [text](path) — gloss` or `- [text](path)`.
 _MD_LINK_RE = re.compile(r"\[[^\]]*\]\(([^)]+)\)")
@@ -130,7 +138,14 @@ class CandidateFinder:
   Gives callers a bounded, best-first shortlist of the scope's nodes that a given node is most likely to link to,
   honouring the operator's pinned and unrelated link choices. The shortlist length and the scoring sources are
   chosen by the caller, so the recall stage can be tuned without changing the finder.
+
+  Attributes:
+    DEFAULT_TOP_N: Shortlist length a finder keeps when the caller names none; the job shortlist, the reverse
+      lookup and the CLI's `--top-n` default all take it.
   """
+
+  # Shortlist length when the caller names none — one value for the job shortlist, the reverse lookup and the CLI
+  DEFAULT_TOP_N = 27
 
   def __init__(self,
                repo: Path,
@@ -138,7 +153,7 @@ class CandidateFinder:
                scope_id: str,
                *,
                sources: list[BaseCandidateSource],
-               top_n: int = 20) -> None:
+               top_n: int = DEFAULT_TOP_N) -> None:
     """
     Initialise the finder for one scope.
 
@@ -222,7 +237,7 @@ class CandidateFinder:
                            scope_cfg: dict,
                            scope_id: str,
                            *,
-                           top_n: int = 20) -> CandidateFinder:
+                           top_n: int = DEFAULT_TOP_N) -> CandidateFinder:
     """
     Construct a finder composing the standard two-layer source stack.
 
@@ -648,6 +663,9 @@ class GraphCandidateSource(BaseCandidateSource):
 
   Suggests scope nodes likely to be linked from a target node, predicted from the
   See-also links that already connect the scope's nodes.
+
+  Notes:
+    - Reads every node of the scope once, on the first suggestion, and reuses that reading afterwards.
   """
 
   def __init__(self, repo: Path, scope_cfg: dict) -> None:
@@ -662,26 +680,8 @@ class GraphCandidateSource(BaseCandidateSource):
     self._scope_cfg = scope_cfg
     self._resolver = _scope.ScopeResolver(repo = repo)
 
-
-  def _parse_outgoing_links(self, node: _nodes.MarkdownNode | _nodes.CodeNode) -> set[str]:
-    """
-    Extract the set of outgoing See-also link targets from one node.
-
-    Markdown nodes carry markdown list items `- [text](path) — gloss` in the
-    `# See also` section; the path inside the parentheses is the link
-    target.  Code nodes carry `see-also` items as bare `path — gloss` strings;
-    the leading bare path (up to the first whitespace or em-dash) is the target.
-
-    Args:
-      node: A loaded `MarkdownNode` or `CodeNode`.
-
-    Returns:
-      Set of link-target path strings exactly as written by the curator.
-    """
-    # each node type keeps its See-also links in its own shape
-    if isinstance(node, _nodes.MarkdownNode):
-      return self._parse_md_links(node.see_also_inner)
-    return self._parse_code_links(node.see_also)
+    # the undirected See-also graph of the scope, built on first use
+    self._neighbours: dict[str, set[str]] | None = None
 
 
   def _parse_md_links(self, inner: str | None) -> set[str]:
@@ -748,41 +748,97 @@ class GraphCandidateSource(BaseCandidateSource):
       return path.resolve().as_posix()
 
 
-  def load_graph(self) -> dict[str, set[str]]:
+  def _parse_written_targets(self, node: _nodes.MarkdownNode | _nodes.CodeNode) -> set[str]:
     """
-    Build the directed See-also adjacency graph for the whole scope.
+    Extract the See-also targets of one node as written, whatever form its items take.
 
-    Gives callers the scope's whole See-also link structure as one mapping from
-    each node to the nodes it links to.
-
-    Guarantees:
-      - Every scope node of a recognised type appears as a key, including a node with no outgoing links; a file
-        of an unrecognised type is not a vertex of the graph.
-      - Link targets are kept exactly as written, never normalised or resolved.
+    Args:
+      node: A loaded `MarkdownNode` or `CodeNode`.
 
     Returns:
-      Dict mapping each node's repo-relative POSIX path to the set of its
-      outgoing See-also link targets.
+      Set of target paths as written: the path of every `[text](path)` link, and the leading path of a code
+      node's item that carries no such link.
     """
+    # a markdown node keeps every target as a link
+    if isinstance(node, _nodes.MarkdownNode):
+      return self._parse_md_links(node.see_also_inner)
 
-    # Contract:
-    # Every scope node of a recognised type appears as a key, including a
-    # node with no outgoing links, so callers can iterate the full vertex
-    # set. A file of an unrecognised type is not a vertex of the graph.
+    # a code node's item is a link as the wiki writes it, or a bare path with a gloss
+    written: set[str] = set()
+    for item in node.see_also:
+      links = { match.group(1).strip() for match in _MD_LINK_RE.finditer(item) }
+      written |= links or self._parse_code_links([ item ])
+    return written
 
-    # Contract:
-    # A link target is kept exactly as the curator wrote it and is NEVER
-    # normalised or resolved.
 
-    graph: dict[str, set[str]] = {}
+  def _load_neighbours(self) -> dict[str, set[str]]:
+    """
+    Return the undirected See-also graph of the scope, each link counted in both directions.
+
+    Returns:
+      Dict mapping every scope node's repo-relative POSIX path to the set of nodes it is linked with, in either
+      direction; a link target that is not a scope node is left out.
+    """
+    # opt: built once per source — correct while the scope's files stay unchanged for the source's one finder run
+    if self._neighbours is not None:
+      return self._neighbours
+
+    # every scope node of a recognised type is a vertex, linked or not, with the targets it names
+    root = self._repo.resolve()
+    targets: dict[str, set[str]] = {}
     for node_path in self._resolver.find_all_nodes(self._scope_cfg):
       node = _nodes.node_for(node_path)
 
-      # guard: unrecognised file type carries no See-also edges
+      # guard: an unrecognised file type is no vertex
       if node is None:
         continue
-      graph[self._to_rel(node_path)] = self._parse_outgoing_links(node)
-    return graph
+
+      # the node each written target names: the file the wiki's own resolution finds, from the node's folder
+      # first and then from wider surroundings, within the repository the source was built for
+      found = (
+        _nodes.resolve_see_also_target(raw, node_path, repo = root) for raw in self._parse_written_targets(node)
+      )
+      targets[self._to_rel(node_path)] = { self._to_rel(path) for path in found if path is not None }
+
+    # a link counts in both directions; one out of the scope, or to the node itself, connects nothing
+    neighbours: dict[str, set[str]] = { rel: set() for rel in targets }
+    for rel, named in targets.items():
+      for linked in named:
+        # guard: a link out of the scope, or to the node itself, connects nothing
+        if linked not in targets or linked == rel:
+          continue
+        neighbours[rel].add(linked)
+        neighbours[linked].add(rel)
+    self._neighbours = neighbours
+    return neighbours
+
+
+  def _compute_reach(self, neighbours: dict[str, set[str]], start: str) -> dict[str, float]:
+    """
+    Measure how often each node is reached by following links outward from one node and returning to it.
+
+    Args:
+      neighbours: The undirected See-also graph.
+      start: The node every walk starts from and returns to.
+
+    Returns:
+      Dict mapping each reached node to its share of the walk; the shares of all nodes sum to at most one.
+    """
+    # the walk starts at the target, then keeps spreading along the links and restarting
+    reach: dict[str, float] = { start: 1.0 }
+    for _step in range(_PPR_STEPS):
+      spread: dict[str, float] = { start: 1.0 - _PPR_DAMPING }
+      for node, mass in reach.items():
+        linked = neighbours[node]
+
+        # guard: a node with no links passes nothing on
+        if not linked:
+          continue
+        share = _PPR_DAMPING * mass / len(linked)
+        for other in linked:
+          spread[other] = spread.get(other, 0.0) + share
+      reach = spread
+    return reach
 
 
   # ----- BaseCandidateSource
@@ -805,9 +861,56 @@ class GraphCandidateSource(BaseCandidateSource):
       List of `(repo-relative-posix-path, score)` tuples for the nodes predicted
       to be linked from `target`; a higher score means a stronger candidate.
     """
-    # TODO: score via Adamic-Adar + Personalized PageRank over load_graph();
-    # Preferential Attachment is excluded as hub-biased. Until then, no-op.
-    return []
+
+    # Domain(wiki.graph):
+    # # Predicting links from the links already made
+    # The See-also links the curators have already placed say which nodes belong together, so they predict the
+    # links still missing. A link counts in both directions: two nodes are neighbours when either links to the
+    # other. A link whose target is not a node of the scope connects nothing.
+    # Two measures are taken for every other node of the scope. The first counts the neighbours the two nodes
+    # share, and a shared neighbour that has few links of its own counts for more than a shared neighbour that
+    # links to everything, so a hub does not make everything look related. The second follows the links outward
+    # from the node in question, returning to it again and again, and measures how often each other node is
+    # reached; it sees nodes a few steps away that share no neighbour with it.
+    # Each measure carries half of the graph signal. The shared-neighbour measure grows towards its half without
+    # reaching it; the reach measure is taken relative to the best-reached node, which gets the whole half. The
+    # whole graph signal therefore never weighs more than one topic two nodes share, so the graph raises and adds
+    # candidates but never outweighs two shared topics. A node the graph relates to the target is offered even
+    # when the two have nothing in common by content, and a node with no links gets no graph candidates at all.
+
+    neighbours = self._load_neighbours()
+    start = self._to_rel(target)
+
+    # guard: a target with no links gives the graph nothing to predict from
+    if not neighbours.get(start):
+      return []
+
+    # both measures over the whole scope, then one bounded score per offered node
+    reach = self._compute_reach(neighbours, start)
+    best_reach = max(( value for node, value in reach.items() if node != start ), default = 0.0)
+    scored: list[tuple[str, float]] = []
+    for rel in sorted({ self._to_rel(other) for other in others }):
+      # guard: the target itself and a node outside the graph are never graph candidates
+      if rel == start or rel not in neighbours:
+        continue
+
+      # shared neighbours, each weighed down by how many links it has itself
+      shared = sum(
+        1.0 / math.log(len(neighbours[common])) for common in neighbours[start] & neighbours[rel]
+        if len(neighbours[common]) > 1
+      )
+
+      # the shared-neighbour half grows towards its share without reaching it
+      signal = _GRAPH_SHARE * shared / (shared + 1.0)
+
+      # the reach half is taken relative to the best-reached node
+      if best_reach > 0.0:
+        signal += _GRAPH_SHARE * reach.get(rel, 0.0) / best_reach
+
+      # a node the graph does not relate to the target is not offered
+      if signal > 0.0:
+        scored.append(( rel, _W_TOPIC_BASE * signal ))
+    return scored
 
 
 
@@ -830,7 +933,7 @@ class BackCandidateFinder:
                scope_cfg: dict,
                scope_id: str,
                *,
-               top_n: int = 20) -> None:
+               top_n: int = CandidateFinder.DEFAULT_TOP_N) -> None:
     """
     Initialise the back-candidate finder for one scope.
 

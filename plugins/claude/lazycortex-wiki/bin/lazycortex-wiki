@@ -43,6 +43,9 @@ if str(_BIN) not in sys.path:
 import candidates as _candidates  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
+import curation_brief as _curation_brief  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
 import dispatch as _dispatch  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
@@ -130,6 +133,9 @@ _SUBCOMMANDS = {
   "ensure-axes":    "Idempotently union axis names into the repository-wide tag_axes.",
   "ensure-scope-config": "Idempotently seed filter predicates, exclude globs, and index badges on one scope.",
   "apply-node":     "Apply a curation.json result to a node file (classify or link fields).",
+  "apply-batch":    "Apply a curator job's decisions for a batch of nodes: one commit per node, one response for the "
+                    "job.",
+  "curation-brief": "Print a computed part of a curator job's input: the shared part, or one node's with --node.",
   "process-file":   "Process a single node: dispatch a classify curation job.",
   "prune-node":     "Drop See-also links to a deleted node and rebuild the scope index.",
   "dispatch-link":  "Dispatch a link curation job for a node (chains from classify).",
@@ -704,6 +710,53 @@ class _RelinkIncompleteError(Exception):
 
 
 # ----------------------------------------------------------------------------------------
+class _PendingNodeRecord(NamedTuple):
+  """
+  One node a `process-file` run will queue in its scope's classify batch.
+
+  Attributes:
+    raw: The node path as the argument named it.
+    scope_id: The scope the node belongs to.
+    item: The node's batch entry: its absolute path and its pins.
+    shared: The scope's fields every node of the batch shares: its axes and its vocabulary.
+  """
+
+  # The node path as the argument named it
+  raw: str
+  # The scope the node belongs to
+  scope_id: str
+  # The node's batch entry
+  item: dict
+  # The scope's shared fields
+  shared: dict
+
+
+# ----------------------------------------------------------------------------------------
+class _BatchJobRecord(NamedTuple):
+  """
+  One curator job a batch apply works through.
+
+  Attributes:
+    job_dir: The job's directory.
+    request: The job's request.
+    kind: The job's curation kind, `classify` or `link`.
+    catalog: The scope's catalog as it stands now, for a link job; `None` for a classify job.
+    is_batch: Whether the request lists its nodes, rather than naming its one node the older way.
+  """
+
+  # The job's directory
+  job_dir: Path
+  # The job's request
+  request: dict
+  # The job's curation kind
+  kind: str
+  # The scope's catalog for a link job
+  catalog: _curation_brief.CatalogLines | None
+  # Whether the request lists its nodes
+  is_batch: bool
+
+
+# ----------------------------------------------------------------------------------------
 class Cli:
   """
   Command-line entry point for the lazycortex-wiki dispatcher.
@@ -730,6 +783,8 @@ class Cli:
   _CMD_ENSURE_AXES    = "ensure-axes"
   _CMD_ENSURE_SCOPE_CONFIG = "ensure-scope-config"
   _CMD_APPLY_NODE     = "apply-node"
+  _CMD_APPLY_BATCH    = "apply-batch"
+  _CMD_CURATION_BRIEF = "curation-brief"
   _CMD_PROCESS_FILE   = "process-file"
   _CMD_PRUNE_NODE     = "prune-node"
   _CMD_DISPATCH_LINK  = "dispatch-link"
@@ -793,6 +848,13 @@ class Cli:
     " and write response.json at the job dir root."
   )
   _ARG_RESOLVE_JOB_DIR_HELP = "Structure-curator job dir whose request names the paths to resolve."
+  _ARG_BATCH_JOB_DIR_HELP = "Curator job dir whose request names the batch of nodes."
+  _ARG_JOB_ID            = "--job-id"
+  _ARG_BRIEF_NODE        = "--node"
+  _ARG_BRIEF_NODE_DEST   = "brief_node"
+  _ARG_BRIEF_NODE_HELP   = "Print this node's computed chunk instead of the part every node shares."
+  _ARG_JOB_ID_DEST       = "job_id"
+  _ARG_JOB_ID_HELP       = "Curator job id, looked up through core, when the job dir is not named."
   _ARG_TERMS_RESOLVE_JOB_DIR_HELP = (
     "Terms-curator job dir whose request names the documents to resolve; read only, nothing is written."
   )
@@ -838,9 +900,9 @@ class Cli:
   _ARG_SCOPE_HELP          = "Scope id the node belongs to (as in lazy.settings.json[wiki.scopes])."
   _ARG_TOP_N               = "--top-n"
   _ARG_TOP_N_DEST          = "top_n"
-  _ARG_TOP_N_DEFAULT       = 20
+  _ARG_TOP_N_DEFAULT       = _candidates.CandidateFinder.DEFAULT_TOP_N
   _ARG_TOP_N_TYPE          = int
-  _ARG_TOP_N_HELP          = "Maximum number of candidate paths to return (default 20)."
+  _ARG_TOP_N_HELP          = f"Maximum number of candidate paths to return (default {_ARG_TOP_N_DEFAULT})."
   _ARG_APPLY               = "--apply"
   _ARG_APPLY_DEST          = "apply"
   _ARG_APPLY_HELP          = "Perform fixable repairs (index rebuild, drop broken see-also, refresh stale glosses)."
@@ -1000,6 +1062,11 @@ class Cli:
   _PAYLOAD_EXISTING_TAGS     = "existing_tags"
   _PAYLOAD_TOPICS_PATH       = "topics_path"
   _PAYLOAD_CANDIDATES        = "candidates"
+  _PAYLOAD_NODES             = "nodes"
+  # Pin keys a batch decision is checked against, and the fewest `/`-parts of a `wiki/<axis>/<value>` topic.
+  _PIN_TOPICS      = "pinned_topics"
+  _PIN_LINKS       = "pinned_links"
+  _TOPIC_MIN_PARTS = 3
 
   # Payload field names for the tag-curator dispatch bundle.
   _PAYLOAD_SURFACE        = "surface"
@@ -1169,10 +1236,14 @@ class Cli:
 
   # Marker a classify tail leaves in its job dir while the back-link fan-out of a committed entry change is owed.
   _JOB_FAN_OUT_OWED = "fan-out-owed"
+  # Job-dir folders of a batch job: one marker per node applied, one recomputed shortlist per link node
+  _JOB_APPLIED   = "applied"
+  _JOB_SHORTLIST = "shortlist"
 
   # Outcome values a job-dir verb reports in its response and its outcome line.
   _OUTCOME_CURATED = "curated"
   _OUTCOME_EMPTY   = "empty"
+  _OUTCOME_SKIPPED = "skipped"
   _STATUS_REFUSED  = "refused"
   _STATUS_APPLIED  = "applied"
 
@@ -1308,6 +1379,9 @@ class Cli:
   _OUT_TOUCHED  = "touched_paths"
   _OUT_COMMIT   = "commit"
   _OUT_REASON   = "reason"
+  # Keys of a batch job's per-node outcomes: the list, and each entry's outcome.
+  _OUT_NODES    = "nodes"
+  _OUT_OUTCOME  = "outcome"
 
   # Frontmatter anchor key written into topics.md by set-synced-sha.
   _KEY_WIKI_SYNCED_SHA = "wiki_synced_sha"
@@ -1387,6 +1461,8 @@ class Cli:
       self._CMD_ENSURE_AXES: self._cmd_ensure_axes,
       self._CMD_ENSURE_SCOPE_CONFIG: self._cmd_ensure_scope_config,
       self._CMD_APPLY_NODE: self._cmd_apply_node,
+      self._CMD_APPLY_BATCH: self._cmd_apply_batch,
+      self._CMD_CURATION_BRIEF: self._cmd_curation_brief,
       self._CMD_PROCESS_FILE: self._cmd_process_file,
       self._CMD_PRUNE_NODE: self._cmd_prune_node,
       self._CMD_DISPATCH_LINK: self._cmd_dispatch_link,
@@ -1515,6 +1591,21 @@ class Cli:
         sub_parser.add_argument(self._ARG_LEDGER, dest = self._ARG_LEDGER_DEST, default = None,
                                 help = self._ARG_LEDGER_HELP)
         sub_parser.add_argument(self._ARG_REPO, default = None, help = self._ARG_REPO_HELP)
+      elif name == self._CMD_APPLY_BATCH:
+        # apply-batch reads everything from the job dir
+        sub_parser.add_argument(self._ARG_JOB_DIR, dest = self._ARG_JOB_DIR_DEST, required = True,
+                                help = self._ARG_BATCH_JOB_DIR_HELP)
+        sub_parser.add_argument(self._ARG_REPO, default = None, help = self._ARG_REPO_HELP)
+      elif name == self._CMD_CURATION_BRIEF:
+        # curation-brief names its job by directory or by id
+        job = sub_parser.add_mutually_exclusive_group(required = True)
+        job.add_argument(self._ARG_JOB_DIR, dest = self._ARG_JOB_DIR_DEST, default = None,
+                         help = self._ARG_BATCH_JOB_DIR_HELP)
+        job.add_argument(self._ARG_JOB_ID, dest = self._ARG_JOB_ID_DEST, default = None,
+                         help = self._ARG_JOB_ID_HELP)
+        sub_parser.add_argument(self._ARG_REPO, default = None, help = self._ARG_REPO_HELP)
+        sub_parser.add_argument(self._ARG_BRIEF_NODE, dest = self._ARG_BRIEF_NODE_DEST, default = None,
+                                help = self._ARG_BRIEF_NODE_HELP)
       elif name == self._CMD_PROCESS_FILE:
         # process-file takes the changed path and the repo
         sub_parser.add_argument(
@@ -2013,6 +2104,501 @@ class Cli:
     return 0
 
 
+  def _cmd_curation_brief(self, args: argparse.Namespace) -> int:
+    """
+    Print one computed part of a curator job's input, as the tree stands now, for the runtime to hand to the expert.
+
+    One call prints one part: the part every node of the job shares, or, when a node is named, that node's chunk.
+    The job is named by its directory or by its id, which is looked up through core. A node an earlier run of the
+    job already applied gets a chunk that says so, and a shortlist recomputed for a link node is recorded in the job
+    directory, so the apply checks the node against the same set.
+
+    Guarantees:
+      - The brief is the whole of stdout, and a failure writes nothing to stdout, so a partial brief never reaches
+        the expert's prompt.
+      - A link node's shortlist that was recomputed is recorded in the job directory under the node's key, so the
+        apply checks the node against the very set the expert was shown.
+
+    Args:
+      args: Parsed argument namespace; must carry `.job_dir`, `.job_id`, `.repo` and `.brief_node`, the path of the
+        node whose chunk is printed or `None` for the shared part.
+
+    Returns:
+      Integer exit code: 0 once the part is printed; 1 when the job cannot be found, its request or a node cannot
+      be read, or the job names no such node, with the reason on stderr and nothing on stdout.
+    """
+
+    # Contract:
+    # The brief is the whole of stdout, and a failure writes nothing to stdout, so a partial brief never reaches
+    # the expert's prompt.
+
+    # Contract:
+    # A link node's shortlist that was recomputed is recorded in the job directory under the node's key, so the
+    # apply checks the node against the very set the expert was shown.
+
+    repo = _wiki_locator.query_settings_root(args.repo)
+
+    # the brief is read from the job's own directory, found through core when only the id is known
+    try:
+      job_dir = Path(args.job_dir) if args.job_dir else _dispatch.CoreDispatch(repo = repo).query_job_dir(
+        repo = repo, expert = _dispatch.CoreDispatch.EXPERT_NAME, job_id = args.job_id,
+      )
+
+      # guard: core lists no job of that id
+      if job_dir is None:
+        print(f"{self._CMD_CURATION_BRIEF}: no {_dispatch.CoreDispatch.EXPERT_NAME} job {args.job_id}",
+              file = sys.stderr)
+        return 1
+
+      # the job's request and the nodes an earlier run applied already
+      request = self._read_json_object(job_dir / self._JOB_REQUEST, what = self._JOB_REQUEST)
+      applied_dir = job_dir / self._JOB_APPLIED
+      applied = frozenset(os.listdir(applied_dir)) if applied_dir.is_dir() else frozenset()
+
+      # one call prints one part: the shared one, or the chunk of the node the caller names
+      brief = _curation_brief.CurationBrief(
+        repo = repo, request = request, applied = applied, shortlist_dir = job_dir / self._JOB_SHORTLIST,
+      )
+      printed = brief.render_shared() if args.brief_node is None else brief.render_node(args.brief_node)
+    except ( _job_response.JobRefusedError, UnicodeError, LookupError, *self._UNEXPECTED_FAILURES ) as error:
+      print(f"{self._CMD_CURATION_BRIEF}: {error}", file = sys.stderr)
+      return 1
+
+    # the part is the whole output
+    sys.stdout.write(printed)
+    return 0
+
+
+  def _cmd_apply_batch(self, args: argparse.Namespace) -> int:
+    """
+    Apply a curator job's decisions for a batch of nodes, one node at a time, and answer the job once.
+
+    Reads the decisions from the job's `result/curation.json` (`{"nodes": [{"node_path": …, <fields>}]}`) and
+    applies each node of the job's request in request order the way `apply-node --job-dir` applies one node:
+    the curation is written, a classify node's scope index is rebuilt, the node (with the index) is committed in a
+    commit of its own, and a classify node chains its link phase. A node an earlier run of the job applied is left
+    as it is. An older one-node request reads as a batch of that one node.
+
+    Guarantees:
+      - Every node of the request gets one outcome: `curated`, `skipped` (its file is gone), or `refused` with a
+        category and a reason; a refused node never stops the nodes after it, and a decision naming a node outside
+        the request is refused on its own.
+      - A link node's See-also targets are resolved from the directory of the scope catalog the request names
+        and from no other base, and are written in the node-directory-relative spelling the wiki stores. A target
+        that names no node the catalog lists and none of the pinned links the request carries for that node refuses
+        the node as a technical refusal, and the node stays as it was; another node's pin opens no target.
+      - A link node's See-also targets must lie in its closed set — its shortlist, its current See-also targets
+        that the catalog lists now, and its pinned links — judged on the file each target resolves to in the
+        catalog, and the section is written exactly from the decision, so a current target the decision leaves
+        out is removed. A target outside the set refuses the node, which stays as it was.
+      - A classify node's topics must lie on the job's axes, unless pinned; a decision carrying fields of the other
+        kind refuses the node.
+      - Each applied node is committed alone under `wiki(<kind>): <node file name>` and then marked applied in the
+        job directory, so a rerun of the job leaves it alone.
+      - A classify node's owed neighbour fan-out is recorded per node, before its commit, and cleared once its own
+        link dispatch has succeeded.
+      - When any node's refusal is transient, the job answers `error` with category transient, so the runtime
+        retries it and the retry applies only the nodes not yet applied; otherwise the job answers `curated` with
+        the outcome of every node.
+
+    Args:
+      args: Parsed argument namespace; must carry `.job_dir` and `.repo`.
+
+    Returns:
+      Integer exit code: 0 when the job answered `curated`; 1 when it answered `error`. The process instead ends
+      with 128 plus the signal number when a termination signal arrived while git committed a node.
+    """
+
+    # Contract:
+    # Every node of the request gets one outcome — curated, skipped or refused with a category — and a refused node
+    # never stops the nodes after it. Each applied node is committed alone and marked applied in the job directory,
+    # so a rerun of the job applies only the nodes not yet applied.
+
+    # Contract:
+    # A link node's See-also targets are resolved from the directory of the scope catalog the request names and from
+    # no other base, and are written in the node-directory-relative spelling the wiki stores. A target that names no
+    # node the catalog lists and none of the pinned links the request carries for that node refuses the node as a
+    # technical refusal, and the node is left as it was; another node's pin opens no target.
+
+    # Contract:
+    # A link node's See-also targets must lie in its closed set: its shortlist, its current See-also targets that
+    # the catalog lists now, and its pinned links. Membership is judged on the file the target resolves to in the
+    # catalog. The section is written exactly from the decision, so a current target the decision leaves out is
+    # removed. A target outside the set refuses the node, left as it was.
+
+    # Contract:
+    # When any node's refusal is transient the job answers `error` with category transient, and the runtime's retry
+    # applies only the nodes not yet applied; otherwise the job answers `curated` with every node's outcome.
+
+    # Contract:
+    # A decision is accepted only when it fits its node: a classify node's topics lie on the job's axes unless
+    # pinned, and a decision that carries fields of the other kind refuses the node.
+
+    # Contract:
+    # A classify node's owed neighbour fan-out is recorded per node before the node's commit and cleared only
+    # once the node's own link dispatch has succeeded, so a retried run still sends the neighbours back for a
+    # node whose earlier dispatch failed, and never twice for one that succeeded.
+
+    # Contract:
+    # A decision naming a node outside the request is refused on its own: it appears in the answer as a refused
+    # entry, writes nothing, and never stops or holds back the nodes of the request.
+
+    # Domain(runtime.jobs):
+    # # Nodes of a curation batch share an answer, never a fate
+    # Curating several nodes in one job saves the cost of asking, nothing more: each node is still judged,
+    # written and recorded in the history on its own, as if it had been curated alone. A node whose decision is
+    # missing, malformed or outside what the wiki allows is refused and left exactly as it was, and the nodes
+    # around it are applied regardless, so one bad answer never costs the others their curation. A node whose
+    # file has disappeared since the job was queued is skipped, which is not a refusal.
+    # A refusal that another attempt may cure, such as a candidate list that could not be obtained, hands the
+    # whole job back to be retried. The retry must not repeat finished work: a node already written and recorded
+    # is left alone, so the retry touches only the nodes still owed. A refusal that no retry can cure is final
+    # for its node and does not delay the job's answer.
+
+    job_dir = Path(args.job_dir)
+    repo = _wiki_locator.query_settings_root(args.repo)
+
+    # the request names the batch and the result holds the decisions; a job missing either answers as a whole
+    try:
+      request = self._read_json_object(job_dir / self._JOB_REQUEST, what = self._JOB_REQUEST)
+      kind = self._read_job_phase(job_dir)
+      decisions = self._read_batch_decisions(job_dir / self._JOB_CURATION)
+    except ( _job_response.JobRefusedError, *self._UNEXPECTED_FAILURES ) as caught:
+      refusal = self._as_refusal(caught)
+      print(f"{self._CMD_APPLY_BATCH}: {refusal.reason}", file = sys.stderr)
+      return self._refuse_job(job_dir, refusal, phase = None)
+
+    # decisions are matched to the request's nodes by repo-relative path
+    by_node: dict[str, dict] = {}
+    for decision in decisions:
+      by_node.setdefault(_curation_brief.to_repo_rel(repo, str(decision.get(self._PAYLOAD_NODE_PATH, ""))), decision)
+    items = _curation_brief.CurationBrief.find_all_nodes(request)
+    catalog = _curation_brief.CatalogLines.read(Path(str(request.get(self._PAYLOAD_TOPICS_PATH))), repo) \
+      if kind == self._PHASE_LINK else None
+
+    # every node of the request in order, then every decision that names no node of it
+    batch = _BatchJobRecord(
+      job_dir = job_dir, request = request, kind = kind, catalog = catalog,
+      is_batch = isinstance(request.get(self._PAYLOAD_NODES), list),
+    )
+    outcomes = [
+      self._apply_batch_node(repo, batch, item, by_node.pop(_curation_brief.to_repo_rel(
+        repo, str(item.get(self._PAYLOAD_NODE_PATH, "")),
+      ), None))
+      for item in items
+    ]
+    outcomes += [
+      self._create_node_outcome(rel, self._STATUS_REFUSED, _job_response.JobRefusedError(
+        category = _job_response.CATEGORY_TECHNICAL, reason = f"decision names a node outside the job: {rel}",
+      ))
+      for rel in by_node
+    ]
+
+    # a transient refusal anywhere hands the job back to the runtime for a retry of the nodes not yet applied
+    transient = [ entry for entry in outcomes if entry.get(self._OUT_CATEGORY) == _job_response.CATEGORY_TRANSIENT ]
+    if transient:
+      _job_response.write_response(
+        job_dir, outcome = _job_response.OUTCOME_ERROR, category = _job_response.CATEGORY_TRANSIENT,
+        message = "; ".join(f"{entry[self._PAYLOAD_NODE_PATH]}: {entry[self._OUT_REASON]}" for entry in transient),
+      )
+      print(json.dumps({ self._OUT_STATUS: self._STATUS_REFUSED, self._OUT_NODES: outcomes }))
+      return 1
+
+    # the job's answer carries every node's outcome
+    _job_response.write_response(
+      job_dir, outcome = self._OUTCOME_CURATED, result = [ self._RESULT_CURATION ],
+      fields = { self._OUT_NODES: outcomes },
+    )
+    print(json.dumps({ self._OUT_STATUS: self._OUTCOME_CURATED, self._OUT_NODES: outcomes }))
+    return 0
+
+
+  def _apply_batch_node(self, repo: Path, batch: _BatchJobRecord, item: dict, decision: dict | None) -> dict:
+    """
+    Apply one node of a batch job and return its outcome.
+
+    Args:
+      repo: Repository root.
+      batch: The job the node belongs to.
+      item: The node's request entry.
+      decision: The expert's decision for the node; `None` when it returned none.
+
+    Returns:
+      The node's outcome entry: its repo-relative path, its outcome, and for a refusal the category and reason.
+
+    Raises:
+      SystemExit: Carrying 128 plus the signal number, when a termination signal arrived while git committed.
+    """
+    node_path = self._to_abs(repo, str(item.get(self._PAYLOAD_NODE_PATH, "")))
+    rel = _curation_brief.to_repo_rel(repo, node_path)
+    key = _curation_brief.CurationBrief.compute_node_key(repo, node_path)
+    applied = batch.job_dir / self._JOB_APPLIED / key
+
+    # a node an earlier run of the job applied already stays curated
+    if applied.is_file():
+      return self._create_node_outcome(rel, self._OUTCOME_CURATED)
+
+    # guard: a node removed since the dispatch is skipped, not refused
+    if not node_path.is_file():
+      return self._create_node_outcome(rel, self._OUTCOME_SKIPPED)
+
+    # the node is checked, written, committed and chained; any refusal stays the node's own
+    try:
+      fields = self._validate_batch_decision(repo, batch, item, node_path, decision)
+
+      # a batch job owes each node's fan-out in a file of its own, a single-node job in the job's one file
+      owed_path = batch.job_dir / self._JOB_FAN_OUT_OWED
+      if batch.is_batch:
+        owed_path = owed_path / key
+        owed_path.parent.mkdir(parents = True, exist_ok = True)
+
+      # the node is written only when none of its paths goes through a symbolic link, then committed and chained
+      _RunLanding.validate_no_links(repo, self._find_all_apply_paths(repo, node_path, batch.kind))
+      entry_before = self._read_catalog_entry(node_path) if batch.kind == self._PHASE_CLASSIFY else None
+      self._apply_curation(node_path, fields)
+      self._apply_node_tail(repo, node_path, batch.kind, owed_path = owed_path, entry_before = entry_before)
+    except ( _job_response.JobRefusedError, *self._UNEXPECTED_FAILURES ) as caught:
+      refusal = self._as_refusal(caught)
+      print(f"{self._CMD_APPLY_BATCH}: {rel}: {refusal.reason}", file = sys.stderr)
+      return self._create_node_outcome(rel, self._STATUS_REFUSED, refusal)
+
+    # the node is committed: a rerun of the job leaves it alone
+    applied.parent.mkdir(parents = True, exist_ok = True)
+    applied.write_text(rel, encoding = self._ENCODING)
+    return self._create_node_outcome(rel, self._OUTCOME_CURATED)
+
+
+  def _validate_batch_decision(self,
+                               repo: Path,
+                               batch: _BatchJobRecord,
+                               item: dict,
+                               node_path: Path,
+                               decision: dict | None) -> dict:
+    """
+    Check one node's decision against the job and return the fields to write.
+
+    Args:
+      repo: Repository root.
+      batch: The job the node belongs to.
+      item: The node's request entry.
+      node_path: Absolute path of the node.
+      decision: The expert's decision for the node; `None` when it returned none.
+
+    Returns:
+      The decision's curation fields, without its node path.
+
+    Raises:
+      JobRefusedError: Transient, when a link node has no shortlist to check against; technical, when the decision
+        is missing, carries fields of the other kind or unknown ones, names a topic off the job's axes, or links
+        outside the node's closed set.
+    """
+    shortlist = self._read_batch_shortlist(repo, batch, item, node_path) if batch.kind == self._PHASE_LINK else None
+
+    # guard: the expert returned nothing for the node
+    if decision is None:
+      raise _job_response.JobRefusedError(
+        category = _job_response.CATEGORY_TECHNICAL, reason = "no decision returned for the node",
+      )
+
+    # the decision's fields, without its node path, against the fields its kind may carry
+    fields = { name: value for name, value in decision.items() if name != self._PAYLOAD_NODE_PATH }
+    allowed = { self._FIELD_SEE_ALSO } if batch.kind == self._PHASE_LINK else {
+      self._FIELD_WIKI_SUMMARY, self._FIELD_TOPICS, self._FIELD_CONNECTORS,
+    }
+
+    # guard: a decision must carry its own kind's fields and nothing else
+    if not fields or not set(fields) <= allowed:
+      raise _job_response.JobRefusedError(
+        category = _job_response.CATEGORY_TECHNICAL,
+        reason = f"decision fields {sorted(fields)} do not fit a {batch.kind} node",
+      )
+
+    # the node's pins, an empty set when the request carries none
+    pins = item.get(self._PAYLOAD_PINS)
+    pins = pins if isinstance(pins, dict) else {}
+
+    # a classify node's topics stay on the job's axes, unless the operator pinned them
+    if batch.kind == self._PHASE_CLASSIFY:
+      axes = set(batch.request.get(self._CFG_TAG_AXES) or [])
+      pinned = set(self._to_pin_list(pins.get(self._PIN_TOPICS)))
+      for topic in fields.get(self._FIELD_TOPICS) or []:
+        parts = str(topic).split("/")
+        # guard: a topic off the declared axes is not the node's to carry
+        if topic not in pinned and (len(parts) < self._TOPIC_MIN_PARTS or parts[1] not in axes):
+          raise _job_response.JobRefusedError(
+            category = _job_response.CATEGORY_TECHNICAL, reason = f"topic {topic} is not on an axis of the job",
+          )
+      return fields
+
+    # a link node links only inside its closed set: shortlist, current targets the catalog lists, pins
+    catalog = batch.catalog or _curation_brief.CatalogLines(repo = repo, base = repo, lines = {})
+    current = _curation_brief.CurationBrief.find_current_targets(node_path, catalog)
+    pinned_links = frozenset(self._to_pin_list(pins.get(self._PIN_LINKS)))
+    # the pins join the closed set in the repo-relative form the targets are compared in, as the rebase reads them
+    closed = { *( shortlist or [] ), *( _curation_brief.to_repo_rel(repo, pin) for pin in pinned_links ), *current }
+    see_also = self._rebase_see_also(catalog, node_path, fields.get(self._FIELD_SEE_ALSO) or [], pinned_links)
+    for line in see_also:
+      for raw in _curation_brief.CurationBrief.find_raw_targets(line):
+        target = _curation_brief.CurationBrief.to_target_rel(repo, node_path, raw)
+        # guard: a target outside the closed set is refused by the code, not only by the instruction
+        if target not in closed:
+          raise _job_response.JobRefusedError(
+            category = _job_response.CATEGORY_TECHNICAL,
+            reason = f"See-also target {target} is outside the node's candidates, current links and pins",
+          )
+    return { **fields, self._FIELD_SEE_ALSO: see_also }
+
+
+  @staticmethod
+  def _rebase_see_also(catalog: _curation_brief.CatalogLines,
+                       node_path: Path,
+                       lines: list,
+                       pinned: frozenset[str]) -> list[str]:
+    """
+    Rewrite a decision's See-also items from the catalog's spelling to the node's own.
+
+    Args:
+      catalog: The scope's catalog the decision copied its targets from.
+      node_path: Absolute path of the node the items are written into.
+      lines: The decision's See-also items, their targets relative to the catalog's directory.
+      pinned: Repo-relative paths of this node's own pinned links, linkable though the catalog may not list them.
+
+    Returns:
+      The items with every target in the node-directory-relative spelling.
+
+    Raises:
+      JobRefusedError: Technical, when a target resolves, from the catalog's directory, to no node the catalog
+        lists and to none of the node's pins; the reason names the target as written.
+    """
+
+    # Domain(wiki.graph):
+    # # Whose place a curator's link is written from
+    # A curator picks a link's target from the catalog and copies the target's address exactly as the catalog
+    # writes it, so that address is relative to where the catalog lies, not to where the linked-from node lies. The
+    # address is therefore read from the catalog's place, and from nowhere else: trying the node's place first could
+    # land on a different file of the same name, even on the node itself. Only then is it turned into the node's own
+    # spelling, the one the wiki stores. An address that reaches no node the catalog lists is refused, because the
+    # curator may link only to what the catalog offers — except a node this very node pins, which the operator
+    # opened for it; another node's pin opens nothing here.
+
+    # every item is rebased as a whole; one target the catalog does not list refuses the decision
+    try:
+      return [ catalog.rebase_line(str(line), node_path, pinned) for line in lines ]
+    except LookupError as error:
+      raise _job_response.JobRefusedError(
+        category = _job_response.CATEGORY_TECHNICAL, reason = str(error.args[0]),
+      ) from error
+
+
+  def _read_batch_shortlist(self, repo: Path, batch: _BatchJobRecord, item: dict, node_path: Path) -> list[str]:
+    """
+    Return the shortlist a link node of a batch is checked against.
+
+    Args:
+      repo: Repository root.
+      batch: The job the node belongs to.
+      item: The node's request entry.
+      node_path: Absolute path of the node.
+
+    Returns:
+      The shortlist the request carries, or the one `curation-brief` recomputed and recorded for the node.
+
+    Raises:
+      JobRefusedError: Transient, when the node has neither, so its closed set is unknown.
+    """
+    # the dispatch computed the shortlist
+    shortlist = item.get(self._PAYLOAD_CANDIDATES)
+    if isinstance(shortlist, list):
+      return [ str(path) for path in shortlist ]
+
+    # the brief recomputed it when the job started
+    key = _curation_brief.CurationBrief.compute_node_key(repo, node_path)
+    record = batch.job_dir / self._JOB_SHORTLIST / f"{key}.json"
+    try:
+      recorded = json.loads(record.read_text(encoding = self._ENCODING))
+    except (OSError, ValueError) as error:
+      raise _job_response.JobRefusedError(
+        category = _job_response.CATEGORY_TRANSIENT, reason = f"the node has no shortlist to check against: {error}",
+      ) from error
+    return [ str(path) for path in recorded ] if isinstance(recorded, list) else []
+
+
+  def _read_batch_decisions(self, curation_path: Path) -> list[dict]:
+    """
+    Read the decisions of a batch job.
+
+    Args:
+      curation_path: The job's result file.
+
+    Returns:
+      The decision objects listed under `nodes`.
+
+    Raises:
+      JobRefusedError: Technical, when the file is missing, unreadable, or does not list decisions under `nodes`.
+    """
+    listed = self._read_json_object(curation_path, what = self._RESULT_CURATION).get(self._OUT_NODES)
+
+    # guard: the result must list the decisions
+    if not isinstance(listed, list):
+      raise _job_response.JobRefusedError(
+        category = _job_response.CATEGORY_TECHNICAL, reason = f"{curation_path} lists no decisions under nodes",
+      )
+    return [ entry for entry in listed if isinstance(entry, dict) ]
+
+
+  def _create_node_outcome(self,
+                           rel: str,
+                           outcome: str,
+                           refusal: _job_response.JobRefusedError | None = None) -> dict:
+    """
+    Build one node's outcome entry of a batch job.
+
+    Args:
+      rel: Repo-relative path of the node.
+      outcome: `curated`, `skipped` or `refused`.
+      refusal: The refusal of a refused node.
+
+    Returns:
+      The entry; a refused node's carries its category and reason.
+    """
+    entry = { self._PAYLOAD_NODE_PATH: rel, self._OUT_OUTCOME: outcome }
+    if refusal is not None:
+      entry.update({ self._OUT_CATEGORY: refusal.category, self._OUT_REASON: refusal.reason })
+    return entry
+
+
+  @staticmethod
+  def _to_pin_list(value: object) -> list[str]:
+    """
+    Read a pin value as a list of paths or topics.
+
+    Args:
+      value: A list of strings, or a code node's comma-separated string.
+
+    Returns:
+      The trimmed, non-empty entries.
+    """
+    # a list keeps its strings; a code node's pins are one comma-separated string
+    raw = value if isinstance(value, list) else str(value or "").split(",")
+    return [ str(entry).strip() for entry in raw if str(entry).strip() ]
+
+
+  @staticmethod
+  def _to_abs(repo: Path, node_path: str) -> Path:
+    """
+    Make a node path from a job's request absolute.
+
+    Args:
+      repo: Repository root.
+      node_path: Absolute or repo-relative node path.
+
+    Returns:
+      The absolute path; a relative one is taken against the repository root.
+    """
+    path = Path(node_path)
+    return path if path.is_absolute() else repo / path
+
+
   def _cmd_apply_node(self, args: argparse.Namespace) -> int:
     """
     Apply a curation.json result file to a node.
@@ -2031,6 +2617,12 @@ class Cli:
     paths are recorded in the named ledger file.
 
     Guarantees:
+      - A See-also field of the result is resolved from the directory of the topics index of the scope the node
+        belongs to and from no other base, and is written in the node-directory-relative spelling the wiki
+        stores. A target that names no node that catalog lists and none of the node's own `wiki_pinned_links`
+        refuses the node as a technical refusal, and nothing is written; another node's pin opens no target.
+        A See-also field for a node that belongs to no configured scope is refused as a logical refusal, and
+        nothing is written.
       - With `--job-dir`, before the curation is applied the run checks the node as the caller named it below the
         repository root, however the caller reached that root, and, for a classify job, the topics index of its
         scope. Symbolic links are not supported there: when such a path, or a folder between it and the
@@ -2081,6 +2673,14 @@ class Cli:
       configured scope (refused before anything is written); the process instead ends with 128 plus the
       signal number when a termination signal arrived while git committed.
     """
+
+    # Contract:
+    # A See-also field of the result, from `--from` or from the job's own curation, is resolved from the directory of
+    # the topics index of the scope the node belongs to and from no other base, and is written in the
+    # node-directory-relative spelling the wiki stores. A target that names no node that catalog lists and none of
+    # the node's own `wiki_pinned_links` refuses the node as a technical refusal, and nothing is written; another
+    # node's pin opens no target. A See-also field for a node that belongs to no configured scope is refused as a
+    # logical refusal, and nothing is written.
 
     # Contract:
     # With `--job-dir`, before the curation is applied the run checks the node as the caller named it below
@@ -2148,7 +2748,15 @@ class Cli:
       if job_dir is not None:
         _RunLanding.validate_no_links(repo, self._find_all_apply_paths(repo, node_path, phase))
       entry_before = self._read_catalog_entry(node_path) if phase == self._PHASE_CLASSIFY else None
-      applied = self._apply_curation(node_path, curation_path)
+      curation = self._read_curation(node_path, curation_path)
+      if self._FIELD_SEE_ALSO in curation:
+        catalog = self._read_node_catalog(repo, node_path)
+        node = _nodes.node_for(node_path)
+        pinned = frozenset(self._to_pin_list(node.pinned_links if node is not None else None))
+        curation[self._FIELD_SEE_ALSO] = self._rebase_see_also(
+          catalog, node_path, curation.get(self._FIELD_SEE_ALSO) or [], pinned,
+        )
+      applied = self._apply_curation(node_path, curation)
     except ( _job_response.JobRefusedError, *self._UNEXPECTED_FAILURES ) as caught:
       refusal = self._as_refusal(caught)
       print(f"{self._CMD_APPLY_NODE}: {refusal.reason}", file = sys.stderr)
@@ -2167,7 +2775,7 @@ class Cli:
     # with a job dir the daemon tail follows and records its paths; a failure of either still answers the job
     try:
       outcome = self._apply_node_tail(
-        repo, node_path, phase or applied, job_dir = job_dir, entry_before = entry_before,
+        repo, node_path, phase or applied, owed_path = job_dir / self._JOB_FAN_OUT_OWED, entry_before = entry_before,
       )
       if ledger is not None:
         ledger.record(repo, outcome[self._OUT_TOUCHED])
@@ -2228,23 +2836,46 @@ class Cli:
     return paths
 
 
-  def _apply_curation(self, node_path: Path, curation_path: Path) -> str:
+  def _read_node_catalog(self, repo: Path, node_path: Path) -> _curation_brief.CatalogLines:
     """
-    Write the fields of a curation result into a node.
-
-    Notes:
-      - A field the result leaves out keeps its current value in the node.
+    Read the catalog of the scope a node belongs to.
 
     Args:
-      node_path: Node file to update.
+      repo: Repository root.
+      node_path: Absolute path of the node.
+
+    Returns:
+      The scope's catalog as it stands on disk.
+
+    Raises:
+      JobRefusedError: Logical, when the node belongs to no configured scope, so its See-also targets have no
+        catalog to be resolved against; the reason names the node.
+    """
+    scope = _scope.ScopeResolver(repo = repo).resolve_scope_by_path(node_path)
+
+    # guard: a node outside every scope has no catalog its curator could have copied a target from
+    if scope is None:
+      raise _job_response.JobRefusedError(
+        category = _job_response.CATEGORY_LOGICAL,
+        reason = f"node belongs to no configured scope, so its See-also targets have no catalog: {node_path}",
+      )
+    index_rel = scope[1].get(self._CFG_TOPICS_INDEX) or _doctor.DEFAULT_TOPICS_INDEX
+    return _curation_brief.CatalogLines.read(repo / index_rel, repo)
+
+
+  def _read_curation(self, node_path: Path, curation_path: Path) -> dict:
+    """
+    Read a curation result file for one node.
+
+    Args:
+      node_path: Node file the result is for.
       curation_path: Curator's result file.
 
     Returns:
-      The phase applied: `classify`, `link` or `classify+link`.
+      The result's fields; empty when the file holds JSON that is not an object.
 
     Raises:
-      JobRefusedError: If the node or result file is missing, the result is unreadable or carries no applicable
-        field, or the node's file type is not recognised.
+      JobRefusedError: If the node or result file is missing, or the result is unreadable.
     """
     # guard: node file does not exist
     if not node_path.is_file():
@@ -2265,9 +2896,32 @@ class Cli:
       raise _job_response.JobRefusedError(
         category = _job_response.CATEGORY_TECHNICAL, reason = f"curation file unreadable: {curation_path}: {error}",
       ) from error
-    # guard: a non-object result carries no applicable field
-    if not isinstance(curation, dict):
-      curation = {}
+    return curation if isinstance(curation, dict) else {}
+
+
+  def _apply_curation(self, node_path: Path, curation: dict) -> str:
+    """
+    Write the fields of a curation result into a node.
+
+    Notes:
+      - A field the result leaves out keeps its current value in the node.
+
+    Args:
+      node_path: Node file to update.
+      curation: The curation's fields for the node.
+
+    Returns:
+      The phase applied: `classify`, `link` or `classify+link`.
+
+    Raises:
+      JobRefusedError: If the node file is missing, the curation carries no applicable field, or the node's file
+        type is not recognised.
+    """
+    # guard: node file does not exist
+    if not node_path.is_file():
+      raise _job_response.JobRefusedError(
+        category = _job_response.CATEGORY_LOGICAL, reason = f"node not found: {node_path}",
+      )
 
     # sort the result's fields into the classify phase and the link phase
     has_classify = (
@@ -2281,7 +2935,7 @@ class Cli:
     if not has_classify and not has_link:
       raise _job_response.JobRefusedError(
         category = _job_response.CATEGORY_TECHNICAL,
-        reason = f"curation.json has no applicable fields: {curation_path}",
+        reason = f"curation has no applicable fields for {node_path}",
       )
 
     # resolve the node type that owns the file's managed regions
@@ -2388,7 +3042,7 @@ class Cli:
                        node_path: Path,
                        phase: str,
                        *,
-                       job_dir: Path,
+                       owed_path: Path,
                        entry_before: _CatalogEntryRecord | None = None) -> dict:
     """
     Finish an applied node: refresh the scope index, commit the written paths and chain the link phase.
@@ -2410,8 +3064,8 @@ class Cli:
       repo: Repository root.
       node_path: Node file that was just updated.
       phase: Phase that was applied: `classify` or `link`.
-      job_dir: Directory of the running job; holds the record of a neighbour fan-out still owed. Used only for a
-        classify phase.
+      owed_path: The file recording this node's neighbour fan-out while it is owed, inside the running job's
+        directory. Used only for a classify phase.
       entry_before: The node's catalog entry from before the curation was applied; `None` when it had none. Read
         only after a classify phase.
 
@@ -2430,7 +3084,6 @@ class Cli:
 
     # a changed entry owes its neighbours a fan-out; the debt is written down before any later step of the run
     # can fail, so a retry still pays it although its own comparison then sees the entry unchanged
-    owed_path = job_dir / self._JOB_FAN_OUT_OWED
     if phase == self._PHASE_CLASSIFY:
       # opt: skipping the fan-out on an unchanged entry stays correct only while the topics catalog and the
       # candidate recall read no classify-written field beyond summary, topics and connectors
@@ -2999,7 +3652,8 @@ class Cli:
     Notes:
       - Exits 1 with a `relink-all: unknown scope '<id>'` message on stderr when a
         scope id is given and is not configured.
-      - Dispatches one classify job per changed node without waiting for any job to complete.
+      - Queues the changed nodes of a scope as one classify batch, cut into jobs by the batch limits, without
+        waiting for any job to complete.
       - A scope whose pass fails is reported on stderr and the scopes after it are still processed; the run then
         exits 1.
       - Prints `{"scope": "<id>", "dispatched": N, "skipped": K, "unchanged": U}` as one JSON line per
@@ -3097,11 +3751,11 @@ class Cli:
                     scope_id: str,
                     scope_cfg: dict) -> tuple[int, int, int]:
     """
-    Dispatch a classify curation job for every node in one scope whose operator source changed.
+    Queue the classify curation of every node in one scope whose operator source changed.
 
-    The scope's existing per-axis tag values are collected once and shared across every
-    dispatched payload as the classify anchor, so curators on a cold catalog still pull
-    the consolidated vocabulary.
+    The scope's changed nodes are queued as jobs cut by the batch limits of the classify kind. The scope's
+    existing per-axis tag values are collected once and shared across every job as the classify anchor, so
+    curators on a cold catalog still pull the consolidated vocabulary.
 
     Args:
       repo: Absolute path to the repository root.
@@ -3110,8 +3764,9 @@ class Cli:
       scope_cfg: Configuration block for that scope.
 
     Returns:
-      A `(dispatched, skipped, unchanged)` triple; `skipped` counts files the node factory does not recognise
-      and `unchanged` counts nodes left alone because their source is unchanged.
+      A `(dispatched, skipped, unchanged)` triple; `dispatched` counts nodes whose job was queued, `skipped` counts
+      files the node factory does not recognise and `unchanged` counts nodes left alone because their source is
+      unchanged.
 
     Raises:
       _RelinkIncompleteError: After every other node is handled, when any node could not be read or its classify
@@ -3126,13 +3781,11 @@ class Cli:
     existing_tags = ops.collect(skip_unreadable = True)
     unreadable = { _touch_ledger.TouchLedger.to_repo_rel(repo, path) for path in ops.unreadable_paths }
 
-    # queue one classify job per recognised node whose source changed, counting the files the
+    # every recognised node whose source changed joins the scope's classify batch, counting the files the
     # node factory rejects and the nodes left alone apart
-    dispatcher = _dispatch.CoreDispatch(repo = repo)
-    dispatched = 0
     skipped = 0
     unchanged = 0
-    failed: list[str] = []
+    items: list[dict] = []
     for abs_path in resolver.find_all_nodes(scope_cfg):
       # one node that cannot be read or decoded is passed over and named, never the end of the scope's pass
       try:
@@ -3152,40 +3805,38 @@ class Cli:
         unchanged += 1
         continue
 
-      # the node's pins and the scope's vocabulary make up its classify job
+      # the node's pins make up its batch entry
       pins = {
         "pinned_topics":    node_obj.pinned_topics,
         "unrelated_topics": node_obj.unrelated_topics,
         "pinned_links":     node_obj.pinned_links,
         "unrelated_links":  node_obj.unrelated_links,
       }
-      payload = {
-        self._PAYLOAD_KIND:          _dispatch.CoreDispatch.KIND_CLASSIFY,
-        self._PAYLOAD_NODE_PATH:     str(abs_path),
-        self._CFG_TAG_AXES:          tag_axes,
-        self._PAYLOAD_SCOPE_ID:      scope_id,
-        self._PAYLOAD_PINS:          pins,
-        self._PAYLOAD_EXISTING_TAGS: existing_tags,
-      }
+      items.append({ self._PAYLOAD_NODE_PATH: str(abs_path), self._PAYLOAD_PINS: pins })
 
-      # one node whose job cannot be queued is named and never stops the nodes after it
-      try:
-        dispatcher.dispatch_curator(
-          repo = repo,
-          node_path = abs_path,
-          payload = payload,
-        )
-      # waiver: a dispatch goes through a sibling CLI; a narrower list would let whichever fault it misses keep
-      # every later node of the scope undispatched on this pass
-      except Exception as error:  # pylint: disable=broad-exception-caught
-        rel = _touch_ledger.TouchLedger.to_repo_rel(repo, abs_path)
-        print(
-          f"{self._CMD_RELINK_ALL}: {scope_id}: {rel}: dispatch failed: {type(error).__name__}: {error}",
-          file = sys.stderr,
-        )
-        failed.append(rel)
+    # the scope's changed nodes are queued as one batch; a job that cannot be queued names its nodes and never
+    # stops the jobs after it
+    dispatched = 0
+    failed: list[str] = []
+    # a dispatch that raises leaves every node of the batch unqueued: each is named and failed like a failed job's
+    try:
+      outcomes = _dispatch.CoreDispatch(repo = repo).dispatch_curator_batch(
+        repo = repo, kind = _dispatch.CoreDispatch.KIND_CLASSIFY, scope_id = scope_id, items = items,
+        shared = { self._CFG_TAG_AXES: tag_axes, self._PAYLOAD_EXISTING_TAGS: existing_tags },
+      ) if items else []
+    except self._UNEXPECTED_FAILURES as error:
+      outcomes = [ _dispatch.CuratorBatchOutcome(
+        node_paths = [ str(item[self._PAYLOAD_NODE_PATH]) for item in items ],
+        answer = None, error = f"{type(error).__name__}: {error}",
+      ) ]
+    for outcome in outcomes:
+      rels = [ _touch_ledger.TouchLedger.to_repo_rel(repo, Path(path)) for path in outcome.node_paths ]
+      if outcome.error is not None:
+        for rel in rels:
+          print(f"{self._CMD_RELINK_ALL}: {scope_id}: {rel}: dispatch failed: {outcome.error}", file = sys.stderr)
+        failed += rels
         continue
-      dispatched += 1
+      dispatched += len(rels)
 
     # a pass that had to leave nodes out hands its counts and their names to the caller as an incomplete pass
     if unreadable or failed:
@@ -4741,15 +5392,21 @@ class Cli:
 
   def _cmd_process_file(self, args: argparse.Namespace) -> int:
     """
-    Resolve each named node to its scope and dispatch a classify curation job for it.
+    Resolve each named node to its scope and queue its classify curation, the nodes of one scope together.
 
     Accepts `path` as a bare file path, a git-item JSON string (`{"path": "...", ...}`), or a
     multi-path item (`{"paths": [...], ...}`) as the whole-tick unit of a git watch carries.
-    Every path is handled on its own: a node outside every configured scope, or one whose classify
-    job already waits unclaimed in the queue, is skipped with a note, and a node whose dispatch raises is
-    recorded rather than aborting the rest. Once the invocation's time budget is spent no further
+    Every path is judged on its own: a node outside every configured scope, or one whose classify
+    job already waits unclaimed in the queue, is skipped with a note. The nodes of one scope are queued as jobs
+    cut by the batch limits of the classify kind; a path whose job could not be queued is recorded rather than
+    aborting the rest. Once the invocation's time budget is spent no further
     path is started and the unstarted paths are recorded as failed. Exits promptly without waiting
     for any curator.
+
+    Guarantees:
+      - When any path failed, the last stdout line is `{"failed_paths": [...]}` naming every path left owed, in
+        input order, and the exit code is 1: a path whose job could not be queued, every other path of that job
+        included, and every path left unstarted by the time budget.
 
     Args:
       args: Parsed argument namespace; must carry `.path` and `.repo`.
@@ -4758,6 +5415,12 @@ class Cli:
       Integer exit code — 0 when every path was dispatched or skipped, 1 when at least one failed or
       was left unstarted, in which case the last stdout line is `{"failed_paths": [...]}` naming them.
     """
+
+    # Contract:
+    # When any path failed, the last stdout line is `{"failed_paths": [...]}` and the exit code is 1; the list
+    # names every path left owed, in input order: a path whose job could not be queued, every other path of that
+    # job included, and every path left unstarted by the time budget. The daemon narrows its retry to that list.
+
     repo = _wiki_locator.query_settings_root(args.repo)
 
     # what the invocation learns once: its time budget, the tag surveys, the jobs already queued
@@ -4765,16 +5428,83 @@ class Cli:
 
     # each path is its own unit of success; the failures, and the paths the budget left unstarted,
     # narrow what the daemon retries
+    paths = self._parse_paths_arg(args.path)
+    pending: list[_PendingNodeRecord] = []
     failed = self._each_path(
-      self._parse_paths_arg(args.path), lambda raw: self._process_one(repo, raw, run),
-      is_spent = run.is_spent,
+      paths, lambda raw: self._collect_one(repo, raw, run, pending), is_spent = run.is_spent,
     )
-    return self._report_failed(failed)
+
+    # the nodes of one scope are queued together; a job that could not be queued owes all its paths
+    by_scope: dict[str, list[_PendingNodeRecord]] = {}
+    for node in pending:
+      by_scope.setdefault(node.scope_id, []).append(node)
+    for scope_id, group in by_scope.items():
+      failed += self._dispatch_pending(repo, scope_id, group)
+
+    # the retry list follows the input order, whichever stage left a path owed
+    order = { raw: position for position, raw in reversed(list(enumerate(paths))) }
+    return self._report_failed(sorted(failed, key = lambda raw: order.get(raw, len(paths))))
 
 
-  def _process_one(self, repo: Path, raw_path: str, run: _ProcessFileRun) -> int:
+  def _collect_one(self, repo: Path, raw_path: str, run: _ProcessFileRun, pending: list[_PendingNodeRecord]) -> int:
     """
-    Dispatch a classify curation job for one node, or skip it with a printed note.
+    Add one path's node to the invocation's pending classify batch, or skip it with a printed note.
+
+    Args:
+      repo: Absolute repository root the node resolves against.
+      raw_path: The node path as the argument named it.
+      run: The invocation's shared state.
+      pending: The invocation's pending nodes, extended in place.
+
+    Returns:
+      Integer exit code 0: a node is either pending or skipped.
+    """
+    node = self._process_one(repo, raw_path, run)
+    if node is not None:
+      pending.append(node)
+    return 0
+
+
+  def _dispatch_pending(self, repo: Path, scope_id: str, group: list[_PendingNodeRecord]) -> list[str]:
+    """
+    Queue one scope's pending classify nodes as a batch and report each node.
+
+    Args:
+      repo: Absolute repository root.
+      scope_id: The scope the nodes belong to.
+      group: The scope's pending nodes, in path order.
+
+    Returns:
+      The raw paths of the nodes whose job could not be queued, in path order.
+    """
+    raw_by_node = { node.item[self._PAYLOAD_NODE_PATH]: node.raw for node in group }
+
+    # one batch per scope; a malformed batch setting or an unreachable core owes every path of the scope
+    try:
+      outcomes = _dispatch.CoreDispatch(repo = repo).dispatch_curator_batch(
+        repo = repo, kind = _dispatch.CoreDispatch.KIND_CLASSIFY, scope_id = scope_id,
+        items = [ node.item for node in group ], shared = group[0].shared,
+      )
+    except (RuntimeError, ValueError, OSError) as error:
+      print(f"{self._CMD_PROCESS_FILE}: {scope_id}: {error}", file = sys.stderr)
+      return [ node.raw for node in group ]
+
+    # each job reports its nodes; a job that could not be queued owes them to the next run
+    failed: list[str] = []
+    for outcome in outcomes:
+      raws = [ raw_by_node.get(path, path) for path in outcome.node_paths ]
+      if outcome.error is not None:
+        print(f"{self._CMD_PROCESS_FILE}: {', '.join(raws)}: {outcome.error}", file = sys.stderr)
+        failed += raws
+        continue
+      for raw in raws:
+        print(f"process-file: dispatched (classify) {raw}")
+    return failed
+
+
+  def _process_one(self, repo: Path, raw_path: str, run: _ProcessFileRun) -> _PendingNodeRecord | None:
+    """
+    Build one node's entry of a classify batch, or skip the node with a printed note.
 
     Args:
       repo: Absolute repository root the node resolves against.
@@ -4782,7 +5512,7 @@ class Cli:
       run: The invocation's shared state, supplying the tag survey and the already-queued check.
 
     Returns:
-      Integer exit code (0 on dispatch or skip).
+      The node's pending batch entry, or `None` when the node is skipped.
     """
     node_path = Path(raw_path)
 
@@ -4792,7 +5522,7 @@ class Cli:
     # guard: node does not belong to any configured scope
     if result is None:
       print(f"{self._CMD_PROCESS_FILE}: {self._MSG_SKIP_NO_SCOPE} {raw_path}")
-      return 0
+      return None
 
     # the owning scope's id and config drive every step below
     scope_id, cfg = result
@@ -4803,7 +5533,7 @@ class Cli:
     # guard: node file does not exist on disk
     if not abs_path.is_file():
       print(f"{self._CMD_PROCESS_FILE}: {self._MSG_SKIP_FILE_NOT_FOUND} {raw_path}")
-      return 0
+      return None
 
     # the scope's declared axes travel with the payload
     tag_axes: list[str] = cfg.get(self._CFG_TAG_AXES) or []
@@ -4814,7 +5544,7 @@ class Cli:
     # guard: unrecognised file type — skip (scope resolver let it through via glob)
     if node_obj is None:
       print(f"{self._CMD_PROCESS_FILE}: {self._MSG_SKIP_UNRECOGNISED} {raw_path}")
-      return 0
+      return None
 
     # operator source unchanged since last curation — skip dispatch to
     # break the daemon re-dispatch loop. The curator's own commits touch only
@@ -4824,13 +5554,13 @@ class Cli:
     stored_hash = node_obj.stored_src_hash
     if stored_hash is not None and stored_hash == node_obj.source_hash:
       print(f"{self._CMD_PROCESS_FILE}: {self._MSG_SKIP_SOURCE_UNCHANGED} {raw_path}")
-      return 0
+      return None
 
     # a classify job for the node already waits unclaimed — a repeat would only collapse into it,
     # so the payload is not even assembled
     if run.is_queued(node_path):
       print(f"{self._CMD_PROCESS_FILE}: {self._MSG_SKIP_ALREADY_QUEUED} {raw_path}")
-      return 0
+      return None
 
     # the node's operator pins travel with the payload
     pins = {
@@ -4845,24 +5575,12 @@ class Cli:
     # (empty axes on cold-start)
     existing_tags = run.read_tags(scope_id, cfg)
 
-    # assemble the classify job bundle from the node, its scope, and the scope's vocabulary
-    payload = {
-      self._PAYLOAD_KIND:          _dispatch.CoreDispatch.KIND_CLASSIFY,
-      self._PAYLOAD_NODE_PATH:     str(abs_path),
-      self._CFG_TAG_AXES:          tag_axes,
-      self._PAYLOAD_SCOPE_ID:      scope_id,
-      self._PAYLOAD_PINS:          pins,
-      self._PAYLOAD_EXISTING_TAGS: existing_tags,
-    }
-
-    # queue the classify job and report it
-    _dispatch.CoreDispatch(repo = repo).dispatch_curator(
-      repo = repo,
-      node_path = node_path,
-      payload = payload,
+    # the node's batch entry, beside the scope's axes and vocabulary every node of the scope shares
+    return _PendingNodeRecord(
+      raw = raw_path, scope_id = scope_id,
+      item = { self._PAYLOAD_NODE_PATH: str(abs_path), self._PAYLOAD_PINS: pins },
+      shared = { self._CFG_TAG_AXES: tag_axes, self._PAYLOAD_EXISTING_TAGS: existing_tags },
     )
-    print(f"process-file: dispatched (classify) {raw_path}")
-    return 0
 
 
   def _cmd_prune_node(self, args: argparse.Namespace) -> int:
@@ -5175,15 +5893,29 @@ class Cli:
     """
 
     # Domain(wiki.graph):
-    # # A pre-selection is advice, not a boundary
-    # The cheap pre-selection is handed to the judge as a ranking to weigh first, never as the only
-    # material it may draw on: the catalog stays open, and a target the catalog justifies is allowed even
-    # when the pre-selection missed it. Two answers must therefore not be confused — that the
-    # pre-selection ran and found nothing, and that it could not run at all. The first is a genuine
-    # verdict on a scope where nothing is close enough yet; the second says only that the cheap stage
-    # was unavailable, and the judge falls back to the whole catalog as though the stage did not exist.
-    # Failure of the cheap stage never cancels the judging: advice that could not be produced costs the
-    # judging its shortcut, never its result.
+    # # A pre-selection is a boundary for jobs and advice for manual relinking
+    # The cheap pre-selection of link candidates plays two roles, depending on the path that judges the node.
+    # On the background job path it is a boundary: the judge sees only the catalog entries of the shortlisted
+    # candidates, never the whole catalog, and may link only to the shortlist, to the node's current See-also
+    # targets that still have a catalog entry, and to the operator's pinned links. That closed set is
+    # enforced when the decisions are applied, not only asked of the judge.
+    #
+    # A current See-also target is input to the judge, not a kept link. It is shown with its catalog entry
+    # as it stands now, never with the gloss stored in the node, because the target may have changed since
+    # the last linking. The judge decides it again like any candidate, and a target it does not return is
+    # removed from the node. A current target the catalog no longer lists is not shown and is not allowed.
+    #
+    # On the in-session manual relink path the catalog stays open: the pre-selection is a ranking to weigh
+    # first, and a target the catalog justifies is allowed even when the pre-selection missed it.
+    #
+    # Two answers must not be confused: the pre-selection ran and found nothing, or it could not run. The
+    # first is a genuine verdict, and on the job path only the pins remain. The second says only that the
+    # cheap stage was unavailable. On the job path it is run again when the job starts; if it fails again
+    # the node is not judged and waits for a retry, because judging against a closed but unknown set would
+    # erase the node's links. On the manual path the judge falls back to the whole catalog.
+    #
+    # The pre-selection keeps 27 candidates, whether it serves a job shortlist, the reverse lookup of the
+    # nodes a new node belongs to, or a manual relink.
 
     try:
       finder = _candidates.CandidateFinder.from_default_sources(repo, cfg, scope_id)
@@ -5203,10 +5935,10 @@ class Cli:
     Resolve a node to its scope and dispatch a link curation job.
 
     The link job names the scope's `topics.md` by absolute path as the candidate catalog and
-    carries the node's own ranked link shortlist. Besides the node's own job, one link job is queued
-    for every other scope node the node attracts that does not already link to it; each of
-    those jobs carries the shortlist of the node it names. With `--no-back-links` only the
-    node's own job is queued. Does not wait for any job to complete.
+    carries the node's own ranked link shortlist. Besides the node itself, every other scope node the node
+    attracts that does not already link to it is queued, all in jobs cut by the batch limits of the link kind;
+    each node carries its own shortlist. With `--no-back-links` only the node itself is queued. Does not wait
+    for any job to complete.
 
     A node outside every configured scope, a missing file, and an unrecognised file type are
     skipped with a `dispatch-link: skip (...)` line on stdout and exit 0. A missing
@@ -5216,36 +5948,36 @@ class Cli:
     `dispatch-link: dispatched (link) <path> + back-links=skipped (classification unchanged)`.
 
     Guarantees:
-      - A computed shortlist that is empty is queued as an empty list; the field is absent
-        only when the recall could not run, so the curator can tell "found nothing" from
-        "could not compute".
-      - A failed shortlist recall never aborts the dispatch: the job is queued without the
-        field and the curator judges the whole catalog.
+      - Every node entry queued carries its own computed shortlist; an empty one is queued as an empty list, and
+        the field is absent only when the recall could not run, so "found nothing" stays told apart from "could not
+        compute".
+      - A failed shortlist recall never aborts the dispatch: the entry is queued without the field, and the
+        shortlist is computed again when the job starts.
       - With `--no-back-links` exactly one link job is queued, the node's own, and no other scope node is
-        sent back; without the flag every attracted scope node that does not already link to the node gets a
-        link job of its own.
+        sent back; without the flag every attracted scope node that does not already link to the node is queued
+        as an entry of its own, beside the node's, and entries may share a job when the link batch limits allow.
 
     Args:
       args: Parsed argument namespace; must carry `.path`, `.repo` and `.no_back_links`.
 
     Returns:
-      Integer exit code (0 on dispatch or skip).
+      Integer exit code: 0 on dispatch or skip, 1 when a job could not be queued (each failure named on stderr).
     """
 
     # Contract:
-    # Every link job the command queues carries the node's ranked shortlist as a list,
-    # an empty list when the recall ran and found nothing. The field is absent ONLY when
-    # the recall could not run, so the curator can tell "found nothing" from "could not
-    # compute".
+    # Every node entry the command queues carries its own ranked shortlist as a list, an empty list when the
+    # recall ran and found nothing. The field is absent ONLY when the recall could not run, so "found nothing"
+    # stays told apart from "could not compute".
 
     # Contract:
-    # A failed shortlist recall NEVER aborts the dispatch: the job is queued without the
-    # shortlist and the curator falls back to judging the whole catalog.
+    # A failed shortlist recall NEVER aborts the dispatch: the entry is queued without the shortlist, and the
+    # shortlist is computed again when the job starts.
 
     # Contract:
     # With `--no-back-links` exactly one link job is queued, the node's own, and no other scope
     # node is sent back. The flag removes only that fan-out: without it every scope node the node
-    # attracts that does not already link to it gets a link job of its own.
+    # attracts that does not already link to it is queued as an entry of its own, beside the node's,
+    # and entries may share a job when the link batch limits allow.
 
     repo = _wiki_locator.query_settings_root(args.repo)
 
@@ -5301,26 +6033,16 @@ class Cli:
         file = sys.stderr,
       )
 
-    # assemble the node's own link job, its shortlist attached when the recall ran
-    payload = {
-      self._PAYLOAD_KIND:         _dispatch.CoreDispatch.KIND_LINK,
-      self._PAYLOAD_NODE_PATH:    str(abs_path),
-      self._PAYLOAD_TOPICS_PATH:  str(topics_path),
-      self._PAYLOAD_PINS:         pins,
-      self._PAYLOAD_SCOPE_ID:     scope_id,
-    }
-    self._attach_candidates(payload, repo, cfg, scope_id, abs_path)
-
-    # queue the node's own link job
-    dispatcher = _dispatch.CoreDispatch(repo = repo)
-    dispatcher.dispatch_curator(
-      repo = repo,
-      node_path = abs_path,
-      payload = payload,
-    )
+    # the node's own batch entry, its shortlist attached when the recall ran
+    own = { self._PAYLOAD_NODE_PATH: str(abs_path), self._PAYLOAD_PINS: pins }
+    self._attach_candidates(own, repo, cfg, scope_id, abs_path)
+    shared = { self._PAYLOAD_TOPICS_PATH: str(topics_path) }
 
     # the caller asked for the node's own link job alone, so no neighbour is sent back
     if args.no_back_links:
+      # guard: the node's own job could not be queued
+      if self._dispatch_link_batch(repo, scope_id, [ own ], shared) is None:
+        return 1
       print(f"{self._CMD_DISPATCH_LINK}: dispatched (link) {args.path} + {self._MSG_BACK_LINKS_SKIPPED}")
       return 0
 
@@ -5366,8 +6088,8 @@ class Cli:
     except ValueError:
       target_rel = None
 
-    # queue a link job for every attractor not yet linked to the target, counting both outcomes
-    back_dispatched = 0
+    # every attractor not yet linked to the target joins the batch after the node's own entry
+    items = [ own ]
     back_skipped_existing = 0
     for rel in attracted_rel:
       attractor_path = repo / rel
@@ -5386,35 +6108,59 @@ class Cli:
         back_skipped_existing += 1
         continue
 
-      # the attractor's own link job, against the same catalog path
+      # the attractor's own entry, against the same catalog path
       attractor_pins = {
         "pinned_topics":    attractor_node.pinned_topics,
         "unrelated_topics": attractor_node.unrelated_topics,
         "pinned_links":     attractor_node.pinned_links,
         "unrelated_links":  attractor_node.unrelated_links,
       }
-      attractor_payload = {
-        self._PAYLOAD_KIND:         _dispatch.CoreDispatch.KIND_LINK,
-        self._PAYLOAD_NODE_PATH:    str(attractor_path),
-        self._PAYLOAD_TOPICS_PATH:  str(topics_path),
-        self._PAYLOAD_PINS:         attractor_pins,
-        self._PAYLOAD_SCOPE_ID:     scope_id,
-      }
+      attractor_item = { self._PAYLOAD_NODE_PATH: str(attractor_path), self._PAYLOAD_PINS: attractor_pins }
       # limit: a second O(N) scoring of the attractor's shortlist; have BackCandidateFinder return each ranking
-      self._attach_candidates(attractor_payload, repo, cfg, scope_id, attractor_path)
-      dispatcher.dispatch_curator(
-        repo = repo,
-        node_path = attractor_path,
-        payload = attractor_payload,
-      )
-      back_dispatched += 1
+      self._attach_candidates(attractor_item, repo, cfg, scope_id, attractor_path)
+      items.append(attractor_item)
+
+    # the node and its attractors are queued together; a job that could not be queued fails the command
+    queued = self._dispatch_link_batch(repo, scope_id, items, shared)
+
+    # guard: some job could not be queued, and the caller retries
+    if queued is None:
+      return 1
 
     # report the node's own job together with the fan-out counts
     print(
       f"dispatch-link: dispatched (link) {args.path}"
-      f" + back-links={back_dispatched} (skipped-already-linked={back_skipped_existing})"
+      f" + back-links={queued - 1} (skipped-already-linked={back_skipped_existing})"
     )
     return 0
+
+
+  def _dispatch_link_batch(self, repo: Path, scope_id: str, items: list[dict], shared: dict) -> int | None:
+    """
+    Queue a batch of link entries of one scope.
+
+    Args:
+      repo: Absolute repository root.
+      scope_id: The scope the entries belong to.
+      items: The entries, the dispatching node's own first.
+      shared: The fields every entry shares: the catalog path.
+
+    Returns:
+      The number of nodes queued, or `None` when any job could not be queued; each failure is named on stderr.
+
+    Raises:
+      RuntimeError: When the core CLI cannot be resolved.
+      ValueError: When a `wiki.curator_batch` setting is malformed.
+    """
+    outcomes = _dispatch.CoreDispatch(repo = repo).dispatch_curator_batch(
+      repo = repo, kind = _dispatch.CoreDispatch.KIND_LINK, scope_id = scope_id, items = items, shared = shared,
+    )
+
+    # every job that could not be queued is named; one of them is enough to fail the command
+    errors = [ outcome for outcome in outcomes if outcome.error is not None ]
+    for outcome in errors:
+      print(f"{self._CMD_DISPATCH_LINK}: {', '.join(outcome.node_paths)}: {outcome.error}", file = sys.stderr)
+    return None if errors else sum(len(outcome.node_paths) for outcome in outcomes)
 
 
   def _cmd_domain_plan(self, args: argparse.Namespace) -> int:
@@ -6799,7 +7545,7 @@ class Cli:
         recorded under its own cause `terms-legacy-line-unsettled` and the incident
         `wiki-terms-legacy:<scope id>:<document path>` of the document it stands in. A refused `relink` or
         `retarget` is recorded under each source of the job it names, compared in its plain repo-relative form
-        (`./specs/a.md` is `specs/a.md`) and keyed by the source's own spelling; a named document outside the
+        (`./docs/a.md` is `docs/a.md`) and keyed by the source's own spelling; a named document outside the
         job gets no incident. An operation that names none of the job's sources is recorded under every
         source, and a `skip_unmatched` entry under each document it lists. Every call that judged the batch
         closes per cause: `wiki-terms:` and `wiki-terms-batch:` of each of its sources under which it recorded
@@ -6940,7 +7686,7 @@ class Cli:
     # recorded under its own cause `terms-legacy-line-unsettled` and the incident
     # `wiki-terms-legacy:<scope id>:<document path>` of the document it stands in. A refused `relink` or
     # `retarget` is recorded under each source of the job it names, compared in its plain repo-relative form
-    # (`./specs/a.md` is `specs/a.md`) and keyed by the source's own spelling; a named document outside the
+    # (`./docs/a.md` is `docs/a.md`) and keyed by the source's own spelling; a named document outside the
     # job gets no incident. An operation that names none of the job's sources is recorded under every
     # source, and a `skip_unmatched` entry under each document it lists. Every call that judged the batch
     # closes per cause: `wiki-terms:` and `wiki-terms-batch:` of each of its sources under which it recorded
@@ -7158,7 +7904,7 @@ class Cli:
 
     Notes:
       - A refused `relink` or `retarget` concerns each source of the job it names, compared in its plain
-        repo-relative form (`./specs/a.md` is `specs/a.md`) and returned in the source's own spelling; a named
+        repo-relative form (`./docs/a.md` is `docs/a.md`) and returned in the source's own spelling; a named
         document outside the job is dropped.
       - An operation naming none of the job's sources concerns every source of the job.
       - A `skip_unmatched` entry concerns each document it lists, and its description for a document names the
@@ -7171,7 +7917,7 @@ class Cli:
     Returns:
       One pair of document path and one-line description per error and document; empty when the call has none.
     """
-    # the job's documents by their plain repo-relative form, so `./specs/a.md` names `specs/a.md`
+    # the job's documents by their plain repo-relative form, so `./docs/a.md` names `docs/a.md`
     sources = { posixpath.normpath(rel): rel for rel in scope.sources }
 
     # a refused operation concerns the job's documents it names, or every document of the job when it names none

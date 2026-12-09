@@ -60,6 +60,10 @@ _DECODE_LOSSY = "replace"
 _HELPER = _BIN / "js-blocks-parse.cjs"
 _NODE = "node"
 
+# Seconds the parser may take for one request. A consumer waits 60 seconds for the whole answer, so the limit
+# leaves time to stop the parser and answer with a refusal.
+_PARSER_TIMEOUT_SEC = 45
+
 # Environment variable naming the Node executable to use instead of the one on PATH.
 _NODE_ENV = "LAZYCORTEX_TOOL_NODE"
 
@@ -422,6 +426,11 @@ class SourceParser:
     Guarantees:
       - A text that is not JavaScript yields None in its place and never fails the batch.
       - A parser that cannot run raises and never yields a result that looks parsed or unparsed.
+      - A parser that has not answered within the time limit is stopped and the whole request is refused with
+        `BlocksRequestError`; the call never goes on waiting for the parser past the limit.
+
+    Notes:
+      - Blocks the caller while the parser runs, for at most the time limit.
 
     Args:
       texts: Full text of each source file, without a byte order mark.
@@ -431,14 +440,18 @@ class SourceParser:
       JavaScript.
 
     Raises:
-      BlocksRequestError: If Node is missing, is older than the supported floor, or the parser fails or answers
-        in an unexpected shape.
+      BlocksRequestError: If Node is missing, cannot be started, or is older than the supported floor; if the
+        parser has not answered within the time limit; or if the parser fails or answers in an unexpected shape.
     """
 
     # Contract:
     # A text that is not JavaScript yields None in its place and NEVER fails the batch.
     # A parser that cannot run raises: it NEVER yields a result that looks parsed or unparsed, because a
     # caller would read a made-up result as every owner having changed.
+
+    # Contract:
+    # A parser that has not answered within the time limit is stopped and the whole request is refused with
+    # `BlocksRequestError`. The call NEVER goes on waiting for the parser past the limit.
 
     # guard: nothing to parse — the parser is not needed at all
     if not texts:
@@ -448,9 +461,12 @@ class SourceParser:
     node = cls._find_node()
     request = json.dumps({ _KEY_SOURCES: texts }).encode(_ENCODING)
     try:
-      proc = subprocess.run([ node, str(_HELPER) ], input = request, capture_output = True, check = False)
+      proc = subprocess.run([ node, str(_HELPER) ], input = request, capture_output = True, check = False,
+                            timeout = _PARSER_TIMEOUT_SEC)
     except OSError as error:
       raise BlocksRequestError(f"node cannot be started ({node}): {error}") from error
+    except subprocess.TimeoutExpired as error:
+      raise BlocksRequestError(f"the parser did not answer within {_PARSER_TIMEOUT_SEC} seconds") from error
 
     # the helper answers one JSON object, an error text included when it could not answer
     try:
@@ -847,6 +863,8 @@ def main(argv: list[str]) -> int:
   parser.add_argument(_ARG_CWD, default = None)
   try:
     args = parser.parse_args(argv)
+
+    # guard: a request against a directory that does not exist is refused before any file is read
     if args.cwd and not Path(args.cwd).is_dir():
       raise BlocksRequestError(f"`{_ARG_CWD}` names no directory: {args.cwd}")
   except BlocksRequestError as error:

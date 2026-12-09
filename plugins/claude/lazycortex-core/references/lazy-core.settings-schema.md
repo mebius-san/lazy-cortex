@@ -18,8 +18,8 @@ The helper lives in `plugins/claude/lazycortex-core/bin/lazy_settings.py`. Consu
 **In skill prose** a skill never imports the helper — it runs the core CLI verbs that wrap it (`lazy-core.skill-writing` § 13). `<core-cli>` stands for the core plugin's `bin/lazycortex-core` file, run through the interpreter as every verb is:
 
 ```
-"${LAZYCORTEX_PYTHON:-python3}" <core-cli> settings-get <section> [--key a.b.c] [--scope tracked|local|merged] [--home]
-"${LAZYCORTEX_PYTHON:-python3}" <core-cli> settings-set <section> --key a.b.c --value <json> [--delete] [--scope tracked|local] [--home]
+"${LAZYCORTEX_PYTHON:-python3}" <core-cli> settings-get <section> [--key a/b/c] [--scope tracked|local|merged] [--home]
+"${LAZYCORTEX_PYTHON:-python3}" <core-cli> settings-set <section> --key a/b/c --value <json> [--delete] [--scope tracked|local] [--home]
 ```
 
 `--scope` picks the layer (`tracked` is the default and the read-modify-write layer, `merged` folds the local overlay in for reads only), `--home` targets `~/.claude/lazy.settings.json`, and `settings-set` without `--key` still takes a whole section object on stdin.
@@ -67,13 +67,13 @@ Sections are **owned by individual plugins** and migrate independently. There is
 
 | Key | What it controls |
 |---|---|
-| `sandbox.enabled`, `sandbox.allowUnsandboxedCommands` | whether a job runs confined, and whether a refused command is retried unconfined |
+| `sandbox` (the whole section) | the confinement of every job: its switches, path lists, network allowlist and excluded commands |
 | `daemon.git.worktree_bootstrap_cmd` | the shell command the pump runs in a fresh job worktree |
 | `daemon.supervisor` (the whole block) | how the supervisor unit starts the daemon (`dev_mode`, `login_shell`, `env_files`, …) |
 | `daemon.token_env` | the variable holding the daemon's OAuth token |
 | `providers` (the whole section) | the endpoints and token variables expert jobs spawn against |
 
-The list is `LOCAL_ONLY_KEYS` in `bin/lazy_settings.py`. A value of one of them still recorded in the tracked file is ignored; `"${LAZYCORTEX_PYTHON:-python3}" <core-cli> settings-localize --cwd <repo-root>` moves it into the local overlay of the checkout and of the daemon checkout `daemon.run_here` names for this host, never overwriting a value an overlay holds, and then removes it from the tracked file of this checkout only (core migration step `001-local-only-daemon-keys`, run by `/lazy-core.setup`). `settings-localize --check` prints `{"tracked": [...]}` and exits 0 while any such key is recorded, 1 when none is; `/lazy-core.audit` D20 reports each one.
+The list is `LOCAL_ONLY_KEYS` in `bin/lazy_settings.py`. A value of one of them still recorded in the tracked file is ignored; `"${LAZYCORTEX_PYTHON:-python3}" <core-cli> settings-localize --cwd <repo-root>` moves it into the local overlay of the checkout and of the daemon checkout `daemon.run_here` names for this host, never overwriting a value an overlay holds, and then removes it from the tracked file of this checkout only (core migration steps `001-local-only-daemon-keys` and `004-local-only-sandbox-section`, run by `/lazy-core.setup`). `settings-localize --check` prints `{"tracked": [...]}` and exits 0 while any such key is recorded, 1 when none is; `/lazy-core.audit` D20 reports each one.
 
 **Which sections are versioned.** Only the keys listed in `CURRENT_VERSIONS` (`bin/lazy_settings.py`) — `migrate_all` iterates that constant and nothing else, so a key absent from it is never stamped with an `_version` on disk and can never acquire a migration ladder. `load_section` itself is indifferent: it reads and merges any top-level key it is handed, versioned or not. Three live sections are read that way without appearing in the constant:
 
@@ -82,7 +82,15 @@ The list is `LOCAL_ONLY_KEYS` in `bin/lazy_settings.py`. A value of one of them 
 | `providers` | `provider_env.resolve_provider` | `{<name>: {base_url, token_env, models}}`, read only from the local overlay — see `lazy-core.expert-runtime-schema` § Providers |
 | `hooks` | `hook_gate` | `{disabled: [<hook short name>, ...]}` — see `lazy-core.expert-runtime-schema` § Lazycortex hooks |
 | `models` | `model_limits.validate`, `model_limits.resolve_max_budget_usd` | `{max_budget_usd, providers: {<name>: {max_budget_usd, tiers: {<tier>: {max_budget_usd}}}}}` — see **The `models` section** below |
-| `sandbox` | `sandbox_scope.load_declared` | Claude Code's own `sandbox` object (`network.allowedDomains` above all), laid over the expert-spawn sandbox file; `filesystem.allowRead` / `allowWrite` and the switches `enabled` / `allowUnsandboxedCommands` count only from the local overlay — see `lazy-core.expert-runtime-schema` § Sandbox |
+| `sandbox` | `sandbox_scope.load_declared` | Claude Code's own `sandbox` object (`network.allowedDomains` above all), laid over the expert-spawn sandbox file; read only from the local overlay — see `lazy-core.expert-runtime-schema` § Sandbox |
+
+**The `agent` field of an expert.** `experts.<expert>.agent` names the agent the expert's jobs run, in one of three forms that `expert_pump.parse_agent_plugin` and `reference_resolver` read:
+
+- `<plugin>:<name>`: an agent the plugin ships; the job keeps that plugin loaded.
+- `user:<name>`: an agent under `~/.claude/agents/`.
+- A bare `<name>`: an agent under the repository's own `.claude/agents/`.
+
+`/lazy-core.install` writes the form of the scope it found the agent in.
 
 **The `provider` field of an expert.** `experts.<expert>.provider` is read through `provider_env.resolve_expert_provider` only:
 

@@ -105,7 +105,7 @@ import git_ops as _git_ops  # noqa: E402  # pylint: disable=import-error,wrong-i
 import review_locator as _review_locator  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
-from keys import JobKey, JobMarker, LockitKey  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+from keys import JobMarker, LockitKey  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
 from review_lockit import Lockit  # noqa: E402  # pylint: disable=import-error,wrong-import-position
@@ -148,11 +148,6 @@ _ARG_CONTEXT = "--context"
 _ARG_REPAIR = "--repair"
 _APPEND = "append"
 _POSITIONS = ( "top", "bottom" )
-
-# The exit code of the `paint-banner` verb when the job markers cannot be read, so the job state is unknown.
-_EXIT_JOB_STATE_UNKNOWN = 1
-# The exit code of the `paint-banner` verb when the document's review class cannot be resolved.
-_EXIT_CLASS_UNKNOWN = 1
 
 
 def cmd_status(args: argparse.Namespace) -> int:
@@ -279,17 +274,10 @@ def cmd_mark_job(args: argparse.Namespace) -> int:
 
 def cmd_paint_banner(args: argparse.Namespace) -> int:
   """
-  Delegate the `paint-banner` subcommand to the review_note_ops module.
+  Repaint the banner of one review document on disk, with no commit.
 
-  The banner painted is the report banner when the document's review class is configured with `report: true`, and
-  the plain banner otherwise; a report banner carries the plan-verdict line when the document has a stored verdict.
-  The verdict is the one recorded for the document's own repository root, whatever checkout the command works in;
-  the other job state comes from that checkout. The review class comes from the document's nearest
-  `.claude/lazy.settings.json` within its checkout, the checkout's root when none is nearer.
-
-  Guarantees:
-    - When the document's review class cannot be resolved, because the review settings cannot be read or no core CLI
-      is resolvable, no banner is painted and the document is left untouched.
+  The file is named relative to the checkout the command works in. The banner is chosen by the document's review
+  class and painted by `review_note_ops.paint_file`, which owns the repaint rules.
 
   Args:
     args: Parsed namespace with `file` and `repo` attributes.
@@ -300,29 +288,13 @@ def cmd_paint_banner(args: argparse.Namespace) -> int:
     not exist (nothing written).
 
   Raises:
-    ParseError: If the document has an opening frontmatter fence with no matching closing
-      fence — mirrors `cmd_set_key`, which propagates the same failure uncaught.
+    ParseError: If the document has an opening frontmatter fence with no matching closing fence.
     RuntimeError: If the document sits in a vault and the `lazycortex-core` language lookup fails or returns no
       language.
   """
   # waiver: deferred local import — each verb loads its flat `bin/` sibling module only when that verb runs
   # waiver: sibling module resolved at runtime via the sys.path.insert above; mypy cannot see that path
-  import job_markers  # type: ignore  # pylint: disable=import-error
-  # waiver: deferred local import — each verb loads its flat `bin/` sibling module only when that verb runs
-  # waiver: sibling module resolved at runtime via the sys.path.insert above; mypy cannot see that path
   import review_note_ops as note_ops  # type: ignore  # pylint: disable=import-error
-  # waiver: deferred local import — each verb loads its flat `bin/` sibling module only when that verb runs
-  # waiver: sibling module resolved at runtime via the sys.path.insert above; mypy cannot see that path
-  import core_settings  # type: ignore  # pylint: disable=import-error
-  # waiver: deferred local import — each verb loads its flat `bin/` sibling module only when that verb runs
-  # waiver: sibling module resolved at runtime via the sys.path.insert above; mypy cannot see that path
-  import doc_class  # type: ignore  # pylint: disable=import-error
-  # waiver: deferred local import — each verb loads its flat `bin/` sibling module only when that verb runs
-  # waiver: sibling module resolved at runtime via the sys.path.insert above; mypy cannot see that path
-  import finalize  # type: ignore  # pylint: disable=import-error
-  # waiver: deferred local import — each verb loads its flat `bin/` sibling module only when that verb runs
-  # waiver: sibling module resolved at runtime via the sys.path.insert above; mypy cannot see that path
-  from errors import SettingsReadError  # type: ignore  # pylint: disable=import-error
 
   # resolve the file path against --repo, mirroring cmd_set_key
   repo = Path(args.repo).resolve()
@@ -333,43 +305,8 @@ def cmd_paint_banner(args: argparse.Namespace) -> int:
     sys.stderr.write(f"file not found: {file_path}\n")
     return 2
 
-  # the document is read once, its line ending kept for the write back
-  lf_text, ending = _atomic_io.to_lf(_atomic_io.read_text(file_path))
-
-  # guard: markers that cannot be read do not say "no job in flight"; the banner is left as it is
-  # the writer's verdict is keyed by the document's repository root, where every other verdict reader and writer
-  # keys it, whatever `--repo` names
-  try:
-    markers = job_markers.read_checked(repo, file_path)
-    verdict = job_markers.read_checked(finalize.query_repo_root_for(file_path), file_path)[JobMarker.VERDICT]
-  except OSError as error:
-    sys.stderr.write(
-        f"paint-banner: job state unknown, banner left as it is: {job_markers.sidecar_path(repo)}: "
-        f"{type(error).__name__}: {error}\n"
-    )
-    return _EXIT_JOB_STATE_UNKNOWN
-
-  # guard: settings or a core that cannot be read say nothing about the class, and painting either banner on a guess
-  # could put the approve banner on a report; the banner is left as it is
-  try:
-    settings_root = core_settings.query_settings_root_for(file_path)
-    settings = core_settings.read_merged_sections(settings_root, JobKey.REVIEW)
-    report = bool(doc_class.is_report_class(settings, settings_root, file_path))
-  except (SettingsReadError, RuntimeError) as error:
-    sys.stderr.write(
-        f"paint-banner: the document's review class is unknown, banner left as it is: "
-        f"{type(error).__name__}: {error}\n"
-    )
-    return _EXIT_CLASS_UNKNOWN
-
-  # the banner is repainted from the frontmatter state and the sidecar's job state and plan verdict, then written
-  # back with no commit
-  updated_text = note_ops.repaint_banner(
-      lf_text, job_in_flight = bool(markers[JobMarker.ACTIVE_JOB]),
-      lang = note_ops.resolve_language(file_path),
-      report = report, verdict = verdict)
-  _atomic_io.write_text_atomic(file_path, _atomic_io.restore_ending(updated_text, ending))
-  return 0
+  # the banner is repainted from the frontmatter state and the sidecar's job state, with no commit
+  return note_ops.paint_file(repo, file_path)
 
 
 def cmd_collect_job(args: argparse.Namespace) -> int:

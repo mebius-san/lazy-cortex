@@ -33,6 +33,10 @@ _VERB_PROVIDERS = "language-providers"
 _VERB_BLOCKS    = "knowledge-blocks"
 _ARG_CWD        = "--cwd"
 
+# Seconds one call of a language provider, or of core's provider listing, may take; a call that has not answered
+# by then is read as a failed call.
+_CALL_TIMEOUT_SEC = 60
+
 # Keys of the `language-providers` answer and of one provider entry.
 _KEY_PROVIDERS  = "providers"
 _KEY_WARNINGS   = "warnings"
@@ -78,9 +82,8 @@ class BlockSweep:
     reasons: For every file with no usable entry, why there is none, in a few words.
 
     failures:
-      For every language plugin whose call failed as a whole, what went wrong: the plugin could not be started, it
-      refused the request, or it answered nothing usable. A plugin that answered and merely left a file out is not
-      listed.
+      For every language plugin whose call failed as a whole, what went wrong: the plugin could not be called or
+      gave no usable answer. A plugin that answered and merely left a file out is not listed.
 
     listing_error: Why the enabled language plugins could not be listed, or `None` when they were listed.
   """
@@ -292,13 +295,14 @@ class LanguageBlocks:
     Returns:
       The provider entries as core lists them; empty when the listing failed.
     """
-    # the core CLI, found the way every wiki call finds it; a failure to find or start it is a failed listing
+    # the core CLI, found the way every wiki call finds it; a failure to find or start it, or no answer within
+    # the allowed time, is a failed listing
     try:
       proc = subprocess.run(
         [ sys.executable, str(_axes.resolve_core_cli(self._repo)), _VERB_PROVIDERS, _ARG_CWD, str(self._repo) ],
-        capture_output = True, check = False,
+        capture_output = True, check = False, timeout = _CALL_TIMEOUT_SEC,
       )
-    except (RuntimeError, OSError) as error:
+    except (RuntimeError, OSError, subprocess.TimeoutExpired) as error:
       self._listing_error = f"language providers could not be listed: {error}"
       warnings.append(self._listing_error)
       return []
@@ -390,13 +394,14 @@ class LanguageBlocks:
     answers: dict[str, dict | None] = dict.fromkeys(share)
     request = json.dumps({ _KEY_FILES: share, _KEY_MARKERS: markers }).encode(_ENCODING)
 
-    # one process answers for the whole share; a process that cannot start is a failed call
+    # one process answers for the whole share; a process that cannot start, or that has not answered within the
+    # allowed time, is a failed call
     try:
       proc = subprocess.run(
         [ sys.executable, cli, _VERB_BLOCKS, _ARG_CWD, str(self._repo) ],
-        input = request, capture_output = True, check = False,
+        input = request, capture_output = True, check = False, timeout = _CALL_TIMEOUT_SEC,
       )
-    except OSError as error:
+    except (OSError, subprocess.TimeoutExpired) as error:
       warnings.append(f"language plugin {plugin} could not be called for {', '.join(share)}: {error}")
       reasons.update(dict.fromkeys(share, f"language plugin {plugin} could not be called: {error}"))
       failures[plugin] = f"could not be called: {error}"

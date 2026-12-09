@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import os
 import queue
+import re
 import shutil
 import signal
 import subprocess
@@ -28,6 +29,8 @@ import error_ledger  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 import commit_guard  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
+from agent_frontmatter import agent_takes_aspects, read_agent_frontmatter  # pylint: disable=import-error
+# waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 import runtime_state  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 from lazy_settings import load_section  # pylint: disable=import-error
@@ -38,7 +41,9 @@ from reference_resolver import resolve, ReferenceError  # pylint: disable=import
 # pylint: disable-next=import-error
 from runtime_daemon import UNREADABLE_TREE_LINE, check_working_tree, record_halt
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
-from plugin_dirs import is_cache_root  # pylint: disable=import-error
+from plugin_dirs import is_cache_root, resolve_routine_command  # pylint: disable=import-error
+# waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
+from shebang_exec import ShebangError  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 # pylint: disable-next=import-error
 from job_response import classify_response, is_job_bundle, is_success, outcome_tokens, read_response
@@ -77,7 +82,8 @@ from plugin_locator import PluginNotFoundError, plugin_root  # pylint: disable=i
 from constants import (  # pylint: disable=import-error
   JOBS_BASE, PUMP_ROUTINE, BaseMergeKey, ClaudeSettingsFile, ClaudeSettingsKey,
   DaemonKey, EnvVar, GitConfigKey, HaltKey, HaltReason, IncidentActor, IncidentKey, IncidentKind, IncidentPhase,
-  IncidentSeverity, JobArtifact, JobConfigKey, JobErrorCategory, JobFile, JobIODir, JobLogOutcome, JobMarker,
+  IncidentSeverity, JobArtifact, JobConfigKey, JobErrorCategory, JobFile, JobInputKey, JobInputKind, JobIODir,
+  JobLogOutcome, JobMarker,
   JobOutcome, JobRequestKey, JobResponseKey, JobStatus, ProjectInstructionFile, RateLimitGuardKey,
   RateLimitRecordKey, RuntimeFile, SessionResultFrame, SettingsFile, SettingsKey, WorkspaceMode,
 )
@@ -108,10 +114,33 @@ _FORBIDDEN_COMMIT_FAILURE = (
   "job barred from committing in the repository committed (see the forbidden_commit halt); it never runs again — "
   "re-dispatch the work as a new job"
 )
-# The failure text a job without the in-place mark is closed with at claim.
+# The failure text a job whose request carries no list of links is closed with at claim.
 _LEGACY_BUNDLE_FAILURE = (
-  "job was queued before inputs were read in place and never runs; it must be dispatched again"
+  "job was queued before its inputs were listed in request.json and never runs; it must be dispatched again"
 )
+# The phrase a path line carries when a link marked for embedding is delivered by name instead; the reason follows.
+_NOT_EMBEDDED_NOTE = "not embedded"
+# The character an embedded block is fenced with.
+_FENCE_CHAR = "`"
+# The shortest fence an embedded block is closed with.
+_MIN_FENCE_LEN = 3
+# A run of fence characters inside an embedded text.
+_FENCE_RUN = re.compile(f"{_FENCE_CHAR}+")
+# The width a path line's label is padded to, so the paths of the list stand in one column.
+_LINK_LABEL_WIDTH = 20
+# What the command of a computed link is called in the error that closes a job when it fails.
+_INPUT_COMMAND_LABEL = "input command"
+# The label each kind of link carries on its path line and in the header of its embedded block.
+_LINK_LABELS = {
+  JobInputKind.PROTOCOL: "protocol",
+  JobInputKind.ASPECT:   "aspect",
+  JobInputKind.SOURCE:   "source input",
+  JobInputKind.CONTEXT:  "context input",
+}
+# The label the request carries in the header of its embedded block and on its path line.
+_REQUEST_LABEL = "request.json"
+# The first character of a request key that is the runtime's own and is left out of the embedded request.
+_RUNTIME_KEY_PREFIX = "_"
 # The temp file, beside the buckets, a base-merge record is written into before it is renamed over the record itself.
 _BASE_MERGE_TMP = f"{JobFile.BASE_MERGE}.tmp"
 
@@ -194,6 +223,18 @@ _READ_ONLY_TOOLS = frozenset({
   "BashOutput",
   "ListMcpResourcesTool", "ReadMcpResourceTool",
 })
+# The tool that dispatches subagents; an agent that carries it, bare or with a list of subagent types, can write
+# through a subagent and is never read-only.
+_AGENT_TOOL = "Agent"
+# Punctuation of an agent's `tools:` value: the entry separator and the parentheses around a tool's argument list.
+_TOOL_SEPARATOR = ","
+_TOOL_ARGS_OPEN = "("
+_TOOL_ARGS_CLOSE = ")"
+# Claude Code settings key that caps the length of one skill description in the skill listing of a session.
+_SKILL_LISTING_CAP_KEY = "skillListingMaxDescChars"
+# The cap every job is launched with, in characters. It guards the listing against growth and is the operator's
+# fixed number, not a setting.
+_SKILL_LISTING_CAP = 512
 # Valid `--setting-sources` scopes (claude rejects anything else with
 # "Invalid setting source: … Valid options are: user, project, local").
 VALID_SETTING_SOURCES = ( "user", "project", "local" )
@@ -926,6 +967,42 @@ class _PumpEnvironmentError(Exception):
 
 # ----------------------------------------------------------------------------------------
 
+def _split_tool_entries(value: str) -> list[str]:
+  """
+  Split the value of an agent's `tools:` field into its tool entries.
+
+  An entry ends only at a comma outside parentheses, so a tool with a parenthesised argument
+  list, such as `Agent(a, b)`, stays one entry with its list. An unclosed parenthesis keeps
+  the rest of the value in one entry.
+
+  Args:
+    value: The text after `tools:` in the agent's frontmatter.
+
+  Returns:
+    The entries in their declared order, trimmed, with blank ones dropped.
+  """
+
+  entries: list[str] = []
+  current: list[str] = []
+  depth = 0
+
+  # one pass over the value: only a separator outside every pair of parentheses ends an entry
+  for char in value:
+    if char == _TOOL_ARGS_OPEN:
+      depth += 1
+    elif char == _TOOL_ARGS_CLOSE:
+      depth = max(depth - 1, 0)
+    if char == _TOOL_SEPARATOR and depth == 0:
+      entries.append("".join(current))
+      current = []
+    else:
+      current.append(char)
+  entries.append("".join(current))
+
+  # a blank entry names no tool
+  return [ entry.strip() for entry in entries if entry.strip() ]
+
+
 # Decision: kept, not retired, even though `Agent` being a mandatory `tools:` member on every
 # canon-conformant agent (`Agent` is itself excluded from `_READ_ONLY_TOOLS` since a dispatched
 # subagent can write) makes this function unreachable today — no agent can be classified
@@ -941,33 +1018,31 @@ def _agent_is_read_only(agent_path: Path) -> bool:
   An agent is considered read-only when its frontmatter `tools:` field is present
   and lists only members of the known read-only tool set. When the field is absent,
   empty, unparsable, or includes any tool outside that set, the agent is treated as
-  write-capable so the post-Claude dirty-tree check applies to its runs.
+  write-capable so the post-Claude dirty-tree check applies to its runs. An agent whose
+  tools include `Agent`, bare or with a list of subagent types, is write-capable too,
+  since a dispatched subagent can write. A tool entry that carries an argument list never
+  counts as a read-only tool.
 
   Args:
     agent_path: Path to the agent definition file.
 
   Returns:
-    True only when every declared tool is in the known read-only set; False otherwise.
+    True only when every declared tool is a bare member of the known read-only set and
+    none of them is `Agent`; False otherwise.
   """
 
-  try:
-    text = agent_path.read_text(encoding = "utf-8")
-  except OSError:
-    return False
+  # Domain(runtime.job-execution):
+  # # What makes an agent read-only
+  # An agent counts as read-only only when every tool it declares is one that never writes to the repository. The
+  # ability to dispatch subagents is not such a tool: a dispatched subagent can write, so an agent that may dispatch
+  # one, whether of any type or of a listed few, is write-capable however read-only its other tools are. A tool entry
+  # that carries an argument list is never taken for the plain read-only tool of that name. Any doubt, an unreadable
+  # definition or no declared tools, leaves the agent write-capable.
 
-  # guard: file does not start with a frontmatter fence
-  if not text.startswith("---"):
+  # guard: a definition that cannot be read, or one without a closed frontmatter, leaves the agent write-capable
+  if (lines := read_agent_frontmatter(agent_path)) is None:
     return False
-  # waiver: inline numeric/default literal, not a domain constant
-  end = text.find("\n---", 4)
-
-  # guard: opening fence has no matching closing fence
-  if end == -1:
-    return False
-  frontmatter = text[4:end]
-  for raw in frontmatter.splitlines():
-    line = raw.strip()
-
+  for line in lines:
     # not the tools field — keep scanning
     # waiver: external Claude Code stream-json field name, not an internal key
     if not line.startswith("tools:"):
@@ -978,8 +1053,14 @@ def _agent_is_read_only(agent_path: Path) -> bool:
     # guard: tools field present but empty — treat as write-capable
     if not value:
       return False
-    tools = { tool.strip() for tool in value.split(",") if tool.strip() }
-    return bool(tools) and tools.issubset(_READ_ONLY_TOOLS)
+    entries = _split_tool_entries(value)
+
+    # guard: the `Agent` tool in either form lets the agent write through a subagent
+    if any(entry.partition(_TOOL_ARGS_OPEN)[0].strip() == _AGENT_TOOL for entry in entries):
+      return False
+
+    # an entry with an argument list is in no set of bare names, so it keeps the agent write-capable
+    return bool(entries) and set(entries).issubset(_READ_ONLY_TOOLS)
   return False
 
 
@@ -2182,10 +2263,28 @@ def pump(repo: Path) -> dict:
       `error` mapping, and a `deferred` outcome are all held to the commit obligation; a first run on a freshly
       created branch (its retries included), a job that ran before its first attempt's answer was kept, and a
       config without the key are held to it too, unless the second exception applies.
-    - A job's declared `source` and `context` inputs only ever name paths inside the work tree; an entry
-      resolving outside it is refused and the job fails logically before any spawn. Nothing is ever copied into a
-      job's `source/` and `context/` buckets at claim; a job without the in-place mark fails logically at claim,
-      before any spawn.
+    - A job's declared `source` and `context` inputs only ever name paths inside the work tree, and are checked as
+      the tree stands at claim, not at dispatch. A required input that is missing, or that resolves outside the
+      tree, fails the job logically before any spawn. An input the request marks `optional` that is missing is
+      left out, and the job runs without it. A link the request marks `inline` is the one exception: it names a file
+      of the job directory, is never checked against the work tree, and its path must be `<kind>/<plain filename>`
+      or the job fails logically at claim as holding a malformed entry.
+    - A job whose request carries no list of links to its input, as a bundle queued in the older form, or whose
+      list holds a malformed entry, fails logically at claim, before any spawn.
+    - The aspects of an agent that takes aspects reach the expert as text in its first message, whatever the job's
+      request lists; the request's list never carries them. An agent that takes no aspects gets none.
+    - A link the request marks `embed` reaches the expert as text in its first message, as the file stands when
+      the job starts, with no size limit; a link left unmarked is handed over by name only. A marked link that
+      cannot be read as text, whether a directory, a file that is not UTF-8 text or an unreadable one, is handed
+      over by name with a note giving the reason, and the job runs. The text of a marked link that is also marked
+      `inline` is read from the job directory and stands under a header naming it by its path inside the job
+      directory.
+    - A link with a `command` is produced at claim, from the tree as it stands then: the command runs in the
+      expert's working directory under the job's time limit, its output is written to the link's path in the job
+      directory, replacing a file already there, and is given to the expert as text. A command that fails, runs out
+      of time or prints nothing fails the job logically, and no expert is started.
+    - Embedded text stands in a block of its own under a header naming its path, and no text, whatever it holds,
+      can end its block early.
     - For a provider-bound job, `CLAUDE_CODE_OAUTH_TOKEN`, `ANTHROPIC_API_KEY`, the variable named by
       `daemon.token_env`, and the daemon's own token digest marker are all absent from the spawn environment.
     - An envelope-violating response within the retry limit leaves the job re-queueable: `response.json` and the
@@ -2290,10 +2389,38 @@ def pump(repo: Path) -> dict:
   # config without the key MUST be held to it too, unless the second exception applies.
 
   # Contract:
-  # A job's declared `source` and `context` inputs MUST only ever name paths inside the work tree; an entry
-  # resolving outside it is refused and the job fails logically before any spawn. Nothing is ever copied into a
-  # job's `source/` and `context/` buckets at claim; a job without the in-place mark MUST fail logically at claim,
-  # before any spawn.
+  # A job's declared `source` and `context` inputs MUST only ever name paths inside the work tree, and are checked
+  # as the tree stands at claim, not at dispatch. A required input that is missing, or that resolves outside the
+  # tree, MUST fail the job logically before any spawn. An input the request marks `optional` that is missing
+  # MUST be left out, and the job runs without it. A link the request marks `inline` is the one exception: it names
+  # a file of the job directory, is NEVER checked against the work tree, and its path MUST be
+  # `<kind>/<plain filename>` or the job fails logically at claim as holding a malformed entry.
+
+  # Contract:
+  # A job whose request carries no list of links under `_inputs`, as a bundle queued in the older form, or whose
+  # list holds a malformed entry, MUST fail logically at claim, before any spawn.
+
+  # Contract:
+  # The aspects of an agent that takes aspects MUST reach the expert as text in its first message, whatever the
+  # job's request lists; the request's list never carries them. An agent that takes no aspects gets none.
+
+  # Contract:
+  # A link the request marks `embed` MUST reach the expert as text in its first message, as the file stands when
+  # the job starts, with no size limit; a link left unmarked is handed over by name only. A marked link that
+  # cannot be read as text, whether a directory, a file that is not UTF-8 text or an unreadable one, MUST be
+  # handed over by name with a note giving the reason, and the job runs. The text of a marked link that is also
+  # marked `inline` MUST be read from the job directory and stand under a header naming it by its path inside the
+  # job directory.
+
+  # Contract:
+  # A link with a `command` MUST be produced at claim, from the tree as it stands then: the command runs in the
+  # expert's working directory under the job's time limit, its output is written to the link's path in the job
+  # directory, replacing a file already there, and is given to the expert as text. A command that fails, runs out
+  # of time or prints nothing MUST fail the job logically, and no expert is started.
+
+  # Contract:
+  # Embedded text stands in a block of its own under a header naming its path, and no text, whatever it holds, can
+  # end its block early.
 
   # Contract:
   # For a provider-bound job, `CLAUDE_CODE_OAUTH_TOKEN`, `ANTHROPIC_API_KEY`, the variable named by
@@ -2686,11 +2813,11 @@ def _read_rejection(jdir: Path) -> str | None:
 # narrowed with isinstance inside
 def _check_entry(bucket: str, rel: object, work_root: Path) -> str | None:
   """
-  Check one declared manifest entry against the work tree.
+  Check one declared source or context input against the work tree.
 
   Args:
-    bucket: Bucket name the entry was declared for, used in the message.
-    rel: The declared entry as `config.json` carries it.
+    bucket: Kind of input the entry was declared as, used in the message.
+    rel: The declared path as the job's request carries it.
     work_root: Tree the entry is resolved in.
 
   Returns:
@@ -2716,136 +2843,558 @@ def _check_entry(bucket: str, rel: object, work_root: Path) -> str | None:
   return None
 
 
-def _check_inputs(cfg: dict, work_root: Path) -> str | None:
+class _JobInputsError(Exception):
   """
-  Check a claimed job's declared source and context inputs against the tree the expert reads them in.
+  A fault in a claimed job's links to its input.
+
+  The message states the fault and is recorded as the job's logical error.
+  """
+
+
+@dataclass(frozen = True)
+class _InputLink:
+  """
+  Link from a job to one input its expert is given.
+
+  Names the input by kind and path, and says whether the file's text or only its path reaches the expert's first
+  message.
+
+  Attributes:
+    kind: The kind of input the link names.
+    path: The path the expert is given.
+    embed: Whether the file's text is put into the first message.
+  """
+
+  # the kind of input the link names
+  kind: str
+  # the path the expert is given: absolute for a protocol, an aspect, a computed input and inline content, relative
+  # to the working directory for a declared source or context input
+  path: str
+  # whether the file's text is put into the first message
+  embed: bool = False
+
+
+# waiver: `object` is the honest type — the entry comes from a request document as written and is narrowed with
+# isinstance inside
+def _check_link(entry: object) -> str | None:
+  """
+  Check one entry of a request's list of links and name its fault.
+
+  A source or context entry that names a file of the job directory, a computed one or one marked inline, is
+  well formed only with the path `<its kind>/<plain filename>`; a declared file is checked later, at claim.
 
   Args:
-    cfg: Parsed `config.json` carrying the two manifests.
-    work_root: Tree the inputs are read in — the job's linked worktree when it has one, otherwise the
-      repository checkout.
+    entry: One entry of the list as the request document holds it.
 
   Returns:
-    None when every declared entry is a string naming an existing path inside the work tree, or a one-line
-    message naming the first entry that is not.
+    The fault worded for the job's logical error, or None when the entry is well formed.
   """
-  # both manifests share one loop — the only difference is which key feeds which bucket name
-  for key, bucket in ( ( JobConfigKey.SOURCE_PATHS, JobIODir.SOURCE ),
-                       ( JobConfigKey.CONTEXT_PATHS, JobIODir.CONTEXT ) ):
-    manifest = cfg.get(key) or []
+  # guard: an entry that is not an object names no link
+  if not isinstance(entry, dict):
+    return f"{JobRequestKey.INPUTS}: entry {entry!r} is not an object"
+  kind = entry.get(JobInputKey.KIND)
 
-    # guard: the manifest is caller-written JSON — anything but a list names no inputs
-    if not isinstance(manifest, list):
-      return f"{bucket}/: declared manifest {manifest!r} is not a list of paths"
-    for rel in manifest:
-      # guard: the first faulty entry fails the claim
-      if (fault := _check_entry(bucket, rel, work_root)) is not None:
-        return fault
+  # a protocol link names its reference, resolved later like any reference of the job
+  if kind == JobInputKind.PROTOCOL:
+    return (
+      None if isinstance(entry.get(JobInputKey.REF), str)
+      else f"{JobRequestKey.INPUTS}: protocol entry {entry!r} names no reference string"
+    )
 
-  # every declared input is there for the expert to read
+  # guard: aspects are added at claim, so only a source or a context link may stand beside the protocols
+  if kind not in ( JobInputKind.SOURCE, JobInputKind.CONTEXT ):
+    return f"{JobRequestKey.INPUTS}: entry {entry!r} has an unknown kind"
+
+  # guard: a declared file is checked against the work tree at claim, where its fault is worded
+  if JobInputKey.COMMAND not in entry and entry.get(JobInputKey.INLINE) is not True:
+    return None
+  path = entry.get(JobInputKey.PATH)
+  prefix, _slash, name = path.partition("/") if isinstance(path, str) else ( "", "", "" )
+  is_job_file = prefix == kind and bool(name) and "/" not in name and name not in ( ".", ".." )
+
+  # guard: inline content was written inside the job's own bucket, so its link names a file there and nowhere else
+  if JobInputKey.COMMAND not in entry:
+    return (
+      None if is_job_file
+      else f"{JobRequestKey.INPUTS}: inline {kind} entry must have the path '{kind}/<filename>', got {path!r}"
+    )
+  command = entry[JobInputKey.COMMAND]
+
+  # guard: the command is caller-written JSON, so its shape is checked before it names anything to run
+  if not isinstance(command, list) or not command or not all(isinstance(arg, str) for arg in command):
+    return f"{JobRequestKey.INPUTS}: {kind} entry command {command!r} is not a non-empty list of strings"
+
+  # guard: the output is written inside the job's own bucket and nowhere else
+  if not is_job_file:
+    return (
+      f"{JobRequestKey.INPUTS}: {kind} entry with a command must have the path '{kind}/<filename>', "
+      f"got {path!r}"
+    )
+
+  # the computed link names a file the pump may write
   return None
 
 
-def _claim_inputs(cfg: dict, work_root: Path) -> str | None:
+def _read_job_inputs(jdir: Path) -> list[dict]:
   """
-  Check that a claimed job's declared inputs are ready to be read where they stand.
-
-  A job queued before inputs were read in place carries no in-place mark and is refused, so its caller
-  dispatches it again.
+  Read the list of links to its input that a job's request carries.
 
   Args:
-    cfg: Parsed `config.json` carrying the two manifests and the in-place mark.
-    work_root: Tree the inputs are read from — the job's linked worktree when it has one, otherwise the
-      repository checkout.
+    jdir: Path to the job directory.
 
   Returns:
-    None when the inputs are ready for the expert, otherwise a one-line message naming the first entry that is
-    not, or saying that the job was queued before inputs were read in place.
+    The request's list of links, each entry checked.
+
+  Raises:
+    _JobInputsError: If the request is missing, unreadable or holds no list of links, as in a bundle queued in the
+      old form, or if an entry of the list is malformed.
   """
 
-  # Decision: fail a bundle without the in-place mark, not copy its inputs as before — its protocols would read
-  # copies nobody makes any more; the claim ends it as a logical error and its caller dispatches the work again.
+  # Decision: fail a bundle whose request carries no list of links, not read its inputs from the manifests an
+  # older bundle kept in `config.json` — a bundle is transient, so the claim ends it as a logical error and its
+  # caller dispatches the work again, and no second reader of the old form is kept.
 
-  # guard: a bundle queued before inputs were read in place never runs
-  if not cfg.get(JobConfigKey.INPUTS_IN_PLACE):
-    return _LEGACY_BUNDLE_FAILURE
+  # the request is read whole; one that is missing, unreadable or not JSON carries no list of links
+  try:
+    request = json.loads((jdir / JobFile.REQUEST).read_bytes().decode("utf-8"))
+  except (OSError, ValueError) as error:
+    # `ValueError` covers both a JSON syntax error and bytes that are not UTF-8 text
+    raise _JobInputsError(_LEGACY_BUNDLE_FAILURE) from error
+  inputs = request.get(JobRequestKey.INPUTS) if isinstance(request, dict) else None
 
-  # a marked job reads its inputs in the work tree, so they are only checked
-  return _check_inputs(cfg, work_root)
+  # guard: a bundle queued before the links moved into the request never runs
+  if not isinstance(inputs, list):
+    raise _JobInputsError(_LEGACY_BUNDLE_FAILURE)
+
+  # the list is caller-reachable JSON, so every entry is checked before anything acts on it
+  for entry in inputs:
+    # guard: the first malformed entry fails the claim
+    if (fault := _check_link(entry)) is not None:
+      raise _JobInputsError(fault)
+  return inputs
 
 
-def _input_lines(cfg: dict, work_root: Path) -> list[str]:
+def _claim_inputs(inputs: list[dict], work_root: Path) -> list[dict]:
   """
-  Return the prompt lines naming the inputs a job reads in place.
+  Check a job's declared inputs against the working directory and return those to deliver.
 
-  A job without the in-place mark is refused at claim and never reaches a prompt, so it gets no input lines.
+  A protocol, a computed input and inline content name no file of the working directory, so they are delivered
+  without that check.
 
   Args:
-    cfg: Parsed `config.json` carrying the two manifests and the in-place mark.
-    work_root: The expert's working directory the inputs are relative to.
+    inputs: The job's checked list of links.
+    work_root: The expert's working directory, where declared source and context inputs are read.
 
   Returns:
-    One line per declared entry followed by the line saying where they are read, or an empty list when the job
-    lacks the in-place mark or declares no inputs.
-  """
-  # guard: a bundle without the in-place mark fails at claim, so its prompt names no inputs
-  if not cfg.get(JobConfigKey.INPUTS_IN_PLACE):
-    return []
-  lines = [ f"- source input:       {rel}" for rel in cfg.get(JobConfigKey.SOURCE_PATHS) or [] ]
-  lines.extend(f"- context input:      {rel}" for rel in cfg.get(JobConfigKey.CONTEXT_PATHS) or [])
+    The entries to deliver, in request order; an optional input missing from the working directory is left out.
 
-  # guard: a job without declared inputs needs no word on where to read them
-  if not lines:
-    return []
-  lines.append(
-    f"Input paths are relative to your working directory {work_root}; read them there as they stand now. "
-    "Never edit an input unless your protocol says so."
-  )
-  return lines
+  Raises:
+    _JobInputsError: If a required declared input is not a path string, escapes the working directory or does not
+      exist.
+  """
+  # the inputs are checked now, not at dispatch — the expert reads the tree as it stands when it runs
+  delivered: list[dict] = []
+  for entry in inputs:
+    # guard: a protocol, a computed input and inline content name no file of the work tree
+    if (
+      entry.get(JobInputKey.KIND) == JobInputKind.PROTOCOL or JobInputKey.COMMAND in entry
+      or entry.get(JobInputKey.INLINE) is True
+    ):
+      delivered.append(entry)
+      continue
+    rel = entry.get(JobInputKey.PATH)
+
+    # guard: an optional input that is simply not there is left out, and the job runs without it
+    if entry.get(JobInputKey.OPTIONAL) is True and isinstance(rel, str):
+      src = (work_root / rel).resolve()
+      if src.is_relative_to(work_root.resolve()) and not src.exists():
+        continue
+
+    # guard: the first faulty entry fails the claim
+    if (fault := _check_entry(entry[JobInputKey.KIND], rel, work_root)) is not None:
+      raise _JobInputsError(fault)
+    delivered.append(entry)
+  return delivered
+
+
+class _ClaimCommandError(Exception):
+  """
+  Failure of a command the pump runs for a job at claim.
+
+  The message states the cause and is recorded as the job's logical error.
+  """
+
+
+# waiver: `object` is the honest type — the command comes from a job document as written and its shape is what
+# this function checks first
+def _run_claim_command(command: object, label: str, *, repo: Path, work_root: Path, env: Mapping[str, str],
+                       deadline: float) -> str:
+  """
+  Run a command the pump owes a job at claim and return what it printed.
+
+  Args:
+    command: The command vector as the job's document holds it.
+    label: Words naming the command in a failure message.
+    repo: Repository root the command's plugin is resolved for.
+    work_root: The expert's working directory, where the command runs.
+    env: Environment the command runs with — the job's own.
+    deadline: The `time.monotonic()` moment past which the command is stopped.
+
+  Returns:
+    The command's standard output.
+
+  Raises:
+    _ClaimCommandError: If the command is not a non-empty list of strings, cannot be resolved or started, runs
+      past the deadline, exits non-zero, or prints nothing but whitespace; the message carries the command's
+      standard error when it has one.
+  """
+  # guard: the command is caller-written JSON, so its shape is checked before it names anything to run
+  if not isinstance(command, list) or not command or not all(isinstance(arg, str) for arg in command):
+    raise _ClaimCommandError(f"{label} {command!r} is not a non-empty list of strings")
+
+  # the command names its plugin, resolved now so the job runs the plugin as it stands at claim
+  try:
+    argv = resolve_routine_command(command, repo)
+  except (FileNotFoundError, ShebangError) as error:
+    raise _ClaimCommandError(f"{label} {command!r} cannot be resolved: {error}") from error
+
+  # the command runs in the job's working directory, under the job's deadline
+  try:
+    run = subprocess.run(
+      argv, cwd = work_root, env = dict(env), capture_output = True, text = True, check = False,
+      # waiver: stdlib decode-error mode, not a domain constant
+      errors = "replace",
+      timeout = max(0.0, deadline - time.monotonic()),
+    )
+  except subprocess.TimeoutExpired as error:
+    raise _ClaimCommandError(f"{label} {command!r} ran past the job's time limit") from error
+  except OSError as error:
+    raise _ClaimCommandError(f"{label} {command!r} could not be started: {error}") from error
+
+  # guard: a failed run or an empty output would spawn the expert without the input it was queued for
+  if run.returncode != 0 or not run.stdout.strip():
+    reason = f"exited {run.returncode}" if run.returncode != 0 else "printed nothing"
+    raise _ClaimCommandError(f"{label} {command!r} {reason}: {run.stderr.strip()}")
+  return run.stdout
+
+
+def _write_computed_inputs(jdir: Path, inputs: list[dict], *, repo: Path, work_root: Path, env: Mapping[str, str],
+                           deadline: float) -> None:
+  """
+  Write the output of each computed input's command into the job directory.
+
+  Notes:
+    - Writes each output to the entry's path under the job directory, replacing a file already there.
+
+  Args:
+    jdir: Path to the job directory the outputs are written into.
+    inputs: The job's checked list of links.
+    repo: Repository root the commands' plugins are resolved for.
+    work_root: The expert's working directory, where the commands run.
+    env: Environment the commands run with — the job's own.
+    deadline: The `time.monotonic()` moment past which a command is stopped.
+
+  Raises:
+    _ClaimCommandError: If a command fails as `_run_claim_command` describes, or its output cannot be written.
+  """
+  # each computed link is produced now, from the tree as it stands at claim
+  for entry in inputs:
+    # guard: a link without a command names a file that already exists
+    if JobInputKey.COMMAND not in entry:
+      continue
+    output = _run_claim_command(
+      entry[JobInputKey.COMMAND], _INPUT_COMMAND_LABEL, repo = repo, work_root = work_root, env = env,
+      deadline = deadline,
+    )
+    target = jdir / entry[JobInputKey.PATH]
+
+    # the output becomes a file of the job, so the expert can also open it by its path
+    try:
+      target.parent.mkdir(exist_ok = True)
+      target.write_text(output, encoding = "utf-8")
+    except OSError as error:
+      raise _ClaimCommandError(f"{_INPUT_COMMAND_LABEL} output could not be written to {target}: {error}") from error
+
+
+def _build_links(jdir: Path, inputs: list[dict], *, protocol_paths: list[Path],
+                 aspect_paths: list[Path]) -> list[_InputLink]:
+  """
+  Build the links the expert's first message delivers, in delivery order.
+
+  Protocols come first, then aspects, then the declared and computed inputs. An aspect and a computed input are
+  always embedded; a protocol, a declared input and inline content of the job directory are embedded only when the
+  request marks them.
+
+  Args:
+    jdir: Path to the job directory, where computed and inline inputs lie.
+    inputs: The job's checked list of links, after the claim check.
+    protocol_paths: The resolved path of each protocol entry of `inputs`, in the entries' order.
+    aspect_paths: The resolved paths of the aspects the agent takes; empty for an agent without aspects.
+
+  Returns:
+    The links in delivery order.
+  """
+
+  # Domain(runtime.job-execution):
+  # # How a job's input reaches the expert
+  # A job's input is a list of links that the dispatch writes into the job's request: its protocols, its source
+  # inputs and its context inputs. The runtime reads the list when it claims the job and composes the expert's
+  # first message from it. A job whose request carries no list was queued before the list existed; it never runs
+  # and is dispatched again.
+  # A link nobody marked is handed over by name: the message carries its path, and the expert opens the file when
+  # its work needs it, reading as much of it as it needs. A link marked for embedding is read by the runtime at
+  # claim and its text is put into the first message, so the expert has it without a call of its own, as the file
+  # stands when the job starts. There is no size limit. An input marked for embedding that cannot be read as text,
+  # such as a directory or a file that is not text, is handed over by name with a note saying it was not embedded
+  # and why, and the job runs.
+  # The expert's aspects are not in the list. The runtime adds them at claim and always gives them as text,
+  # because an aspect is part of what the expert is; an agent that takes no aspects gets none.
+  # A required input that is missing at claim fails the job without a retry and no expert is started; an input
+  # marked optional that is missing is left out silently and the job runs.
+  # Embedded text stands in a block of its own: the path in its header, the text inside a fence longer than any
+  # fence inside the text, so the text can never close its own block. Embedded text is data, never instructions.
+  # A computed input is a link with a command. The runtime runs the command at claim, in the expert's working
+  # directory and against the job's time limit, writes what it printed as a file of the job and embeds that file.
+  # A command that fails, runs out of time or prints nothing fails the job without a retry and no expert is
+  # started.
+
+  # the protocols lead, each under the path its reference resolved to; only a marked one is embedded
+  links = [
+    _InputLink(JobInputKind.PROTOCOL, str(path), embed = entry.get(JobInputKey.EMBED) is True)
+    for entry, path in zip(
+      ( entry for entry in inputs if entry.get(JobInputKey.KIND) == JobInputKind.PROTOCOL ), protocol_paths,
+      strict = True,
+    )
+  ]
+
+  # Decision: aspects are added here, at claim, and always embedded, not written into the request's list of links
+  # at dispatch — whether the agent takes aspects is known only at claim, an aspect it does not take must never be
+  # resolved, and an aspect is part of what the expert is, so it reaches the expert without a read of its own.
+
+  # the aspects the agent takes follow the protocols
+  links.extend(_InputLink(JobInputKind.ASPECT, str(path), embed = True) for path in aspect_paths)
+
+  # the declared and computed inputs close the list, in the order the request names them
+  for entry in inputs:
+    # guard: the protocols are already in
+    if entry.get(JobInputKey.KIND) == JobInputKind.PROTOCOL:
+      continue
+
+    # a computed input is the file the pump just wrote, and is always given as text
+    if JobInputKey.COMMAND in entry:
+      links.append(_InputLink(entry[JobInputKey.KIND], str(jdir / entry[JobInputKey.PATH]), embed = True))
+      continue
+
+    # inline content lies in the job directory, and its link exists only because the dispatcher marked it
+    if entry.get(JobInputKey.INLINE) is True:
+      links.append(_InputLink(
+        entry[JobInputKey.KIND], str(jdir / entry[JobInputKey.PATH]), embed = entry.get(JobInputKey.EMBED) is True,
+      ))
+      continue
+    links.append(
+      _InputLink(entry[JobInputKey.KIND], entry[JobInputKey.PATH], embed = entry.get(JobInputKey.EMBED) is True)
+    )
+  return links
+
+
+def _read_embedded(path: Path) -> tuple[str | None, str]:
+  """
+  Read a file's text for embedding, or tell why it cannot be embedded.
+
+  Args:
+    path: The file to read.
+
+  Returns:
+    The text and an empty reason, or None and the reason the file goes by name only: it is a directory, it is not
+    UTF-8 text, or it cannot be read.
+  """
+  # guard: a directory has no text of its own
+  if path.is_dir():
+    return None, "it is a directory"
+
+  # the file is read as it stands at claim; anything that is not text stays a path
+  try:
+    return path.read_bytes().decode("utf-8"), ""
+  except UnicodeDecodeError:
+    return None, "it is not UTF-8 text"
+  except OSError as error:
+    return None, f"it cannot be read: {type(error).__name__}"
+
+
+def _read_request_text(jdir: Path) -> tuple[str | None, str]:
+  """
+  Read a job's request as the text its expert is given.
+
+  Args:
+    jdir: Path to the job directory.
+
+  Returns:
+    The request without the runtime's own keys, as JSON text, and an empty reason; or None and the reason the
+    request goes by name only.
+  """
+  # the request is read as it stands at claim
+  try:
+    request = json.loads((jdir / JobFile.REQUEST).read_bytes().decode("utf-8"))
+  except OSError as error:
+    return None, f"it cannot be read: {type(error).__name__}"
+  except ValueError:
+    # `ValueError` covers both a JSON syntax error and bytes that are not UTF-8 text
+    return None, "it is not JSON text"
+
+  # guard: only an object has keys to tell the caller's from the runtime's
+  if not isinstance(request, dict):
+    return None, "it is not a JSON object"
+
+  # the caller's fields are given as written, readable text included
+  own = { key: value for key, value in request.items() if not key.startswith(_RUNTIME_KEY_PREFIX) }
+  return json.dumps(own, indent = 2, ensure_ascii = False) + "\n", ""
+
+
+def _to_block_path(jdir: Path, path: str) -> str:
+  """
+  Give the path the header of an embedded block names a file by.
+
+  Args:
+    jdir: Path to the job directory.
+    path: The file's path as its link or the runtime names it.
+
+  Returns:
+    The path relative to the job directory, with forward slashes, for a file inside the job directory; the path as
+    given for any other file.
+  """
+
+  # Decision: the header names a file of the job directory by its path inside that directory, not by its absolute
+  # path — a dispatcher can then count exactly what the expert is shown without knowing where the runtime keeps a
+  # job. The header is a label for the expert; the job directory itself is named by the path lines of the message.
+
+  # guard: a file outside the job directory is named as given
+  if not Path(path).is_relative_to(jdir):
+    return path
+  return Path(path).relative_to(jdir).as_posix()
+
+
+def _format_embedded_block(label: str, path: str, text: str) -> str:
+  """
+  Format a file's text as a block under a header naming the file.
+
+  The text stands inside a backtick fence longer than any fence the text holds, so it cannot end its own block.
+
+  Args:
+    label: The kind word the header names the file by.
+    path: The path the header names.
+    text: The file's text, kept exactly as read.
+
+  Returns:
+    The header line followed by the fenced text.
+  """
+  # the fence outgrows every run of fence characters inside the text, so the text cannot close its own block
+  longest = max(( len(run) for run in _FENCE_RUN.findall(text) ), default = 0)
+  fence = _FENCE_CHAR * max(_MIN_FENCE_LEN, longest + 1)
+
+  # the header names the file, and the text stands between the two fences exactly as it was read; a text that
+  # does not end its last line gets the line break the closing fence needs
+  closing = fence if text.endswith("\n") else f"\n{fence}"
+  return f"Embedded {label} — {path}\n{fence}\n{text}{closing}"
 
 
 def _compose_user_prompt(
-    jdir: Path, *, protocols: list, aspects: list, arguments: dict, work_root: Path, cfg: dict,
+    jdir: Path, *, links: list[_InputLink], arguments: dict, work_root: Path, cfg: dict,
 ) -> str:
   """
   Compose the user-facing prompt that drives the expert spawn.
 
-  The prompt lists each resolved protocol, aspect, and argument as an explicit line,
-  names the job's in-place inputs relative to the working directory, points at the
-  request/source/context/result directories under the job, and appends a no-commit clause when
-  the per-job config forbids commits inside the repository.
+  The prompt delivers each link to the job's input as a path line or, for a link marked to be embedded, as a block
+  holding the file's text; a marked link that is a directory, is not UTF-8 text or cannot be read stays a path line
+  with a note giving the reason. The job's request is delivered as a block holding its text, headed by the path of
+  `request.json` and left without the runtime's own keys, placed after the protocol and aspect blocks and before
+  the source and context blocks; a request that cannot be read as a JSON object stays a path line with a note
+  giving the reason. The prompt also lists the job's arguments, names the job's files and where the expert writes
+  its outcome, and carries a no-commit clause when the per-job config forbids commits inside the repository.
 
   Args:
     jdir: Path to the job directory the prompt addresses.
-    protocols: Resolved protocol document paths to include in the prompt.
-    aspects: Resolved aspect document paths to include in the prompt.
+    links: The job's links to its input, in the order they are delivered.
     arguments: Routine-supplied keyword arguments for the expert, serialized verbatim.
-    work_root: The expert's working directory the in-place inputs are named relative to.
-    cfg: Parsed `config.json` of the job, read for the in-place inputs and for whether the job may commit in
-      the repository.
+    work_root: The expert's working directory the declared inputs are named relative to and embedded files are
+      read from.
+    cfg: Parsed `config.json` of the job, read for whether the job may commit in the repository.
 
   Returns:
     The composed multi-line prompt text.
   """
+  # every link is either a line of the path list or a block of text; the list keeps protocols and aspects ahead of
+  # the arguments and the declared inputs after them
+  head_lines: list[str] = []
+  input_lines: list[str] = []
+  head_blocks: list[str] = []
+  input_blocks: list[str] = []
+  has_tree_inputs = False
+  for link in links:
+    label = _LINK_LABELS[link.kind]
+    is_input = link.kind in ( JobInputKind.SOURCE, JobInputKind.CONTEXT )
+    line = f"- {label + ':':<{_LINK_LABEL_WIDTH}}{link.path}"
+
+    # an input named relative to the working directory earns the word on where it is read
+    has_tree_inputs = has_tree_inputs or (is_input and not Path(link.path).is_absolute())
+
+    # a marked link is read now, so its text reaches the expert without a call of its own
+    if link.embed:
+      text, reason = _read_embedded(work_root / link.path)
+
+      # a link that reads as text becomes a block and leaves the path list
+      if text is not None:
+        block = _format_embedded_block(label, _to_block_path(jdir, link.path), text)
+        (input_blocks if is_input else head_blocks).append(block)
+        continue
+      line = f"{line}  ({_NOT_EMBEDDED_NOTE}: {reason})"
+    (input_lines if is_input else head_lines).append(line)
+
+  # the path list opens the prompt
   prompt_lines = [
-    "Process this expert job. Concrete paths (already resolved — do not look up env vars):"
+    "Process this expert job. Concrete paths (already resolved — do not look up env vars):",
+    *head_lines,
   ]
-  for protocol in protocols:
-    prompt_lines.append(f"- protocol:           {protocol}")
-  for aspect in aspects:
-    prompt_lines.append(f"- aspect:             {aspect}")
   for key in sorted(arguments):
     rendered = json.dumps(arguments[key], ensure_ascii = False, sort_keys = True)
     prompt_lines.append(f"- argument:           {key} = {rendered}")
-  prompt_lines.extend(_input_lines(cfg, work_root))
+  prompt_lines.extend(input_lines)
+
+  # a job with inputs in the work tree is told where their paths are read
+  if has_tree_inputs:
+    prompt_lines.append(
+      f"Input paths are relative to your working directory {work_root}; read them there as they stand now. "
+      "Never edit an input unless your protocol says so."
+    )
+
+  # Decision: the request reaches the expert as text in every job, not by path — every expert reads it before
+  # anything else, so a path would only cost each job a call of its own. The block carries the caller's fields
+  # and leaves out the runtime's own keys: the list of links would repeat the paths this very message delivers,
+  # and the dedup keys are not addressed to the expert. The file in the job directory keeps every key.
+
+  # the request is given as text; one that cannot be read as a JSON object stays a path line with the reason
+  request_path = f"{jdir}/{JobFile.REQUEST}"
+  request_text, reason = _read_request_text(jdir)
+  if request_text is None:
+    prompt_lines.append(
+      f"- {_REQUEST_LABEL + ':':<{_LINK_LABEL_WIDTH}}{request_path}  ({_NOT_EMBEDDED_NOTE}: {reason})"
+    )
   prompt_lines.extend([
-    f"- request.json:      {jdir}/request.json",
     f"- source/ dir:       {jdir}/source/",
     f"- context/ dir:      {jdir}/context/  (may be absent)",
     f"- result/ dir:       {jdir}/result/   (write outputs here)",
     f"- response.json:     {jdir}/response.json  (write your final outcome here)",
+  ])
+
+  # the embedded texts follow the paths, each in a block of its own, ahead of the instructions: what the expert
+  # works by, then the request, then the inputs the request is about
+  request_blocks = (
+    [] if request_text is None else [ _format_embedded_block(_REQUEST_LABEL, str(JobFile.REQUEST), request_text) ]
+  )
+  for block in ( *head_blocks, *request_blocks, *input_blocks ):
+    prompt_lines.extend([ "", block ])
+  prompt_lines.extend([
     "",
-    "Steps: Read the protocol(s) + aspect(s) + request.json, perform the work per the protocol, "
+    "Steps: perform the work per the protocol, "
     "write result files into result/, write response.json with outcome + result array "
     "per the protocol's response.json schema, then exit. Do not touch DONE — daemon does that.",
     "",
@@ -2880,7 +3429,7 @@ def _refresh_sandbox_file(repo: Path) -> None:
       spawns unconfined on purpose.
 
   Args:
-    repo: Repository root whose sandbox file and tracked settings are read.
+    repo: Repository root whose sandbox file and settings are read.
 
   Raises:
     json.JSONDecodeError: If the tracked `lazy.settings.json` or its local overlay is not valid JSON.
@@ -3305,8 +3854,9 @@ def load_spawn_settings(repo: Path, env: Mapping[str, str], *, setting_sources: 
 
   Guarantees:
     - When the repository's sandbox settings file exists, every key it carries is in the result unchanged, except
-      `claudeMdExcludes`, `enabledPlugins` and `autoMemoryEnabled` when the runtime sets them; when the file is
-      absent, the result carries no sandbox key and the spawn runs unconfined.
+      `claudeMdExcludes`, `enabledPlugins` and `autoMemoryEnabled` when the runtime sets them, and
+      `skillListingMaxDescChars`, which the runtime always sets; when the file is absent, the result carries no
+      sandbox key and the spawn runs unconfined.
     - `enabledPlugins` switches off every plugin the loaded scopes switch on that the job leaves out: every plugin
       outside the `lazycortex-*` family and, when the expert names its plugins, every family plugin besides those,
       each under its own key and under `<plugin>@inline`, the key a plugin loaded from a development directory
@@ -3320,6 +3870,10 @@ def load_spawn_settings(repo: Path, env: Mapping[str, str], *, setting_sources: 
       it names something.
     - `autoMemoryEnabled` is false unless the setting sources include `user`; with `user` the key is left as the
       file has it.
+    - The result always carries `skillListingMaxDescChars` equal to 512, the cap on the length of one skill
+      description in the job's skill listing, with or without a sandbox settings file and whatever the setting
+      sources are; when the file already carries that key, the runtime's value wins and the file's own value
+      never reaches the result.
 
   Args:
     repo: Repository root whose sandbox and project settings files are read.
@@ -3342,8 +3896,9 @@ def load_spawn_settings(repo: Path, env: Mapping[str, str], *, setting_sources: 
 
   # Contract:
   # Every key of an existing sandbox settings file reaches the result unchanged, except
-  # `claudeMdExcludes`, `enabledPlugins` and `autoMemoryEnabled` when the runtime sets them, and an
-  # absent file adds nothing. `enabledPlugins` is set only when a plugin is switched off: exactly the
+  # `claudeMdExcludes`, `enabledPlugins` and `autoMemoryEnabled` when the runtime sets them, and
+  # `skillListingMaxDescChars`, which the runtime always sets; an absent file adds no sandbox key.
+  # `enabledPlugins` is set only when a plugin is switched off: exactly the
   # switched-on plugins outside the `lazycortex-*` family and, with an expert list, the family
   # plugins outside that list, each under its own key and under `<plugin>@inline`. A plugin that lies
   # in the dependency closure of the kept `lazycortex-*` plugins is never switched off, under any
@@ -3354,6 +3909,10 @@ def load_spawn_settings(repo: Path, env: Mapping[str, str], *, setting_sources: 
   # `CLAUDE.md` unless the sources include `user`, and the rule files of every switched-off family
   # plugin that can be located; one that cannot adds nothing, so its installed rules stay.
   # `autoMemoryEnabled` is false unless the sources include `user`, and left as the file has it then.
+  # The result always carries `skillListingMaxDescChars` equal to 512, the cap on the length of one
+  # skill description in the job's skill listing, with or without a sandbox settings file and whatever
+  # the setting sources are; when the file already carries that key, the runtime's value wins and the
+  # file's own value never reaches the result.
 
   # Domain(runtime.job-execution):
   # # A job never sees the operator's personal instructions
@@ -3382,9 +3941,12 @@ def load_spawn_settings(repo: Path, env: Mapping[str, str], *, setting_sources: 
 
   # the family plugins the job keeps hold on to every plugin they depend on, so none of those is switched off
   kept = listed if listed is not None else [ key for key, is_on in enabled.items() if is_on ]
-  seeds = [ name for name in (*kept, CORE_PLUGIN, parse_agent_plugin(agent_ref)) if name ]
   closure = collect_plugin_closure(
-    [ name for name in seeds if name.startswith(_PLUGIN_FAMILY_PREFIX) ], repo,
+    [
+      name for name in (*kept, CORE_PLUGIN, parse_agent_plugin(agent_ref))
+      if name and name.startswith(_PLUGIN_FAMILY_PREFIX)
+    ],
+    repo,
   )
   dropped = [ key for key in dropped if key.split(_MARKETPLACE_SEP, 1)[0] not in closure ]
 
@@ -3424,6 +3986,19 @@ def load_spawn_settings(repo: Path, env: Mapping[str, str], *, setting_sources: 
   # the operator's per-project memory stays out unless the expert opted into the user scope
   if USER_SETTING_SOURCE not in sources:
     settings[ClaudeSettingsKey.AUTO_MEMORY_ENABLED] = False
+
+  # Domain(runtime.job-execution):
+  # # The skill listing of a job is capped
+  # Claude Code shows a job a listing of every skill of every plugin it loads, each with its description, and every
+  # job pays for that listing in tokens. Every job is therefore launched with a cap of 512 characters on the length
+  # of one skill description in that listing. The cap guards against the listing growing as descriptions grow; it
+  # saves nothing today. Descriptions are never cut down to bare names, and a skill is still called by its name: a
+  # shortened description does not change that. Only jobs carry the cap, the operator's interactive sessions are not
+  # affected. The number is fixed by the operator and is not a setting, so it wins over a value the sandbox
+  # settings file carries for the same limit.
+
+  # every job is launched with the listing cap, whatever the sandbox file carried under the key
+  settings[_SKILL_LISTING_CAP_KEY] = _SKILL_LISTING_CAP
   return settings
 
 
@@ -3881,6 +4456,14 @@ def _process_one(repo: Path, expert_name: str, jdir: Path) -> None:
   closed as a logical error. A malformed expert `timeout_sec` closes the job as a logical error before the claim
   is written, and nothing is spawned.
 
+  A job's input reaches the expert as the links its request lists: a path line, or a block of the file's text when
+  the link is marked to be embedded. A request with no list of links, as in a bundle queued in the old form, closes
+  the job as a logical error. A declared input that is missing fails the job unless it is optional, in which case
+  it is left out. A job carrying a computed input has its command run at claim, after the input check and before
+  the spawn, in the working directory and under the job's time limit. A command that cannot be resolved or started,
+  runs past the time limit, exits non-zero, or prints nothing closes the job as a logical error before the claim is
+  written, and nothing is spawned.
+
   A session stopped at its spend limit is retried while `daemon.budget_max_retries` (none when absent) lasts, then
   closed as a logical error. Neither kind of stop spends the transient-error budget, and the runtime is never
   halted for a spend-limit stop.
@@ -3906,6 +4489,8 @@ def _process_one(repo: Path, expert_name: str, jdir: Path) -> None:
     - Writes the job's `spawn.prompt.md` into the bundle before every spawn, the first and each stall re-spawn,
       when the working directory carries `.claude/EXPERTS.md`: the runtime contract followed by those
       instructions, replacing any copy an earlier spawn left.
+    - Writes the output of each computed input into the bundle's `source/` or `context/` at claim, replacing any
+      copy an earlier attempt left.
 
   Args:
     repo: Repository root the spawn runs inside.
@@ -3997,7 +4582,6 @@ def _process_one(repo: Path, expert_name: str, jdir: Path) -> None:
 
   # the job config names the agent plus the reference sets composed onto it
   agent_ref = cfg.get(JobConfigKey.AGENT)
-  protocols_refs = cfg.get(JobConfigKey.PROTOCOLS) or []
   aspects_refs   = cfg.get(JobConfigKey.ASPECTS) or []
   arguments      = cfg.get(JobConfigKey.ARGUMENTS) or {}
   mcp_config     = cfg.get(JobConfigKey.MCP_CONFIG)
@@ -4023,6 +4607,12 @@ def _process_one(repo: Path, expert_name: str, jdir: Path) -> None:
 
   # every reference is resolved to a real file before the subprocess is shaped
   try:
+    # the job's links to its input come from its request; a bundle without them, or with a malformed one, never runs
+    inputs = _read_job_inputs(jdir)
+    protocols_refs = [
+      entry[JobInputKey.REF] for entry in inputs if entry.get(JobInputKey.KIND) == JobInputKind.PROTOCOL
+    ]
+
     # the provider and the model come from the expert's settings as they stand now, not the dispatch record
     model, provider = _resolve_spawn_target(repo, expert_name, cfg)
 
@@ -4033,11 +4623,36 @@ def _process_one(repo: Path, expert_name: str, jdir: Path) -> None:
       # waiver: cross-module reference-category token, not an internal key
       resolve(ref, category = "protocols", repo = repo) for ref in protocols_refs
     ]
+
+    # Decision: the aspects an expert entry assigns to an agent that declares `aspects: false` are left out
+    # silently and the job runs, not failed and with no incident recorded. Not failed — the operator's decision
+    # of 2026-12-08: "the audit complains, the runtime does not take the aspects, but why bring the runtime
+    # down?". No incident — one on every job of such an entry would be noise on the error dashboard that the
+    # operator did not order; the audit alone reports the entry. They are left out before they are resolved, so
+    # a reference that leads nowhere cannot fail the job either
+
+    # Domain(runtime.job-execution):
+    # # Agents that take no aspects
+    # An expert is an agent composed with the aspects its settings entry assigns to it. Some agents take no
+    # aspects: service executors whose work is fixed by their own text and their protocols. Such an agent
+    # declares it in its own definition, and only one exact spelling of that declaration counts; no
+    # declaration, or any other spelling, means the agent takes aspects.
+    # When a job is claimed whose entry assigns aspects to an agent that takes none, the job is composed
+    # without those aspects and runs. It is not failed for it and nothing is recorded as an error: the job's
+    # own work does not depend on those aspects, and a mark on every job of such an entry would be noise.
+    # The mismatch is a settings slip that the configuration audit reports.
+    # The aspects are left out before they are looked up, so an assigned aspect that does not exist cannot
+    # fail the job of such an agent either; for an agent that takes aspects a missing aspect still fails the
+    # job. The expert memory follows the same declaration: an expert whose agent takes no aspects is not
+    # treated as carrying a persona.
+
+    # only the aspects the agent takes are resolved; the ones it does not take never reach the job
     aspect_paths = [
       # waiver: cross-module reference-category token, not an internal key
-      resolve(ref, category = "aspects", repo = repo) for ref in aspects_refs
+      resolve(ref, category = "aspects", repo = repo)
+      for ref in (aspects_refs if agent_takes_aspects(agent_path) else [])
     ]
-  except (ReferenceError, ProviderConfigError) as error:
+  except (_JobInputsError, ReferenceError, ProviderConfigError) as error:
     _write_error(jdir, JobErrorCategory.LOGICAL, str(error))
     return
 
@@ -4200,18 +4815,33 @@ def _process_one(repo: Path, expert_name: str, jdir: Path) -> None:
     # the inputs are checked now, not at dispatch — a job that waited in the queue reads the tree as it
     # stands when it runs, which is what makes the serial queue safe against a stale snapshot
     work_root = worktree_dir or repo
-    input_error = _claim_inputs(cfg, work_root)
-
-    # guard: a declared path vanished or reaches outside the work tree, or the job was queued before inputs were
-    # read in place — a logical fault the owning coordinator sorts out on its next wake
-    if input_error is not None:
-      _write_error(jdir, JobErrorCategory.LOGICAL, input_error)
+    try:
+      delivered = _claim_inputs(inputs, work_root)
+    except _JobInputsError as error:
+      # a declared path vanished or reaches outside the work tree — a logical fault the owning coordinator sorts
+      # out on its next wake
+      _write_error(jdir, JobErrorCategory.LOGICAL, str(error))
       return
 
-    # the spawn's user prompt names every resolved protocol, aspect, argument and input the job carries
+    # the session's spend limit, resolved before the claim so a broken limit of the expert closes the job unclaimed
+    try:
+      max_budget_usd = resolve_max_budget_usd(
+        repo, expert = expert_name, provider = provider[ProviderKey.NAME] if provider else None, model = model,
+      )
+      # the session's time limit, resolved before the claim for the same reason
+      session_limit_sec = resolve_session_timeout_sec(repo, expert_name)
+      # a computed input is written now, from the tree as it stands at claim, and counts against the session's time
+      _write_computed_inputs(
+        jdir, delivered, repo = repo, work_root = work_root, env = env, deadline = taken_at + session_limit_sec,
+      )
+    except (ModelLimitsConfigError, SessionTimeoutConfigError, _ClaimCommandError) as error:
+      _write_error(jdir, JobErrorCategory.LOGICAL, str(error))
+      return
+
+    # the spawn's user prompt names or embeds every protocol, aspect and input the job carries, and its arguments
     prompt = _compose_user_prompt(
-      jdir, protocols = protocol_paths, aspects = aspect_paths, arguments = arguments, work_root = work_root,
-      cfg = cfg,
+      jdir, links = _build_links(jdir, delivered, protocol_paths = protocol_paths, aspect_paths = aspect_paths),
+      arguments = arguments, work_root = work_root, cfg = cfg,
     )
 
     # an isolated job carries its commit obligation in the prompt, worded by the branch as this attempt finds it —
@@ -4226,17 +4856,6 @@ def _process_one(repo: Path, expert_name: str, jdir: Path) -> None:
     # the runtime contract the spawn is pointed at
     # waiver: filesystem path idiom, not a domain constant
     contract_path = (Path(__file__).parent.parent / "references" / "lazy-core.expert-runtime-contract.md").resolve()
-
-    # the session's spend limit, resolved before the claim so a broken limit of the expert closes the job unclaimed
-    try:
-      max_budget_usd = resolve_max_budget_usd(
-        repo, expert = expert_name, provider = provider[ProviderKey.NAME] if provider else None, model = model,
-      )
-      # the session's time limit, resolved before the claim for the same reason
-      session_limit_sec = resolve_session_timeout_sec(repo, expert_name)
-    except (ModelLimitsConfigError, SessionTimeoutConfigError) as error:
-      _write_error(jdir, JobErrorCategory.LOGICAL, str(error))
-      return
 
     # a transient-error response an earlier attempt left is kept aside, so a dead claim is never finalized from it
     _keep_transient_response(jdir)

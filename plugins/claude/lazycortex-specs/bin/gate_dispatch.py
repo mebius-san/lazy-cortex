@@ -53,6 +53,9 @@ class WireKey:
     INHERIT_PROTOCOLS: The switch that leaves the dispatching routine's protocols out of the job when false.
     RESULT: The list of `{"path": "result/<name>"}` entries naming the expected result files.
     PATH: The key of one `source` / `context` / `result` entry that names its path.
+    REF: The key of one `protocols` entry written as an object, naming its protocol reference.
+    EMBED: The mark on a `source` / `context` entry or a `protocols` object whose text opens the expert's first
+      message instead of being only named.
     DEDUP_KEY: The dedup key guarding against a repeat dispatch.
     JOB_ID: The queued job's id, as returned by the CLI.
     STATUS: The dedup-hit token the CLI echoes back on its own response instead of a fresh
@@ -76,6 +79,10 @@ class WireKey:
   RESULT = "result"
   # The key of one `source` / `context` / `result` entry that names its path.
   PATH = "path"
+  # The key of one `protocols` entry written as an object, naming its protocol reference.
+  REF = "ref"
+  # The mark on a `source` / `context` entry or a `protocols` object whose text opens the expert's first message.
+  EMBED = "embed"
   # The dedup key guarding against a repeat dispatch.
   DEDUP_KEY = "dedup_key"
   # The queued job's id, as returned by the CLI.
@@ -439,6 +446,36 @@ def build_path_entries(paths: list[str]) -> list[dict[str, str]]:
   """
   # one object per path — the shape every path entry has on the wire
   return [ { WireKey.PATH: path } for path in paths ]
+
+
+def build_embedded_entries(paths: list[str]) -> list[dict[str, str | bool]]:
+  """
+  Wrap repo-relative paths into `source` or `context` entries whose file text opens the expert's first message.
+
+  Args:
+    paths: The repo-relative paths, in the order they travel.
+
+  Returns:
+    One `{"path": ..., "embed": true}` entry per path, in the same order.
+  """
+  # one object per path, each marked so its text reaches the expert without a read
+  return [ { WireKey.PATH: path, WireKey.EMBED: True } for path in paths ]
+
+
+def build_embedded_protocols(refs: list[str]) -> list[dict[str, str | bool]]:
+  """
+  Wrap protocol references into `protocols` entries whose text opens the expert's first message.
+
+  A protocol written as a bare string is only handed over by name; the object form built here is not.
+
+  Args:
+    refs: The protocol references, in the order they travel.
+
+  Returns:
+    One `{"ref": ..., "embed": true}` entry per reference, in the same order.
+  """
+  # one object per reference, each marked so its text reaches the expert without a read
+  return [ { WireKey.REF: ref, WireKey.EMBED: True } for ref in refs ]
 
 
 def build_result_entries(names: list[str]) -> list[dict[str, str]]:

@@ -82,6 +82,7 @@ from spec_keys import (  # noqa: E402  # pylint: disable=import-error,wrong-impo
     LOG_NO_GIT,
     LOG_ROOT,
     ROLE_GATES,
+    TOUCHED_PATHS,
     PluginErrorCause,
     AssetTypeKey,
     FlipResult,
@@ -508,6 +509,30 @@ def is_tracked(repo: Path, path: Path | str) -> bool:
 
   # any other refusal inside a repository is git failing, never an answer
   raise subprocess.CalledProcessError(done.returncode, done.args, done.stdout, done.stderr)
+
+
+def repaint_notes(asset_dir: Path, paths: list[Path]) -> None:
+  """
+  Repaint the icon frontmatter of notes a caller writes and commits itself.
+
+  Notes:
+    - Rewrites the icon frontmatter of the named notes through the obsidian plugin; nothing is committed.
+    - Does nothing when the folder lies in no repository.
+    - Only the repaint is best-effort; the repository lookup is not and raises when git cannot answer it.
+
+  Args:
+    asset_dir: A folder inside the repository, used to find its root.
+    paths: The notes to repaint.
+
+  Raises:
+    OSError: If git cannot name the top level while a `.git` entry is in sight.
+  """
+  # guard: outside a repository there is no vault to repaint
+  if (repo := find_repo_top(asset_dir)) is None:
+    return
+
+  # the repaint takes repo-relative paths
+  iconize_inline.repaint_paths(repo, [ path.resolve().relative_to(repo.resolve()).as_posix() for path in paths ])
 
 
 def find_repo_top(cwd: Path) -> Path | None:
@@ -1050,20 +1075,25 @@ def containers_above(asset_dir: Path) -> list[Path]:
 
 def _commit_flip(
     asset_dir: Path, note: Path, gate: str, value: bool, *,
-    role: str = SpecValue.ROLE_STATUS, extra_paths: list[Path] | None = None,
-) -> None:
+    role: str = SpecValue.ROLE_STATUS, extra_paths: list[Path] | None = None, commit: bool = True,
+) -> list[str]:
   """
-  Atomically commit the folder-note flip under the `lazy-spec.flip-gate` bot identity.
+  Bring the notes of a folder-note flip up to date and, unless the caller commits, commit them under the
+  `lazy-spec.flip-gate` bot identity.
 
-  Commits the folder-note by pathspec (plus the stats line of every container note that counted
-  this asset — the enclosing group note, every shelf above it, and the product note that reads
-  through them — when the flip changed a count and the note is an asset's own, plus any
-  caller-supplied `extra_paths`), leaving the operator's staged entries untouched, with a
-  deterministic subject naming the gate and its new value. The icon repaint of every committed note rides in the
-  same commit and also covers the caller's `extra_paths` that exist on disk. Skipped silently when the
+  Refreshes the stats line of every container note that counted this asset — the enclosing group
+  note, every shelf above it, and the product note that reads through them — when the flip changed
+  a count and the note is an asset's own, and repaints the icons of the folder-note, of those
+  container notes and of the caller's `extra_paths` that exist on disk. With `commit` true it then
+  commits the folder-note, the refreshed container notes and the caller-supplied `extra_paths` by
+  pathspec, leaving the operator's staged entries untouched, with a deterministic subject naming
+  the gate and its new value; the repainted notes ride in that same commit. With `commit` false the
+  refreshed and repainted notes stay in the working tree and no commit is made, so the caller
+  commits them itself. Skipped silently when the
   asset does not live inside a git repository (the unit-test fixture path, where the worker is
   exercised against a bare tmp dir). The daemon always runs the routine inside the operator's
-  repo, so production reaches the commit branch every time. Any subprocess error inside the
+  repo, so production is never skipped; with `commit` false it refreshes and repaints, makes no
+  commit, and returns the rewritten notes. Any subprocess error inside the
   commit branch propagates — the flip is a state mutation the caller promised was atomic, and
   silently swallowing a commit failure would leave the daemon's dirty-tree guard tripping every
   subsequent iteration with no visible cause. Before it propagates, the container notes this call
@@ -1084,6 +1114,13 @@ def _commit_flip(
       (e.g. sibling files a rollback already deleted from the worktree). A path that was never
       tracked and is gone from disk drops out. None commits the note (and the container note,
       when refreshed) alone.
+    commit: When False, the refresh and the icon repaint still happen but nothing is committed;
+      defaults to True.
+
+  Returns:
+    With `commit` false, the absolute paths of every note this call rewrote: the folder-note, the refreshed
+    container notes and the repainted notes. An empty list when the flip was committed or the asset does not
+    live inside a git repository.
 
   Raises:
     subprocess.CalledProcessError: If a git command in the commit branch fails, the commit included.
@@ -1096,7 +1133,7 @@ def _commit_flip(
   # guard: asset is not inside a git repository — skip commit (test-fixture path); the file
   # write above remains and is the entire mutation the bare-fixture caller observes
   if repo is None:
-    return
+    return []
 
   # the flipped folder-note is the base of the commit set
   add_paths = [str(note)]
@@ -1125,6 +1162,10 @@ def _commit_flip(
         [Path(path).resolve().relative_to(repo.resolve()).as_posix() for path in dict.fromkeys(repaint_set)],
     ))
 
+    # a caller that commits the flip itself gets every note this call rewrote back, uncommitted
+    if not commit:
+      return [ str(path if Path(path).is_absolute() else repo / path) for path in dict.fromkeys(add_paths) ]
+
     # commit under the dedicated bot identity so the operator's authorship stays untouched; the
     # caller's own paths (e.g. a rollback's already-deleted plan siblings) join the same commit,
     # and one that was never tracked and is gone from disk drops out
@@ -1140,6 +1181,9 @@ def _commit_flip(
       _restore_bytes(held_path, data)
     raise
 
+  # a committed flip leaves nothing for its caller to commit
+  return []
+
 
 def flip_gate(
     asset_dir: Path,
@@ -1150,6 +1194,7 @@ def flip_gate(
     reason: str = "",
     today: str | None = None,
     extra_paths: list[Path] | None = None,
+    commit: bool = True,
 ) -> dict:
   """
   Flip one boolean gate on an asset's status folder-note or on a level note.
@@ -1157,8 +1202,8 @@ def flip_gate(
   The flip is unconditional on call, `off` or forward alike, except for refusals of a gate the
   note may not carry or may not move in its current state. Each refuses before anything is
   written, leaving the folder-note byte-identical. On success the folder-note
-  frontmatter is rewritten and a run-log file is written — a level note takes the same
-  treatment an asset note does. Nothing is
+  frontmatter is rewritten, a run-log file is written and, unless the caller asked not to commit, the flip is
+  committed — a level note takes the same treatment an asset note does. Nothing is
   written to `# History` or `# Gates`: the gate's state is its frontmatter boolean, the flip's
   reason lives in the run log, and a gate flip is the mechanics of the ladder, not an event the
   operator reads the journal for. Halting an asset (`main`'s `--halt`) is a separate primitive,
@@ -1169,11 +1214,15 @@ def flip_gate(
       refusal check has passed.
     - A cancelled asset accepts exactly one flip, `spec_cancelled` turned off; every other flip, on or off, is
       refused.
-    - A flip whose commit does not land leaves the working tree as it found it: when anything raises after the
-      note is written and before its commit lands, the folder-note, every container note whose stats the flip
-      refreshed and every note the icon repaint rewrote get back the bytes they held before the flip, a file
+    - A committing flip whose commit does not land leaves the working tree as it found it: when anything raises
+      after the note is written and before its commit lands, the folder-note, every container note whose stats the
+      flip refreshed and every note the icon repaint rewrote get back the bytes they held before the flip, a file
       the flip created is removed again, and the exception propagates unchanged, so a retry finds the gate
       unflipped and redoes the whole flip.
+    - A flip asked not to commit writes everything a committed flip writes and no commit is made; the writes are
+      left in the working tree for the caller to commit. It returns the same answer a committed flip returns plus
+      `touched_paths`, the absolute paths of every note the flip rewrote and nothing else. Refusals are
+      unaffected.
 
   Args:
     asset_dir: The asset or level folder holding `<asset_dir.name>.md` and siblings.
@@ -1185,10 +1234,12 @@ def flip_gate(
       just turned true.
     extra_paths: Additional paths to fold into this flip's commit, named explicitly by the
       caller (see `_commit_flip`).
+    commit: When False, the flip is written but not committed, and the caller commits it; defaults to True.
 
   Returns:
     `{"status": "flipped", "gate": gate, "value": <bool>}` on success, or
-    `{"status": "refused", "gate": gate, "reason": <message>}` when refused.
+    `{"status": "refused", "gate": gate, "reason": <message>}` when refused. A flip asked not to commit adds the
+    `touched_paths` key to the flipped answer, the absolute paths of every note the flip rewrote.
 
   Raises:
     subprocess.CalledProcessError: If the commit or a git query it makes fails; the folder-note, every container
@@ -1209,13 +1260,19 @@ def flip_gate(
   # every other flip, on or off, is refused.
 
   # Contract:
-  # A flip whose commit does not land leaves the working tree as it found it. When anything raises
+  # A committing flip whose commit does not land leaves the working tree as it found it. When anything raises
   # between the note's write and its commit landing — a git failure, a failed repository
   # lookup, any other error, an interrupt — the folder-note, every container note whose stats
   # the flip refreshed and every note the icon repaint rewrote get back the bytes they held
   # before the flip, a file the flip created is removed again, and the exception is re-raised
   # unchanged, so a retry finds the gate unflipped and redoes the whole flip instead of
   # reporting a flip over an uncommitted tree.
+
+  # Contract:
+  # A flip asked not to commit writes everything a committed flip writes — the folder-note, the refreshed container
+  # notes, the run log — and no commit is made; the writes are left in the working tree for the caller to commit.
+  # It returns the same answer a committed flip returns plus `touched_paths`, the absolute paths of every note
+  # the flip rewrote, the folder-note and each refreshed container note, and nothing else. Refusals are unaffected.
 
   # Domain(spec.lifecycle):
   # # Two gate ladders, one shared checkpoint
@@ -1276,18 +1333,19 @@ def flip_gate(
   body = text[fm_end:]
   new_text = fm_text + note_explainers.ensure_explainers(body, note_explainers.lang_for_note(note))
 
-  # write and commit only when the note actually changed — a gate already at this value leaves
-  # it byte-identical, there is no history line to add, and a commit of nothing would fail
+  # write, and commit unless the caller commits itself, only when the note actually changed — a gate already at
+  # this value leaves it byte-identical, there is no history line to add, and a commit of nothing would fail
+  touched: list[str] = []
   if new_text != text:
     before = note.read_bytes()
     spec_paths.write_text_atomic(note, new_text)
 
-    # atomic commit of the folder-note edit under the flip-gate bot identity; without this the
-    # daemon's next iteration trips its dirty-tree guard and silently skips every routine until
-    # the operator commits by hand. A flip whose commit does not land takes its write back, so a
-    # retry finds the gate unflipped and redoes the whole flip
+    # atomic commit of the folder-note edit under the flip-gate bot identity; without it the daemon's next iteration
+    # trips its dirty-tree guard and skips every routine until someone commits. A caller that commits the flip itself
+    # gets the rewritten notes back instead. A flip whose commit does not land takes its write back, so a retry
+    # finds the gate unflipped and redoes the whole flip
     try:
-      _commit_flip(asset_dir, note, gate, value, role = role, extra_paths = extra_paths)
+      touched = _commit_flip(asset_dir, note, gate, value, role = role, extra_paths = extra_paths, commit = commit)
     # waiver: the rollback boundary catches every exception on purpose, an interrupt included — the
     # flipped note must never outlive a commit that did not land, and the exception is re-raised unchanged
     except BaseException:
@@ -1296,7 +1354,12 @@ def flip_gate(
 
   # the run log records the flip and its reason, then the caller gets the outcome
   _write_log(asset_dir, gate, value, note_text)
-  return {FlipResult.STATUS: FlipResult.FLIPPED, "gate": gate, "value": value}
+  result: dict = {FlipResult.STATUS: FlipResult.FLIPPED, "gate": gate, "value": value}
+
+  # a caller that commits the flip itself is told every note the flip rewrote
+  if not commit:
+    result[TOUCHED_PATHS] = touched or ([ str(note) ] if new_text != text else [])
+  return result
 
 
 def _halt_callout(reason: str, lang: str) -> str:
@@ -1523,7 +1586,8 @@ def main(argv: list[str]) -> int:
   Flip a gate on an asset from the command line, printing the result as JSON.
 
   Args:
-    argv: Command-line arguments, excluding the program name.
+    argv: Command-line arguments, excluding the program name. `--no-commit` writes the flip without committing it
+      and leaves the commit to the caller; it has no effect on `--halt`.
 
   Returns:
     Exit code: 0 on a flip or a halt, 1 on a refusal, 2 when the asset note is missing or
@@ -1551,6 +1615,9 @@ def main(argv: list[str]) -> int:
   parser.add_argument("--halt", default = None,
                       # waiver: one-off human-facing message -- argparse help text
                       help = "halt the asset with the given reason, instead of flipping a gate")
+  # waiver: argparse CLI signature -- option flag + standard argparse action
+  parser.add_argument("--no-commit", action = "store_true",
+                      help = "write the flip without committing it; the caller commits")
   args = parser.parse_args(argv)
   asset_dir: Path = args.asset_dir.resolve()
   note = asset_dir / f"{asset_dir.name}.md"
@@ -1571,7 +1638,7 @@ def main(argv: list[str]) -> int:
     sys.stderr.write("either a gate or --halt is required\n")
     return 2
   result = flip_gate(
-      asset_dir, args.gate, off = args.off, auto = args.auto, reason = args.reason,
+      asset_dir, args.gate, off = args.off, auto = args.auto, reason = args.reason, commit = not args.no_commit,
   )
   print(json.dumps(result))
   return 0 if result[FlipResult.STATUS] == FlipResult.FLIPPED else 1

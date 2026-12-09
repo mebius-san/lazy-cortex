@@ -19,7 +19,7 @@ An aspect file is a plain markdown file at:
 
 It is referenced from an **expert entry** in `lazy.settings.json[experts][<expert>].aspects[]` as `<plugin>:<name>-aspect`. The runtime resolver (`reference_resolver.resolve(ref, category="aspects", ...)`) maps the `aspects` category to the plugin's `references/` dir — same on-disk location as protocols, distinct semantic category.
 
-**Scope**: aspects are **expert-side** config (the expert opts into a behavior layer), while protocols are **routine-side** config (the routine declares the contract for the jobs it dispatches). The dispatcher reads `aspects` from the expert entry and writes them through to each job's `<jdir>/config.json`. The pump resolves each aspect ref and lists its path in the user-message prompt as `- aspect: <path>` so the expert reads it alongside protocols.
+**Scope**: aspects are **expert-side** config (the expert opts into a behavior layer), while protocols are **routine-side** config (the routine declares the contract for the jobs it dispatches). The dispatcher reads `aspects` from the expert entry and writes them through to each job's `<jdir>/config.json`. The pump resolves each aspect ref when it claims the job and embeds the file's text in the user-message prompt, so the aspect reaches the expert without a read of its own.
 
 **Versioning by filename** (§ 5). Incompatible changes ship as a new file with a new name; the old file stays until all consumers migrate.
 
@@ -65,9 +65,15 @@ description: <one-line>
 
 ## 4. Composition model
 
-Each expert may carry zero or more aspects. The dispatcher copies the expert's `aspects[]` verbatim into `<jdir>/config.json.aspects[]`. The pump resolves each ref via `reference_resolver.resolve(..., category="aspects", ...)` and lists the resolved path in the user-message prompt with the label `- aspect: <path>`.
+Each expert may carry zero or more aspects. The dispatcher copies the expert's `aspects[]` verbatim into `<jdir>/config.json.aspects[]`. The pump resolves each ref via `reference_resolver.resolve(..., category="aspects", ...)` and embeds each file's text in the user-message prompt as a block: a header line with the resolved path, then the text inside a backtick fence longer than any fence in the file. An aspect file that cannot be read as text is named by its path instead, with the reason.
 
-The expert reads each listed aspect file at the start of its run and applies the layered behavior on top of its protocol-defined work. Composition is additive — overlapping obligations stack; conflicting rules surface as a `lazy-core.audit` finding (`aspects-conflict`, INFO severity).
+The expert applies the layered behavior of each embedded aspect on top of its protocol-defined work. Composition is additive — overlapping obligations stack; conflicting rules surface as a `lazy-core.audit` finding (`aspects-conflict`, INFO severity).
+
+Aspects compose only onto an agent that takes them:
+
+- The agent's frontmatter carries the literal `aspects: false`: the pump leaves the entry's `aspects[]` out of the job — not resolved, not embedded in the prompt — and runs the job; it records no incident.
+- The agent's frontmatter carries no `aspects:` key, or any other value: the pump composes the entry's `aspects[]` as above.
+- The entry lists the persona aspect and its agent carries `aspects: false`: the memory verbs do not treat the expert as persona.
 
 ---
 
@@ -89,6 +95,7 @@ Aspects are versioned **by filename**. There is no version field in the referenc
 - Every `aspects[]` entry across `lazy.settings.json[experts]` resolves via `reference_resolver` → `FAIL` on unresolvable.
 - Aspect filename matches `^[a-z0-9._-]+-aspect\.md$` → `WARN` on suffix mismatch.
 - Two aspects composed into one expert entry carry obligations or side-effect rules that cannot both be obeyed (§ 4) → `INFO` `aspects-conflict`, one finding per conflicting pair, naming the repair: edit or drop one aspect, or change the entry.
+- An expert entry assigns `aspects[]` to an agent whose frontmatter carries `aspects: false` (§ 4) → `WARN`, naming the repair: drop the aspects from the entry, or point the entry at an agent that takes aspects.
 
 `lazy-core.doctor` Phase 3 surfaces findings and prompts for fixes.
 

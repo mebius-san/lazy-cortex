@@ -59,8 +59,6 @@ A `paths:`-scoped rule that works better whole than split declares its own ceili
 - An empty or boolean `reason`, a missing `max_bytes`, or a `max_bytes` not above 10240 → `FAIL` (invalid waiver), and the normal budget applies.
 - Per file, never a moved threshold, and never for an `always_loaded:` rule. It waives the size budget and nothing else.
 
-The installed `lazy-core.scaffold.md` is graded on its authored text alone. Install writes its `## Registry` block from the enabled plugins' manifests and the repo's `_local` entries, so the block's size follows the repo's configuration, not an author's choice. Those bytes still count toward the always-loaded total.
-
 ## 3. No large code blocks
 
 Any code block > 10 lines → `FAIL`. Put runnable templates in `<plugin>/templates/` or a skill reference and link to them.

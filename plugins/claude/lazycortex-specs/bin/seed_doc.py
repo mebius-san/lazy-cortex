@@ -108,6 +108,8 @@ _HELP_DOC = "Produced document as <name>:<spec_doc_type>; exactly one, required"
 _HELP_NOTE = "Repo-relative path of the asset's status folder-note"
 _HELP_ROOT = "Repo-relative path of a level folder-note — the catalog root's or a product's own"
 _STAGE_KEY = "spec_stage"
+# The prefix of the tag that mirrors a document's stage.
+_STAGE_TAG_PREFIX = "spec/"
 _SOURCE_REQUESTS_KEY = "spec_source_requests"
 # waiver: one-off human-facing messages -- the refusal lines and the --refresh-sources flag with its help text
 _ERR_ROOT_WITH_PRODUCT = "--root takes no product and no positional folder-note"
@@ -139,6 +141,13 @@ _RELEASE_PLAN_DOCS = frozenset({ SiblingDoc.CODE_PLAN, SiblingDoc.TEST_PLAN })
 
 # The report journals of a release: documents a job writes run after run, healed by `migrate-journals`
 _JOURNAL_DOCS = frozenset({ SiblingDoc.CODE_REPORT, SiblingDoc.TEST_REPORT })
+
+# What tells an attachment from a document and from a hidden file: a note's suffix and a hidden name's prefix
+_MD_SUFFIX = ".md"
+_HIDDEN_PREFIX = "."
+
+# The key under which the design material names the files lying directly in a product's folder
+_MATERIAL_FILES = "files"
 
 # A frontmatter line opening a top-level key: a column-0 name, optional blanks, the colon
 _TOP_KEY_RE = re.compile(r"^([^\s#-][^:\s]*)[ \t]*:(?=\s|$)", re.M)
@@ -203,7 +212,8 @@ def _is_cancelled(note: Path) -> bool:
                                               Gate.SPEC_CANCELLED)
 
 
-def _build_release_plan_sources(repo: Path, release_text: str, *, record: dict, plan_name: str) -> list[str]:
+def _build_release_plan_sources(repo: Path, release_text: str, *, record: dict, plan_name: str,
+                                note: Path) -> list[str]:
   """
   Name the documents a release's plan is written from.
 
@@ -212,12 +222,17 @@ def _build_release_plan_sources(repo: Path, release_text: str, *, record: dict, 
     release_text: The release note's text.
     record: The effective settings record of the product owning the release.
     plan_name: The plan's filename, `code-plan.md` or `test-plan.md`.
+    note: The release note.
 
   Returns:
     Wikilink targets. For `test-plan.md`: the owner's root `test-plan.md`, then every included asset's own
     `test-plan.md`, then every included asset's start document. For `code-plan.md`: every included asset's start
-    document, then the owner's root `architecture.md`. Assets come in `spec_includes` order; a document that does
-    not exist is left out, and a cancelled asset contributes nothing.
+    document, then every included asset's `ui-design.md`, then the owner's root `architecture.md`, then every
+    attachment in an included asset's folder and every attachment lying directly in the folder of the product and
+    of each product down to an included asset's own, each as its whole path from the vault root with its suffix.
+    Assets
+    come in `spec_includes` order; a document that does not exist is left out, and a cancelled asset contributes
+    nothing.
   """
 
   # Domain(spec.notes):
@@ -225,7 +240,9 @@ def _build_release_plan_sources(repo: Path, release_text: str, *, record: dict, 
   # The development and test plans of a release are written from the documents of the assets the release carries.
   # Each plan names those documents as its sources the moment it is created, and again whenever the release is
   # rebuilt, so whoever writes it finds them on the plan itself. The development plan cites the starting document
-  # of every included asset, in the order the release lists them, then the product's architecture. The test plan
+  # of every included asset, in the order the release lists them, then the interface design of every included
+  # asset that has one, then the product's architecture, then the attachments beside the documents of every
+  # included asset. The product's own level documents are read by rule and are not cited. The test plan
   # cites the product's own test plan, then the test plan of every included asset, then the starting document of
   # every included asset, each in the order the release lists them. A document that does not exist yet is not
   # cited, since a citation must lead somewhere. A cancelled included asset is abandoned and built into nothing,
@@ -245,11 +262,27 @@ def _build_release_plan_sources(repo: Path, release_text: str, *, record: dict, 
     plans = [ root / LevelDoc.TEST_PLAN ] if root is not None else []
     plans.extend(note.parent / SiblingDoc.TEST_PLAN for note in members)
     sources = [ plan for plan in plans if plan.is_file() ] + starts
+    attachments: list[Path] = []
   else:
-    # a development plan reads the members' designs, then the architecture
-    sources = [ *starts, *( [ root / LevelDoc.ARCHITECTURE ] if root is not None else [] ) ]
+    # a development plan reads the members' designs and interface designs, then the architecture; the product's
+    # own level documents are read by rule and are never cited
+    looks = [ note.parent / LevelDoc.UI_DESIGN for note in members ]
+    sources = [ *starts, *( look for look in looks if look not in starts ),
+                *( [ root / LevelDoc.ARCHITECTURE ] if root is not None else [] ) ]
     sources = [ source for source in sources if source.is_file() ]
-  return [ spec_paths.build_wikilink_target(source, repo) for source in sources ]
+
+    # and every attachment of any type that lies beside a member's documents, then beside the documents of the
+    # product and of each product down to a member's own
+    material = resolve_product.build_design_material(repo, note.resolve().relative_to(repo.resolve()).as_posix())
+    folders = [ member.parent for member in members if member.parent.is_dir() ]
+    beside = [ entry for folder in folders for entry in sorted(folder.iterdir()) if entry.is_file() ]
+    attachments = [ entry for entry in ( *beside, *( repo / path for path in material[_MATERIAL_FILES] ) )
+                    if entry.suffix != _MD_SUFFIX and not entry.name.startswith(_HIDDEN_PREFIX) ]
+
+  # a document is cited by its link without a suffix; an attachment by its whole path from the vault root, because
+  # a link without a suffix names a note
+  return [ *( spec_paths.build_wikilink_target(source, repo) for source in sources ),
+           *( entry.resolve().relative_to(repo.resolve()).as_posix() for entry in attachments ) ]
 
 
 def _is_cancelled_doc(doc: Path) -> bool:
@@ -275,17 +308,22 @@ def _is_cancelled_doc(doc: Path) -> bool:
 
 def _set_stage_empty(fm_text: str) -> str:
   """
-  Force the frontmatter's `spec_stage` to `empty`.
+  Force the frontmatter's `spec_stage` to `empty` and its stage tag to `spec/empty`.
 
   Args:
-    fm_text: The doc's frontmatter slice, including both `---` fences.
+    fm_text: The doc's frontmatter slice, including both `---` fences; empty when the template has none.
 
   Returns:
     The frontmatter with `spec_stage: empty` — replacing a template-supplied value, or inserted
-    before the closing fence when the template carried none.
+    before the closing fence when the template carried none — and with `spec/empty` as its only
+    tag of the `spec/` stage family, whatever stage tag the template carried. An empty slice
+    yields a whole frontmatter block holding both.
   """
-  # a template without frontmatter gets a whole block, never a lone closing fence
-  return spec_frontmatter.set_scalar(fm_text or "---\n---\n", _STAGE_KEY, scaffold_asset.Keys.STAGE_EMPTY)
+  # a template without frontmatter gets a whole block, never a lone closing fence; the stage tag mirrors the stage,
+  # replacing whatever stage tag the template carried
+  fm_text = spec_frontmatter.set_scalar(fm_text or "---\n---\n", _STAGE_KEY, scaffold_asset.Keys.STAGE_EMPTY)
+  empty_tag = f"{_STAGE_TAG_PREFIX}{scaffold_asset.Keys.STAGE_EMPTY}"
+  return spec_frontmatter.sweep_tag(fm_text, _STAGE_TAG_PREFIX, empty_tag)
 
 
 def _product_for_note(repo: Path, note_path: Path) -> tuple[str, dict]:
@@ -401,6 +439,8 @@ def render_seed(repo: Path,
     - Writes nothing to disk.
     - A document of a type declared with `stages: true` carries `spec_stage: empty` and the folder-note's
       `spec_source_requests`; a document of any other type carries neither key.
+    - A seeded document that carries `spec_stage: empty` carries exactly one tag of the `spec/` stage family, and
+      that tag is `spec/empty`, whatever stage tag its template held.
 
   Args:
     repo: Repository root the templates and declarations are resolved against.
@@ -422,6 +462,10 @@ def render_seed(repo: Path,
   # Rendering a seed writes nothing. The rendered document carries `spec_stage: empty` and the folder-note's
   # `spec_source_requests` only when its type is declared with `stages: true`; a document of any other type, such as
   # a report journal, carries neither key, whatever its template held.
+
+  # Contract:
+  # A seeded document that carries `spec_stage: empty` carries exactly one tag of the `spec/` stage family, and that
+  # tag is `spec/empty`, whatever stage tag its template held.
 
   # the note's own declarations drive the template chain, exactly as a scaffold's would
   note_text = note_path.read_text(encoding = "utf-8")
@@ -728,7 +772,8 @@ def refresh_release_plan(repo: Path, plan: Path) -> dict:
   _key, record = resolve_product.effective_record_by_path(
       repo, note.resolve().relative_to(repo.resolve()).as_posix())
   return sources_refresh.refresh_sources(
-      plan, set_docs = _build_release_plan_sources(repo, note_text, record = record or {}, plan_name = plan.name))
+      plan, set_docs = _build_release_plan_sources(repo, note_text, record = record or {}, plan_name = plan.name,
+                                                   note = note))
 
 
 @scaffold_asset.refusal_exits
@@ -867,7 +912,8 @@ def main(argv: list[str]) -> int:
   note_fm, _fm_end = apply_request.parse_frontmatter(note_text)
   if note_fm.get(scaffold_asset.Keys.ASSET_TYPE) == ReleaseKey.ASSET_TYPE and name in _RELEASE_PLAN_DOCS:
     sources_refresh.refresh_sources(
-        doc_path, set_docs = _build_release_plan_sources(repo, note_text, record = record, plan_name = name))
+        doc_path, set_docs = _build_release_plan_sources(repo, note_text, record = record, plan_name = name,
+                                                         note = note_path))
 
   # the caller folds the reported path into its commit and review dispatch; the seed itself
   # leaves no `# History` line — the journal is for events the operator reads, and the commit

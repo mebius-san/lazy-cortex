@@ -1,7 +1,7 @@
 ---
 chapter_type: block
 summary: One agreed dictionary per scope, consulted at write-time, linked into documents by a curator, and kept honest by an audit, so a concept never grows a second name.
-last_regen: 2026-12-02
+last_regen: 2026-12-09
 diagram_spec:
   anchor: "How the pieces fit together"
   request: "Flow diagram with three legs sharing one dictionary file. Leg 1 (write-time): a writing expert calls lazy-wiki.terms mid-document, in lookup mode or check-a-candidate-word mode; the skill reads the dictionary and returns matching definitions, never writes. Leg 2 (curate, git-watch): a document commit triggers the terms-scan routine, which dispatches lazy-wiki.terms-curator in curate mode with every document of one directory that changed in the same wave as its batch; the curator reads the batch as one body of text plus the dictionary headings, decides add / extend / rename / split per candidate concept (a concept spanning several of the batch's documents becomes one candidate, not one per file), edits the dictionary, and commits once for the whole batch. Leg 3 (audit): the terms section of /lazy-wiki.audit checks format and scope configuration by reading, then dispatches lazy-wiki.terms-curator in report mode for meaning checks (divergence, missing, duplicate, dead); /lazy-core.doctor presents each finding to the operator one at a time via AskUserQuestion and applies only what they choose. Show all three legs converging on the one dictionary file, and that report mode writes nothing itself."
@@ -10,8 +10,8 @@ source_skills:
   - lazy-wiki.terms
   - lazy-wiki.terms-curator
   - lazy-wiki.audit
-source_sha: ef3206a2be47d775e553737c9ff74eacd5d007a4
-surface_sha: 2c5ef620e99cb5f8bb4b6e973b16df9c53f5bb108f5fa2ff23a87101c08765b4
+source_sha: f361f794e11878d4c0a810d9d6a7dd77965eeaf0
+surface_sha: eed37fd363d871aed11d61d47738ae4924d6d96ed5347bed6bc59dd02d4cced9
 ---
 # Terms
 
@@ -43,7 +43,7 @@ It runs in one of three modes. All of them read just the term titles first, so t
   - a candidate names a neighbouring concept — pick a different word for yours and make the difference readable from your text.
 - **List the terms of a document** — returns every term of the scope that serves the document, each with its link target, so a writer can bring every use of a term in the document up to a link, including text it did not change.
 
-When a name is genuinely ambiguous, the skill takes the existing term: a dispatched expert has no operator to ask, a merge of drifted definitions can happen afterwards, and a new synonym spread across documents cannot be recalled. When the dictionary and an upstream document a job carries disagree on a name, the dictionary wins, and your document carries no note about the disagreement. The skill never edits the dictionary — deciding that a term deserves an entry, or that its definition needs widening, is the curator's call once the document is finished.
+When a name is genuinely ambiguous, the skill takes the existing term: a dispatched expert has no operator to ask, a merge of drifted definitions can happen afterwards, and a new synonym spread across documents cannot be recalled. The two kinds of disagreement resolve in opposite directions. When the dictionary and an upstream document a job carries disagree on a name, the dictionary wins, and your document carries no note about the disagreement. When the dictionary's definition of a term disagrees with what an approved document says the concept is, the approved document's wording wins: describe the concept as that document does, never copy the dictionary's definition over it, and write no note about it either — the curator rewrites the stale definition afterwards, as an extend. The skill never edits the dictionary — deciding that a term deserves an entry, or that its definition needs widening, is the curator's call once the document is finished.
 
 **Curation, after the fact.** `lazy-wiki.terms-curator` owns the dictionary directory and the term links, and decides everything about them; a verb it calls writes the files. When documents under a terms scope change and the scope's `lazy-wiki.terms-scan-<scope-id>` routine fires — or a sweep covers a scope — the curator runs in `curate` mode. A run carries a **batch**, not one document: every document of one directory that changed in the same wave, because a directory's documents describe one subject and their terms are decided against each other. A single changed document still arrives as a batch of one and behaves identically. The curator reads the surviving documents of the batch as one body of text, so a concept that two or more of them name is one candidate, not one per file. Candidates come from three places: a legacy `## Terms` section a document may still carry (each `**term** — definition` line names a candidate with the definition the document gives), a link a writer placed on a term before the dictionary had it, and the rest of the body.
 

@@ -10,8 +10,8 @@ source but the host's temporary directory also contributes the locations it reac
 symlink; no link inside that directory is followed. The read-only audit reports how a recorded
 file falls short of what a rebuild would record, so a drifted symlink surfaces as a finding
 instead of as a run of jobs that fail on every write. Everything else the file carries — the network allowlist above all — the
-operator declares once in the `sandbox` section of the repository's settings, and the same sync
-lays that declaration over the file.
+operator declares once in the `sandbox` section of the checkout's untracked local settings, and the same sync
+lays that declaration over the file; a `sandbox` section in the tracked settings is ignored, since a job can write it.
 """
 from __future__ import annotations
 
@@ -274,14 +274,15 @@ def _get_recorded(doc: dict, key: str) -> list[str]:
 
 def load_declared(repo: Path | str) -> dict:
   """
-  Read the sandbox block the repository's settings declare for its expert spawns.
+  Read the sandbox block the repository's local settings overlay declares for its expert spawns.
 
   Notes:
-    - Reads the `sandbox` section of `lazy.settings.json` with its local overlay applied, in
-      Claude Code's own `sandbox` shape; the section's version sentinel is not part of it.
+    - The `sandbox` section counts only from the local overlay `lazy.settings.local.json` (`LOCAL_ONLY_KEYS`
+      names it whole), in Claude Code's own `sandbox` shape; a section in the tracked `lazy.settings.json` is
+      ignored, and the section's version sentinel is not part of the block.
 
   Args:
-    repo: Repository root whose tracked settings are read.
+    repo: Repository root whose settings are read.
 
   Returns:
     The declared block, empty when the settings declare nothing for the sandbox.
@@ -395,9 +396,10 @@ def _build_scope(repo: Path | str, read: list[str],
   # temporary directory, the plugins' own installed copies, the paths the operator names in the machine's own
   # untracked settings, and every location those reach through a link. Nothing else survives a rebuild, so a grant
   # added by hand or left over from an earlier setup disappears instead of staying forever. A job can write the
-  # tracked files of its checkout, so a path the tracked settings or a project file name is never a source: a job
-  # could otherwise widen its own confinement for the next run. For the same reason the two untracked settings
-  # files of the checkout are always closed to writing, even though the checkout around them is open.
+  # tracked files of its checkout, so nothing the tracked settings or a project file declare for the confinement is
+  # ever a source: a job could otherwise widen its own confinement for the next run. For the same reason the two
+  # untracked settings files of the checkout are always closed to writing, even though the checkout around them is
+  # open.
 
   # the checkout, the daemon's own write root, the host's per-user temporary directory and the plugin cache are
   # granted whatever the settings say
@@ -405,7 +407,7 @@ def _build_scope(repo: Path | str, read: list[str],
   write_root = _expand(DaemonWriteRoot.for_repo(repo).path)
   cache_root = _expand(Path.home() / _PLUGIN_CACHE_REL / _PLUGIN_CACHE_REGISTRY)
 
-  # only the local overlay names paths; the tracked settings contribute every other key and their deny entries
+  # only the local overlay declares anything: its paths, its deny entries and every other key
   rest, declared_deny = _split_paths(load_declared(repo))
   local_read, local_write = _load_local_paths(repo)
 
@@ -506,14 +508,14 @@ def audit(repo: Path | str) -> dict:
       the declaration no longer names, is reported as drift; the allowlists a rebuild fills are reported
       through the missing lists.
     - A recorded confinement or retry switch that differs from the value the local overlay sets, or from
-      its default when the overlay sets none, is reported as drift; a switch the tracked settings set is
-      never compared.
+      its default when the overlay sets none, is reported as drift; nothing the tracked settings set is
+      ever compared.
     - A recorded file that lacks a write-deny entry a rebuild would add is reported as drift.
     - With no settings file, every path allowlist the local overlay declares is reported as drift,
       because the missing lists are empty for an absent file.
 
   Args:
-    repo: Repository root whose sandbox settings and tracked settings are read.
+    repo: Repository root whose sandbox settings file and settings are read.
 
   Returns:
     A result dict carrying `SandboxSyncKey` fields: the file location, whether it exists, the
@@ -541,7 +543,7 @@ def audit(repo: Path | str) -> dict:
 
   # Contract:
   # A recorded confinement or retry switch that differs from the local overlay's value, or from its
-  # default when the overlay sets none, is reported as drift; a tracked switch is never compared.
+  # default when the overlay sets none, is reported as drift; nothing tracked is ever compared.
 
   # Contract:
   # A recorded file that lacks a write-deny entry a rebuild would add is reported as drift.
@@ -605,10 +607,10 @@ def sync(repo: Path | str, *, read: list[str] | None = None, write: list[str] | 
       temporary directory, the plugin cache, the caller's paths, the local overlay's declared
       paths and the locations those reach through a symlink; a recorded entry from no such source
       is dropped on the next call.
-    - A path allowlist the tracked settings declare never reaches the file.
+    - No key of a `sandbox` section in the tracked settings reaches the file.
     - The local overlay and the Claude Code local settings file of the repository are always in the
       write-deny list.
-    - Every other key the settings declare under `sandbox` is recorded as declared, and no key but
+    - Every other key the local overlay declares under `sandbox` is recorded as declared, and no key but
       the confinement switch, the retry switch and the managed path lists survives undeclared.
     - The confinement switch and the unsandboxed-retry switch are always the values the local overlay
       sets, or `true` and `false` when it sets none; a value the tracked settings set or the file
@@ -648,14 +650,14 @@ def sync(repo: Path | str, *, read: list[str] | None = None, write: list[str] | 
   # on the next call.
 
   # Contract:
-  # A path allowlist the tracked settings declare never reaches the file.
+  # No key of a `sandbox` section in the tracked settings reaches the file.
 
   # Contract:
   # The local overlay and the Claude Code local settings file of the repository are always in
   # the write-deny list.
 
   # Contract:
-  # Every other key the settings declare under `sandbox` is recorded as declared, and no key but
+  # Every other key the local overlay declares under `sandbox` is recorded as declared, and no key but
   # the confinement switch, the retry switch and the managed path lists survives undeclared.
 
   # Contract:

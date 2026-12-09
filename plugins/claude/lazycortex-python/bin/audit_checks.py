@@ -40,6 +40,9 @@ from venv_spec import VenvSpec  # noqa: E402  # pylint: disable=import-error,wro
 import overlay_adopt  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
+import pch  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
 import install_phases  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
@@ -83,6 +86,9 @@ PYTHON_VERSION_NAME = ".python-version"
 ENCODING = "utf-8"
 # How undecodable bytes of a consumer file are read: replaced, so one bad byte never hides what the file declares
 DECODE_ERRORS = "replace"
+
+# Seconds a started core verb may run before the check reads it as failed to answer
+SUBPROCESS_TIMEOUT = 30
 
 
 # ----------------------------------------------------------------------------------------
@@ -485,6 +491,7 @@ class Check3ArtifactsPresent:
     ("bin/python_locator.py", "plugin locator"),
     ("bin/lazycortex-python", "plugin CLI"),
     ("bin/overlay_adopt.py", "legacy overlay adoption"),
+    ("bin/python_config_get.py", "config-get verb"),
     ("hooks/lazy-python.check-style.sh", "PostToolUse hook"),
     ("hooks/hooks.json", "PostToolUse hook manifest"),
     ("skills/lazy-python.check-style/SKILL.md", "check-style skill"),
@@ -658,15 +665,16 @@ class Check5Pyproject:
 # ----------------------------------------------------------------------------------------
 class Check6InspectSh:
   """
-  Verify the PyCharm `inspect.sh` CLI is available on `$PATH` (runtime probe).
+  Verify the PyCharm `inspect.sh` launcher the inspection run uses is on this host (runtime probe).
 
   Attributes:
-    MSG_ABSENT: Message of the finding when `inspect.sh` is not on `$PATH`.
+    MSG_ABSENT: Message of the finding when no launcher is found.
     consumer_dir: Absolute path to the consumer repository root; kept for the common check shape, never read.
   """
 
-  MSG_ABSENT =("inspect.sh is not on $PATH, so pch.py will not run while the rest of the stack is unaffected — "
-                "put PyCharm's inspect.sh on $PATH")
+  # Message of the finding when no launcher is found: what is wrong, then the repair route after the last dash
+  MSG_ABSENT = ("no PyCharm inspect.sh found, so chk-py pch will not run while the rest of the stack is "
+                "unaffected — install PyCharm, or set PYCHARM_HOME")
 
   def __init__(self, *, consumer_dir: Path) -> None:
     # consumer_dir is unused — this is a host-level probe, not a consumer-tree check
@@ -675,14 +683,14 @@ class Check6InspectSh:
   @answer_unreadable
   def run(self) -> Finding:
     """
-    Probe `$PATH` for `inspect.sh`; absence degrades `pch.py` but leaves the rest of the stack intact.
+    Probe for the PyCharm launcher the inspection phase runs; absence degrades that phase only.
 
     Returns:
       Finding with severity PASS or WARN.
     """
-    found = shutil.which("inspect.sh")
-    if found:
-      return make_finding(Severity.PASS, f"inspect.sh found at {found}")
+    # the same finder the inspection run and the install probe ask
+    if (inspect_sh := pch.find_inspect_sh()) is not None:
+      return make_finding(Severity.PASS, f"inspect.sh found at {inspect_sh}")
     return make_finding(Severity.WARN, self.MSG_ABSENT)
 
 
@@ -743,38 +751,116 @@ class Check7Overlay:
 # ----------------------------------------------------------------------------------------
 class Check8Scaffold:
   """
-  Verify the scaffold registry rule registers the consumer-local `python-template.py` copy.
+  Audit check of the scaffold registry entry for the consumer-local `python-template.py` copy.
+
+  Reports whether the scaffold registry of the consumer repository lists the consumer-local copy of the python
+  template. The registry belongs to the core plugin, which answers for the repository; a template counts under
+  any key of the registry.
+
+  Responsibilities:
+    - Start the core plugin's command line to obtain the registry.
 
   Attributes:
-    RULE_REL: Repo-relative path of the scaffold registry rule.
+    REGISTRY_REL: Repo-relative path of the scaffold registry file, as the core plugin names it.
     MARKER: File name of the template whose registry entry is looked for.
     CONSUMER_LOCAL_PATH: Repo-relative path the registry entry must name.
+    CORE_PLUGIN: Name of the core plugin that owns the verb.
+    CORE_CLI_REL: Path of the core command line inside the core plugin root.
+    VERB_ARGV: Command-line arguments that print the registry of a repository.
+    STATUS_KEY: Key of the outcome word in the verb's answer.
+    REGISTRY_KEY: Key of the registry in the verb's answer.
+    REASON_KEY: Key of the reason in the answer of a verb that could not read the registry file.
+    STATUS_ERROR: Outcome word of a registry file the verb could not read.
     consumer_dir: Absolute path to the consumer repository root.
   """
 
-  RULE_REL = ".claude/rules/lazy-core.scaffold.md"
+  REGISTRY_REL = ".claude/scaffold.registry.json"
   MARKER = "python-template.py"
   CONSUMER_LOCAL_PATH = ".claude/templates/python/python-template.py"
+  CORE_PLUGIN = "lazycortex-core"
+  CORE_CLI_REL = Path("bin") / "lazycortex-core"
+  VERB_ARGV = ( "scaffold", "list", "--scope", "project", "--cwd" )
+  STATUS_KEY, REGISTRY_KEY, REASON_KEY, STATUS_ERROR = "status", "registry", "message", "error"
 
   def __init__(self, *, consumer_dir: Path) -> None:
+    """
+    Bind the check to the consumer repository it audits.
+
+    Args:
+      consumer_dir: Absolute path to the consumer repository root.
+    """
     self.consumer_dir: Path = consumer_dir
+
+  def _list_registry(self) -> dict:
+    """
+    Ask the core plugin for the scaffold registry of the repository.
+
+    Notes:
+      - Starts the core plugin's command line as a subprocess.
+
+    Returns:
+      The core plugin's answer as a JSON object, which reports instead of a registry when the registry file cannot
+      be read.
+
+    Raises:
+      CoreVerbError: The core plugin cannot be located, its verb cannot be started or does not answer in time, or its
+        answer is not a JSON object.
+    """
+    # guard: without the core plugin nobody reads the registry
+    try:
+      core, _stage = python_locator.plugin_root(self.CORE_PLUGIN, self.consumer_dir,
+                                                sibling_base = PLUGIN_ROOT.parent)
+      argv = [ sys.executable, str(core / self.CORE_CLI_REL), *self.VERB_ARGV, str(self.consumer_dir) ]
+      done = subprocess.run(argv, capture_output = True, text = True, check = False, encoding = ENCODING,
+                            timeout = SUBPROCESS_TIMEOUT)
+    except (python_locator.PluginNotFoundError, OSError, subprocess.TimeoutExpired) as error:
+      raise CoreVerbError(str(error)) from error
+
+    # the answer is one JSON object, printed whether the verb could read the registry file or not
+    try:
+      answer = json.loads(done.stdout)
+    except ValueError as error:
+      raise CoreVerbError(done.stderr.strip() or f"scaffold list printed no JSON answer ({error})") from error
+
+    # guard: an answer of another shape holds no registry
+    if not isinstance(answer, dict):
+      raise CoreVerbError("scaffold list printed no JSON object")
+    return answer
 
   @answer_unreadable
   def run(self) -> Finding:
     """
-    Check that the scaffold rule body registers the consumer-local python-template entry.
+    Check that the scaffold registry lists the consumer-local python template.
+
+    Notes:
+      - Starts the core plugin's command line as a subprocess.
 
     Returns:
-      Finding with severity PASS or WARN: WARN when the rule is absent or unreadable, or lacks the entry.
+      Finding with severity PASS or WARN. WARN when the core plugin cannot answer, the registry file cannot be read
+      as a registry, no key of the registry lists a `python-template.py` entry, or the listed entry is not the
+      consumer-local path.
     """
-    rule = self.consumer_dir / self.RULE_REL
+    # guard: a core verb that cannot answer leaves the registry unread, and its reason is told
+    try:
+      answer = self._list_registry()
+    except CoreVerbError as error:
+      return make_finding(Severity.WARN, f"cannot ask {self.CORE_PLUGIN} for the scaffold registry: {error} — "
+                                         f"install or enable the {self.CORE_PLUGIN} plugin, then {ROUTE_INSTALL}")
 
-    # guard: the mirrored rule file is absent, so the install never ran here
-    if not rule.exists():
-      return make_finding(Severity.WARN, f"{self.RULE_REL} not found — {ROUTE_INSTALL}")
-    body = read_consumer_text(rule)
-    if self.MARKER not in body:
-      return make_finding(Severity.WARN, f"{self.MARKER!r} not found in {self.RULE_REL} — re-{ROUTE_INSTALL}")
+    # guard: the registry file holds the operator's own entries beside the plugins', so one that cannot be read is
+    # repaired by hand
+    if answer.get(self.STATUS_KEY) == self.STATUS_ERROR:
+      return make_finding(Severity.WARN, f"{self.REGISTRY_REL} cannot be read as a registry: "
+                                         f"{answer.get(self.REASON_KEY)} — {ROUTE_BY_HAND}")
+
+    # every template path any key lists; a repository with no registry file lists none
+    registry = answer.get(self.REGISTRY_KEY)
+    listed = [ template for entries in ( registry.values() if isinstance(registry, dict) else () )
+               if isinstance(entries, dict) for template in entries ]
+
+    # guard: no key lists the template at all, so the install never registered it here
+    if not any(Path(template).name == self.MARKER for template in listed):
+      return make_finding(Severity.WARN, f"{self.MARKER!r} not found in {self.REGISTRY_REL} — re-{ROUTE_INSTALL}")
 
     # Domain(install.reconciliation):
     # # Scaffold registry entries must hold literal consumer paths
@@ -783,11 +869,8 @@ class Check8Scaffold:
     # placeholder never resolves for the consumer; only a path already rewritten to the
     # consumer's own tree at install time works.
 
-    # The entry must point at the consumer-local copy, not a plugin path. `${CLAUDE_PLUGIN_ROOT}`
-    # does not expand in rule bodies, so a registry value carrying it (or an absolute cache path)
-    # never resolves — scaffold-sync writes the consumer-local path; an env-var / absolute value
-    # means the entry came from a pre-scaffold-sync install or was hand-edited.
-    if self.CONSUMER_LOCAL_PATH not in body:
+    # the entry must name the consumer-local copy: a plugin path or a copy elsewhere never resolves to it
+    if self.CONSUMER_LOCAL_PATH not in listed:
       return make_finding(Severity.WARN, f"scaffold entry for {self.MARKER!r} is not the consumer-local path "
                                          f"{self.CONSUMER_LOCAL_PATH!r} — re-{ROUTE_INSTALL} to resync via "
                                          f"scaffold-sync")
@@ -1384,16 +1467,17 @@ class Check17AgentModels:
       The verb's answer.
 
     Raises:
-      CoreVerbError: The core plugin cannot be located, its verb cannot be started or refuses, or its answer is
-        not a JSON object.
+      CoreVerbError: The core plugin cannot be located, its verb cannot be started, does not answer in time or
+        refuses, or its answer is not a JSON object.
     """
     # guard: without the core plugin nobody can tell which agents are dispatchable
     try:
       core, _stage = python_locator.plugin_root(self.CORE_PLUGIN, self.consumer_dir,
                                                 sibling_base = PLUGIN_ROOT.parent)
       argv = [ sys.executable, str(core / self.CORE_CLI_REL), *self.VERB_ARGV, str(self.consumer_dir) ]
-      done = subprocess.run(argv, capture_output = True, text = True, check = False, encoding = ENCODING)
-    except (python_locator.PluginNotFoundError, OSError) as error:
+      done = subprocess.run(argv, capture_output = True, text = True, check = False, encoding = ENCODING,
+                            timeout = SUBPROCESS_TIMEOUT)
+    except (python_locator.PluginNotFoundError, OSError, subprocess.TimeoutExpired) as error:
       raise CoreVerbError(str(error)) from error
 
     # guard: a verb that refused says why on its stderr

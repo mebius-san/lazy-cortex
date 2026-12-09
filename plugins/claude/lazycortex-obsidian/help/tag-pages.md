@@ -1,12 +1,12 @@
 ---
 chapter_type: block
 summary: Keep a Tags/ folder in sync with every tag used across your vault — pages created, updated, and pruned automatically.
-last_regen: 2026-11-21
+last_regen: 2026-12-09
 no_diagram: true
 source_skills:
   - lazy-obsidian.gen-tag-pages
-source_sha: 902130049897392c176eceb5a8d7a8348db7a9bf
-surface_sha: f122c389fa1e8abe69bf1d948e610008a86b1cb88fdf37df5e592fb04d053ade
+source_sha: 7d3f93d5ad059c31841ffd5021da7f5d4a64dcf1
+surface_sha: 64e4bd10a034be48f0ac660b44ea22b6a2d2ffc66f67a28f3d40e46e737baf1c
 ---
 # Tag page generation
 

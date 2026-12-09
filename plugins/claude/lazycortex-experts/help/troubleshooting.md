@@ -1,7 +1,7 @@
 ---
 chapter_type: troubleshooting
 summary: Common failure modes during lazycortex-experts setup — symptoms, likely causes, and fixes.
-last_regen: 2026-12-06
+last_regen: 2026-12-09
 no_diagram: true
 source_skills:
   - lazy-experts.install
@@ -22,8 +22,8 @@ source_skills:
   - lazy-experts.editor
   - lazy-experts.fiction-writer
   - lazy-experts.fiction-editor
-source_sha: b8ce403b4a403bbcf70f952b284e3f64414d22cd
-surface_sha: f7c989ba77bab1bb284c0f88e7cf58cca2d568a815ffaa61c18c41f681ce5066
+source_sha: 1063fa671a7f685eb838aef30f3c32a755108965
+surface_sha: 241cb842979dc4abb11dab36c86d9ca92baa180c85f0b305f05bdc510bdf46f9
 ---
 # Troubleshooting
 
@@ -51,7 +51,7 @@ surface_sha: f7c989ba77bab1bb284c0f88e7cf58cca2d568a815ffaa61c18c41f681ce5066
 
 **Symptom**: Running `/lazy-experts.install` stops with `plugin-cache-incomplete: <missing-dir>` while enumerating the available expert classes.
 
-**Likely cause**: The skill lists the domain aspects (`<installPath>/references/lazy-experts.*-aspect.md`) and the agent roles (`<installPath>/agents/lazy-experts.*.md`) through the plugin's `list-classes` verb to build the class/role menu. If either set comes back empty, the plugin cache is only partially synced — a `/plugin install` or `/plugin update` was interrupted, or the cache directory was manually cleared.
+**Likely cause**: The skill lists the domain aspects (`<installPath>/references/lazy-experts.*-aspect.md`) and the agent roles (`<installPath>/agents/lazy-experts.*.md`) through the plugin's `list-classes` verb to build the class/role menu, and then reads the role table the seeding is driven from. If either set comes back empty, or the role table cannot be read (the message then carries the reader's own error text), the plugin cache is only partially synced — a `/plugin install` or `/plugin update` was interrupted, or the cache directory was manually cleared.
 
 **Fix**: Run `/plugin update lazycortex-experts@lazycortex` to restore the cache, then re-run `/lazy-experts.install`.
 
@@ -59,11 +59,11 @@ surface_sha: f7c989ba77bab1bb284c0f88e7cf58cca2d568a815ffaa61c18c41f681ce5066
 
 ## Only `fiction-writer` got seeded for my sci-fi or fantasy class
 
-**Symptom**: You picked `sci-fi` (or `fantasy`) when `/lazy-experts.install` asked which classes to register, and only `sci-fi.fiction-writer` (or `fantasy.fiction-writer`) appeared — with no `fiction-editor`, and no interpreter, designer, system-designer, architect, planner, use-case-writer, ui-designer, developer, data-writer, docs-writer, debugger, researcher, reviewer, or tester for that class.
+**Symptom**: You picked `sci-fi` (or `fantasy`) when `/lazy-experts.install` asked which classes to register, and only `sci-fi.fiction-writer` (or `fantasy.fiction-writer`) appeared — with no `fiction-editor`, and none of the engineering roles (designer, system-designer, architect, planner, use-case-writer, ui-designer, developer, data-writer, docs-writer, debugger, researcher, reviewer, tester, editor) for that class.
 
-**Likely cause**: A fiction class seeds exactly two roles — `fiction-writer` and `fiction-editor`. An entry set holding only `fiction-writer` predates the release that added the second one, so it is an incomplete seed rather than the finished set. The absent engineering roles are a different matter and are intended: the class map seeds roles by class kind, and technical classes (`claude-plugin`, `game-dev`, `dotfiles`, `obsidian-plugin`, `data-pipeline`, `software-product`, and any future non-fiction class) get all fifteen of them — `interpreter`, `designer`, `system-designer`, `architect`, `planner`, `use-case-writer`, `ui-designer`, `developer`, `data-writer`, `docs-writer`, `debugger`, `researcher`, `reviewer`, `tester`, `editor`. Fiction classes get neither those roles nor `lazy-experts.tech-writing-aspect`, `lazy-experts.terms-aspect`, or `lazy-experts.structure-aspect`, because all of them assume an engineering lifecycle and a technical repository that a scene has nothing to do with.
+**Likely cause**: A fiction class seeds exactly two roles — `fiction-writer` and `fiction-editor`. An entry set holding only `fiction-writer` predates the release that added the second one, so it is an incomplete seed rather than the finished set. The absent engineering roles are a different matter and are intended: the role table seeds roles by class kind, and technical classes (`claude-plugin`, `game-dev`, `dotfiles`, `obsidian-plugin`, `data-pipeline`, `software-product`, and any future non-fiction class) get all fourteen technical roles, while a fiction class gets neither them nor the technical writing canon (`lazy-experts.tech-writing-aspect`) — its bans contradict literary craft, and an engineering lifecycle has nothing to do with a scene. The `interpreter` belongs to neither kind: it is registered once per project as `common.interpreter`, whatever the class set, because requests are shared by every product.
 
-**Fix**: Re-run `/lazy-experts.install` to complete the missing `fiction-editor` entry; the class set is sticky, so the skill derives your existing fiction class and adds the role without asking again. The engineering roles need nothing fixed if you work purely in a fiction domain. If your project also spans a technical domain, register at least one expert of that class by hand in `lazy.settings.json[experts]`, or clear the `experts` section and re-run the install so it asks again and seeds both class kinds together.
+**Fix**: Re-run `/lazy-experts.install` to complete the missing `fiction-editor` entry; the class set is sticky, so the skill derives your existing fiction class and adds the role without asking again. The engineering roles need nothing fixed if you work purely in a fiction domain. If your project also spans a technical domain, register at least one expert of that class by hand in `lazy.settings.json[experts]`, or clear the domain entries and re-run the install so it asks again and seeds both class kinds together.
 
 ---
 
@@ -123,17 +123,17 @@ surface_sha: f7c989ba77bab1bb284c0f88e7cf58cca2d568a815ffaa61c18c41f681ce5066
 
 **Likely cause**: An expert entry's `agent` ref names an agent this plugin no longer ships, but a migration step of the plugin is still waiting to run and will rewrite that ref. When the verify step finds an unresolved agent ref, it checks whether any pending step of `lazycortex-experts` writes to `.claude/lazy.settings.json`. If one does, the ref is reported as `pending-migration` and is not a verify failure — `/lazy-core.setup` runs migrations after the install chain, so the entry has simply not been migrated yet. The line lists the step files that will do it.
 
-**Fix**: Run `/lazy-core.setup`; it applies the pending migration steps and rewrites the stale agent refs. Do not run `/plugin update` for this case — the plugin cache is complete. If no pending step writes to the settings file (or the migration check itself fails), the same ref is reported as `verify-failed: agent-ref-unresolved` instead; follow the previous entry.
+**Fix**: Run `/lazy-core.setup`; it applies the pending migration steps and rewrites the stale agent refs. The same word appears as `pending-migration: common.interpreter` when your project still holds a per-class interpreter entry; that line is expected and resolved the same way (see the `common-role-per-class` entry below). Do not run `/plugin update` for this case — the plugin cache is complete. If no pending step writes to the settings file (or the migration check itself fails), the same ref is reported as `verify-failed: agent-ref-unresolved` instead; follow the previous entry.
 
 ---
 
-## Report lists `experts.<key> (completed: <aspect>[, <aspect>…])` for entries that already existed
+## Report lists `experts.<key> (completed: can_commit_in_repo)` for entries that already existed
 
-**Symptom**: The report includes lines like `experts.claude-plugin.designer (completed: lazy-experts.terms-aspect, lazy-experts.structure-aspect)`, or `experts.claude-plugin.planner (completed: can_commit_in_repo)`, for expert entries that were already in `lazy.settings.json` before this run — nothing you asked to be added.
+**Symptom**: The report includes a line like `experts.claude-plugin.planner (completed: can_commit_in_repo)` for an expert entry that was already in `lazy.settings.json` before this run — nothing you asked to be added. For a `developer` entry the line can also carry `max_budget_usd: added` or `timeout_sec: added`.
 
-**Likely cause**: `/lazy-experts.install` never touches a field an operator owns on an existing entry — `agent`, `git_author`, `workspace`, or the domain aspect stay exactly as they are. But two kinds of thing are treated as mandatory rather than as an operator choice: five cross-cutting aspects (`lazy-experts.discipline-aspect` and `lazy-experts.research-aspect` on every domain-class entry, plus `lazy-experts.tech-writing-aspect`, `lazy-experts.terms-aspect`, and `lazy-experts.structure-aspect` on technical-class entries specifically), and the `can_commit_in_repo` flag on every writing-role entry (`designer`, `system-designer`, `architect`, `planner`, `use-case-writer`, `ui-designer`, `developer`, `data-writer`, `docs-writer`, `debugger`, `researcher`). An entry seeded before one of these shipped (or hand-authored without it) isn't customized with respect to it — it's incomplete. Every re-run appends whatever's still missing from the mandatory aspect list, and seeds `can_commit_in_repo: true` on any writing-role entry that carries no such key at all, without touching anything else on the entry.
+**Likely cause**: `/lazy-experts.install` never touches a field an operator owns on an existing entry — `agent`, `git_author`, `workspace`, and `aspects` stay exactly as they are, and an aspect the role's row in the role table composes but the entry lacks is never re-appended. One thing is treated as mandatory rather than as an operator choice: the `can_commit_in_repo` flag on every writing-role entry (`designer`, `system-designer`, `architect`, `planner`, `use-case-writer`, `ui-designer`, `developer`, `data-writer`, `docs-writer`, `debugger`, `researcher`). An entry seeded before the flag shipped (or hand-authored without it) is incomplete, so every re-run seeds `can_commit_in_repo: true` on a writing-role entry that carries no such key at all, without touching anything else on the entry. On every run the `developer` entries also get the session limits `max_budget_usd` and `timeout_sec`; a number you already set is kept (`kept-local`), and only an untouched seed is refreshed.
 
-**Fix**: Nothing to fix — this is `/lazy-experts.install` keeping an older or hand-authored entry current with the mandatory list, not an error. If you deliberately want an expert without one of the five aspects (e.g. a technical expert that should never load `lazy-experts.terms-aspect`), there's no opt-out marker for it: the aspect gets re-appended on every future run — remove it by hand after each run if you need to keep it off. `can_commit_in_repo` is different: an explicit `false` you set yourself is an operator choice the skill leaves untouched, exactly like a customized `workspace` — only a *missing* key gets completed to `true`. The two editing roles, the interpreter, the reviewer, and the tester never carry the flag at all, so its absence on them is correct rather than incomplete.
+**Fix**: Nothing to fix — this is `/lazy-experts.install` keeping an older or hand-authored entry current, not an error. `can_commit_in_repo` is different from a seeded default: an explicit `false` you set yourself is an operator choice the skill leaves untouched, exactly like a customized `workspace` — only a *missing* key gets completed to `true`. The two editing roles, the interpreter, the reviewer, and the tester never carry the flag at all, so its absence on them is correct rather than incomplete. Aspects work the other way round: the install never re-adds one you removed, so there is nothing to opt out of.
 
 ---
 
@@ -217,11 +217,11 @@ surface_sha: f7c989ba77bab1bb284c0f88e7cf58cca2d568a815ffaa61c18c41f681ce5066
 
 ---
 
-## `/lazy-experts.audit` reports `FAIL agent-missing` or `FAIL aspect-missing`
+## `/lazy-experts.audit` reports `FAIL table-unreadable`, `FAIL agent-missing` or `FAIL aspect-missing`
 
-**Symptom**: The report includes a line like `FAIL agent-missing: developer → lazy-experts.developer.md` or `FAIL aspect-missing: lazy-experts.terms-aspect.md`.
+**Symptom**: The report stops with `FAIL table-unreadable: <message>`, or includes a line like `FAIL agent-missing: developer → lazycortex-experts:lazy-experts.developer` or `FAIL aspect-missing: lazy-experts.discipline-aspect.md`.
 
-**Likely cause**: These two checks run against the plugin's own shipped tree, not your settings — a role the class map assigns has no matching agent file, or an aspect the map assigns has no matching reference file. The shipped plugin cache itself is incomplete, usually from an interrupted `/plugin install` or `/plugin update`.
+**Likely cause**: These checks run against the plugin's own shipped tree, not your settings. The role table the audit and the install both read cannot be read at all (`table-unreadable`, after which no further phase runs), a role the table assigns has no matching agent file, or an aspect the table assigns has no matching reference file. The shipped plugin cache itself is incomplete, usually from an interrupted `/plugin install` or `/plugin update`.
 
 **Fix**: Run `/plugin update lazycortex-experts@lazycortex` to restore the missing file, then re-run `/lazy-experts.audit`. Unlike every other finding this skill raises, the fix here is NOT `/lazy-experts.install` — that skill has no way to repair a gap in the shipped plugin cache.
 
@@ -241,29 +241,29 @@ surface_sha: f7c989ba77bab1bb284c0f88e7cf58cca2d568a815ffaa61c18c41f681ce5066
 
 **Symptom**: The report includes a line like `FAIL aspect-ref-unresolved: claude-plugin.designer → lazycortex-experts:lazy-experts.terms-aspect`.
 
-**Likely cause**: A composed entry lists a `lazycortex-experts:` aspect that has no matching file under the plugin's `references/`. Aspects that belong to another plugin are not checked here.
+**Likely cause**: A composed entry lists a `lazycortex-experts:` aspect that has no matching file under the plugin's `references/`. The usual case is an entry seeded before the plugin stopped shipping an aspect — `lazy-experts.terms-aspect` and `lazy-experts.structure-aspect` are gone, their rules having moved into the `lazy-wiki.terms` and `lazy-wiki.structure` skills. Aspects that belong to another plugin are not checked here.
 
-**Fix**: Re-run `/lazy-experts.install`, as the finding itself names, then re-run the audit.
-
----
-
-## `/lazy-experts.audit` reports `WARN aspects-incomplete`
-
-**Symptom**: The report includes `WARN aspects-incomplete: <expert-key> (missing: <names>)` for a technical-class entry.
-
-**Likely cause**: A technical entry must carry `discipline`, `research`, `tech-writing`, `terms`, and `structure`. The entry was seeded before one of them shipped, so it is incomplete rather than customized.
-
-**Fix**: Run `/lazy-experts.install`; it appends the missing mandatory aspects and touches nothing else on the entry.
+**Fix**: Run `/lazy-core.setup`, as the finding itself names. Its migration step drops the retired aspects from every entry and keeps the rest of the entry as it is. Then re-run the audit.
 
 ---
 
-## `/lazy-experts.audit` reports `WARN aspect-not-for-fiction`
+## `/lazy-experts.audit` reports `WARN aspect-not-for-role`
 
-**Symptom**: The report includes `WARN aspect-not-for-fiction: <expert-key> (<names>)` for a `sci-fi` or `fantasy` entry.
+**Symptom**: The report includes `WARN aspect-not-for-role: <expert-key> (<refs>)`, for example a memory persona aspect on a `developer`, a technical writing aspect on a fiction entry, or a class's product aspect on a role that only checks.
 
-**Likely cause**: A fiction entry carries `tech-writing`, `terms`, or `structure`. Those three never compose onto fiction: the technical writing bans contradict literary craft, the term-registry obligation replaces pronouns and descriptive phrases in a scene, and a repository map has nothing to say inside a scene.
+**Likely cause**: Aspects are assigned by role: an expert carries the aspects that govern its own work and no other, and the role table says which those are. An entry seeded when one list covered a whole class still carries aspects its role no longer composes. Aspects of your own project or of another plugin are never reported. An aspect the role composes but the entry lacks is never reported either — that is your choice.
 
-**Fix**: Drop the named aspects from that entry; the fiction class keeps `discipline` and `research`. `/lazy-experts.install` never adds the three to a fiction entry.
+**Fix**: Run `/lazy-core.setup`; its migration step removes the aspects a role no longer composes, keeps the order of what stays, and adds nothing. Alternatively drop the named aspects from that entry yourself. `/lazy-experts.install` never adds an aspect to an existing entry.
+
+---
+
+## `/lazy-experts.audit` reports `WARN common-role-per-class`
+
+**Symptom**: The report includes `WARN common-role-per-class: <expert-key>`, for example `game.interpreter`.
+
+**Likely cause**: The `interpreter` is registered once per project, as `common.interpreter`, because requests are shared by every product. An older install seeded one `<domain>.interpreter` per class. `/lazy-experts.install` meanwhile does not seed `common.interpreter` while such an entry exists — it reports `pending-migration: common.interpreter` instead, so your edits to the old entry survive.
+
+**Fix**: Run `/lazy-core.setup`. Its migration step merges the per-class entries into one `common.interpreter` and points the review class that named an old one at the new key. An interpreter you registered under a domain of your own stays as it is. An old interpreter entry kept only in your local overlay is not merged; the step reports it as a leftover to move onto `common.interpreter` or drop.
 
 ---
 

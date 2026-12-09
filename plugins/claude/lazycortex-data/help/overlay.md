@@ -9,9 +9,9 @@ source_skills:
   - lazy-data.yaml-guidelines
   - lazy-data.json-guidelines
   - lazy-data.toml-guidelines
-last_regen: 2026-12-06
-source_sha: 65e76988b6d2d4ce0ccfe201b82eaef5ac30f2e6
-surface_sha: f5abf645887f13baa78295b206fac49fe10bd6281dbef34f1aedd432923b7f7a
+last_regen: 2026-12-09
+source_sha: 8ad72feda85dd0966b9e7067577a6281904f9dcd
+surface_sha: 569d320b2d56804d5bd41649fb5779364d4da1b4c4924364226226cbd728af7a
 ---
 
 # Project overlays
@@ -20,7 +20,7 @@ The plugin ships one canon for your data files, but every project has a few conv
 
 ## What's in this block
 
-**`docs/guidelines/data/yaml_guidelines.md`**, **`json_guidelines.md`** and **`toml_guidelines.md`** are the three overlay files. The YAML overlay refines the YAML canon, the TOML overlay the TOML canon, and the JSON overlay the canon for the whole JSON family (JSON, JSONC, JSON5 and JSON Lines). Each is plain Markdown. Write your project's additions in it as ordinary guideline prose, in the same shape the canon uses: a clause, and what it requires.
+**`docs/guidelines/data/yaml_guidelines.md`**, **`json_guidelines.md`** and **`toml_guidelines.md`** are the three overlay files. The YAML overlay refines the YAML canon, the TOML overlay the TOML canon, and the JSON overlay the canon for the whole JSON family (JSON, including `.webmanifest` files, which are strict JSON, plus JSONC, JSON5 and JSON Lines). Each is plain Markdown. Write your project's additions in it as ordinary guideline prose, in the same shape the canon uses: a clause, and what it requires.
 
 **`lazy-data.yaml-guidelines`**, **`lazy-data.json-guidelines`** and **`lazy-data.toml-guidelines`** are the canon files each overlay refines. An overlay is always read after the canon file of its topic, so it can be short: state only where your project differs, not what the canon already says.
 

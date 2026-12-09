@@ -1,7 +1,7 @@
 ---
 chapter_type: walkthrough
 summary: Bootstrap the per-repo runtime daemon, then recover it with /lazy-runtime.recover from any of its halt reasons.
-last_regen: 2026-12-06
+last_regen: 2026-12-09
 diagram_spec:
   - anchor: "Install and daemon setup"
     request: "Sequence diagram: User runs /lazy-core.install, which writes .claude/bin/lazy.runtime.sh + lazy.settings.json[experts] + flat daemon and routines sections with daemon.enabled false and never touches the daemon; then runs /lazy-core.daemon-setup, answers yes to enabling the daemon and to driving it from this checkout, and the skill installs the supervisor unit."
@@ -16,8 +16,8 @@ source_skills:
   - lazy-core.install
   - lazy-core.daemon-setup
   - lazy-runtime.recover
-source_sha: e3d442cb0b5445eba843649740db6cd273071f72
-surface_sha: f66cbd0aa6d8e32580b7df8e27f843aa25ba851b785d087f7ca6cae4909a5a8f
+source_sha: 275a8792bb606368f9fd907844a60292a53ceba3
+surface_sha: 89708686f9d348a5a383b9cc6a59d39ebb0f499c0ba9c804f78f854564671646
 ---
 # How do I bootstrap the runtime daemon and recover it if it halts?
 
@@ -43,7 +43,7 @@ If the interpreter that qualified is not `python3`, install records it for this 
 
 If this repo declares externally-sourced working directories (e.g. a shared inbox it does not carry in git) via `external_dirs.paths`, install resolves them as part of its run. On a fresh checkout it asks once where they live on this machine and remembers the answer for every future run. After linking them it checks that git cannot see the links, and offers to append the missing ignore lines to `.gitignore` — accept, because links left visible keep the tree dirty and a daemon on this checkout halts with `uncommitted_changes` on its first tick.
 
-One more daemon-related repair install keeps: when the project's daemon is enabled and runs from a different checkout on this host, install brings that checkout's gitignored sandbox and permission files current, and refreshes its supervisor unit through the same unit-sync step `/lazy-core.daemon-setup` uses. It never writes that checkout's tracked files, and it never touches the metrics endpoint.
+One more daemon-related repair install keeps: when the project's daemon is enabled and runs from a different checkout on this host, install brings that checkout's gitignored sandbox and permission files current, and refreshes its supervisor unit through the same unit-sync step `/lazy-core.daemon-setup` uses. It never writes that checkout's tracked files, and it never touches the metrics endpoint. If the map names a checkout that is not a git clone yet, install warns you to clone the project there (outside Dropbox) and re-run it; if the daemon runs on another machine, install only prints a line telling you to run `/lazy-core.setup` in that machine's checkout, and changes nothing there.
 
 With the runtime layer in place, decide how you want it driven:
 
@@ -144,6 +144,8 @@ The daemon runs continuously, draining jobs and firing registered routines. The 
 `/lazy-core.install` registers five built-in routines in one go: `lazy-expert.pump`, `lazy-runtime.doctor`, `lazy-core.index-guard`, a daily `lazy-core.runtime-gc` sweep (removes expired job bundles and orphaned runtime files, and reports jobs stuck in the queue), and a weekly `lazy-core.autocheckup`. Re-running install fills in any default key an older registration predates. There is no separate opt-in for the index guard, and it runs every 5 minutes independent of `daemon.enabled`, so `/lazy-runtime.tick` drives it on a checkout with no daemon exactly as it would with one. Cloud-sync clients (Dropbox, iCloud, OneDrive, and similar) occasionally race git's own write of `.git/index` and resolve the conflict by keeping a stale index under the real name while stashing the version git actually wrote last beside it as `index (…conflicted copy…)`; the routine (plus the same heal run as a pre-flight inside the `lazy-core.git-guard` hook) restores the newest copy — deciding by content against `HEAD`, not by file timestamp — and clears the litter automatically. The daemon and manual `/lazy-runtime.tick` also run git with `GIT_OPTIONAL_LOCKS=0` so a background `status` scan can no longer rewrite the shared index in the first place. Nothing to configure here — never hand-copy those conflicted-copy files yourself, and never diagnose staged content before the routine has had a chance to heal it.
 
 A **Dropbox-synced checkout specifically cannot run the background daemon at all**, even though the routine above still protects its index. The supervisor refuses to start whenever the resolved checkout path has a component equal to `Dropbox`, starting with `Dropbox` (`Dropbox (Personal)`, `~/Library/CloudStorage/Dropbox…`), or ending in ` Dropbox` (`Acme Dropbox`) — regardless of what `daemon.run_here` says. It prints a one-line refusal and records a `daemon_error` incident with cause `dropbox_denied` instead of writing a `daemon_halted` block, so `/lazy-runtime.recover` has nothing to clear in this case. If your working checkout already lives on Dropbox, drive the runtime with `/lazy-runtime.tick` there by hand and only ever point `daemon.run_here` at a git-only clone outside Dropbox — `~/lazy-runtime/<repo>` is the pattern the daemon setup suggests — then run `/lazy-core.daemon-setup` from inside that clone to install the supervisor there.
+
+If expert jobs fail with `tool_denied` on a tool that works in your own session (`WebSearch`, for example), the daemon is most likely running from a checkout whose gitignored permission file predates the current plugin. Re-run `/lazy-core.install` in any checkout of the project on that host: it writes the missing permission block into the daemon's checkout as well.
 
 Whenever you wire a new expert into a routine, or a routine's expert spawns start timing out, re-run `/lazy-runtime.preflight` before trusting the daemon with it again — catching a broken spawn config at preflight time is far cheaper than debugging a stuck queue entry after the fact.
 

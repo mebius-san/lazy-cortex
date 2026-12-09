@@ -1,6 +1,6 @@
 ---
 name: lazy-spec.catalog-playbook
-size-waiver: "read whole by `spec.catalog-coordinator` at step 1 of every wake on a catalog-root or product level note, before any other reading — the playbook is the law of that wake, and its ladder, gates, rows and wakes from below interlock, so a split only moves bytes behind a second Read"
+size-waiver: "read whole by `spec.catalog-coordinator` at step 1 of every wake on a catalog-root or product level note, in the first message of that wake — the playbook is the law of that wake, and its ladder, gates, rows and wakes from below interlock, so a split only moves bytes behind a second Read"
 description: Level playbook for the catalog root and every product root — the ladder of system documents, the five derived level gates, the launch checkboxes that write them, the product's architecture and standing test plan; the release owner's `Start release` row lives in `lazy-spec.release-owner-playbook.md` and the catalog root's routing lines in `lazy-spec.routing-playbook.md`.
 ---
 # Level playbook — how `spec.catalog-coordinator` decides

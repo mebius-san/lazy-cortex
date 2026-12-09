@@ -1,6 +1,6 @@
 ---
 name: lazy-spec.coherence-protocol
-version: 2
+version: 3
 description: Coherence-check protocol for the spec.coherence-checker expert — the request, bucket and result contract of the one job `coherence-dispatch` queues after a spec document is approved, comparing it with its approved neighbours.
 ---
 # lazy-spec.coherence-protocol v2
@@ -53,7 +53,7 @@ The response envelope — `outcome`, `result`, `error` — belongs to the expert
 
 ### `check`
 
-- **source/** — empty; the job dir holds no copy of the checked document. Manifest: `source_paths` declares `checked` as a file; the expert reads it in place, from its working directory, at the repo-relative path `checked` gives, as the file stands when the job runs. A job queued before inputs were read in place fails at claim and is dispatched again, so the expert never runs one.
+- **source/** — empty; the job dir holds no copy of the checked document. Manifest: `source_paths` declares `checked` as a file; the runtime embeds its text in the first message of the job, as the file stands when the job is claimed at the repo-relative path `checked` gives, and the expert does not read the file again. A job queued before inputs were read in place fails at claim and is dispatched again, so the expert never runs one.
 - **context/** — empty; the job carries no copy of a neighbour. Each neighbour is read in place at the repo-relative path `neighbours` lists, as it stands when the job runs. Neighbours sharing a basename need no renaming, since nothing is copied. The result always names the repo-relative path.
 - **result/** — `result/conflicts.json`, below.
 

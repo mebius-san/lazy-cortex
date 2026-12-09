@@ -2,6 +2,7 @@
 name: lazy-runtime.doctor
 description: "Dispatched hourly by the `lazy-runtime.doctor` routine when a runtime job or halt looks stuck; not for direct use."
 tools: Read, Write, Edit, Bash, Glob, Grep, Skill, Agent
+aspects: false
 model: inherit
 execution-discipline-waiver: "single-response autonomous triage — one context bundle in, one response.json out; the routine is the contract, not multi-phase orchestration"
 ---

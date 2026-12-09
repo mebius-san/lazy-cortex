@@ -141,6 +141,7 @@ class WorktreeTaskManager:
   so no live worktree exists while that collection runs.
   """
 
+  # The gitignored settings files of a checkout, copied into a worktree because git does not track them.
   _LOCAL_CONFIG = ( ".claude/settings.local.json", ".claude/lazy.settings.local.json" )
   # The failure a recording step returns when git could not list the worktree's untracked paths.
   _LISTING_FAILED = "could not list the worktree's untracked paths"
@@ -891,6 +892,8 @@ class WorktreeTaskManager:
     # guard: without the listing taken before the links, what they created cannot be told apart
     if before is None:
       return f"{self._LINKS_STEP} {self._LISTING_FAILED}"
+
+    # each listed path is linked into the worktree where the checkout has it and the worktree does not
     for rel in self._links:
       src = self._repo / rel
       dst = wt / rel
@@ -1041,11 +1044,15 @@ class WorktreeTaskManager:
     # guard: no bootstrap configured — the worktree runs on tracked files alone
     if not cmd:
       return None
+
+    # the untracked paths before the command, so the record holds exactly what the command created
     before = self._untracked(wt)
 
     # guard: without the listing taken before the command, what the command created cannot be told apart
     if before is None:
       return f"{self._BOOTSTRAP_STEP} {self._LISTING_FAILED}"
+
+    # the command runs through the shell inside the worktree, its output kept for the failure report
     proc = subprocess.run(
       # waiver: shell invocation idiom shared with the post-push hook, not a domain constant
       [ "sh", "-c", cmd ], cwd = str(wt),
@@ -1080,6 +1087,8 @@ class WorktreeTaskManager:
     # guard: without the listing taken after the step, what the step created is unknown
     if after is None:
       return f"{step} {self._LISTING_FAILED}"
+
+    # what the step added, in a stable order
     created = sorted(after - before)
 
     # guard: the step created nothing untracked — nothing to record
@@ -1300,6 +1309,8 @@ class WorktreeTaskManager:
     # guard: no private git directory — nothing is recorded
     if record is None:
       return set()
+
+    # a record that is not there or cannot be read names no path
     try:
       raw = record.read_bytes()
     except OSError:
@@ -1427,6 +1438,8 @@ class WorktreeTaskManager:
     # guard: an id that is not one plain name would put the slot outside the worktree root
     if os.sep in job_id or "/" in job_id or job_id in ( ".", self._PARENT_SEGMENT ):
       raise WorktreeStartError(f"job id {job_id!r} does not name a worktree slot")
+
+    # the slot the job's worktree takes
     wt = self.path_for(job_id)
 
     # guard: nothing occupies the slot, not even a dangling link — there is nothing to keep or remove
@@ -1481,6 +1494,8 @@ class WorktreeTaskManager:
     # guard: an id that is not one plain name would put the slot outside the worktree root
     if os.sep in job_id or "/" in job_id or job_id in ( ".", self._PARENT_SEGMENT ):
       return
+
+    # the slot the job's worktree takes
     wt = self.path_for(job_id)
 
     # guard: an empty slot or a link is never read — git run through a link would reach whatever it points at
@@ -1516,6 +1531,8 @@ class WorktreeTaskManager:
     # guard: git cannot answer for one side — the directory is not taken for a worktree
     if own_common.returncode != 0 or found.returncode != 0:
       return False
+
+    # one line of the answer per value asked for
     lines = found.stdout.splitlines()
 
     # guard: an answer of an unexpected shape is not taken for a worktree
@@ -1642,11 +1659,21 @@ class WorktreeTaskManager:
     # guard: worktree root absent — nothing to sweep
     if not self._root.is_dir():
       return removed
+
+    # every directory left under the root is taken for a leftover worktree
     for child in self._root.iterdir():
       # guard: only directories are worktrees
       if not child.is_dir():
         continue
+
+      # git is asked to remove the worktree and its registration, uncommitted work included
       # waiver: git CLI vocabulary, not a domain constant
-      self._git("worktree", "remove", "--force", str(child))
+      done = self._git("worktree", "remove", "--force", str(child))
+
+      # guard: git refused — the directory is still there and is not reported as removed
+      if done.returncode != 0:
+        continue
+
+      # the worktree is gone, so its path joins the answer
       removed.append(str(child))
     return removed

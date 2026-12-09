@@ -93,6 +93,9 @@ class JscfConfig
   // Key of the per-path overrides inside the checker's object.
   static OVERRIDES_KEY = "overrides";
 
+  // Key of the excluded path parts inside the checker's object.
+  static EXCLUDE_KEY = "exclude";
+
   // Program asked for the checkout root.
   static GIT = "git";
 
@@ -330,6 +333,46 @@ class JscfConfig
       }
     }
     return effective;
+  }
+
+
+  /**
+   * List the path parts the settings exclude from a scan.
+   *
+   * @returns {string[]} The excludes as written in the settings; empty when the setting is absent or not a list.
+   */
+  listExcludes() {
+    return JscfConfig.readStrings(this.values, JscfConfig.EXCLUDE_KEY);
+  }
+
+
+  /**
+   * List the excludes that still apply to a scan of one target.
+   *
+   * An exclude that names one of the path segments of the target relative to the run's directory is left out, so a
+   * directory that was asked for explicitly is never hidden by an exclude naming it. An exclude written with a
+   * trailing slash names the same directory as one written without it.
+   *
+   * Guarantees:
+   *   - An exclude that names one of the target's path segments, compared without a trailing slash, is never
+   *     returned.
+   *   - An exclude that names none of the target's path segments is returned unchanged.
+   *   - The returned excludes keep the order of the settings.
+   *
+   * @param {string} cwd - Directory the run was started in; the target is spelled relative to it.
+   * @param {string} targetPath - Absolute path of the target being scanned.
+   * @returns {string[]} The excludes of the settings that apply to a scan of the target.
+   */
+  listExcludesFor(cwd, targetPath) {
+    // Contract:
+    // An exclude of the settings that names one of the path segments of the target relative to `cwd`,
+    // compared without a trailing slash, is NEVER returned, so a directory asked for explicitly is never
+    // hidden by an exclude naming it.
+
+    // an exclude written with a trailing slash names a directory, and is compared without the slash
+    const targetParts = path.relative(cwd, targetPath).split(path.sep);
+    const slashes = OverrideGlob.TRAILING_SLASH_RE;
+    return this.listExcludes().filter((exclude) => !targetParts.includes(exclude.replace(slashes, "")));
   }
 
 

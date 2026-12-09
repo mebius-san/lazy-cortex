@@ -12,9 +12,9 @@ source_skills:
   - lazy-js.docblock-writer
   - lazy-js.domain-writer
   - lazy-js.test-writer
-last_regen: 2026-12-03
-source_sha: 27f8e6f6c0165137d0182134fb01b6339651aeb6
-surface_sha: eb2f4dda0021416eeec9a02cf93b41e2bc740cdf8065e59011e5fc20adaf02e5
+last_regen: 2026-12-09
+source_sha: 6b775f7f91bb1ee2fec376da10b05146a658d60e
+surface_sha: d6db861ffdc4b7511a5855fa8d63c22fcb5c6f465ddac538ee01c24d66657f0b
 ---
 
 # Agents

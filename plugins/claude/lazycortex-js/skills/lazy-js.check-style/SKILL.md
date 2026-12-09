@@ -67,7 +67,7 @@ For each modified file, walk every category below. The categories cover rules th
 - **Purpose comments** — every block that follows a blank line inside a body opens with a comment that states a purpose rather than restating the code.
 - **Method organization** — class-level constants and field declarations first, then the constructor, private and protected helpers, accessors, public methods, and interface implementations last, per the canon ordering.
 - **Naming** — camelCase for functions, methods, variables and fields; PascalCase for classes, type definitions and enums; UPPER_SNAKE_CASE for constants and enum members; `#name` for private members and `_name` only for protected ones; the canon's verb prefixes, the `Async` suffix, and sibling members that differ by one word.
-- **Structural rules** — 2-space indentation; line length within `max_line_length` (`package.json` → `"lazy-js"` → `"jscf"`); padded brackets and braces; no type cast without a waiver; no `any`, bare `object` or bare `Function` in a type (waiver required to exempt); defaulted parameters passed through the options object; named exports only; no module-level mutable state and no import-time side effects.
+- **Structural rules** — 2-space indentation; line length within the limit `Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-js" config-get jscf --key max_line_length)` prints; padded brackets and braces; no type cast without a waiver; no `any`, bare `object` or bare `Function` in a type (waiver required to exempt); defaulted parameters passed through the options object; named exports only; no module-level mutable state and no import-time side effects.
 - **Marker clauses** — every `// opt:` names the assumption outside the marked lines that keeps the optimization correct (a cache, memo, or precomputed table without one is an issue); every `// limit:` names the ceiling and the upgrade path past it, and sits on code that is finished as written (unfinished work is `TODO:`); every `// Decision:` records a real fork per the canon's three tests; every `Contract:`, `Domain(…):`, and `opt:` block in changed code has a test derived from it, and every `opt:` in a file whose contracts, domain blocks, or function bodies changed still holds against the change. `jscf` proves the clause is non-empty; judging what it says is this pass. A `Domain(unfiled):` block is a parked marker rather than a violation — route it to `/lazy-wiki.knowledge-sweep`, which grows the domain-groups dictionary and refiles what accumulated.
 - **Comment preservation** — the special markers (`TODO:`, `TMP:`, `DBG:`, `ref:`, `opt:`, `guard:`, `limit:`, `Decision:`, `Domain(...)`) are untouched anywhere they appeared before the edit. Removing or rewording any of them is an issue regardless of whether the surrounding code looks cleaner without them.
 
@@ -77,7 +77,7 @@ Outcome: `<N>-issues-found-manually` or `manual-clean`.
 
 ## Step 4 — Automated checks
 
-Run the canonical aggregator. Path: `<repo>/cli/chk-js` (wrapper installed by `/lazy-js.install`), run as `bash ./cli/chk-js`. When `.claude/lazy.settings.json` declares `js.check_cmd`, that command replaces `chk-js` here and in Step 6.
+Run the canonical aggregator. Path: `<repo>/cli/chk-js` (wrapper installed by `/lazy-js.install`), run as `bash ./cli/chk-js`. When `Bash("${LAZYCORTEX_PYTHON:-python3}" <core-cli> settings-get js --key check_cmd --scope merged)` prints a command and not `null`, that command replaces `chk-js` here and in Step 6 (`<core-cli>` is the core plugin's `bin/lazycortex-core` file, `<printed root>/bin/lazycortex-core` for the root that `Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/js_locator.py" root lazycortex-core)` prints).
 
 - **Per file**: `chk-js all <file> -q` for each modified file.
 - **Per dir**: if more than three modified files share a directory, run `chk-js all <dir>/ -q` instead of going file by file — one call walks the directory, and the `tsc` phase checks the whole project on every call whatever path is given, so file-by-file runs only repeat it.
@@ -114,7 +114,7 @@ Confirm the fixes landed cleanly:
 
 - **Per file / per dir**: re-run `chk-js all <file> -q` for each fixed file, or `chk-js all <dir>/ -q` for a multi-file refactor.
 - **Whole project**: re-run `chk-js all -q`.
-- **Tests**: run `tst-js <module> -q` for each module the edits touched. Pass the bare module name — the directory under `tests/` that holds the module's `*.test.js` files — not a path and not a file name. When `.claude/lazy.settings.json` declares `js.test_cmd`, that command replaces `tst-js`.
+- **Tests**: run `tst-js <module> -q` for each module the edits touched. Pass the bare module name — the directory under `tests/` that holds the module's `*.test.js` files — not a path and not a file name. When the `settings-get` call of Step 4 with `--key test_cmd` prints a command and not `null`, that command replaces `tst-js`.
 
 If any check still reports violations, do not loop back to Step 5 silently and ask nothing: end the step with `<N>-issues-remain` and list every remaining issue in the Report, with its file and line and the checker that reported it. The user decides what happens next after reading the report.
 

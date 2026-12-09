@@ -53,6 +53,25 @@ _SCRIPT_ALIASES = { "IDEOGRAPHIC": "CJK" }
 # The path a run checks when it is given none: the directory it works in.
 _DEFAULT_PATH = "."
 
+# The setup error of a file named on the command line whose ending names no checked kind and whose format the
+# command did not name. Formatted with the file's `path`, the format `option` and the known `formats`.
+UNSUPPORTED_NAMED_FILE = (
+  "{path}: the file's ending names no data format; name its format with {option} <{formats}>, "
+  "or the file is not supported"
+)
+# The setup error of a file named on the command line that sits in a folder never checked. Formatted with the
+# file's `path`.
+UNCHECKED_FOLDER_FILE = "{path}: the file sits in a folder that is never checked, so it cannot be checked by name"
+# The setup error of a format name the plugin declares no language for. Formatted with the `name`, the format
+# `option` and the known `formats`.
+UNKNOWN_FORMAT = "{option} {name}: unknown format; known formats: {formats}"
+# The command-line option naming the format of a named file whose ending names none.
+FORMAT_OPTION = "--format"
+
+# The parsed-argument name and the usage text of the option naming a format.
+_FORMAT_DEST = "named_format"
+_FORMAT_HELP = "format of a named file whose ending names none (a file with a known ending keeps its own)"
+
 # Encoding of the settings file and of the plugin manifest.
 _ENCODING = "utf-8"
 
@@ -108,6 +127,7 @@ class CheckSetupError(Exception):
   """
   Error for a run that cannot start.
   """
+
 
 
 # ----------------------------------------------------------------------------------------
@@ -338,7 +358,8 @@ class TargetFile:
     path: Absolute path of the file.
     rel: Path the file is reported under: relative to the repository root, absolute for a file outside it, as the
       lister makes it; relative to the directory the run works in once a run has built it.
-    language: The language the file is checked as: the key of `provides_languages` that its extension gives.
+    language: The language the file is checked as: the key of `provides_languages` that its extension gives,
+      or the format named for a file whose extension gives none.
   """
 
   # Absolute path of the file
@@ -414,7 +435,19 @@ class FileLister:
       for ending in entry.get(_KEY_EXTENSIONS, ()):
         self._extensions[str(ending).lower()] = language
 
-  def find_all_targets(self, paths: list[Path], *, honor_excludes: bool = False) -> list[TargetFile]:
+  @property
+  def languages(self) -> tuple[str, ...]:
+    """
+    The languages the plugin declares, sorted by name.
+    """
+    return tuple(sorted(set(self._extensions.values())))
+
+  def find_all_targets(self,
+                       paths: list[Path],
+                       *,
+                       honor_excludes: bool = False,
+                       named_format: str | None = None,
+                       refuse_named: bool = False) -> list[TargetFile]:
     """
     List the files to check for the paths of one run.
 
@@ -432,12 +465,17 @@ class FileLister:
     Args:
       paths: Absolute paths of the files and directories named on the command line; empty for the whole project.
       honor_excludes: Whether a file named explicitly is left out when an exclude glob matches it.
+      named_format: The format a file named explicitly is checked as when its ending names none; a file with a
+        known ending keeps its own. Never applied to the files met while walking a directory.
+      refuse_named: Whether a file named explicitly that would be left unchecked is refused instead of skipped:
+        one whose ending names no format with no format named for it, and one that sits in a folder never checked.
 
     Returns:
       The files to check, sorted by reported path.
 
     Raises:
-      CheckSetupError: If a named path does not exist.
+      CheckSetupError: If a named path does not exist, or `refuse_named` is set and a file named explicitly has
+        an ending that names no format while `named_format` is `None`, or sits in a folder that is never checked.
     """
 
     # Contract:
@@ -451,12 +489,20 @@ class FileLister:
     # # Which files a data check reads
     # A run with no path checks the whole project; a run with paths checks each named file and everything
     # under each named directory. Only files whose name ends with one of the extensions the plugin declares
-    # for its languages are checked. Inside a repository the candidates under a directory are the files git
+    # for its languages are checked, with one exception: the run may name the format of a file it names
+    # explicitly whose extension declares none, and that file is then checked as the named format. A named
+    # format never changes a file whose extension already declares a format, and never applies to a file found
+    # under a directory, which is skipped when its extension declares nothing. A command-line check
+    # that names a file whose extension declares no format, and names no format for it, stops with an error
+    # instead of reporting a run with nothing to check. Inside a repository the candidates under a directory
+    # are the files git
     # tracks together with the untracked files it does not ignore; outside a repository, or when git is not
     # installed or cannot list the files, they are every file under the directory. Dependency folders,
     # vendored code, virtual environments and the settings folders of an Obsidian vault and of code
     # editors are never checked, wherever they sit inside the project and however they were named; a project
-    # that itself lies inside such a folder keeps its files. The project may leave out more paths with its
+    # that itself lies inside such a folder keeps its files. A command-line check that names a file inside such a
+    # folder stops with an error instead of reporting a run with nothing to check, while a walk of a directory
+    # passes such folders over in silence. The project may leave out more paths with its
     # exclude globs, matched against the path relative to the repository root. Those globs apply to what a
     # directory holds; a file the run names explicitly is checked even when a glob matches it, unless the run
     # is asked to honour the globs for named files too, as the edit hook does. A link to a
@@ -469,32 +515,62 @@ class FileLister:
       if not path.exists():
         raise CheckSetupError(f"no such file or directory: {path}")
 
+      # whether the path names one file or a directory to walk
+      explicit = path.is_file()
+
+      # guard: a named file of no known kind, with no format named for it, is refused when the caller asks so
+      if explicit and refuse_named and named_format is None and not self._find_language(path.name):
+        raise CheckSetupError(UNSUPPORTED_NAMED_FILE.format(
+            path = path, option = FORMAT_OPTION, formats = "|".join(self.languages),
+        ))
+
       # a directory gives the files under it, minus the project's excludes; a file is taken as named, and a link
       # is taken by its own name and place, never by those of the file it points at
-      explicit = path.is_file()
       for candidate in ( [ path ] if explicit else self._list_dir(path) ):
-        target = self._make_target(candidate.parent.resolve() / candidate.name)
+        target = self._make_target(candidate.parent.resolve() / candidate.name,
+                                   fallback = named_format if explicit else None)
+
+        # guard: a named file of a checked kind that still gives no target sits in a folder never checked
+        if target is None and explicit and refuse_named:
+          raise CheckSetupError(UNCHECKED_FOLDER_FILE.format(path = path))
+
+        # a target is kept unless an exclude glob that applies to it matches
         if target is not None and ( ( explicit and not honor_excludes ) or not self._is_excluded(target.rel) ):
           found[target.rel] = target
     return [ found[rel] for rel in sorted(found) ]
 
-  def _make_target(self, path: Path) -> TargetFile | None:
+  def _find_language(self, name: str) -> str | None:
+    """
+    Find the language a file name's ending declares.
+
+    Args:
+      name: The file's own name.
+
+    Returns:
+      The language of the longest matching ending, or None when no declared ending matches.
+    """
+    # the longest ending wins, so a compound ending beats the plain one it ends with
+    lowered = name.lower()
+    endings = [ ending for ending in self._extensions if lowered.endswith(ending) ]
+    return self._extensions[max(endings, key = len)] if endings else None
+
+  def _make_target(self, path: Path, *, fallback: str | None = None) -> TargetFile | None:
     """
     Build the target of a candidate file.
 
     Args:
       path: Absolute path of the candidate, its directory resolved and its own name kept.
+      fallback: The format the file is taken as when its ending names none; `None` leaves such a file unchecked.
 
     Returns:
       The target, or None when the file is of no checked kind or sits in a folder never checked.
     """
 
-    # the language of the file is the one the longest matching ending of its name gives
-    name = path.name.lower()
-    endings = [ ending for ending in self._extensions if name.endswith(ending) ]
+    # the language of the file is the one its ending declares, else the one the caller named for it
+    language = self._find_language(path.name) or fallback
 
     # guard: a file of another kind is not checked
-    if not endings:
+    if language is None:
       return None
 
     # the reported path is relative to the repository root when the file sits inside it
@@ -504,7 +580,7 @@ class FileLister:
     # count, so a repository that itself sits in such a folder keeps its files
     if DROPPED_DIRS.intersection(inside.parent.parts):
       return None
-    return TargetFile(path = path, rel = inside.as_posix(), language = self._extensions[max(endings, key = len)])
+    return TargetFile(path = path, rel = inside.as_posix(), language = language)
 
   def _is_excluded(self, rel: str) -> bool:
     """
@@ -607,8 +683,8 @@ class CheckRun:
 
     Args:
       argv: Command-line arguments, without the program name: at most one path, the directory the run works in
-        when none is given; `--cwd` names that directory, and `--honor-excludes` leaves out a named file an exclude
-        glob matches.
+        when none is given; `--cwd` names that directory, `--honor-excludes` leaves out a named file an exclude
+        glob matches, and `--format <name>` names the format of a named file whose ending names none.
       prog: Name of the phase, shown in its usage text.
 
     Returns:
@@ -616,7 +692,8 @@ class CheckRun:
 
     Raises:
       CheckSetupError: If the command line cannot be parsed or names more than one path, the path does not exist,
-        or the settings or the plugin manifest cannot be read.
+        the path is a file whose ending names no format and no format is named, the path is a file inside a
+        folder never checked, the named format is unknown, or the settings or the plugin manifest cannot be read.
       SystemExit: If the command line asks for the usage text, after it is printed.
     """
 
@@ -635,12 +712,13 @@ class CheckRun:
     # waiver: argparse CLI signature, not a domain key
     parser.add_argument("--honor-excludes", action = "store_true",
                         help = "skip a named file an exclude glob matches (the edit hook passes this)")
+    parser.add_argument(FORMAT_OPTION, dest = _FORMAT_DEST, default = None, help = _FORMAT_HELP)
     args = parser.parse_args(argv)
 
     # the path is read against the directory the run works in, and its settings are the ones nearest to it
     base = ( Path(args.cwd) if args.cwd else Path.cwd() ).resolve()
     return cls.build(data_locator.query_repo_root(args.cwd), base / args.path, base,
-                     honor_excludes = args.honor_excludes)
+                     honor_excludes = args.honor_excludes, named_format = args.named_format)
 
   @classmethod
   def parse_all(cls, argv: list[str], *, prog: str) -> list[CheckRun]:
@@ -655,15 +733,16 @@ class CheckRun:
 
     Args:
       argv: Command-line arguments, without the program name; no path means one run over the directory the run
-        works in.
+        works in, and `--format <name>` names the format of every named file whose ending names none.
       prog: Name of the phase, shown in its usage text.
 
     Returns:
       The runs, one per path in the order given.
 
     Raises:
-      CheckSetupError: If the command line cannot be parsed, a named path does not exist, or the settings or the
-        plugin manifest cannot be read.
+      CheckSetupError: If the command line cannot be parsed, a named path does not exist, a named file has an
+        ending that names no format and no format is named, a named file sits in a folder never checked, the named
+        format is unknown, or the settings or the plugin manifest cannot be read.
       SystemExit: If the command line asks for the usage text, after it is printed.
     """
 
@@ -678,21 +757,33 @@ class CheckRun:
     # waiver: argparse CLI signature, not a domain key
     parser.add_argument("paths", nargs = "*",
                         help = "files or directories to check (default: the directory the run works in)")
+    parser.add_argument(FORMAT_OPTION, dest = _FORMAT_DEST, default = None, help = _FORMAT_HELP)
     args = parser.parse_args(argv)
 
     # every path, `.` when none is given, is read against the directory the run works in and judged under its own
     # settings
     base = ( Path(args.cwd) if args.cwd else Path.cwd() ).resolve()
     repo = data_locator.query_repo_root(args.cwd)
-    return [ cls.build(repo, base / path, base) for path in args.paths or [ _DEFAULT_PATH ] ]
+    return [ cls.build(repo, base / path, base, named_format = args.named_format)
+             for path in args.paths or [ _DEFAULT_PATH ] ]
 
   @classmethod
-  def build(cls, repo: Path, path: Path, base: Path, *, honor_excludes: bool = False) -> CheckRun:
+  def build(cls,
+            repo: Path,
+            path: Path,
+            base: Path,
+            *,
+            honor_excludes: bool = False,
+            named_format: str | None = None) -> CheckRun:
     """
     Build the run of one path under the settings nearest to it.
 
     Guarantees:
       - Every file is reported relative to the directory the run works in.
+      - A path that names one file whose ending declares no format raises `CheckSetupError` unless a format is
+        named for it, and so do a path that names one file inside a folder never checked and a named format the
+        plugin declares no language for. A named file is answered with a run of no files in one case only: an
+        exclude glob matches it and the excludes are honoured for named files.
 
     Notes:
       - Reads the settings file, the plugin manifest and the file system.
@@ -702,20 +793,40 @@ class CheckRun:
       path: File or directory to check.
       base: Directory the run works in, which the files are reported relative to.
       honor_excludes: Whether a named file is left out when an exclude glob matches it.
+      named_format: The format a named file is checked as when its ending names none; a file with a known ending
+        keeps its own. `None` names no format.
 
     Returns:
       The run, with its settings and its files resolved, marked as a single-file run when the path is a file.
 
     Raises:
-      CheckSetupError: If the path does not exist, or the settings or the plugin manifest cannot be read.
+      CheckSetupError: If the path does not exist, the path is a file whose ending names no format and no format
+        is named, the path is a file inside a folder never checked, `named_format` is not a format the plugin
+        declares, or the settings or the plugin manifest cannot be read.
     """
 
     # Contract:
     # Every file is reported relative to the directory the run works in, as a finding names it.
 
-    # the settings nearest the path, and the files it gives minus what those settings leave out
+    # Contract:
+    # A path that names one file whose ending declares no format MUST raise `CheckSetupError` unless a format is
+    # named for it, and a path that names one file inside a folder never checked MUST raise it too. A named file
+    # is answered with a run of no files in ONE case only: an exclude glob matches it and the excludes are honoured
+    # for named files. A named format the plugin declares no language for raises `CheckSetupError` as well.
+
+    # the settings nearest the path, and the lister working under their excludes
     settings = CheckSettings.load(path)
-    files = FileLister(repo, exclude = settings.exclude).find_all_targets([ path ], honor_excludes = honor_excludes)
+    lister = FileLister(repo, exclude = settings.exclude)
+
+    # guard: a format the plugin declares no language for cannot be checked as anything
+    if named_format is not None and named_format not in lister.languages:
+      raise CheckSetupError(UNKNOWN_FORMAT.format(
+          option = FORMAT_OPTION, name = named_format, formats = ", ".join(lister.languages),
+      ))
+
+    # the files the path gives; a named file's kind comes from its ending, else from the named format
+    files = lister.find_all_targets([ path ], honor_excludes = honor_excludes, named_format = named_format,
+                                    refuse_named = True)
 
     # each file is reported from the directory the run works in
     return cls(repo = repo, settings = settings,

@@ -8,9 +8,9 @@ source_skills:
   - lazy-html.code-reviewer
   - lazy-html.contract-writer
   - lazy-html.domain-writer
-last_regen: 2026-12-03
-source_sha: bcbf35409a05e8ec42761163dbc70046e5205245
-surface_sha: 90dfc9395a6c2e6f1d68b0fe7705f1f5044ec189400622153d3cab339e78bda7
+last_regen: 2026-12-09
+source_sha: 049665b3ccca8b2341992c10d2edc450c894a5dd
+surface_sha: 2c48ea97c4102a334437826d2559a90a07c9f1220812c160be3bcf5b7471c0b1
 ---
 # Agents that review markup and record what it knows
 

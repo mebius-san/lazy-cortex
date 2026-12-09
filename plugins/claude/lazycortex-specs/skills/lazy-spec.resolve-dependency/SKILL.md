@@ -5,7 +5,7 @@ execution-discipline-waiver: "Single-purpose primitive — resolves one dep entr
 ---
 # Resolve Dependency
 
-Primitive skill that turns a `dependencies` entry from a product's `products[<key>].dependencies` array in `lazy.settings.json` into an actionable record: `{kind, spec_link, dev_link?, local_spec_path?}`.
+Primitive skill that turns a `dependencies` entry from a product's `products[<key>].dependencies` array into an actionable record: `{kind, spec_link, dev_link?, local_spec_path?}`.
 
 The authoritative definition of the `dependencies` schema and resolution rules lives in `${CLAUDE_PLUGIN_ROOT}/references/lazy-spec.sources-protocol.md`. This skill never restates them.
 

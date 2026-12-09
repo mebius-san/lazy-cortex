@@ -119,46 +119,6 @@ def _load_settings(settings_root: Path) -> dict:
     return {}
 
 
-def _parse_main_done(value: str | None) -> list[str]:
-  """
-  Parse the `review_main_done` frontmatter value into a list of flat writer names.
-
-  Accepts a bracketed inline list (`[a, b]` / `[]`) or a bare comma-separated
-  form (`a, b`) for hand-edited fixtures. `None`, absent, or empty brackets
-  produce an empty list.
-
-  Args:
-    value: Raw `review_main_done` frontmatter value, or `None` when the key is absent.
-
-  Returns:
-    List of flat writer name strings committed in the current round.
-  """
-  # guard: an absent key means no writer has committed yet; there is nothing to strip or split
-  if value is None:
-    return []
-
-  # the bracketed inline form and the bare comma-separated form differ only by the enclosing brackets
-  raw = value.strip()
-  if raw.startswith("[") and raw.endswith("]"):
-    raw = raw[1:-1]
-
-  # empty items, from `[]` or a trailing comma, are not writer names
-  return [item.strip() for item in raw.split(",") if item.strip()]
-
-
-def _serialize_main_done(names: list[str]) -> str:
-  """
-  Render a `review_main_done` list to its bracketed inline form (`[a, b]` / `[]`).
-
-  Args:
-    names: Flat writer names to serialize.
-
-  Returns:
-    Serialized string ready to write verbatim into frontmatter.
-  """
-  return "[" + ", ".join(names) + "]"
-
-
 def open_submit(
     file_path: Path,
     *,
@@ -260,7 +220,9 @@ def open_submit(
   # Idempotency: detect already-settled state. A document stopped in `review_phase: awaiting-operator`
   # with every requested main writer already present in `review_main_done` has its writers' round done;
   # re-seeding it would re-bump `review_round`.
-  current_done_flat = { _parser.flatten_expert_name(n) for n in _parse_main_done(meta.get(ReviewKey.MAIN_DONE)) }
+  current_done_flat = {
+      _parser.flatten_expert_name(n) for n in _note_ops.parse_main_done(meta.get(ReviewKey.MAIN_DONE))
+  }
   already_settled = (
       meta.get(ReviewKey.PHASE) == Bucket.AWAITING_OPERATOR
       and all(_parser.flatten_expert_name(n) in current_done_flat for n in main_writers)
@@ -280,7 +242,7 @@ def open_submit(
   if report or _note_ops.has_open_command(bootstrapped):
     new_text = _note_ops.set_key(new_text, ReviewKey.PHASE, Phase.MAIN)
     new_text = _note_ops.set_key(
-        new_text, ReviewKey.MAIN_DONE, _serialize_main_done([]))
+        new_text, ReviewKey.MAIN_DONE, _note_ops.serialize_main_done([]))
   elif not already_settled:
     # submit always seeds the FULL main-writer set in one shot, so the done-set
     # covers every main writer by construction — the phase always lands on
@@ -288,7 +250,7 @@ def open_submit(
     # can leave the phase at `main` when writers remain).
     flat_writers = [_parser.flatten_expert_name(n) for n in main_writers]
     new_text = _note_ops.set_key(
-        new_text, ReviewKey.MAIN_DONE, _serialize_main_done(flat_writers))
+        new_text, ReviewKey.MAIN_DONE, _note_ops.serialize_main_done(flat_writers))
     new_round = int(meta.get(ReviewKey.ROUND, 1)) + max(1, len(main_writers))
     new_text = _note_ops.set_key(new_text, ReviewKey.ROUND, new_round)
     new_text = _note_ops.set_key(new_text, ReviewKey.PHASE, Bucket.AWAITING_OPERATOR)

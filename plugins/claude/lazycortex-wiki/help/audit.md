@@ -1,12 +1,12 @@
 ---
 chapter_type: block
 summary: Run integrity checks across a wiki scope, its terms dictionary, structure map, mirrors, and domain tree — with optional auto-repair.
-last_regen: 2026-12-02
+last_regen: 2026-12-09
 no_diagram: true
 source_skills:
   - lazy-wiki.audit
-source_sha: ef3206a2be47d775e553737c9ff74eacd5d007a4
-surface_sha: c08500cf3a8283456de9e7f1c5bff8c985f02c075ad9ae9c08267e691faf85a2
+source_sha: 822c9d74b7f042ac9f4502733f24475ef5b840b4
+surface_sha: 913e03fc7c9529a8d43758815690a71dc2ff08b4cd794c7ea4120a246931c145
 ---
 # Wiki integrity audit
 

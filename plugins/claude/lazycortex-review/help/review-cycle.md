@@ -1,7 +1,7 @@
 ---
 chapter_type: block
 summary: Control the full lifecycle of a document under review — opt in, track state, pause, and seal the result in one auditable commit chain.
-last_regen: 2026-12-06
+last_regen: 2026-12-09
 diagram_spec:
   anchor: "Document lifecycle"
   request: "State diagram of a document moving through the review loop: not-active → active (via start or submit) → stopped (via stop, resumable) → active again (via start) → finalized (via finalize); status is a read-only probe at any active state"
@@ -12,8 +12,8 @@ source_skills:
   - lazy-review.status
   - lazy-review.stop
   - lazy-review.finalize
-source_sha: 9d9d6fd4bb799e634607683ef935649671177aaf
-surface_sha: b4119d525d86d52ccce4eea1ec6905a09e24edef8feee71fb590c2359d95ada7
+source_sha: f405d62254bc50d0e48b0cd74bc653d8ebc6adcf
+surface_sha: 8ef41eaf82fdfe87affa97cee70bb21a59ed34b846e1e9076545995483678f3a
 ---
 # Review cycle
 

@@ -21,7 +21,7 @@ This skill has 3 ordered steps. The executing agent MUST NOT skip, merge, reorde
 
 ## Phase 1 — Resolve anchor and query
 
-Parse the invocation: a free-form question or token, plus an optional anchor — a product key (a key under `lazy.settings.json[products]`), a vault-relative path already inside the content-root (e.g. `specs/specs/spec-lookup`), or a bare `<slug>` or `<folder>/<slug>` token — the asset's path relative to the product root — understood relative to a product key given alongside it.
+Parse the invocation: a free-form question or token, plus an optional anchor — a product key (a registered key of the `products` section), a vault-relative path already inside the content-root (e.g. `specs/specs/spec-lookup`), or a bare `<slug>` or `<folder>/<slug>` token — the asset's path relative to the product root — understood relative to a product key given alongside it.
 
 1. Resolve the anchor through the plugin CLI — `by-key` for a product key, `by-path` for a vault-relative path:
 

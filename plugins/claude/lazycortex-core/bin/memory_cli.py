@@ -6,8 +6,8 @@ to queue one `kind = reflect` job for a persona-marked expert. The job's request
 expert's recent run logs under `.logs/claude/<expert>/` and every memory note under
 `.memory/<expert>/`; the bundle itself is queued through the runtime like any other job.
 
-An expert without the persona aspect prints `not-persona` and exits 1 before anything is
-queued. The repository root is the toplevel of the checkout that `--cwd`, else
+An expert without the persona aspect, or whose agent takes no aspects, prints `not-persona`
+and exits 1 before anything is queued. The repository root is the toplevel of the checkout that `--cwd`, else
 `LAZY_REPO_ROOT`, else the process working directory sits in (the directory itself outside git).
 """
 from __future__ import annotations
@@ -17,6 +17,8 @@ import json
 import time
 
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
+from agent_frontmatter import agent_takes_aspects  # pylint: disable=import-error
+# waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 from constants import JobConfigKey  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 from expert_runtime import dispatch_job, lookup_expert  # pylint: disable=import-error
@@ -24,6 +26,8 @@ from expert_runtime import dispatch_job, lookup_expert  # pylint: disable=import
 from provider_env import ProviderConfigError  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 from plugin_locator import query_repo_root  # pylint: disable=import-error
+# waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
+import reference_resolver  # pylint: disable=import-error
 
 from typing import TYPE_CHECKING
 if TYPE_CHECKING:
@@ -113,16 +117,37 @@ def build_reflect_payload(repo: Path, expert: str, *, days: int) -> dict[str, ob
 
 def is_persona(repo: Path, expert: str) -> bool:
   """
-  Report whether an expert carries the persona aspect.
+  Report whether an expert is persona-marked.
+
+  An expert whose agent declares `aspects: false` is not persona even when its entry lists the
+  persona aspect, because the runtime leaves that aspect out of its jobs.
 
   Args:
     repo: Absolute repository root.
     expert: Expert name as registered in `lazy.settings.json[experts]`.
 
   Returns:
-    True when the expert is registered and its `aspects` list names the persona aspect.
+    True when the expert is registered, its `aspects` list names the persona aspect, and the agent
+    its entry names takes aspects; an agent reference that resolves to no file leaves the entry's
+    aspect list to decide.
   """
-  return PERSONA_ASPECT in ((lookup_expert(repo, expert) or {}).get(JobConfigKey.ASPECTS) or [])
+  entry = lookup_expert(repo, expert) or {}
+
+  # guard: an entry that does not list the persona aspect is not persona, whatever its agent declares
+  if PERSONA_ASPECT not in (entry.get(JobConfigKey.ASPECTS) or []):
+    return False
+
+  # the agent file is the one the runtime would run; a reference that leads to no file declares nothing
+  try:
+    # waiver: cross-module reference-category token, not an internal key
+    agent_path = reference_resolver.resolve(
+      str(entry.get(JobConfigKey.AGENT) or ""), category = "agents", repo = repo,
+    )
+  except reference_resolver.ReferenceError:
+    return True
+
+  # the runtime leaves the aspects of an agent that takes none out of its jobs, the persona aspect included
+  return agent_takes_aspects(agent_path)
 
 
 def cmd_memory_reflect(argv: list[str]) -> int:

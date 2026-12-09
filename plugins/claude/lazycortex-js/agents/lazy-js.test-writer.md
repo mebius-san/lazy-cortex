@@ -3,7 +3,7 @@ name: lazy-js.test-writer
 description: "Use when a JavaScript class or module needs unit tests written under the `lazy-js.*` testing conventions — 'write tests for Parser'. Writes test files only and never modifies production code."
 model: inherit
 color: green
-tools: Read, Write, Edit, Bash, Agent
+tools: Read, Write, Edit, Bash, Agent(general-purpose)
 dirty-tree-waiver: "writes test files for code the dispatching session is working on; that session commits the tests together with the code they cover"
 ---
 
@@ -81,7 +81,7 @@ Apply the Golden Rule above to every test that follows the documented contract a
 
 ## Step 7 — Verify with toolchain
 
-After writing or editing test files, verify in this order, through the runner `.claude/lazy.settings.json` declares as `js.check_cmd` / `js.test_cmd` when it declares one:
+After writing or editing test files, verify in this order, through the runner the project declares when it declares one — the `check_cmd` / `test_cmd` that `Bash("${LAZYCORTEX_PYTHON:-python3}" <core-cli> settings-get js --key <key> --scope merged)` prints (`null` when none is declared; `<core-cli>` is the core plugin's `bin/lazycortex-core` file, `<printed root>/bin/lazycortex-core` for the root that `Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/js_locator.py" root lazycortex-core)` prints):
 
 1. `chk-js all <test-file> -q` for each changed test file (path: `<repo>/cli/chk-js`, installed by `/lazy-js.install`). This run is the only one whose `jscf` phase reads the test files: the seeded `jscf` settings exclude `tests` from a whole-project run. `jscf` findings are `note:` lines that leave the exit code at 0 — read the output.
 2. `chk-js all -q` for the full project (no path arg → repo-wide style + type check).

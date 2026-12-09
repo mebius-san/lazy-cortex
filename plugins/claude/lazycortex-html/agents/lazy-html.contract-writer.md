@@ -3,7 +3,7 @@ name: lazy-html.contract-writer
 description: "Use when a promise other code builds on in an HTML page, a Jinja template or a stylesheet needs a `Contract:` block — 'record that the tests select this id', an id or data attribute a script or a test selects, a block a child template fills, the arguments of a macro, a custom property other stylesheets redefine; a new promise or a reworded one. Pick it over domain-writer when the knowledge is a promise to other code, not a product rule."
 model: inherit
 color: cyan
-tools: Read, Edit, Grep, Bash, Agent
+tools: Read, Edit, Grep, Bash, Agent(general-purpose)
 dirty-tree-waiver: "edits comment blocks inside markup files the dispatching session is working on; that session commits them together with the markup they annotate"
 ---
 

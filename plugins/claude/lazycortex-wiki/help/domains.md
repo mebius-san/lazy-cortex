@@ -1,7 +1,7 @@
 ---
 chapter_type: block
 summary: Query a generated reference tree built from code's Domain(…) comments — one document, one section or one term at a time, never the whole tree.
-last_regen: 2026-12-06
+last_regen: 2026-12-09
 diagram_spec:
   anchor: "How the domain tree stays current"
   request: "Flow diagram: code Domain(…)/Contract: comments feed domain-plan detection, which dispatches the domain-spec writer per changed group to write the group's folder note and the documents of its changed comments under docs/domains/<group folder>/, then orphan removal, anchor and link repair and the domains.md index rebuild; /lazy-wiki.domains reads that generated tree to answer group, document, section and term queries."
@@ -10,8 +10,8 @@ source_skills:
   - lazy-wiki.domains
   - lazy-wiki.domain-sync
   - lazy-wiki.domain-spec-writer
-source_sha: 59ee24f0e4c1dd3e58e597f7d8535dc36a34f659
-surface_sha: 0e2bc92b9c7d04be970550c8f30fcac456e576e94ef00b1e549b9e53483d7613
+source_sha: b245b9d09f246309925500728dc5ccdb76425b70
+surface_sha: c272343feac51335c76d57f3ed0efd1c5d89800ce30f6267f720b484ea11126b
 ---
 # Domain knowledge lookup
 
@@ -33,7 +33,7 @@ You ask `/lazy-wiki.domains group <group-key> [<doc-slug>] [<section>]` for a sl
 
 - **Group only** — returns the folder note's overview paragraph and its `Documents` list. Each line names one document and links its file, so you can ask for one of them next.
 - **Group and `<doc-slug>`** — `<doc-slug>` is a document's file name without `.md` (for example `late-fee`), taken from the Documents list. With no section, you get the document's title and the list of `##` sections it actually has.
-- **Group, `<doc-slug>` and `<section>`** — returns just that one section. A document always has `Principles`, `Mechanics` and `Related`; it has `Terms`, `Contracts` or `Discrepancies` only when it has such content. A section name is matched case-insensitively, and it only makes sense together with a document slug.
+- **Group, `<doc-slug>` and `<section>`** — returns just that one section. A document always has `Principles`, `Mechanics` and `Related`; it has `Contracts`, `Discrepancies` or `Unfinished` only when it has such content. A section name is matched case-insensitively, and it only makes sense together with a document slug.
 - **Term** — greps the index, every folder note and every document case-insensitively, on whole words, and returns the matching excerpts with their file paths — never a full file.
 
 Both modes assume the tree already exists. If it doesn't, the skill tells you to run `/lazy-wiki.configure domains` (first-time setup) and `/lazy-wiki.domain-sync` (to generate it) before it can answer anything. If a group, a document or a section isn't found, the answer says so and lists what does exist (the group list in `domains.md`, the folder note's Documents list, or the document's sections).
@@ -42,16 +42,16 @@ Both modes assume the tree already exists. If it doesn't, the skill tells you to
 
 A document is the size of its comment. Under the title and a short caption it carries:
 
-- **Terms** — definitions for the vocabulary the comment or the code it describes uses, when there is any.
 - **Principles** — what is always true: for a code rule, the rule itself; for a business rule, its invariants.
 - **Mechanics** — how it works: how a check recognises a case, or the procedure and formula. A fact lives in either Principles or Mechanics, not both.
 - **Contracts** — one bullet per attributed `Contract:` guarantee, each anchored back to `path:symbol` so you can jump to the code it governs. Left out entirely when the comment carries none.
 - **Discrepancies** — one bullet for each place where the comment says one thing and the code does another: what the comment claims, what the code does, and the anchor. The document states what the comment says in its other sections; the disagreement is marked, not resolved. Left out when there are none.
+- **Unfinished** — one bullet for each `TODO:` or `TMP:` note standing in the code the comment describes: the note quoted verbatim, what the code does now, and the anchor. A note written at the end of a line of code counts too. When the code under a note also departs from what the comment states, that disagreement is named in the note's bullet rather than under Discrepancies, which holds only disagreements in code no such note covers. Left out when the code carries no note.
 - **Related** — links to the group's folder note first, then sibling documents, then documents or folder notes of other groups, each with a one-line gloss.
 
-The explaining sections never mention file paths, class names or line numbers; only Contracts and Discrepancies carry anchors. Formulas are recorded in math notation. A document with discrepancies is tagged `domains/discrepancy`, and the `domains.md` index lists those documents under its own `Discrepancies` section, so you can see every known comment-versus-code disagreement in one place. Where the two disagree, the code is the truth.
+The document has no section that lists terms. A concept the document introduces is defined by one sentence at its first use instead. The explaining sections never mention file paths, class names or line numbers; only Contracts, Discrepancies and Unfinished carry anchors. Formulas are recorded in math notation. A document with discrepancies is tagged `domains/discrepancy`, and one with unfinished notes is tagged `domains/unfinished`; the tags are stamped for you from the sections. The `domains.md` index lists those documents under its own `Discrepancies` and `Unfinished` sections, so you can see every known comment-versus-code disagreement and every piece of unfinished code in one place. Where the two disagree, the code is the truth.
 
-A group's folder note carries an overview of the group, its `Documents` list (every document of the group, in reading order) and, when the group genuinely relates to others, a `Related` list of their folder notes. A folder note never carries a `Discrepancies` section.
+A group's folder note carries an overview of the group, its `Documents` list (every document of the group, in reading order) and, when the group genuinely relates to others, a `Related` list of their folder notes. A folder note never carries a `Discrepancies` or an `Unfinished` section.
 
 The index also gets a note for any folder that sits above groups without being a group itself, listing the groups and sections directly inside it.
 
@@ -72,7 +72,7 @@ Before you run it, the plugin must be installed (`/lazy-wiki.install`) and the d
 
 If a file is refused when it is placed into the tree (for example, the writer returned it empty), the sync surfaces the reason, restores whatever it had already placed for that group, and moves on; the group is detected again on the next run. When nothing changed byte for byte, the run reports the commit as unchanged and creates no empty commit.
 
-The report ends with the unknown groups, the untitled comments, the unlisted-group deletions, and every discrepancy the writers found (comment claim, code behaviour, anchor).
+The report ends with the unknown groups, the untitled comments, the unlisted-group deletions, every discrepancy the writers found (comment claim, code behaviour, anchor), and every unfinished note they listed (note, code behaviour, anchor).
 
 ## Tags, language and captions
 
@@ -86,7 +86,7 @@ Source comments stay English regardless of the project's documentation language 
 - **Forcing an immediate refresh** — run `/lazy-wiki.domain-sync` instead of waiting for the background routines, e.g. right after a batch of `Domain(…)` edits or a terminology sweep.
 - **A group reports "not in the domain tree"** — the group key is new, misspelled, or not yet generated; check the group list in the `domains.md` index.
 - **A group reports "not a document of"** — the slug names no file in the group's folder; take it from the folder note's Documents list.
-- **A group reports "not a section of this document"** — only Principles, Mechanics and Related always exist; re-query with a section the answer listed.
+- **A group reports "not a section of this document"** — only Principles, Mechanics and Related always exist; Contracts, Discrepancies and Unfinished exist only when the document has such content; re-query with a section the answer listed.
 - **New groups show up as "unknown"** during a sync — the dictionary doesn't list them yet. Add the group to the dictionary via `/lazy-wiki.configure domains`, or run `/lazy-wiki.knowledge-sweep`, which grows the dictionary with you and refiles code markers under the accepted groups.
 - **A comment has no document** — a sync reports it as untitled because it doesn't open with a `# # <title>` line; add the title line to the comment in the code and sync again.
 - **Documents vanished after a sync** — the report names them under the unlisted-group deletions: their group left the dictionary. Restore the group key and sync again to bring them back, or accept the removal and refile the code's comments under the new name with `/lazy-wiki.knowledge-sweep`.

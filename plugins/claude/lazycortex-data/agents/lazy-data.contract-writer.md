@@ -3,7 +3,7 @@ name: lazy-data.contract-writer
 description: "Use when a promise other code builds on in a YAML, TOML, JSONC or JSON5 file needs a `Contract:` block — 'record that the loader reads this key', a key another program reads, a field a consumer relies on, a value other files must keep; a new promise or a reworded one. Pick it over domain-writer when the knowledge is a promise to other code, not a product rule."
 model: inherit
 color: cyan
-tools: Read, Edit, Grep, Bash, Agent
+tools: Read, Edit, Grep, Bash, Agent(general-purpose)
 dirty-tree-waiver: "edits comment blocks inside data files the dispatching session is working on; that session commits them together with the data they annotate"
 ---
 

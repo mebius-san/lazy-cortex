@@ -6,11 +6,15 @@ and never by importing core Python modules.
 """
 from __future__ import annotations
 
+from typing import NamedTuple
+
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
+import uuid
 from pathlib import Path
 
 from typing import TYPE_CHECKING
@@ -28,10 +32,19 @@ import axes as _axes  # noqa: E402  # pylint: disable=import-error,wrong-import-
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
 import tags as _tags  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
+import curation_brief as _curation_brief  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
+import scope as _scope  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 
 
 # Encoding of the JSON exchanged with the core CLI.
 _ENCODING = "utf-8"
+
+# Line break that ends a printed part and separates the lines of a block.
+_NL = "\n"
 
 # Codec error handler that turns a byte that is not valid text into a replacement mark instead of failing.
 _DECODE_LOSSY = "replace"
@@ -40,6 +53,25 @@ _DECODE_LOSSY = "replace"
 # no Python-import coupling, and no plugin-cache walk: the binary comes
 # from the wiki's one core resolver.  See the inter-plugin boundary
 # contract for the full pattern.
+
+# ----------------------------------------------------------------------------------------
+class CuratorBatchOutcome(NamedTuple):
+  """
+  What became of one job a curator batch dispatch queued.
+
+  Attributes:
+    node_paths: The job's node paths, as the caller's items named them.
+    answer: Core's answer to the job's dispatch; `None` when the dispatch failed.
+    error: Why the job's dispatch failed; `None` when it was queued.
+  """
+
+  # The job's node paths, as the items named them
+  node_paths: list[str]
+  # Core's answer, absent when the dispatch failed
+  answer: dict | None
+  # The failure, absent when the job was queued
+  error: str | None
+
 
 # ----------------------------------------------------------------------------------------
 class CoreDispatch:
@@ -154,6 +186,7 @@ class CoreDispatch:
   _JOB_EXPERT    = "expert"
   _JOB_ID        = "job_id"
   _JOB_DEDUP_KEY = "dedup_key"
+  _JOB_PATH      = "path"
 
   # `list-jobs` flag adding each bundle's dedup key, the entry field carrying a bundle's status,
   # and the status value of a job no worker has claimed yet.
@@ -269,6 +302,68 @@ class CoreDispatch:
   # Payload field naming the curation kind, which also scopes the dedup key.
   _PAYLOAD_KIND = "kind"
 
+  # Payload fields of a batch job: the scope, the node list, and each node's own path, pins and shortlist.
+  _PAYLOAD_SCOPE_ID   = "scope_id"
+  _PAYLOAD_NODES      = "nodes"
+  _PAYLOAD_NODE_PATH  = "node_path"
+  _PAYLOAD_PINS       = "pins"
+  _PAYLOAD_CANDIDATES = "candidates"
+
+  # Bundle fields of a batch job: the caller-minted id and the links to the job's input.
+  _BUNDLE_JOB_ID = "job_id"
+  _BUNDLE_SOURCE = "source"
+  # Keys of one link: its path, the command whose output the runtime writes there, and the two marks of a node file.
+  _LINK_PATH     = "path"
+  _LINK_COMMAND  = "command"
+  _LINK_EMBED    = "embed"
+  _LINK_OPTIONAL = "optional"
+  # The command that prints a part of the computed input, and its arguments.
+  _BRIEF_COMMAND    = ( "lazycortex-wiki", "curation-brief" )
+  _ARG_BRIEF_JOB_ID = "--job-id"
+  _ARG_BRIEF_REPO   = "--repo"
+  _ARG_BRIEF_NODE   = "--node"
+  # Job-dir files the computed parts are written to: the shared part, and one chunk per node by its position.
+  _BRIEF_SHARED_FILE = "source/curation-brief.md"
+  _BRIEF_NODE_FILE   = "source/curation-node-{:03d}.md"
+  # How the runtime prints the request it gives the expert as text; a batch is measured in the same form.
+  _REQUEST_INDENT = 2
+  # How the runtime frames a text it gives the expert: the blank line ahead of a block, its header line, the least
+  # fence, and what the header calls the request and an input of the job.
+  _BLOCK_GAP           = "\n\n"
+  _BLOCK_HEADER        = "Embedded {} — {}"
+  _BLOCK_MIN_FENCE     = 3
+  _BLOCK_FENCE_RUN     = re.compile("`+")
+  _BLOCK_REQUEST_FILE  = "request.json"
+  _BLOCK_LABEL_REQUEST = "request.json"
+  _BLOCK_LABEL_SOURCE  = "source input"
+  # Hex digits of a job id this plugin mints, the length core mints its own with.
+  _JOB_ID_LENGTH = 12
+
+  # The oldest core that delivers a job's input from the links of its request, and where its version is read: the
+  # manifest under the core root, two levels above the resolved `bin/lazycortex-core`.
+  _CORE_LINKS_MIN       = ( 15, 0, 0 )
+  _CORE_MANIFEST_REL    = ".claude-plugin/plugin.json"
+  _CORE_VERSION_KEY     = "version"
+  _MSG_CORE_UNSUPPORTED = "lazycortex-core >= 15.0.0 is required to queue curator batch jobs (input links)"
+  # The verdict of the core version check: `None` until this instance first checks, then `""` for a core that
+  # delivers input links and the refusal text otherwise.
+  # opt: core cannot change under a running dispatcher — the binary is resolved once per instance — so the
+  # manifest is read once per instance rather than once per batch.
+  _core_refusal: str | None = None
+
+  # Settings that override the batch limits: `wiki.curator_batch.<kind>.max_input_chars` / `.max_nodes`.
+  _CFG_CURATOR_BATCH   = "curator_batch"
+  _CFG_MAX_INPUT_CHARS = "max_input_chars"
+  _CFG_MAX_NODES       = "max_nodes"
+  _CFG_BATCH_PREFIX    = "wiki.curator_batch"
+
+  # The limits each kind is cut by when the settings name none: the size of one job's brief in characters, then
+  # the number of nodes in one job.
+  _BATCH_DEFAULTS = {
+    KIND_LINK:     ( 227_000, 100 ),
+    KIND_CLASSIFY: ( 200_000, 1 ),
+  }
+
   # Payload field carrying the classify anchor, and the keys of its entries.
   _PAYLOAD_EXISTING_TAGS = "existing_tags"
   _ANCHOR_VALUE          = "value"
@@ -307,56 +402,485 @@ class CoreDispatch:
                        node_path: Path,
                        payload: dict) -> dict:
     """
-    Queue a `wiki.curator` job for one node via `dispatch-job`.
+    Queue a `wiki.curator` job for one node via `dispatch-job`, as a batch of that one node.
 
-    The curator receives the caller's `payload` as given. The curation `kind` (`classify` / `link`) MUST be
-    carried inside `payload["kind"]` by the caller — this method never supplies it. A `classify` payload's
-    `existing_tags` anchor is the one field this method extends: the advisory tag dictionary's per-axis
-    values are added to it, so a value that was canonised but is worn by no node today still anchors the
-    curator.
+    The per-node payload is split into the batch form: its `kind` and `scope_id` name the batch, its node path,
+    pins and shortlist make up the one node, and every other field is shared by the batch. The curation `kind`
+    (`classify` / `link`) MUST be carried inside `payload["kind"]` by the caller — this method never supplies it.
 
     Guarantees:
-      - The caller's `payload` reaches `request.json` unchanged except for a `classify` payload's
-        `existing_tags` anchor, which gains the dictionary's values; no field is added, renamed, or
-        removed beyond that.
-      - The `dedup_key` combines the curation `kind` with the absolute node path, so repeated
-        dispatches for the same kind and node collapse into one pending job while classify and
-        link for the same node remain independent jobs.
-      - A node lying outside the repository is refused before anything is queued.
-      - A finished earlier job under the same `dedup_key` never blocks the dispatch, so a node edited again
-        after its job finished gets a new job; a queued or running job still collapses the repeat.
+      - The job is queued exactly as `dispatch_curator_batch` queues a batch of the one node.
+      - A node lying outside the repository is refused with a `RuntimeError` before anything is queued.
 
     Args:
       repo: Absolute path to the repository root.
-      node_path: Absolute or repo-relative path to the node being curated; its resolved-absolute form and
-        the curation `kind` make up the `dedup_key` given by `curator_dedup_key`, so repeated dispatches
-        for the same (kind, node) collapse to one pending job while classify and link dispatches for the
-        same node are kept distinct.
-      payload: Caller-assembled curation payload dict (curation `kind`,
-        node path, scope context, pins).
+      node_path: Absolute or repo-relative path to the node being curated.
+      payload: Caller-assembled curation payload dict (curation `kind`, scope id, node path, pins, and the fields
+        of its kind).
 
     Returns:
-      Parsed JSON response from `dispatch-job`, typically
-      `{"job_id": "<id>", "queue_path": "<abs-path>"}`.
+      Parsed JSON response from `dispatch-job`, typically `{"job_id": "<id>", "queue_path": "<abs-path>"}`.
+
+    Raises:
+      RuntimeError: When the node lies outside the repository or the job could not be queued, among others because
+        `lazycortex-core` is older than 15.0.0 or its version cannot be read; the message says why.
+      ValueError: When a `wiki.curator_batch` setting is malformed, or `payload["kind"]` is neither `link` nor
+        `classify`.
     """
 
     # Contract:
-    # The caller's `payload` reaches `request.json` unchanged apart from the `classify` anchor —
-    # this method NEVER adds, renames, or removes any other payload field, so a curation `kind` the
-    # caller omits is absent for the curator too.
+    # A one-node dispatch is queued exactly as a batch of that one node: the payload's node path, pins and
+    # shortlist make up the node, and every other field except `kind` and `scope_id` is shared by the batch.
 
     # Contract:
-    # The `dedup_key` MUST combine the curation `kind` with the absolute node path, so repeated
-    # dispatches for the same kind and node collapse into one pending job while classify and link
-    # for the same node remain independent jobs.
+    # A node lying outside the repository is refused with a `RuntimeError` before anything is queued, so no job
+    # exists for it afterwards.
+
+    # the node's own fields make up the one item; everything else but the batch's name is shared
+    item = { self._PAYLOAD_NODE_PATH: str(node_path), self._PAYLOAD_PINS: payload.get(self._PAYLOAD_PINS) }
+    if self._PAYLOAD_CANDIDATES in payload:
+      item[self._PAYLOAD_CANDIDATES] = payload[self._PAYLOAD_CANDIDATES]
+    own = { self._PAYLOAD_KIND, self._PAYLOAD_SCOPE_ID, self._PAYLOAD_NODE_PATH, self._PAYLOAD_PINS,
+            self._PAYLOAD_CANDIDATES }
+    outcome = self.dispatch_curator_batch(
+      repo = repo, kind = str(payload.get(self._PAYLOAD_KIND, "")),
+      scope_id = str(payload.get(self._PAYLOAD_SCOPE_ID, "")), items = [ item ],
+      shared = { key: value for key, value in payload.items() if key not in own },
+    )[0]
+
+    # guard: the one job could not be queued, and the caller learns why
+    if outcome.answer is None:
+      raise RuntimeError(outcome.error)
+    return outcome.answer
+
+  # ------------------------------------------------------------------
+  def dispatch_curator_batch(self, *,
+                             repo: Path,
+                             kind: str,
+                             scope_id: str,
+                             items: list[dict],
+                             shared: dict) -> list[CuratorBatchOutcome]:
+    """
+    Queue `wiki.curator` jobs for a batch of nodes of one scope and one kind, cut by the kind's batch limits.
+
+    Each job carries its nodes in `request.json["nodes"]` and names each node file as an optional link, so a node
+    removed before the job is claimed is skipped rather than failing the job. The expert receives the job's input
+    as links: the part every node shares, then for each node its computed part followed by the node file's text.
+
+    Guarantees:
+      - Every kind is batched by two limits, the size of a job's input and the number of nodes in a job, each with
+        a built-in value; by default a classify item is a job of its own, while link items share jobs.
+      - `wiki.curator_batch.<kind>.max_input_chars` and `.max_nodes` each override one limit of that kind
+        independently; an absent key keeps the built-in limit.
+      - Items keep their order and a job takes items while its input — the request text, the computed shared part
+        once, and for each node its request entry, its computed part and the text of its file — stays within the
+        size limit and its node count within the node limit; an item that alone exceeds the size limit is queued
+        alone.
+      - A job's `dedup_key` is the list of `curator_dedup_key` of exactly its nodes.
+      - Before a job is queued, the finished jobs holding any of its keys are retired, so an earlier finished job
+        never absorbs it while a waiting or running one still does; a retire that fails never stops the dispatch.
+      - A job whose dispatch fails is reported in its outcome and never stops the jobs after it. Measuring the batch
+        against the size limit happens before any job is queued, and a failure there raises instead.
+      - A malformed batch setting, or a `kind` other than `link` or `classify`, raises a `ValueError` before
+        anything is queued, so no job of the batch exists afterwards.
+      - A `lazycortex-core` older than 15.0.0, or one whose version cannot be read or parsed, queues nothing: no
+        job is retired and none is dispatched, and the single outcome returned covers every item with an error
+        naming `lazycortex-core >= 15.0.0`.
+
+    Args:
+      repo: Absolute path to the repository root.
+      kind: The curation kind, `classify` or `link`.
+      scope_id: The scope every item belongs to.
+      items: One `{node_path, pins, candidates?}` entry per node; `node_path` absolute or repo-relative.
+      shared: The fields every node of the batch shares: `tag_axes` and `existing_tags` for classify,
+        `topics_path` for link.
+
+    Returns:
+      One outcome per job, in order, naming its nodes and core's answer or the failure. An unsupported
+      `lazycortex-core` gives a single outcome naming every item's node path, with no answer and the refusal as
+      its error.
+
+    Raises:
+      ValueError: When a `wiki.curator_batch` setting is malformed, or `kind` is neither `link` nor `classify`; the
+        message names the key or the kind.
+      RuntimeError: When the batch holds two or more items, the kind's node limit is above one and the language
+        cannot be resolved through the core CLI, so the batch cannot be measured.
+      OSError: When the batch holds two or more items, the kind's node limit is above one and a node on disk or the
+        catalog cannot be read while measuring the batch.
+      UnicodeError: When the batch holds two or more items, the kind's node limit is above one and a node or the
+        catalog is not valid UTF-8.
+    """
 
     # Contract:
-    # A node lying outside the repository is refused before anything is queued — no job bundle ever
-    # reaches core carrying a source manifest the pump cannot resolve.
+    # Every kind of curation is batched by two limits, each with a built-in value: the size of a job's brief and
+    # the number of nodes in a job. By default a classify item is a job of its own, while link items share jobs.
+    # `wiki.curator_batch.<kind>.max_input_chars` and `.max_nodes` each override one limit of that kind
+    # independently; an absent key keeps the built-in limit.
 
     # Contract:
-    # A finished earlier job under the same `dedup_key` MUST NOT block the dispatch;
-    # a queued or running job still collapses the repeat into itself.
+    # A job's brief — the shared part once plus each node's chunk — stays within the size limit unless the job
+    # holds a single item, and its node count stays within the node limit. Item order is kept across the jobs.
+
+    # Contract:
+    # A job's `dedup_key` is the list of `curator_dedup_key` of exactly its nodes, so a node already waiting in
+    # any job is recognised by its own key. A failed job is reported in its outcome and never stops the next.
+
+    # Contract:
+    # Before a job is queued, the finished jobs holding any of its node keys are retired, so an earlier finished
+    # job never absorbs the new one, while a waiting or running job still does. A retire that fails never stops
+    # the dispatch.
+
+    # Contract:
+    # A malformed `wiki.curator_batch` setting, or a `kind` that is neither `link` nor `classify`, raises a
+    # `ValueError` before anything is queued, so no job of the batch exists afterwards.
+
+    # Contract:
+    # On a `lazycortex-core` older than 15.0.0, or one whose version cannot be read or parsed, nothing is queued:
+    # no finished job is retired and no job is dispatched. A single outcome covers every item and carries an
+    # error naming `lazycortex-core >= 15.0.0`.
+
+    # Domain(runtime.jobs):
+    # # Batching curation jobs by the size of their input
+    # Nodes of one scope and one kind of curation are always curated in batches, so the fixed price of a job is
+    # paid once for several nodes; there is one mode and no switch to turn it off. A job's size is bounded in two
+    # ways: by the length of the input its expert reads, which is the part every node shares, counted once, plus
+    # each node's own part, and by the number of nodes. Nodes differ in weight by tens of times, so a count of
+    # nodes alone would bound nothing; the length of the input is the main bound and the count is only a second
+    # guard on the length of the answer. Every kind of curation has both bounds of its own, and each bound has a
+    # built-in value. Linking allows 227 000 characters of input and 100 nodes per job. Classification allows
+    # one node per job and 200 000 characters of input, a bound of its own and not linking's, which matters only
+    # once the count is raised: while a kind's count bound is one node, its jobs are not measured at all, and
+    # every node goes straight into a job of its own. The defaults differ because a classification decided
+    # together with other nodes loses topics and connectors, and its application outlasts the time of the job,
+    # so by default it is decided one node at a time; a linking batch keeps the fixed price of a job shared, at
+    # the accepted cost of somewhat fewer links per node than a job of one node gives. A repository's settings
+    # may override either bound of either kind, each one separately; a bound the settings leave out keeps its
+    # built-in value. Nodes keep their order across the jobs, and a node too large for any job still gets a job
+    # of its own.
+
+    max_chars, max_nodes = self._read_batch_limits(repo, kind)
+
+    # guard: a core that does not deliver input links would run every job without its input, so nothing is queued
+    if refusal := self._read_core_links_refusal():
+      paths = [ str(item.get(self._PAYLOAD_NODE_PATH, "")) for item in items ]
+      return [ CuratorBatchOutcome(node_paths = paths, answer = None, error = refusal) ]
+
+    # a classify batch anchors to the dictionary once, and every job of the batch carries the same anchor
+    merged = self._merge_dictionary_anchor(repo, { self._PAYLOAD_KIND: kind, **shared })
+    merged = { key: value for key, value in merged.items() if key != self._PAYLOAD_KIND }
+
+    # each chunk becomes one job; a failed one is reported and the next still goes out
+    outcomes: list[CuratorBatchOutcome] = []
+    for chunk in self._split_batch(repo, kind, scope_id, items, merged, max_chars = max_chars,
+                                   max_nodes = max_nodes):
+      paths = [ str(item.get(self._PAYLOAD_NODE_PATH, "")) for item in chunk ]
+      try:
+        answer = self._dispatch_chunk(repo, kind, scope_id, chunk, merged)
+      except (RuntimeError, ValueError, OSError) as error:
+        outcomes.append(CuratorBatchOutcome(node_paths = paths, answer = None, error = str(error)))
+        continue
+      outcomes.append(CuratorBatchOutcome(node_paths = paths, answer = answer, error = None))
+    return outcomes
+
+  # ------------------------------------------------------------------
+  def _read_core_links_refusal(self) -> str:
+    """
+    Check that the `lazycortex-core` this instance calls delivers a job's input from the links of its request.
+
+    Notes:
+      - Reads the core plugin manifest beside the resolved core binary on the first call only; the verdict is
+        remembered for the lifetime of the instance.
+      - An unreadable manifest and an unparsable or malformed version count as an unsupported core.
+
+    Returns:
+      An empty string when the core is `lazycortex-core >= 15.0.0`; otherwise the refusal text, which names
+      `lazycortex-core >= 15.0.0` and the version or manifest problem found.
+    """
+
+    # a verdict reached once is remembered for the lifetime of the instance
+    if self._core_refusal is not None:
+      return self._core_refusal
+
+    # the manifest sits under the core root, two levels above the resolved binary
+    manifest = self._cli.parent.parent / self._CORE_MANIFEST_REL
+
+    # an unreadable manifest or an unparsable version proves nothing, so it refuses like an old core
+    try:
+      version = json.loads(manifest.read_text(encoding = _ENCODING)).get(self._CORE_VERSION_KEY)
+      found = tuple(int(part) for part in version.split("."))
+    except (OSError, ValueError, AttributeError) as error:
+      self._core_refusal = f"{self._MSG_CORE_UNSUPPORTED}; cannot read the core version from {manifest}: {error}"
+      return self._core_refusal
+
+    # guard: a version without three numeric parts, or one older than the minimum, refuses
+    if len(found) != len(self._CORE_LINKS_MIN) or found < self._CORE_LINKS_MIN:
+      self._core_refusal = f"{self._MSG_CORE_UNSUPPORTED}; found {version!r} in {manifest}"
+      return self._core_refusal
+    self._core_refusal = ""
+    return self._core_refusal
+
+  # ------------------------------------------------------------------
+  def _read_batch_limits(self, repo: Path, kind: str) -> tuple[int, int]:
+    """
+    Read the batch limits of one curation kind: its built-in limits, each overridden by the repository's settings.
+
+    Args:
+      repo: Absolute path to the repository root.
+      kind: The curation kind whose limits are read, `link` or `classify`.
+
+    Returns:
+      The `(max_input_chars, max_nodes)` pair; each is the kind's settings value when its key is present and not
+      `null`, and the kind's built-in limit otherwise.
+
+    Raises:
+      ValueError: When `kind` is neither `link` nor `classify`, when `curator_batch` or a kind entry is not an
+        object, when a kind key is neither `link` nor `classify`, or when a limit is not a positive integer; the
+        message names the key.
+    """
+    # guard: only the two curation kinds have limits to cut by
+    if kind not in self._BATCH_DEFAULTS:
+      raise ValueError(f"unknown curation kind {kind!r}, expected {self.KIND_LINK} or {self.KIND_CLASSIFY}")
+
+    # an absent section overrides nothing
+    section = _scope.ScopeResolver(repo = repo).load_wiki().get(self._CFG_CURATOR_BATCH)
+    if section is None:
+      section = {}
+
+    # guard: the section must map kinds to their limits
+    if not isinstance(section, dict):
+      raise ValueError(f"{self._CFG_BATCH_PREFIX} must be an object, got {section!r}")
+
+    # every kind entry is checked, so a typo in one is reported even when the other kind is dispatched
+    for entry_kind, entry in section.items():
+      key = f"{self._CFG_BATCH_PREFIX}.{entry_kind}"
+      # guard: only the two curation kinds take limits
+      if entry_kind not in ( self.KIND_LINK, self.KIND_CLASSIFY ):
+        raise ValueError(f"{key}: unknown curation kind, expected {self.KIND_LINK} or {self.KIND_CLASSIFY}")
+      # guard: a kind entry maps limit names to values
+      if not isinstance(entry, dict):
+        raise ValueError(f"{key} must be an object, got {entry!r}")
+      for name in ( self._CFG_MAX_INPUT_CHARS, self._CFG_MAX_NODES ):
+        value = entry.get(name)
+        # guard: a present limit must be a positive integer, never a bool, a float or text
+        if value is not None and (isinstance(value, bool) or not isinstance(value, int) or value <= 0):
+          raise ValueError(f"{key}.{name} must be a positive integer, got {value!r}")
+
+    # each limit is the kind's own setting when one is given, and the kind's built-in limit otherwise; a null
+    # setting gives none
+    entry = section.get(kind) or {}
+    max_chars, max_nodes = entry.get(self._CFG_MAX_INPUT_CHARS), entry.get(self._CFG_MAX_NODES)
+    default_chars, default_nodes = self._BATCH_DEFAULTS[kind]
+    return ( default_chars if max_chars is None else max_chars, default_nodes if max_nodes is None else max_nodes )
+
+  # ------------------------------------------------------------------
+  def _split_batch(self,
+                   repo: Path,
+                   kind: str,
+                   scope_id: str,
+                   items: list[dict],
+                   shared: dict,
+                   *,
+                   max_chars: int,
+                   max_nodes: int) -> list[list[dict]]:
+    """
+    Cut a batch's items into the chunks that become its jobs.
+
+    Items keep their order across the chunks. A batch of one item, or one whose node limit is one, is not measured:
+    every item is a chunk of its own. A chunk is measured by the text its job's expert receives: the request, the
+    computed parts and the text of the node files.
+
+    Args:
+      repo: Absolute path to the repository root.
+      kind: The curation kind.
+      scope_id: The scope of the items.
+      items: The batch's items, in order.
+      shared: The fields the batch's nodes share, anchor merged.
+      max_chars: The size limit of one job's input text, in characters.
+      max_nodes: The node-count limit of one job.
+
+    Returns:
+      The chunks, in item order.
+
+    Raises:
+      RuntimeError: When the batch holds two or more items, the node limit is above one and the language cannot be
+        resolved through the core CLI.
+      OSError: When the batch holds two or more items, the node limit is above one and a node on disk or the
+        catalog cannot be read.
+      UnicodeError: When the batch holds two or more items, the node limit is above one and a node or the catalog
+        is not valid UTF-8.
+    """
+    # guard: with nothing to group, or with one node per job at most, every item is its own job unmeasured
+    if len(items) <= 1 or max_nodes <= 1:
+      return [ [ item ] for item in items ]
+
+    # the computed parts are built by the code that prints them at claim, from the tree as it stands now
+    head = { self._PAYLOAD_KIND: kind, self._PAYLOAD_SCOPE_ID: scope_id, **shared }
+    parts = _curation_brief.CurationBrief(repo = repo, request = { **head, self._PAYLOAD_NODES: items }).build()
+
+    # Decision: a job is measured by everything its expert is shown for the batch, not by the texts alone — the
+    # request, the shared computed part, each node's computed chunk and each node file all reach the expert as
+    # blocks, so the limit bounds the blocks whole, frames and line breaks included. The request is measured as the
+    # one text the job carries, with its nodes as they are queued, so nothing of it is estimated.
+
+    # what every job of the batch carries once besides its request: the shared computed part, as it is printed
+    fixed = self._measure_block(self._BLOCK_LABEL_SOURCE, self._BRIEF_SHARED_FILE, parts.shared + _NL)
+
+    # items join the current chunk while what the job shows stays within both limits, and a lone oversized item
+    # still gets a job of its own
+    chunks: list[list[dict]] = []
+    current: list[dict] = []
+    entries: list[dict] = []
+    size = fixed
+    for item, node in zip(items, parts.nodes, strict = True):
+      abs_node = self._resolve_node(repo, Path(item.get(self._PAYLOAD_NODE_PATH, "")))
+      entry = { **item, self._PAYLOAD_NODE_PATH: str(abs_node) }
+
+      # the node's own blocks are measured at the place it would take in the current chunk, then in a new one
+      weight = self._measure_node(repo, entry, node.text, len(current) + 1)
+      shown = size + weight + self._measure_request(head, [ *entries, entry ])
+      if current and (shown > max_chars or len(current) >= max_nodes):
+        chunks.append(current)
+        current, entries, size = [], [], fixed
+        weight = self._measure_node(repo, entry, node.text, 1)
+      current.append(item)
+      entries.append(entry)
+      size += weight
+
+    # the last chunk is never empty: the loop ran at least twice
+    chunks.append(current)
+    return chunks
+
+  # ------------------------------------------------------------------
+  def _measure_request(self, head: dict, entries: list[dict]) -> int:
+    """
+    Measure the block a job's request is shown in.
+
+    Args:
+      head: The request without its nodes.
+      entries: The request's nodes, as they are queued.
+
+    Returns:
+      The length in characters of the request's block.
+    """
+    # the runtime prints the request as indented JSON ending with a line break
+    text = self._to_request_text({ **head, self._PAYLOAD_NODES: entries }) + _NL
+    return self._measure_block(self._BLOCK_LABEL_REQUEST, self._BLOCK_REQUEST_FILE, text)
+
+  # ------------------------------------------------------------------
+  def _measure_node(self, repo: Path, entry: dict, chunk: str, position: int) -> int:
+    """
+    Measure the blocks one node adds to a job besides its request entry.
+
+    Args:
+      repo: Absolute path to the repository root.
+      entry: The node's request entry, its path absolute.
+      chunk: The node's computed chunk.
+      position: The node's place in its job, counted from one.
+
+    Returns:
+      The length in characters of the node's computed block plus, for a node on disk, the block of its file.
+
+    Raises:
+      OSError: When the node file exists and cannot be read.
+      UnicodeError: When the node file is not valid UTF-8.
+    """
+    # the computed chunk is printed with a line break into the file named by the node's place
+    size = self._measure_block(self._BLOCK_LABEL_SOURCE, self._BRIEF_NODE_FILE.format(position), chunk + _NL)
+
+    # guard: a node that is not on disk is an optional link the runtime skips, so it has no block
+    node_path = Path(entry[self._PAYLOAD_NODE_PATH])
+    if not node_path.is_file():
+      return size
+
+    # the node file is shown as it stands, under its repo-relative path
+    text = node_path.read_bytes().decode(_ENCODING)
+    return size + self._measure_block(self._BLOCK_LABEL_SOURCE, _curation_brief.to_repo_rel(repo, node_path), text)
+
+  # ------------------------------------------------------------------
+  @classmethod
+  def _measure_block(cls, label: str, path: str, text: str) -> int:
+    """
+    Measure a text as the runtime shows it to the expert: in a block of its own.
+
+    Args:
+      label: The kind word the block's header names the file by.
+      path: The path the block's header names.
+      text: The text the block holds.
+
+    Returns:
+      The length in characters of the block, the blank line ahead of it included.
+    """
+
+    # Decision: the frame is counted here exactly, in one place, not bounded from above and not left out — it
+    # mirrors `_format_embedded_block` and the blank line `_compose_user_prompt` puts ahead of each block in core's
+    # `expert_pump.py`, which names a file of the job directory by its path inside that directory, so nothing in a
+    # frame depends on where the runtime keeps a job. A change of the core's frame is a change here.
+
+    # the fence outgrows every run of backticks in the text, and never falls below the least fence
+    longest = max(( len(run) for run in cls._BLOCK_FENCE_RUN.findall(text) ), default = 0)
+    fence = max(cls._BLOCK_MIN_FENCE, longest + 1)
+
+    # the blank line, the header line, the opening fence line, the text ending its last line, the closing fence
+    header = cls._BLOCK_HEADER.format(label, path)
+    closing = fence if text.endswith(_NL) else fence + len(_NL)
+    return len(cls._BLOCK_GAP) + len(header) + len(_NL) + fence + len(_NL) + len(text) + closing
+
+  # ------------------------------------------------------------------
+  @classmethod
+  def _to_request_text(cls, value: dict) -> str:
+    """
+    Render a part of a request as the JSON text the runtime gives the expert.
+
+    Args:
+      value: The request, or one entry of it.
+
+    Returns:
+      The JSON text of the value.
+    """
+    return json.dumps(value, indent = cls._REQUEST_INDENT, ensure_ascii = False)
+
+  # ------------------------------------------------------------------
+  def _dispatch_chunk(self, repo: Path, kind: str, scope_id: str, chunk: list[dict], shared: dict) -> dict:
+    """
+    Queue one job for a chunk of a batch.
+
+    The job's input is a list of source links: one computed link for the part the nodes share, then for each node a
+    computed link and the node file as an optional link embedded in the expert's first message, so a node removed
+    before the job is claimed is skipped.
+
+    Notes:
+      - Retires the finished jobs holding any of the chunk's dedup keys before the job is queued.
+
+    Args:
+      repo: Absolute path to the repository root.
+      kind: The curation kind.
+      scope_id: The scope of the chunk's nodes.
+      chunk: The chunk's items.
+      shared: The fields the batch's nodes share, anchor merged.
+
+    Returns:
+      Core's answer to the dispatch.
+
+    Raises:
+      RuntimeError: When a node lies outside the repository, or core refuses the dispatch.
+      ValueError: When core answers with text that is not JSON.
+    """
+    # every node is named by its absolute path; one outside the repository has no place in a job
+    nodes = []
+    for item in chunk:
+      abs_node = self._resolve_node(repo, Path(item.get(self._PAYLOAD_NODE_PATH, "")))
+      # guard: a node outside the repository is refused before anything is queued
+      if not abs_node.is_relative_to(Path(repo).resolve()):
+        raise RuntimeError(f"node {abs_node} lies outside the repository at {repo}")
+      nodes.append({ **item, self._PAYLOAD_NODE_PATH: str(abs_node) })
+
+    # Decision: each node file is an optional link, not a required one — the pump fails a whole job when one
+    # required input is missing at claim, and a node removed meanwhile must only be skipped
+
+    # Decision: a node's computed chunk is a link of its own, standing right before the node file, not one file
+    # with the chunks of all nodes — the runtime embeds links in the order the job names them, so this keeps a
+    # node's candidates next to its text, the layout batch quality was measured on. The price is one command run
+    # per node when the job is claimed.
 
     # Domain(runtime.jobs):
     # # Collapsing repeated requests in the queue
@@ -369,31 +893,32 @@ class CoreDispatch:
     # requests. Were the kind of work left out of the key, an already-finished but not yet collected request
     # would swallow the request of another kind that it spawned itself. The target is reduced to one canonical
     # written form, otherwise the same target named two ways yields two keys and two requests instead of one.
+    # A request that covers several targets at once carries one key per target, and holds every one of them.
+    # Each target is therefore recognised by its own key whether it waits alone or inside a larger request, and
+    # each key is released separately before the ask. Such a request is absorbed only when every key it names is
+    # already held, by one request or by several; when only some are held, it is queued anew.
 
-    # the absolute form of the node, the one its dedup key is built from
-    abs_node = self._resolve_node(repo, node_path)
+    # the job id is minted here so the brief command can name the job it prints the input of
+    job_id = uuid.uuid4().hex[ : self._JOB_ID_LENGTH]
+    command = [ *self._BRIEF_COMMAND, self._ARG_BRIEF_JOB_ID, job_id, self._ARG_BRIEF_REPO, str(repo) ]
 
-    # the bundle names the node; the pump checks it exists when it claims the job and copies nothing,
-    # so the curator reads the file in place as it stands then rather than as it stood when the dispatch was queued
-    try:
-      node_rel = abs_node.relative_to(Path(repo)).as_posix()
-    except ValueError as err:
-      # a node outside the repo has no manifest form: a bare basename would reach the pump and
-      # fail the job at claim, so the dispatch is refused here where the caller can still see why
-      raise RuntimeError(f"node {abs_node} lies outside the repository at {repo}") from err
-
-    # the bundle core reads off stdin — layout, config.json and READY ordering stay core's; the
-    # dedup_key is prefixed with the payload `kind` so classify and link for the same node do not
-    # dedup against each other (a DONE-but-not-CONSUMED classify-job would otherwise swallow the
-    # chained link dispatch from its own tail)
+    # the shared computed part leads; then each node's computed chunk and, right after it, the node file itself
+    source: list[dict] = [ { self._LINK_PATH: self._BRIEF_SHARED_FILE, self._LINK_COMMAND: command } ]
+    for position, node in enumerate(nodes, start = 1):
+      rel = _curation_brief.to_repo_rel(repo, node[self._PAYLOAD_NODE_PATH])
+      source.extend([
+        { self._LINK_PATH: self._BRIEF_NODE_FILE.format(position),
+          self._LINK_COMMAND: [ *command, self._ARG_BRIEF_NODE, rel ] },
+        { self._LINK_PATH: rel, self._LINK_EMBED: True, self._LINK_OPTIONAL: True },
+      ])
     bundle: dict = {
       "expert":    self.EXPERT_NAME,
-      "payload":   self._merge_dictionary_anchor(repo, payload),
-      "source":    [ { self._ENTRY_PATH: node_rel } ],
+      "payload":   { self._PAYLOAD_KIND: kind, self._PAYLOAD_SCOPE_ID: scope_id, self._PAYLOAD_NODES: nodes, **shared },
+      self._BUNDLE_SOURCE: source,
       "result":    self._build_result_entries([ "curation.json" ]),
-      "dedup_key": self.curator_dedup_key(
-        repo = repo, node_path = node_path, kind = payload.get(self._PAYLOAD_KIND, ""),
-      ),
+      "dedup_key": [ self.curator_dedup_key(repo = repo, node_path = Path(node[self._PAYLOAD_NODE_PATH]), kind = kind)
+                     for node in nodes ],
+      self._BUNDLE_JOB_ID: job_id,
     }
     self._retire_finished(repo, bundle)
     return self._call_core(self._CMD_DISPATCH, bundle, repo)
@@ -405,7 +930,8 @@ class CoreDispatch:
     Return the dedup key a curator job of one kind for one node is queued under.
 
     Guarantees:
-      - The key is exactly the `dedup_key` that `dispatch_curator` sends to core for the same kind and node.
+      - The key is the entry that the job holding the node carries in its `dedup_key` list, for jobs queued
+        by `dispatch_curator` and by `dispatch_curator_batch` alike.
       - Relative and absolute spellings of one node give the same key.
 
     Args:
@@ -414,14 +940,15 @@ class CoreDispatch:
       kind: The curation kind, one of the `KIND_*` values.
 
     Returns:
-      The key `dispatch_curator` sends to core for that kind and node; relative and absolute
-      spellings of one node give the same key.
+      The key a queued job holding that node carries in its `dedup_key` list for that kind; relative
+      and absolute spellings of one node give the same key.
     """
 
     # Contract:
-    # The returned key is exactly the `dedup_key` that `dispatch_curator` sends to core for the same
-    # kind and node, and a relative and an absolute spelling of one node give the same key. Callers
-    # match this key against the queue to recognise a node whose job already waits there.
+    # The returned key is the entry that the job holding the node carries in its `dedup_key` list,
+    # whether the job came from `dispatch_curator` or from `dispatch_curator_batch`. A relative and an
+    # absolute spelling of one node give the same key. Callers match this key against the queue to
+    # recognise a node whose job already waits there.
 
     # the kind and the resolved absolute node path make up the key
     return f"{kind}:{cls._resolve_node(repo, node_path)}"
@@ -449,14 +976,15 @@ class CoreDispatch:
     Guarantees:
       - The returned set holds only the keys of jobs no worker has claimed yet (status `queued`); the key
         of a running job is never returned.
+      - A queued job that holds several keys contributes every one of them.
 
     Args:
       repo: Absolute path to the repository root.
       expert: Expert name whose queue is read.
 
     Returns:
-      The keys of the jobs no worker has claimed yet; a running job is left out. Empty when core
-      answered with anything but a JSON array.
+      The keys of the jobs no worker has claimed yet; a running job is left out, and a batch job contributes every
+      key it holds. Empty when core answered with anything but a JSON array.
 
     Raises:
       RuntimeError: When the core subprocess exits non-zero.
@@ -470,6 +998,10 @@ class CoreDispatch:
     # unclaimed job, because it will still read its source as it stands when claimed. A running job may
     # have read the source before its latest change, so its node must still be dispatched.
 
+    # Contract:
+    # A queued job that holds several keys contributes every one of them, so a node queued inside a batch job is
+    # recognised by its own key.
+
     listing = self._run_core(
       [ self._CMD_LIST_JOBS, self._ARG_EXPERT, expert, self._ARG_WITH_DEDUP_KEY, self._ARG_CWD, str(repo) ],
       {}, repo,
@@ -480,13 +1012,47 @@ class CoreDispatch:
       return set()
 
     # only a job nobody claimed yet will still read its source as it stands when it is claimed
-    return {
-      entry[self._JOB_DEDUP_KEY]
-      for entry in listing
-      if isinstance(entry, dict)
-      and entry.get(self._JOB_STATUS) == self._STATUS_QUEUED
-      and isinstance(entry.get(self._JOB_DEDUP_KEY), str)
-    }
+    keys: set[str] = set()
+    for entry in listing:
+      # guard: an entry that is not an object names no job
+      if not isinstance(entry, dict):
+        continue
+
+      # a claimed job is left out
+      if entry.get(self._JOB_STATUS) != self._STATUS_QUEUED:
+        continue
+
+      # a batch job holds every key of its list, a one-node job its one string
+      held = entry.get(self._JOB_DEDUP_KEY)
+      keys.update(key for key in ( held if isinstance(held, list) else [ held ] ) if isinstance(key, str))
+    return keys
+
+  # ------------------------------------------------------------------
+  def query_job_dir(self, *, repo: Path, expert: str, job_id: str) -> Path | None:
+    """
+    Return the directory of one job of an expert, as core lists it.
+
+    Args:
+      repo: Absolute path to the repository root.
+      expert: Expert name whose jobs are listed.
+      job_id: Identifier of the job.
+
+    Returns:
+      The job's directory, or `None` when core lists no job of that id for the expert.
+
+    Raises:
+      RuntimeError: When the core subprocess exits non-zero.
+      json.JSONDecodeError: When the core subprocess stdout is not valid JSON.
+      UnicodeDecodeError: When the core subprocess stdout is not valid UTF-8 text.
+    """
+    listing = self._run_core([ self._CMD_LIST_JOBS, self._ARG_EXPERT, expert, self._ARG_CWD, str(repo) ], {}, repo)
+
+    # the job dir layout is core's own, so the path is taken from core's listing, never composed here
+    for entry in listing if isinstance(listing, list) else []:
+      path = entry.get(self._JOB_PATH) if isinstance(entry, dict) else None
+      if isinstance(path, str) and entry.get(self._JOB_ID) == job_id:
+        return Path(path)
+    return None
 
   # ------------------------------------------------------------------
   def dispatch_tag_curator(self, *,
@@ -690,7 +1256,7 @@ class CoreDispatch:
   # ------------------------------------------------------------------
   def _retire_finished(self, repo: Path, bundle: dict) -> None:
     """
-    Retire the finished jobs that would hold the bundle's dedup key, via `retire-jobs`.
+    Retire the finished jobs that would hold any of the bundle's dedup keys, via `retire-jobs`, one call per key.
 
     Best-effort: a failed call is reported to the core error ledger and the dispatch still goes ahead, answering
     `already-queued` exactly as it would without the retire, so the caller still sees why nothing new was queued.
@@ -706,7 +1272,8 @@ class CoreDispatch:
 
     Args:
       repo: Absolute path to the repository root.
-      bundle: The dispatch bundle about to be queued; its `expert` and `dedup_key` address the jobs to retire.
+      bundle: The dispatch bundle about to be queued; its `expert` and `dedup_key` (one key, or a list of keys)
+        address the jobs to retire.
     """
 
     # Domain(runtime.jobs):
@@ -723,16 +1290,23 @@ class CoreDispatch:
 
     # a failed retire must not stop the dispatch — it goes to the error ledger and is marked open here, and the
     # dispatch's own answer reports what happened to the request
-    try:
-      self._call_core(
-        self._CMD_RETIRE,
-        { self._JOB_EXPERT: bundle[self._JOB_EXPERT], self._JOB_DEDUP_KEY: bundle[self._JOB_DEDUP_KEY] },
-        repo,
-      )
-    except (RuntimeError, ValueError) as error:
-      # waiver: a stdlib exception carries no class_name accessor; its class name is the varying detail of the report
-      self.report_open(repo, cause = self._CAUSE_RETIRE_FAILED, incident = incident,
-                       detail = f"{type(error).__name__}: {error}")
+    # core retires by one string key, so a batch's keys are retired one by one, and one key's failure never
+    # keeps the others held
+    held = bundle[self._JOB_DEDUP_KEY]
+    failures: list[str] = []
+    for key in held if isinstance(held, list) else [ held ]:
+      try:
+        self._call_core(
+          self._CMD_RETIRE, { self._JOB_EXPERT: bundle[self._JOB_EXPERT], self._JOB_DEDUP_KEY: key }, repo,
+        )
+      except (RuntimeError, ValueError) as error:
+        # waiver: a stdlib exception carries no class_name accessor; its class name is the varying detail of the
+        # report
+        failures.append(f"{type(error).__name__}: {error}")
+
+    # guard: a failed retire is reported and the incident stays open
+    if failures:
+      self.report_open(repo, cause = self._CAUSE_RETIRE_FAILED, incident = incident, detail = "; ".join(failures))
       return
 
     # the success is the proof the condition cleared

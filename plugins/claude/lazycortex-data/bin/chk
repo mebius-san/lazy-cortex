@@ -19,7 +19,7 @@
 #              diff; --render with a path or --base is a usage error (exit 2)
 #
 # Usage:
-#   chk <subcommand> [-q] [path ...]
+#   chk <subcommand> [-q] [--format <name>] [path ...]
 #   chk review [-q] [--base <ref>] [path ...]
 #   chk review --render <findings.json>
 #
@@ -43,7 +43,7 @@ source "$script_dir/_job_cache.sh"
 function print_help()
 {
   echo "check YAML, JSON and TOML files"
-  echo "usage: chk <subcommand> [-q] [path ...]"
+  echo "usage: chk <subcommand> [-q] [--format <name>] [path ...]"
   echo
   echo "subcommands:"
   echo "  all        run both phases in sequence (dcf, yml)"
@@ -60,6 +60,10 @@ function print_help()
   echo "             a bare '.' given to review counts as no path."
   echo "             --render takes the findings document alone: no path, no --base"
   echo "  -q         accepted for automated runs; the output is the same"
+  echo "  --format <name>"
+  echo "             format of a named file whose ending names none (yaml, json, jsonc,"
+  echo "             json5, jsonl, toml); a named file of no known ending and no named"
+  echo "             format is an error. Not an option of review"
   echo
 }
 
@@ -72,6 +76,7 @@ fi
 # parse main arguments
 cmd=""
 paths=()
+format=()
 
 if [ -n "${1-}" ]; then
   cmd=$1
@@ -82,6 +87,16 @@ while [ $# -gt 0 ]; do
   # accept -q as a no-op: the mandate of every automated run
   if [ "$1" = "-q" ]; then
     shift
+    continue
+  fi
+  # the format of a named file whose ending names none goes to both phases; review takes no such option
+  if [ "$1" = "--format" ] && [ "$cmd" != "review" ]; then
+    if [ $# -lt 2 ]; then
+      echo "--format needs a format name" >&2
+      exit 1
+    fi
+    format=(--format "$2")
+    shift 2
     continue
   fi
   paths+=("$1")
@@ -108,13 +123,13 @@ run_review() {
 run_dcf() {
   local path
   for path in "${paths[@]}"; do
-    "${LAZYCORTEX_PYTHON:-python3}" "$script_dir/dcf.py" "$path"
+    "${LAZYCORTEX_PYTHON:-python3}" "$script_dir/dcf.py" ${format[@]+"${format[@]}"} "$path"
   done
 }
 
 # run the yml phase once over every path
 run_yml() {
-  "${LAZYCORTEX_PYTHON:-python3}" "$script_dir/yml.py" "${paths[@]}"
+  "${LAZYCORTEX_PYTHON:-python3}" "$script_dir/yml.py" ${format[@]+"${format[@]}"} "${paths[@]}"
 }
 
 # end a run of `all` at the phase that failed, naming it and the phases that did not run
@@ -130,11 +145,11 @@ fail_all() {
 # run both phases in sequence; the first that exits non-zero ends the run
 if [ "$cmd" = "all" ]; then
   echo ">>> [1/2] dcf - data format check"
-  bash "$script_dir/chk" dcf "${paths[@]}" || fail_all $? dcf "yml"
+  bash "$script_dir/chk" dcf ${format[@]+"${format[@]}"} "${paths[@]}" || fail_all $? dcf "yml"
   echo
 
   echo ">>> [2/2] yml - yamllint check"
-  bash "$script_dir/chk" yml "${paths[@]}" || fail_all $? yml ""
+  bash "$script_dir/chk" yml ${format[@]+"${format[@]}"} "${paths[@]}" || fail_all $? yml ""
   echo
 
 # one phase

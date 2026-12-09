@@ -507,7 +507,6 @@ class JobConfigKey:
 
   Attributes:
     AGENT: The agent dispatch reference the pump spawns.
-    PROTOCOLS: The resolved protocol references for the spawn.
     ASPECTS: The resolved aspect references for the spawn.
     ARGUMENTS: The routine-supplied keyword arguments for the expert.
     GIT_AUTHOR: The git identity block for any commits the expert makes.
@@ -523,19 +522,11 @@ class JobConfigKey:
     PLUGINS: The plugins the expert's session keeps besides its agent's plugin and the core plugin, or unset for
       every `lazycortex-*` plugin the project enables.
     WORKSPACE: The workspace mode (`main`/`branch`) the pump enforces before and after the spawn.
-    SOURCE_PATHS: The `source_paths` key — repo-relative paths of the job's source inputs, checked by the pump
-      when it claims the job and read by the expert in its working directory.
-    CONTEXT_PATHS: The `context_paths` key — repo-relative paths of the job's context inputs, checked by the pump
-      when it claims the job and read by the expert in its working directory.
-    INPUTS_IN_PLACE: The `inputs_in_place` key — the mark that the job was queued with its inputs read in place;
-      a job without it fails at claim.
     PROVIDER: The resolved provider block for the spawn, or unset for Anthropic.
   """
 
   # The agent dispatch reference the pump spawns.
   AGENT = "agent"
-  # The resolved protocol references for the spawn.
-  PROTOCOLS = "protocols"
   # The resolved aspect references for the spawn.
   ASPECTS = "aspects"
   # The routine-supplied keyword arguments for the expert.
@@ -562,14 +553,6 @@ class JobConfigKey:
   PLUGINS = "plugins"
   # The workspace mode (`main`/`branch`) the pump enforces before and after the spawn.
   WORKSPACE = "workspace"
-  # The `source_paths` key — repo-relative paths of the job's source inputs, checked by the pump when it claims
-  # the job and read by the expert in its working directory.
-  SOURCE_PATHS = "source_paths"
-  # The `context_paths` key — repo-relative paths of the job's context inputs, checked by the pump when it claims
-  # the job and read by the expert in its working directory.
-  CONTEXT_PATHS = "context_paths"
-  # The mark that the job was queued with its declared inputs read in place; a job without it fails at claim.
-  INPUTS_IN_PLACE = "inputs_in_place"
   # The resolved provider block for the spawn, or unset for Anthropic.
   PROVIDER = "provider"
 
@@ -1596,6 +1579,8 @@ class JobRequestKey:
       continuation lands on the same branch instead of a fresh one.
     BRANCH_FROM: The branch a fresh job branch forks off instead of the base; ignored when the job branch
       already exists.
+    INPUTS: The list of links to the job's inputs, written at dispatch and read by the pump when it claims
+      the job.
   """
 
   # The optional dedup marker that suppresses duplicate dispatches.
@@ -1608,6 +1593,64 @@ class JobRequestKey:
   BRANCH = "branch"
   # The branch a fresh job branch forks off instead of the base; ignored when the job branch already exists.
   BRANCH_FROM = "branch_from"
+  # The list of links to the job's input, written at dispatch and read by the pump when it claims the job.
+  INPUTS = "_inputs"
+
+
+# ----------------------------------------------------------------------------------------
+class JobInputKey:
+  """
+  Keys in one input link of the list a job's `request.json` carries.
+
+  Attributes:
+    KIND: The kind of input the link names.
+    REF: The protocol reference of a protocol link.
+    PATH: The path of a source or context link.
+    EMBED: The mark that the pump puts the file's text into the expert's first message.
+    OPTIONAL: The mark that a path missing at claim is skipped rather than failing the job.
+    COMMAND: The `[<plugin>, *args]` command whose output the pump writes to the link's path at claim.
+    INLINE: The mark that the link names a file of the job directory written at dispatch.
+    TEXT: The text of an inline entry a dispatcher names as an object in order to mark it.
+  """
+
+  # The kind of input a link names.
+  KIND = "kind"
+  # The protocol reference of a protocol link.
+  REF = "ref"
+  # The path of a source or context link.
+  PATH = "path"
+  # The mark that the pump puts the file's text into the expert's first message.
+  EMBED = "embed"
+  # The mark that a path missing at claim is skipped rather than failing the job.
+  OPTIONAL = "optional"
+  # The `[<plugin>, *args]` command whose output the pump writes to the link's path at claim.
+  COMMAND = "command"
+  # The mark that the link names a file of the job directory written at dispatch.
+  INLINE = "inline"
+  # The text of an inline entry a dispatcher names as an object in order to mark it.
+  TEXT = "text"
+
+
+# ----------------------------------------------------------------------------------------
+class JobInputKind:
+  """
+  Kinds of input a job's link can name.
+
+  Attributes:
+    PROTOCOL: A protocol the job works by.
+    ASPECT: An aspect of the expert; added by the pump at claim, never written into a request.
+    SOURCE: A source input of the job.
+    CONTEXT: A context input of the job.
+  """
+
+  # A protocol the job works by.
+  PROTOCOL = "protocol"
+  # An aspect of the expert; added by the pump at claim, never written into a request.
+  ASPECT = "aspect"
+  # A source input of the job.
+  SOURCE = "source"
+  # A context input of the job.
+  CONTEXT = "context"
 
 
 # ----------------------------------------------------------------------------------------

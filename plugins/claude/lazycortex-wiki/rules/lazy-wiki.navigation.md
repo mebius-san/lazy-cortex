@@ -4,7 +4,7 @@ always_loaded: "wiki navigation is a cross-cutting concern — any agent working
 ---
 # Wiki navigation
 
-A curated semantic wiki may exist in this repo. Its entry points are the `topics_index` path(s) declared in `.claude/lazy.settings.json[wiki.scopes]`.
+A curated semantic wiki may exist in this repo. Its entry points are the `topics_index` path(s) of its scopes.
 
 ## When to query (MANDATORY)
 
@@ -18,7 +18,7 @@ Without the `Agent` tool (an expert job, a leaf subagent), `/lazy-wiki.query`'s 
 
 ## Coverage
 
-Written here by `/lazy-wiki.configure` when a scope is created or edited. Until it has run, read `.claude/lazy.settings.json[wiki.scopes]` once before deciding whether a question is covered.
+Written here by `/lazy-wiki.configure` when a scope is created or edited. Until it has run, run `"${LAZYCORTEX_PYTHON:-python3}" <core-cli> settings-get wiki --key scopes --scope merged` once before deciding whether a question is covered (`<core-cli>`: the installed core plugin's `bin/lazycortex-core` file). Without `Bash`: nothing is covered until this section is written.
 
 ## Domain knowledge (MANDATORY)
 
@@ -26,7 +26,11 @@ The domain tree documents the knowledge written as `Domain(…)` comments in cod
 
 ## Domain coverage
 
-Written here by `/lazy-wiki.install` and `/lazy-wiki.configure domains`. Until then, read `.claude/lazy.settings.json[wiki.domains]` once; no key means no domain tree.
+Written here by `/lazy-wiki.install` and `/lazy-wiki.configure domains`. Until then, run `"${LAZYCORTEX_PYTHON:-python3}" <core-cli> settings-get wiki --key domains --scope merged` once (`<core-cli>` as above); `null` means no domain tree. Without `Bash`: no domain tree until this section is written.
+
+## Terms
+
+Before naming a concept in a document, run `/lazy-wiki.terms <document path>`.
 
 ## Node format
 

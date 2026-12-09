@@ -18,9 +18,9 @@ source_skills:
   - data_review.py
   - data_changed_files.py
   - lazy-data.check-style
-last_regen: 2026-12-05
-source_sha: e88861fe43b5319a6d284a2509097683d3deaa45
-surface_sha: 15e4a715c53967f83e17560d4e13f0ea8d268dc72737b46867a2981c10d08e48
+last_regen: 2026-12-09
+source_sha: 3a9c67460f2c9c5f69c8927e4439e20a61383492
+surface_sha: 98477549b8a966a6b1002ef9087f6ffd9ee3dce67feb45d7235b0752c27cbcfd
 ---
 
 # Checkers
@@ -29,7 +29,7 @@ Data files drift quietly because the program that reads them forgives almost eve
 
 ## What's in this block
 
-**`chk-data` (the runner).** The single entry point, deployed into the project as `cli/chk-data` by `/lazy-data.install`. It takes a subcommand (`all`, `dcf`, `yml`, `review`), an optional list of files or directories (default: the directory you run it in) and `-q`, which you pass on every automated run. There is no per-format mode and no per-format configuration. A finding prints as `<path>:<line>: note: [<check>] <message>`, and each phase ends with a summary line: `Success: no issues found in <N> source files` or `Found <M> issues in <K> of <N> source files`.
+**`chk-data` (the runner).** The single entry point, deployed into the project as `cli/chk-data` by `/lazy-data.install`. It takes a subcommand (`all`, `dcf`, `yml`, `review`), an optional list of files or directories (default: the directory you run it in), `-q`, which you pass on every automated run, and `--format <name>`. The format of a file normally comes from its ending; `--format` names it for a file whose ending names none, with one of `yaml`, `json`, `jsonc`, `json5`, `jsonl` or `toml`. A named file with no known ending and no `--format` is an error. Every phase takes `--format` except `review`. There is no per-format mode and no per-format configuration. A finding prints as `<path>:<line>: note: [<check>] <message>`, and each phase ends with a summary line: `Success: no issues found in <N> source files` or `Found <M> issues in <K> of <N> source files`.
 
 **The `dcf` phase.** The checker shipped with the plugin, Python standard library only. It checks:
 

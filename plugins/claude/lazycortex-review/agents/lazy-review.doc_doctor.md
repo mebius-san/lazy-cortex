@@ -2,6 +2,7 @@
 name: lazy-review.doc_doctor
 description: "Dispatched by lazy-review.coordinator when a document under review still does not parse after `repair-structure`; not for direct use."
 tools: Read, Write, Edit, Glob, Grep, Skill, Agent
+aspects: false
 model: inherit
 execution-discipline-waiver: "single-response specialist; no multi-phase orchestration"
 ---

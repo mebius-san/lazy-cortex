@@ -1,7 +1,7 @@
 ---
 chapter_type: block
 summary: Associative Q&A over the wiki graph — /lazy-wiki.query runs in dispatcher mode (seeker + gatherer subagents) when the Agent tool is available, and agentless mode otherwise.
-last_regen: 2026-12-02
+last_regen: 2026-12-09
 diagram_spec:
   anchor: "How the query pipeline works"
   request: "Sequence diagram showing /lazy-wiki.query dispatching one seeker per scope in parallel to read topics.md and return entry points, then dispatching a single gatherer to traverse See-also links depth-first and return a synthesised answer block back to the skill, which presents the answer and entry-point seed to the user."
@@ -9,8 +9,8 @@ source_skills:
   - lazy-wiki.query
   - lazy-wiki.seeker
   - lazy-wiki.gatherer
-source_sha: 8b15625781f7ff077e7cf0f913689cf98eb7d6f7
-surface_sha: 9ec3d2fcfe4be38754272a023f164fefbf92deeec84c50b3d09dd826717ee7eb
+source_sha: 3e0b7aecb21cb4e61d1e7604efb6d0858b4006fa
+surface_sha: 960dc5e80af4bf5fd33844726094c8440788793155f05f5d15fec994b224acce
 ---
 # Wiki query
 
@@ -96,4 +96,5 @@ sequenceDiagram
 ## See also
 
 - [curation](curation.md) — how nodes get their summaries, tags, and See-also glosses that the query block depends on.
+- [domains](domains.md) — questions about a rule, mechanic or formula written as a `Domain(…)` comment in code are answered from the generated domain tree through `/lazy-wiki.domains`, not from a wiki scope; `/lazy-wiki.knowledge-sweep` (covered there) is what backfills those comments and their dictionary, and it plays no part in `/lazy-wiki.query`.
 - [audit](audit.md) — check for missing summaries, stale glosses, or broken See-also links that would degrade query results.

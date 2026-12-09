@@ -38,6 +38,7 @@ Slices beside this file name their origin in their opening line. The coordinator
 7. `lazy-spec.drive` invoking it directly in the no-daemon session mode.
 8. A wake hop from another note (`lazy-spec.launch-checkbox-protocol.md` § Wake hops between notes). Both hops still enact every ticked row on the note, as every wake does (Chapter 5).
    - `release-start` on a release's own note. Raised by the product coordinator after `Start release`; when the product's `architecture.md` turns `approved` while the release is open; on an `asset-approved` wake naming an approved asset that is not a member while `release-delta` reports `architecture.behind` empty (no `architecture.md` file, or the rules waive it and the call carries `--no-architecture`); and by the dispatcher when a `review_result` turns approved on a stage-bearing document of a member of the open release, and when a member's `spec_cancelled` changes value. Action: reconcile the release's rows — with the plan rollbacks and the pre-build intake of new delta members the release playbook runs on the wake that sees them — rewrite `# Status brief`, write `spec_state`, dispatch nothing.
+   - `state-recheck` on an asset's status note, a release's included, raised by the `recheck-state` verb, which the spec doctor runs when the audit finds the asset's `spec_state` contradicting its documents or gates. Action: re-read the asset's state, rewrite `# Status brief` and `spec_state` by the value table, dispatch nothing.
    - `release-member` on the note of an asset a release carries, raised after the release's scaffold, refresh, publish, cancel or un-cancel commit repainted it. Action: re-read the asset's state, rewrite `# Status brief` and `spec_state`, dispatch nothing.
 9. A ticked row still standing when a coordinator job of this note ends (the `tick-pending` trigger token):
    - `lazy-spec.gate-tick` retires the finished job and raises `pending_wake: tick-pending` when the note's `# Gates` still holds a ticked row while no `active_job` is tracked and the note is neither halted nor cancelled. The `lazy-spec.collect` postman dispatches the coordinator on it directly, like trigger 5.
@@ -294,14 +295,13 @@ Rows that only queue one after another are not a contradiction: a tick waiting f
 
 **Resolving the job's expert.** Never a hardcoded per-label value:
 
-- a release's `Build` job and its continuations: the release implementer `"${LAZYCORTEX_PYTHON:-python3}" <specs-cli> resolve-product release-implementer <product-key>` names for the product owning the release; the product's specialist list from `resolve-product specialists <product-key>` travels with each of them (`lazy-spec.release-type.md`, "The build");
-- a release's `Test` job: the main writer of the `test-report` review class (`lazy-spec.test-job.md`);
+- a release's `Build` and `Test` jobs and their continuations: the `expert` of the bundle `"${LAZYCORTEX_PYTHON:-python3}" <specs-cli> job-input <release-note> --label Build|Test` answers — the release implementer of the product owning the release for a `Build`, the main writer of the `test-report` review class for a `Test`. The same bundle carries the whole input of the job, the product's specialist list included (`lazy-spec.release-type.md`, "The input comes from one command");
 - the writer round a research asset's `Start research` row opens: the main writer of the `research-report` class (`lazy-spec.research-job.md`);
 - a definition-side checkbox: the review class of the result document's own type.
 - Never pick a specialist: the list reaches the implementer whole, and the implementer orders from it.
-- The bundle's `protocols`: the `review.protocols` section default plus that class entry's own `protocols` list, no reference ever named in prose — one exception: a `Build` dispatch and its continuations add the build protocol, `lazycortex-specs:lazy-spec.build-job` (`lazy-spec.release-type.md`, "The build").
+- The bundle's `protocols`: the `review.protocols` section default plus that class entry's own `protocols` list, no reference ever named in prose. A release's `Build` and `Test` and their continuations take `protocols` from the `job-input` bundle, which adds the build protocol or the test protocol to that list.
 
-**What the caller names, and what it never copies.** A launch-checkbox dispatch has no mechanical bundle assembly to hook: build the bundle yourself — a manifest, not a payload of text.
+**What the caller names, and what it never copies.** A release's `Build`, its `Test` and their continuations take the whole bundle from `job-input`: add `job_id` and `dedup_key`, add a path of your own with `--source` or `--context`, and remove nothing; an exit 1 dispatches nothing and its `error` goes into `# Status brief`. One part stays yours: when `job-input` warns that it computed no change list, work the list out by the release playbook's rule and add it as `context_inline` `change-list.json` (`lazy-spec.release-type.md`, "The change list"). Every other dispatch has no mechanical bundle assembly to hook: build the bundle yourself — a manifest, not a payload of text.
 
 - Every job dispatched to write a catalog document carries `target_doc` in its `payload` — the repo-relative path of the document it writes. The job returns only content, through its own `result/`; the landing collector reads that key and refuses a job declaring none, leaving the document in the job's `result/` and halting the asset with a `[!failure]` callout naming the refusal — the halt every refused landing ends in. Name it on every document-writing dispatch, launch-checkbox and cascade fold alike (`lazy-spec.launch-checkbox-protocol.md` § Dispatch).
 - `source` and `context` are lists of **repo-relative paths**: nothing is copied, at dispatch or at claim. The pump checks each path exists inside the job's work tree at claim, and the expert reads it in place, at that path, as it stands when read. A path that no longer resolves at claim fails the job rather than starting it blind.
@@ -439,26 +439,7 @@ A sound brief reads like: "`design.md` is an operator draft awaiting review — 
 
 ### `spec_state` — the same judgement, in one word
 
-`spec_state` says what the brief says, in one token, so the file explorer can paint the asset folder without anyone opening the note. **Write it through `note-set-key` on every wake that rewrites the brief**, from the same reading of current state; the two never disagree.
-
-The value is whichever of these fits first, read top to bottom:
-
-| Value | The asset is |
-|---|---|
-| `deferred` | parked: every stage-bearing document of the asset sits at `spec_stage: deferred` — nothing else about the note is consulted |
-| `waits-operator` | holding a launch checkbox or a `[!question]` the operator has not ticked; automation is standing. A `Review <doc>` row of an `approved` document — the `## Re-review` group — does not count: it stands permanently and waits on nobody. An optional `Write` row does not count either, since the asset moves on without its document: on a release `Write test-plan`; on a design-only asset `Write ui-design` and `Write test-plan` once `spec_design_done` is closed |
-| `awaiting-release` | a design-only asset whose start document is approved, whose `spec_released` is false — a published member reads `done` — and which no open release lists in `spec_includes` — it waits for `Start release`, or for an open release's `Rebuild` |
-| `in-release` | a design-only asset an open release lists in `spec_includes` and whose start document is approved — a member whose design went back into review reads `in-review` |
-| `in-review` | carrying a sibling document with `review_active: true` |
-| `implementation` | a release tracking its build, or holding `spec_develop_done` open with everything before it closed |
-| `testing` | a release whose tester job, started by the `Test` tick, runs, or holding `spec_tests_passing` open with everything before it closed |
-| `done` | past `spec_released` — for a design-only asset, published by a release |
-| `draft` | none of the above — the design is still being written |
-
-- The order is the point: an asset both waiting on a tick and holding an open gate reads `waits-operator`, the state a person can act on.
-- `deferred` sits above it because a fully parked asset hangs rows that would satisfy the `waits-operator` condition without anyone waiting.
-- A partly parked asset — one live document beside parked ones — is not `deferred`: it reads from the rows below like any other, and its parked documents close nothing.
-- `spec_halted` and `spec_cancelled` are NOT values of this key: they are their own frontmatter flags, painted by the registry over whatever `spec_state` says. Keep the state token describing the work, not the freeze.
+`spec_state` says what the brief says, in one token, so the file explorer can paint the asset folder without anyone opening the note. The coordinator writes it through `note-set-key` on every wake that rewrites the brief, by the value table in its own agent body, `lazy-spec.coordinator.md`, section "`spec_state` — the value table"; this playbook keeps no second copy.
 
 ### The attachment registry
 

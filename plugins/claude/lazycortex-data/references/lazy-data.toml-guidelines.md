@@ -57,7 +57,7 @@ sources = [
 
 ### Line length, blank lines, whitespace (`line-length`, `blank-lines`, `whitespace`)
 
-- At most `max_line_length` characters (`[data.dcf]` of `project.toml`); a line whose overflow is one unbreakable token is accepted.
+- At most `max_line_length` characters — the limit `"${LAZYCORTEX_PYTHON:-python3}" <data-cli> config-get dcf --key max_line_length` prints (`<data-cli>` is the plugin's `bin/lazycortex-data` file under the root `"${LAZYCORTEX_PYTHON:-python3}" cli/cortex/lazy_data_locator.py root lazycortex-data` prints); a line whose overflow is one unbreakable token is accepted.
 - Exactly one blank line separates two logical blocks. Two blank lines in a row never occur, the file never starts with one, and none stands directly before a line that closes a bracket.
 - No trailing whitespace. The file ends with exactly one newline.
 - The content of a multi-line string is the author's own layout and is not checked.

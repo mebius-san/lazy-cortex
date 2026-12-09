@@ -1,15 +1,15 @@
 ---
 name: lazy-core.scaffold-local
-description: "Run when the operator asks to add or drop a repo-specific template type — a `_local` scaffold entry with its own group, kind, and path globs, so new files matching those globs start from that template. Use instead of hand-editing the registry in `.claude/rules/lazy-core.scaffold.md`; plugin-shipped entries belong to the `scaffold sync-plugin` verb each plugin's install runs."
+description: "Run when the operator asks to add or drop a repo-specific template type — a `_local` scaffold entry with its own group, kind, and path globs, so new files matching those globs start from that template. Use instead of hand-editing the registry file `.claude/scaffold.registry.json`; plugin-shipped entries belong to the `scaffold sync-plugin` verb each plugin's install runs."
 allowed-tools: Read, Write, Glob, Bash(find *), Bash(ls *), Bash(mkdir -p *), Bash(date *), Bash(git rev-parse*), Bash(python3 *), Bash("${LAZYCORTEX_PYTHON:-python3}" *), AskUserQuestion, Agent
 ---
 # Manage Local Scaffold Entries
 
-Adds or removes repo-specific scaffold types under the reserved `_local` key in the consumer's scaffold registry. The `_local` key has no plugin manifest — the registry entry is its own source of truth, and the template is authored in place inside the consumer repo. Use this skill instead of hand-editing `lazy-core.scaffold.md` directly.
+Adds or removes repo-specific scaffold types under the reserved `_local` key in the consumer's scaffold registry. The `_local` key has no plugin manifest — the registry entry is its own source of truth, and the template is authored in place inside the consumer repo. Use this skill instead of hand-editing `.claude/scaffold.registry.json` directly.
 
 Invoked with optional args: `mode=<add|remove>` (default: `add`), `group=<group>`, `kind=<kind>`.
 
-Note: `_local` is just another top-level key to the `"${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-core" scaffold` primitive — no special-casing; the same surgical write protects sibling plugin keys and surrounding prose.
+Note: `_local` is just another top-level key to the `"${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-core" scaffold` primitive — no special-casing; the same per-key write leaves sibling plugin keys as they are.
 
 ## Execution discipline (MANDATORY — read before any action)
 
@@ -34,7 +34,7 @@ Resolve the scaffold registry path. Scope is always `project` for `_local` entri
 
 | Scope | Registry path |
 |---|---|
-| `project` | `<repo-root>/.claude/rules/lazy-core.scaffold.md` |
+| `project` | `<repo-root>/.claude/scaffold.registry.json` |
 
 Where `<repo-root>` is `git rev-parse --show-toplevel`.
 
@@ -75,7 +75,7 @@ Ask one `AskUserQuestion` at a time. Wait for each answer before the next. Print
 A `_local` template must not share a group with a plugin. The plugin re-syncs that whole directory on every install, so a file filed there is a namesake collision waiting to happen — the `scaffold sync-plugin` verb protects it once it is registered, but the operator should never be put in that position to begin with. Read the registry before asking for anything:
 
 ```bash
-"${LAZYCORTEX_PYTHON:-python3}" <core-cli> scaffold list --registry <regPath>
+"${LAZYCORTEX_PYTHON:-python3}" <core-cli> scaffold list --scope project --cwd <repo-root>
 ```
 
 Parse the JSON output and take `registry`. For every top-level key other than `_local`, each of its template paths contributes one group — the name of that path's parent directory. The union of those names is the occupied set.
@@ -131,7 +131,7 @@ AskUserQuestion: header "Match globs", question "Which file globs should start f
 
 **For `remove` only:**
 
-After collecting `group` and `kind`, run `scaffold list --registry <regPath>` (the command in 3a) and look the entry up in `registry._local` to confirm it exists. If the entry is absent → FAIL with:
+After collecting `group` and `kind`, run `scaffold list --scope project --cwd <repo-root>` (the command in 3a) and look the entry up in `registry._local` to confirm it exists. If the entry is absent → FAIL with:
 
 > `scaffold-local: entry \`.claude/templates/<group>/<kind>-template.md\` not found in the _local registry map`
 
@@ -180,7 +180,7 @@ AskUserQuestion: header "Template exists", question "Template .claude/templates/
 **4b. Register the entry.**
 
 ```bash
-"${LAZYCORTEX_PYTHON:-python3}" <core-cli> scaffold set-entry --registry <regPath> --plugin _local --template .claude/templates/<group>/<kind>-template.md --glob <glob1> --glob <glob2>
+"${LAZYCORTEX_PYTHON:-python3}" <core-cli> scaffold set-entry --scope project --cwd <repo-root> --plugin _local --template .claude/templates/<group>/<kind>-template.md --glob <glob1> --glob <glob2>
 ```
 
 The `scaffold set-entry` verb writes the template's globs under `_local` and leaves every other key as it is. Capture the JSON output. On `error` status → FAIL, surfacing the full output.
@@ -192,7 +192,7 @@ State outcome: value of `status` from the returned JSON.
 **4a. Drop the entry.**
 
 ```bash
-"${LAZYCORTEX_PYTHON:-python3}" <core-cli> scaffold drop-entry --registry <regPath> --plugin _local --template .claude/templates/<group>/<kind>-template.md
+"${LAZYCORTEX_PYTHON:-python3}" <core-cli> scaffold drop-entry --scope project --cwd <repo-root> --plugin _local --template .claude/templates/<group>/<kind>-template.md
 ```
 
 The `scaffold drop-entry` verb removes the template from `_local`, and the whole `_local` key once it is empty. Capture the JSON output. Status `not-found` (exit 1) → FAIL with:
@@ -221,7 +221,7 @@ AskUserQuestion: header "Delete template file", question "Also delete the now-un
 Run:
 
 ```bash
-"${LAZYCORTEX_PYTHON:-python3}" <core-cli> scaffold validate --registry <regPath>
+"${LAZYCORTEX_PYTHON:-python3}" <core-cli> scaffold validate --scope project --cwd <repo-root>
 ```
 
 Parse the JSON output. Surface any `WARN` findings (e.g. `glob_overlap`) to the operator:
@@ -248,10 +248,10 @@ Template file state is one of: `created`, `kept`, `overwritten`, `deleted`, `abs
 
 ## Failure modes
 
-- **`scaffold-local: registry not found at <path>`** — `.claude/rules/lazy-core.scaffold.md` does not exist → run `/lazy-core.install` to initialise the scaffold registry, then re-run.
+- **`scaffold-local: registry not found at <path>`** — `.claude/scaffold.registry.json` does not exist → run `/lazy-core.install` to initialise the scaffold registry, then re-run.
 - **`scaffold-local: cannot resolve core CLI — lazycortex-core not installed`** — `installed_plugins.json` has no `lazycortex-core@lazycortex` entry → install the plugin first (`/lazy-core.install`), then re-run.
 - **`scaffold-local: core CLI not found at <path>`** — the `installPath` in `installed_plugins.json` points to a missing path → run `/plugin update lazycortex-core@lazycortex` to refresh, then re-run.
 - **`scaffold-local: group \`<group>\` is supplied by installed plugin \`<plugin>\``** — the named group is one an installed plugin re-syncs on every install, so a `_local` template there would collide with a shipped namesake → re-invoke `add` with a group name of your own. Removing an entry already filed in such a group is not blocked.
-- **`scaffold-local: entry … not found in the _local registry map`** — attempting to remove an entry that is not registered → check the entry name with `scaffold list --registry <regPath>`.
+- **`scaffold-local: entry … not found in the _local registry map`** — attempting to remove an entry that is not registered → check the entry name with `scaffold list --scope project --cwd <repo-root>`.
 - **`scaffold set-entry` / `scaffold drop-entry` returns `error`** — the core CLI rejected the operation → inspect the full error output, fix the input, then re-run.
-- **`scaffold validate` returns FAIL-level findings** — the registry has structural errors after the upsert → inspect the validation output and edit `.claude/rules/lazy-core.scaffold.md` directly to resolve, then validate again.
+- **`scaffold validate` returns FAIL-level findings** — the registry has structural errors after the upsert → inspect the validation output, repair `.claude/scaffold.registry.json` by hand, then validate again.

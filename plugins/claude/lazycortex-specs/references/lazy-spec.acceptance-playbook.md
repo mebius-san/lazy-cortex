@@ -18,7 +18,7 @@ A report entering review — opened by the `submit` call on its writing job's `D
 
 ## The test report's continuation
 
-- A release's `test-report.md` keeps the earlier cycle. The operator leaves comments on it through the ordinary review checkbox conveyor, or rejects it — via the review loop itself or via a `# Coordinator commands` entry: dispatch a continuation job to the SAME tester through the ordinary `dispatch-job`, with no `branch` and no `--allow-no-commit` (the tester commits nothing). The comments and the existing report ride in `context`; the tester re-runs the checks the remark touches and extends the report.
+- A release's `test-report.md` keeps the earlier cycle. The operator leaves comments on it through the ordinary review checkbox conveyor, or rejects it — via the review loop itself or via a `# Coordinator commands` entry: dispatch a continuation job to the SAME tester through the ordinary `dispatch-job`, with the bundle of `job-input <release-note> --label Test --continuation` (`lazy-spec.release-type.md`, "The input comes from one command"), with no `branch` and no `--allow-no-commit` (the tester commits nothing). The comments and the existing report ride in `context`; the tester re-runs the checks the remark touches and extends the report.
 - A new `DONE` re-submits the report; the cycle repeats until acceptance.
 
 ## Every continuation's bookkeeping

@@ -85,6 +85,7 @@ _LANGUAGES = {
   ".yaml": "yaml",
   ".yml": "yaml",
   ".json": "json",
+  ".webmanifest": "json",
   ".jsonc": "jsonc",
   ".json5": "json5",
   ".jsonl": "jsonl",

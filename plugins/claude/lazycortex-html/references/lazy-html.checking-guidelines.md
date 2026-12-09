@@ -147,7 +147,7 @@ A finding of either phase is silenced by a `waiver: <reason>` comment on the lin
 
 ## Configuration
 
-The runner reads the optional `[html.hcf]` table of the `project.toml` nearest to each path it is given, at or above that path and never above the repository root, so every path is checked under its own settings. The edit hook looks it up from the edited file. The review phase reads no settings. Every key is optional, and an absent key means the default.
+The runner reads the optional `[html.hcf]` table of the `project.toml` nearest to each path it is given, at or above that path and never above the repository root, so every path is checked under its own settings. The edit hook looks it up from the edited file. The review phase reads no settings. Every key is optional, and an absent key means the default. The value in effect for a key is what `"${LAZYCORTEX_PYTHON:-python3}" <html-cli> config-get hcf --key <key>` prints, defaults included; `<html-cli>` is the plugin's `bin/lazycortex-html` file under the root `"${LAZYCORTEX_PYTHON:-python3}" cli/cortex/lazy_html_locator.py root lazycortex-html` prints.
 
 ```toml
 [html.hcf]

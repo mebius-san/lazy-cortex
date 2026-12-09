@@ -156,7 +156,7 @@ There is no settings field for this — folder + file presence is the single sig
 
 ### Generic Layout
 
-All products follow this shape. No concrete names appear in this rule — skills discover products at runtime from the `products` section of `.claude/lazy.settings.json` (see [config](./lazy-spec.config-protocol.md) for product registration).
+All products follow this shape. No concrete names appear in this rule — skills discover products at runtime from the `products` settings section (see [config](./lazy-spec.config-protocol.md) for product registration).
 
 ```
 <settings-dir>/                              ← repo root (holds .claude/lazy.settings.json)

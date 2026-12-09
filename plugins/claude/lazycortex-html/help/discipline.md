@@ -12,9 +12,9 @@ source_skills:
   - lazy-html.guidelines-index
   - lazy-html.markup-guidelines
   - lazy-html.style
-last_regen: 2026-12-03
-source_sha: bcbf35409a05e8ec42761163dbc70046e5205245
-surface_sha: 5dfac07db36a891794ba27b3751cfdb8882d0e41fa378b4a677a52d10c26b9f8
+last_regen: 2026-12-09
+source_sha: 51d4d1302a74d0183f454d89d5e37048c949c131
+surface_sha: 1c85e85729e61261cf06965a0534484ab46c9e4b6ae0d7d00f9ae2f9c380834f
 ---
 # Markup discipline: one canon for pages, templates and CSS
 

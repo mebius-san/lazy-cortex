@@ -43,11 +43,13 @@ _LOGGED = "logged"
 _DEFAULT_ROOT = ".logs/claude"
 # A rename candidate's minimum similarity to a canonical name.
 _RENAME_RATIO = 0.8
+# Decimal places a rename candidate's similarity is reported with.
 _RATIO_DIGITS = 3
 # Folder names a dispatched task or plan run leaves behind.
 _ORPHAN_PATTERNS = tuple(re.compile(pattern) for pattern in (
   r"^task-\d+$", r"^subagent-task-\d+$", r"^subagent-audit-fixup$", r"^plan-execute$", r"^plan-execute-\d+$",
 ))
+# File name ending of a run log.
 _MD = ".md"
 # The bucket names of the classification, in the skill's table order.
 _UNLOGGED, _CANONICAL, _RENAME, _PATTERN, _OTHER = (
@@ -188,6 +190,7 @@ def _merge(root: Path, source: str, target: str, refused: list[dict]) -> bool:
 
   # the source folder the log files are moved out of below
   src = root / source
+
   # guard: a source that is not there has nothing to merge
   if not src.is_dir():
     refused.append({ "name": source, "reason": _MISSING })
@@ -197,9 +200,12 @@ def _merge(root: Path, source: str, target: str, refused: list[dict]) -> bool:
   dst = root / target
   dst.mkdir(parents = True, exist_ok = True)
   for name in sorted(entry for entry in os.listdir(src) if entry.endswith(_MD)):
+    # guard: the target already holds a log of that name — it is never overwritten
     if (dst / name).exists():
       refused.append({ "name": f"{source}/{name}", "reason": _EXISTS })
       continue
+
+    # the log changes folder under its own name
     shutil.move(str(src / name), str(dst / name))
 
   # the source goes only once it is empty; a conflict keeps it for the operator
@@ -248,6 +254,8 @@ def apply(root: Path, merges: list[tuple[str, str]], deletes: list[str]) -> dict
     if not (root / name).is_dir():
       refused.append({ "name": name, "reason": _MISSING })
       continue
+
+    # the folder goes with everything in it
     shutil.rmtree(root / name)
     deleted += 1
   return { "merged": merged, "deleted": deleted, "refused": refused }

@@ -20,14 +20,17 @@
 #   cmp        `node --check` syntax check of the .js / .mjs / .cjs files under the paths: inside
 #              a git checkout the files git knows below a directory (tracked, and untracked but
 #              not ignored), outside one every file of the tree. node_modules, .venv, ~archive,
-#              ~sandbox and .obsidian are skipped either way; a file named itself is checked
-#              as given, and so is a path inside .obsidian or that folder itself; needs only node
+#              ~sandbox and .obsidian are skipped either way, and so is what the project's jscf
+#              excludes name ("lazy-js"."jscf"."exclude"); a file named itself is checked as
+#              given, and so is a path inside .obsidian or that folder itself, and a directory
+#              an exclude names; needs only node
 #   tsc        type check of plain JavaScript through JSDoc: `tsc --noEmit -p <project>/tsconfig.json`.
 #              The project's tsconfig.json decides what is checked; path arguments are not
 #              passed on (tsc takes either a project or files, never both)
 #   eslint     `eslint <paths>` with the project's eslint.config.mjs; inside a git checkout a
 #              directory path is replaced by the .js / .mjs / .cjs files git knows below it
-#              (tracked, and untracked but not ignored), so a gitignored file is never linted
+#              (tracked, and untracked but not ignored) and the project's jscf excludes do not
+#              name, so neither a gitignored file nor an excluded one is ever linted
 #   review     guideline review phase (shipped: bin/js_review.py) — standalone, NOT in `all`; builds
 #              the manifest for the lazy-js.code-reviewer agent; renders its findings with
 #              --render; --base <ref> widens the scope from the last commit to a work-start ref;
@@ -90,7 +93,10 @@ ensure_modules() {
 # lister (bin/source-tree.cjs, the one the jscf phase and tst use): a directory stands for the
 # source files under it, a file named explicitly for itself. Fills `targets` with each file and
 # `target_rels` with its path below the named directory (for a named file, its own name). A
-# listing that fails stops the phase rather than checking a wrong set of files. Needs node settled.
+# directory is listed without what its project's settings exclude ("lazy-js"."jscf"."exclude" in
+# package.json, the list the jscf phase follows): a file named itself is listed all the same,
+# and so is a directory the command line names although an exclude names it. A listing that
+# fails stops the phase rather than checking a wrong set of files. Needs node settled.
 expand_sources() {
   targets=()
   target_rels=()
@@ -100,7 +106,7 @@ expand_sources() {
     listed=()
     while IFS= read -r -d $'\0' f; do
       listed+=("$f")
-    done < <("$_lazy_js_node_bin" "$script_dir/source-tree.cjs" "$m"; printf '%s\0' "$?")
+    done < <("$_lazy_js_node_bin" "$script_dir/source-tree.cjs" --project-excludes "$m"; printf '%s\0' "$?")
     status="${listed[${#listed[@]}-1]:-}"
     if [ "$status" != "0" ]; then
       echo "chk: cannot list the JavaScript files under '$m'" >&2

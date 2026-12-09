@@ -125,7 +125,7 @@ Outcome: `<N>-blocks-removed, <M>-blocks-reworded`, or `contracts-consistent`, o
 
 ## Step 7 — Verify
 
-Run the check gate of every language the sweep touched, over the touched files: the command that language plugin's installed rule names for checking code (a project override in `.claude/lazy.settings.json` wins when configured). Writers verify their own edits per dispatch, Step 5's `refile-headers` rewrote only header lines, and Step 6's edits were re-checked by their own dispatches, so this pass catches only cross-file fallout. Fix regressions the sweep itself introduced; anything that was there before is reported, not fixed.
+Run the check gate of every language the sweep touched, over the touched files: the command that language plugin's installed rule names for checking code (a project override wins when configured: `"${LAZYCORTEX_PYTHON:-python3}" <core-cli> settings-get <lang> --key check_cmd --scope merged --cwd <repo-root>` prints it, `<lang>` being the language's settings section and `null` meaning no override). Writers verify their own edits per dispatch, Step 5's `refile-headers` rewrote only header lines, and Step 6's edits were re-checked by their own dispatches, so this pass catches only cross-file fallout. Fix regressions the sweep itself introduced; anything that was there before is reported, not fixed.
 
 Outcome: `verified-clean`, `<N>-issues-remain`, or `gate-absent` when a touched language ships no gate to run.
 

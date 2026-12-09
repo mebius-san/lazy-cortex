@@ -3,7 +3,7 @@ description: Report classes in the review loop — a report reviewed as a discus
 ---
 # Report classes — conditional slice of the coordination playbook
 
-Extracted from `lazy-review.coordination-playbook.md` § 3 ("Report classes", "The two decisions of a report", and the report clauses of "An operator commit mid-loop", "The three gestures", "Several gestures ticked at once" and "Finalize"). Read this file on every wake of a document whose class entry in `review.classes` sets `report: true`. Every "Chapter N" and "§ N" below names a chapter of that common playbook; every rule of its Chapter 3 holds for a report, except the clauses below, which win where they differ.
+Extracted from `lazy-review.coordination-playbook.md` § 3 ("Report classes", "The two decisions of a report", and the report clauses of "An operator commit mid-loop", "The three gestures", "Several gestures ticked at once" and "Finalize"). Read this file on every wake of a document whose class entry — `parse-note`'s `review_class` — sets `report: true`. Every "Chapter N" and "§ N" below names a chapter of that common playbook; every rule of its Chapter 3 holds for a report, except the clauses below, which win where they differ.
 
 `<review-cli>` stands for the review plugin's `bin/lazycortex-review` file — the copy under `~/.claude/plugins/cache/lazycortex/lazycortex-review/<version>/` that `~/.claude/plugins/installed_plugins.json` records as installed for this repository or the user, or `plugins/claude/lazycortex-review/` in a checkout that authors the plugin. Every verb runs through the interpreter, `"${LAZYCORTEX_PYTHON:-python3}" <review-cli> <verb>`: the file carries no exec bit and is not on `PATH`.
 
@@ -15,7 +15,7 @@ A report class reviews a report on finished work, a build report being the case 
   - The writer answers the operator in text: it gathers every remark the operator wrote, wherever in the report, into the `#review/discussion` block — the H1 section at the end of the body whose first non-empty line is that tag, owned by the main writer — answers each there, and takes the remarks out of the rest of the text.
   - It never changes code and never runs or changes checks: carrying a remark out is the producer's work after a `fix` decision, never a review round's.
   - An answered `[!question]` or `[!decision-candidate]` is still folded into the report's own text, as in any document.
-  - Every `mode = main` response on a report carries `plan_verdict`, `sufficient` or `new-plan` (doc-review protocol, "`plan_verdict`"); `collect-job` keeps it for the banner. A response without it, or with another value, is retired under `failed` and decided like any other failed landing ("The stuck marker", Chapter 4).
+  - Every `mode = main` response on a report carries `plan_verdict`, `sufficient` or `new-plan` (doc-review protocol, "`plan_verdict`"); `collect-job` keeps it for the banner. A response without it, or with another value, is retired under `failed` and decided like any other failed landing (`${CLAUDE_PLUGIN_ROOT}/references/lazy-review.landing-playbook.md`, "A landing that could not finish").
   - Rounds repeat while the operator objects: each operator commit that changes the text re-opens the round ("An operator commit", below).
 - **No decision before the implementer's verdict.**
   - A report enters review with its writer round owed (`lazy-review.submit` never leapfrogs it): the implementer reads it and records its verdict even before the operator wrote any remark.

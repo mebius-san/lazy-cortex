@@ -6,7 +6,7 @@ Output the block below verbatim to the user. Do not summarize, rephrase, or add 
 
 ---
 
-**lazycortex-experts** — generic lifecycle experts plus a starter set of domain aspects. Sixteen persona-only agents (interpreter / designer / architect / planner / researcher / use-case-writer / ui-designer / developer / data-implementer / docs-writer / debugger / reviewer / tester / editor / fiction-writer / fiction-editor) combine with composable aspect files (claude-plugin / game-dev / dotfiles / obsidian-plugin / data-pipeline / software-product / sci-fi / fantasy) and five cross-cutting aspects (discipline, research, tech-writing, terms, structure) to form specialists you assemble in `lazy.settings.json[experts]`. No protocols, routines, or dispatcher ship from this plugin — the dispatching routine supplies the protocol and the agent follows it.
+**lazycortex-experts** — generic lifecycle experts plus a starter set of domain aspects. Sixteen persona-only agents (interpreter / designer / architect / planner / researcher / use-case-writer / ui-designer / developer / data-implementer / docs-writer / debugger / reviewer / tester / editor / fiction-writer / fiction-editor) combine with composable aspect files (claude-plugin / game-dev / dotfiles / obsidian-plugin / data-pipeline / software-product / sci-fi / fantasy) and three cross-cutting aspects (discipline, research, tech-writing), assigned by role, to form specialists you assemble in `lazy.settings.json[experts]`. No protocols, routines, or dispatcher ship from this plugin — the dispatching routine supplies the protocol and the agent follows it.
 
 **Agents** (invoke via Agent tool, normally only via a routine that dispatches expert jobs):
 
@@ -37,16 +37,14 @@ Output the block below verbatim to the user. Do not summarize, rephrase, or add 
 - `lazy-experts.software-product-aspect` — generic software-product expertise (users and workflows, platform constraints, compatibility and upgrade paths, configuration surface, failure behavior, observability) — the fallback technical class when no narrower one fits.
 - `lazy-experts.sci-fi-aspect` — science-fiction genre expertise (novum and worked-through consequences, extrapolation coherence, limits-as-pressure, terms introduced through use).
 - `lazy-experts.fantasy-aspect` — fantasy genre expertise (magic with rules and cost, world-consistency, naming/language coherence, lore continuity, wonder anchored in consequence).
-- `lazy-experts.discipline-aspect` — cross-cutting execution discipline, auto-composed onto every seeded expert regardless of domain: verify-before-completion, never-guess-past-a-gap, no-performative-agreement, and the principle that turns would-be human gates into document questions.
-- `lazy-experts.research-aspect` — cross-cutting research discipline, auto-composed onto every seeded expert: find the repository's own answer through its research skills before reading sources at large or answering from memory.
-- `lazy-experts.tech-writing-aspect` — cross-cutting technical-prose discipline, auto-composed onto technical-class experts only: no literary devices in technical documents, every sentence a verifiable fact or an obligation, one term per concept inherited from the upstream document.
-- `lazy-experts.terms-aspect` — cross-cutting terminology lookup, auto-composed onto technical-class experts only: ask the repository's terms dictionary through `/lazy-wiki.terms` before coining a word, take its term when it has one, and never write to the dictionary.
-- `lazy-experts.structure-aspect` — cross-cutting placement lookup, auto-composed onto technical-class experts only: query the repository's structure map through `/lazy-wiki.structure query` before claiming where something lives or placing new work, read slices only, and never write to the map.
+- `lazy-experts.discipline-aspect` — cross-cutting execution discipline, composed onto the roles the role table gives it: verify-before-completion, never-guess-past-a-gap, no-performative-agreement, and the principle that turns would-be human gates into document questions.
+- `lazy-experts.research-aspect` — cross-cutting research discipline, composed onto the roles that write from the project's documents: find the repository's own answer through its research skills before reading sources at large or answering from memory.
+- `lazy-experts.tech-writing-aspect` — cross-cutting technical-prose discipline, composed onto the roles whose product is a document: no literary devices in technical documents, every sentence a verifiable fact or an obligation, one term per concept inherited from the upstream document.
 
 **Skills** (invoke as `/<name>` or via Skill tool):
 
-- `lazy-experts.install` — bootstrap the plugin for the current project (or globally). Seeds agent-model tiers from `lazycortex-core`'s defaults into `lazy.settings.json[agent_models].lazycortex` and composes expert entries per the class map (technical classes: fifteen roles, discipline + research + tech-writing + terms + structure; sci-fi/fantasy: fiction-writer and fiction-editor, discipline + research only). Also checks system-expert completeness against sibling plugins' registrations and reports gaps. Idempotent.
-- `lazy-experts.audit` — read-only check of the expert composition in this project. Verifies that every role the class map prescribes resolves to a shipped agent file, that every class and cross-cutting aspect reference exists, and that each seeded `experts` entry still points at an agent and an aspect set this plugin ships and carries the mandatory cross-cutting aspects for its class kind. Reports PASS / WARN / FAIL / INFO with the fix per finding; never writes to `lazy.settings.json`. Delegated from `/lazy-core.doctor`.
+- `lazy-experts.install` — bootstrap the plugin for the current project (or globally). Seeds agent-model tiers from `lazycortex-core`'s defaults into `lazy.settings.json[agent_models].lazycortex` and composes expert entries per the role table: each role carries the aspects that govern its own work, and the interpreter is one expert for the whole project. It also copies the plugin's rule on writing experts and aspects into the project's rules. Also checks system-expert completeness against sibling plugins' registrations and reports gaps. Idempotent.
+- `lazy-experts.audit` — read-only check of the expert composition in this project. Verifies that every role of the role table resolves to a shipped agent file, that every aspect the table assigns exists, and that each seeded `experts` entry still points at an agent this plugin ships and carries no shipped aspect its role does not compose. Reports PASS / WARN / FAIL / INFO with the fix per finding; never writes to `lazy.settings.json`. Delegated from `/lazy-core.doctor`.
 
 **Commands**:
 
@@ -74,7 +72,7 @@ The expert never runs until a routine elsewhere dispatches a job to it — by de
 **Documentation:**
 
 - [troubleshooting](https://github.com/mebius-san/lazy-cortex/blob/main/plugins/claude/lazycortex-experts/help/troubleshooting.md) — Common failure modes during lazycortex-experts setup — symptoms, likely causes, and fixes.
-- [faq](https://github.com/mebius-san/lazy-cortex/blob/main/plugins/claude/lazycortex-experts/help/faq.md) — Common questions about installing lazycortex-experts, the class map, composing specialists, auditing the composition, and the sixteen generic agents' lane boundaries.
+- [faq](https://github.com/mebius-san/lazy-cortex/blob/main/plugins/claude/lazycortex-experts/help/faq.md) — Common questions about installing lazycortex-experts, the class map and role-based aspects, composing specialists, auditing the composition, and the sixteen generic agents' lane boundaries.
 
 Offline copy at `~/.claude/plugins/cache/.../plugins/claude/lazycortex-experts/help/`.
 <!-- help-block:end -->

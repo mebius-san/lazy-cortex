@@ -4,6 +4,7 @@ paths:
   - "**/*.yaml"
   - "**/*.yml"
   - "**/*.json"
+  - "**/*.webmanifest"
   - "**/*.jsonc"
   - "**/*.json5"
   - "**/*.jsonl"
@@ -15,7 +16,7 @@ Critical reminders for any YAML, JSON, JSONC, JSON5, JSON Lines or TOML file. Re
 
 ## Top-violated rules
 
-- **2-space indentation, no tab, lines within `max_line_length`** (`[data.dcf]` of `project.toml`). In YAML a sequence is indented under its key.
+- **2-space indentation, no tab, lines within `max_line_length`** — the limit `"${LAZYCORTEX_PYTHON:-python3}" <data-cli> config-get dcf --key max_line_length` prints. In YAML a sequence is indented under its key.
 - **A `.json` file is strict JSON**: no comment, no trailing comma, no `NaN` / `Infinity`. A file that needs comments is `.jsonc` or `.json5`.
 - **A JSON Lines file holds one value per line** and no blank line.
 - **JSON objects over several lines: one member per line**, no space before the colon, exactly one after it — in one-line objects too.
@@ -40,7 +41,7 @@ The moment of the work decides the scope of each run. Step 1, the local check, r
 | Before any commit | whole project (step 2) |
 | Final gate (step 4) | whole project |
 
-**Project-runner precedence.** `.claude/lazy.settings.json` may declare `data.check_cmd` — when it is set, that command replaces `chk-data` at every step below. A project rule or a `docs/guidelines/data/*.md` overlay declaring its own runner has the same effect; only the command differs, never the order.
+**Project-runner precedence.** The project may declare its own runner: `"${LAZYCORTEX_PYTHON:-python3}" <core-cli> settings-get data --key check_cmd --scope merged` prints it, `null` when none is declared. A declared runner replaces `chk-data` at every step below. A project rule or a `docs/guidelines/data/*.md` overlay declaring its own runner has the same effect; only the command differs, never the order. `<core-cli>` and `<data-cli>` are the `bin/lazycortex-core` and `bin/lazycortex-data` files under the roots `"${LAZYCORTEX_PYTHON:-python3}" cli/cortex/lazy_data_locator.py root <plugin>` prints for `lazycortex-core` and `lazycortex-data`.
 
 1. **`chk-data all <file> -q`** — the local check: both phases on the files edited, after every task and every fix. For a change of more than three files in the same directory run `chk-data all <dir>/ -q` instead. This is the inner loop — fix every finding before moving on, including the ones that were already there before the edit: a changed file leaves the loop clean as a whole, not clean only on its new lines.
 2. **`chk-data all -q`** — the whole-project check, run from the project root: when the implementation is complete, after each cycle of review and fixes, and before any commit — not after a single task or fix. No further work until clean.

@@ -12,7 +12,7 @@ The operator invokes this to attach optional protocol references to a writer-dis
 
 Passed as `keyword=value` / flags in the dispatch prompt:
 
-- **`--routine`** *(required)* — the routine key under `routines` in `.claude/lazy.settings.json` whose `protocols` list the chosen references are unioned into.
+- **`--routine`** *(required)* — the key of the routine in the `routines` settings section whose `protocols` list the chosen references are unioned into.
 - **`--context`** *(required)* — one line describing what the routine's writers produce (e.g. `review of authored markdown documents`, `spec design/tech/plan authoring`). This is the yardstick for the relevance judgment in the Process below.
 
 ## Process

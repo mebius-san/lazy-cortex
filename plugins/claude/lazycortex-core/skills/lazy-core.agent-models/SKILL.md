@@ -6,7 +6,7 @@ lazy_setup_phase: post-install
 ---
 # Fill agent_models
 
-Standalone wizard for the `agent_models` section of `lazy.settings.json`. Extracted from `lazy-core.slim-context` so you can fill model routes without paying for the full optimize pipeline (Phases 1–6: audit-repair, metadata, hygiene checks, parallel-scan refactor candidates, etc.).
+Standalone wizard for the `agent_models` settings section. Extracted from `lazy-core.slim-context` so you can fill model routes without paying for the full optimize pipeline (Phases 1–6: audit-repair, metadata, hygiene checks, parallel-scan refactor candidates, etc.).
 
 ## When to invoke
 
@@ -116,7 +116,7 @@ Every entry → `~/.claude/lazy.settings.json`. No ambiguity.
 
 ### `scopeMode = auto` (default)
 
-**Daemon-dispatchable override — applies before the group table.** If the dispatch string appears as `experts.<name>.agent` in the current repo's `.claude/lazy.settings.json` (tracked or local overlay), or is the built-in doctor dispatch `lazycortex-core:lazy-runtime.doctor`, route the entry to `./.claude/lazy.settings.json` regardless of its group. The expert runtime resolves `agent_models` from the project scope only — a globally-routed entry would be invisible to every daemon dispatch, and per-machine global config must not steer headless spend. Note the override in the Step 6 question body (`(→ project — daemon-dispatchable)`).
+**Daemon-dispatchable override — applies before the group table.** If the dispatch string is the `agent` of an entry that `Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-core" settings-get experts --scope merged --cwd <repo-root>)` prints (tracked and local overlay together), or is the built-in doctor dispatch `lazycortex-core:lazy-runtime.doctor`, route the entry to `./.claude/lazy.settings.json` regardless of its group. The expert runtime resolves `agent_models` from the project scope only — a globally-routed entry would be invisible to every daemon dispatch, and per-machine global config must not steer headless spend. Note the override in the Step 6 question body (`(→ project — daemon-dispatchable)`).
 
 Per-group routing:
 

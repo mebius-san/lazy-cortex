@@ -37,7 +37,7 @@ types: they are the only type annotations of a plain JavaScript source, and the 
   - Adding speculative future plans (“Future additions can be added”, “Could be extended with”); they are not a caller contract.
   - A Summary of a constructor or of a platform-named method (`toString`, `toJSON`, `[Symbol.iterator]`, `[Symbol.dispose]`) that only restates the name (“Create a new instance”, “Convert to JSON”, “Return the iterator”, “Dispose the object”) with no caller-visible purpose.
   - Grounding a rule in an example from another module (`as X does in path/to/module.js`) in `Subclassing`, `Notes`, or `Guarantees`; a documentation block states the rule and stops.
-  - Exceeding the line length limit (`max_line_length` in `package.json` → `"lazy-js"` → `"jscf"`).
+  - Exceeding the line length limit (what `"${LAZYCORTEX_PYTHON:-python3}" <js-cli> config-get jscf --key max_line_length` prints; `<js-cli>` is the plugin's `bin/lazycortex-js` file under the root `"${LAZYCORTEX_PYTHON:-python3}" cli/cortex/lazy_js_locator.py root lazycortex-js` prints).
 - Preservation rules:
   - When editing an existing documentation block, keep all valid parts intact unless they are: Probably wrong or Do not describe the current code or describe it incorrectly or Violate these guidelines.
   - Do not remove existing **Guarantees** sections from method blocks unless they are factually wrong or contradict the current code behavior.
@@ -72,7 +72,7 @@ types: they are the only type annotations of a plain JavaScript source, and the 
   - Keep paragraphs short and task-oriented.
   - Avoid redundant sections when there is nothing meaningful to add.
   - Start section text with two spaces of indentation relative to the section title.
-  - Keep every text line within the line length limit (`max_line_length` in `package.json` → `"lazy-js"` → `"jscf"`).
+  - Keep every text line within the line length limit (what `"${LAZYCORTEX_PYTHON:-python3}" <js-cli> config-get jscf --key max_line_length` prints).
   - Use single backticks for inline code; double backticks are another markup's flavour and are never used.
   - No LaTeX or math markup anywhere in JavaScript source — documentation blocks and ALL comments alike: `Domain(...)` blocks, `Contract:` blocks, `Decision:` markers, and plain `//` comments. Forbidden in any block section and in any comment: `$...$` / `$$...$$` inline and block math, `\(...\)` / `\[...\]` delimiters, and backslash commands (`\frac`, `\sum`, `\in`, `\leq`, `\geq`, `\cdot`, `\times`, `\alpha`–`\omega`, `\sqrt`, `\mathbb`, etc.). Write formulas in plain prose with backticked identifiers and unicode operators where needed (e.g. "the effective factor is `1 - r`, with `r` in `[-1, 1]`"). Source is read in the editor by humans and by JavaScript tooling, neither of which renders math; producing Obsidian-compatible LaTeX from these plain-text formulas belongs to the markdown-assembly tooling, at build time.
 
@@ -210,7 +210,7 @@ types: they are the only type annotations of a plain JavaScript source, and the 
     - Must be indented under the section; do not use bullets at column zero.
     - The section must have an empty line before it.
 - Project-registered sections:
-  - A project may register additional class-block sections in its `package.json` via `"lazy-js"` → `"jscf"` → `"extra_docstring_sections"`: an array of objects, each with the keys `"name"` (the section name), `"style"` (`"bulleted"`, `"definition"` or `"plain"`), an order anchor `"after"` or `"before"`, and the optional flag `"ref_exempt": true` for a section whose body carries `ref:` lines consumed by project tooling.
+  - A project may register additional class-block sections in its `package.json` via `"lazy-js"` → `"jscf"` → `"extra_docstring_sections"`: an array of objects, each with the keys `"name"` (the section name), `"style"` (`"bulleted"`, `"definition"` or `"plain"`), an order anchor `"after"` or `"before"`, and the optional flag `"ref_exempt": true` for a section whose body carries `ref:` lines consumed by project tooling; `"${LAZYCORTEX_PYTHON:-python3}" <js-cli> config-get jscf --key extra_docstring_sections` prints the registered ones.
   - The content rules for such sections live in the project overlay (`docs/guidelines/js/documenting_guidelines.md`), not in this canon. The checker enforces only order, list style, and the `ref_exempt` shield.
   - Order anchors (`"after"` / `"before"`) must name a built-in section or a previously declared entry; an unresolved anchor appends the section at the end of the prose order. A registered section is prose and always stands above the tags.
   - Registered sections with `"style": "definition"` are skipped by the private-name narrative check (D9), like the tag lines.

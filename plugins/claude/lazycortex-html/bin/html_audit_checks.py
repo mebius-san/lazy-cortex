@@ -146,23 +146,13 @@ _RULE_PREFIX = "lazy-html."
 # The first characters of a script that names its interpreter.
 _SHEBANG = b"#!"
 
-# The scaffold registry rule of a consumer, the heading its registry block stands under, the fence of that block,
-# and the key of this plugin in it.
-_SCAFFOLD_RULE_REL = Path(".claude") / "rules" / "lazy-core.scaffold.md"
-_REGISTRY_HEADING = "## Registry"
-_HEADING_PREFIX = "## "
-_FENCE = "```"
+# The scaffold registry file of a consumer, as the core plugin names it, and the key of this plugin in it.
+_SCAFFOLD_REGISTRY_REL = Path(".claude") / "scaffold.registry.json"
 _SCAFFOLD_KEY = "lazycortex-html"
 
 # The manifest that declares the plugin's templates, and the key of the templates in it.
 _SCAFFOLD_MANIFEST_REL = Path("templates") / "html" / "scaffold.entries.json"
 _KEY_TEMPLATES = "templates"
-
-# How the registry block writes a key: the end of a key line, the indentation of a template path, and the quotes a
-# key may stand in.
-_KEY_END = ":"
-_TEMPLATE_INDENT = "  "
-_QUOTES = "\"'"
 
 # A bin-path placeholder a wrapper template once carried, which a deployed wrapper must not hold.
 _PLACEHOLDER_RE = re.compile(r"\{\{[A-Z_]+_BIN_PATH\}\}")
@@ -212,6 +202,17 @@ _PLUGIN = "lazycortex-html"
 _CORE_PLUGIN = "lazycortex-core"
 _CORE_CLI_REL = Path("bin") / "lazycortex-core"
 _DISCOVER_ARGV = ( "agent-discover", "--cwd" )
+
+# Seconds a started core verb may run before the check reads it as failed to answer
+SUBPROCESS_TIMEOUT = 30
+
+# The core verb that prints the scaffold registry of a repository, the keys of its answer, and the status word of a
+# registry file the verb could not read.
+_LIST_ARGV = ( "scaffold", "list", "--scope", "project", "--cwd" )
+_KEY_STATUS = "status"
+_KEY_REGISTRY = "registry"
+_KEY_REASON = "message"
+_STATUS_ERROR = "error"
 
 # Keys of the answer of the discovery verb and of one agent record in it.
 _KEY_AGENTS = "agents"
@@ -587,7 +588,7 @@ class ScaffoldCheck:
   """
   Check that the consumer's scaffold registry lists every template of the plugin and the files exist.
 
-  The templates the plugin declares are looked for under the plugin's own key of the registry block and as files
+  The templates the plugin declares are looked for under the plugin's own key of the registry file and as files
   in the consumer's tree.
 
   Attributes:
@@ -605,36 +606,64 @@ class ScaffoldCheck:
     # the repository whose scaffold registry is read
     self.consumer_dir: Path = consumer_dir
 
+  def _list_registry(self) -> dict:
+    """
+    Ask the core plugin for the scaffold registry of the repository.
+
+    Notes:
+      - Starts the core plugin's command line.
+
+    Returns:
+      The verb's answer.
+
+    Raises:
+      CoreVerbError: If the core plugin cannot be located, its verb cannot be started or does not answer in time,
+        or its answer is not a JSON object.
+    """
+
+    # guard: without the core plugin nobody reads the registry
+    try:
+      core, _stage = html_locator.plugin_root(_CORE_PLUGIN, self.consumer_dir, sibling_base = PLUGIN_ROOT.parent)
+      done = subprocess.run([ sys.executable, str(core / _CORE_CLI_REL), *_LIST_ARGV, str(self.consumer_dir) ],
+                            capture_output = True, text = True, check = False, encoding = _ENCODING,
+                            timeout = SUBPROCESS_TIMEOUT)
+    except (html_locator.PluginNotFoundError, OSError, subprocess.TimeoutExpired) as error:
+      raise CoreVerbError(str(error)) from error
+
+    # the answer is one JSON object, printed whether the verb could read the registry file or not
+    try:
+      answer = json.loads(done.stdout)
+    except ValueError as error:
+      raise CoreVerbError(done.stderr.strip() or f"scaffold list printed no JSON answer ({error})") from error
+
+    # guard: an answer of another shape holds no registry
+    if not isinstance(answer, dict):
+      raise CoreVerbError("scaffold list printed no JSON object")
+    return answer
+
   def run(self) -> _Finding:
     """
     Compare the templates the plugin declares with the scaffold registry and the files of the consumer.
 
     Guarantees:
-      - Only a template path under the plugin's own key inside the registry block counts: the same path under
-        another key, or the key written outside the block, registers nothing.
+      - Only a template path under the plugin's own key of the registry file counts: the same path under another
+        key registers nothing.
 
     Notes:
-      - Reads the scaffold registry rule and the plugin's scaffold manifest, and looks for the template files.
+      - Reads the plugin's scaffold manifest, starts the core plugin's command line, and looks for the template
+        files.
 
     Returns:
       `FAIL` when the plugin's scaffold manifest cannot be read or does not hold `templates` as an object, or when
-      the scaffold registry rule cannot be read as UTF-8 text; `WARN` when the rule is missing, has no registry
-      block or its registry block carries no key of the plugin, the key lacks a template the plugin declares, or a
+      the scaffold registry file cannot be read as a registry; `WARN` when the core plugin cannot answer, the
+      registry file is missing or carries no key of the plugin, the key lacks a template the plugin declares, or a
       template file is absent from the consumer's tree; `PASS` otherwise. Each non-PASS finding ends with its
       repair route.
     """
 
     # Contract:
-    # Only a template path under the plugin's own key inside the registry block counts: the same path under
-    # another key, or the key written outside the block, registers nothing.
-
-    # the scaffold registry rule of the consumer
-    rule = self.consumer_dir / _SCAFFOLD_RULE_REL
-    rule_name = _SCAFFOLD_RULE_REL.as_posix()
-
-    # guard: with no scaffold rule nothing registers the templates
-    if not rule.is_file():
-      return make_finding(_WARN, f"{rule_name} is missing — {_ROUTE_REINSTALL}")
+    # Only a template path under the plugin's own key of the registry file counts: the same path under another
+    # key registers nothing.
 
     # the templates the plugin declares; a manifest that cannot be read is a broken plugin tree
     manifest_name = _SCAFFOLD_MANIFEST_REL.as_posix()
@@ -648,21 +677,30 @@ class ScaffoldCheck:
       return make_finding(_FAIL, f"the plugin's {manifest_name} does not hold `{_KEY_TEMPLATES}` as an object keyed "
                                  f"by template path — {_ROUTE_PLUGIN}")
 
-    # the registry rule holds the operator's own entries beside the plugins', so one that cannot be read is
-    # repaired by hand
+    # guard: a core plugin that cannot answer leaves the registry unread, and its reason is told
+    registry_name = _SCAFFOLD_REGISTRY_REL.as_posix()
     try:
-      text = rule.read_text(encoding = _ENCODING)
-    except (OSError, UnicodeError) as error:
-      return make_finding(_FAIL, f"{rule_name} cannot be read as UTF-8 text: {error}; {_ROUTE_BY_HAND}")
+      answer = self._list_registry()
+    except CoreVerbError as error:
+      return make_finding(_WARN, f"cannot ask {_CORE_PLUGIN} for the scaffold registry: {error} — {_ROUTE_CORE}")
 
-    # guard: the registry block carries the key of the plugin
-    if (listed := self.find_templates(text)) is None:
-      return make_finding(_WARN, f"the registry block of {rule_name} carries no `{_SCAFFOLD_KEY}` key — "
-                                 f"{_ROUTE_REINSTALL}")
+    # guard: the registry file holds the operator's own entries beside the plugins', so one that cannot be read is
+    # repaired by hand
+    if answer.get(_KEY_STATUS) == _STATUS_ERROR:
+      return make_finding(_FAIL, f"{registry_name} cannot be read as a registry: {answer.get(_KEY_REASON)}; "
+                                 f"{_ROUTE_BY_HAND}")
+
+    # what the plugin's own key lists; a repository with no registry file lists nothing
+    registry = answer.get(_KEY_REGISTRY)
+    listed = registry.get(_SCAFFOLD_KEY) if isinstance(registry, dict) else None
+
+    # guard: the registry carries the key of the plugin
+    if not isinstance(listed, dict):
+      return make_finding(_WARN, f"{registry_name} carries no `{_SCAFFOLD_KEY}` key — {_ROUTE_REINSTALL}")
 
     # every declared template stands under the key
     if (unlisted := [ template for template in declared if template not in listed ]):
-      return make_finding(_WARN, f"`{_SCAFFOLD_KEY}` in {rule_name} lacks: {', '.join(unlisted)} — "
+      return make_finding(_WARN, f"`{_SCAFFOLD_KEY}` in {registry_name} lacks: {', '.join(unlisted)} — "
                                  f"{_ROUTE_REINSTALL}")
 
     # every declared template is a file of the consumer
@@ -670,50 +708,6 @@ class ScaffoldCheck:
       return make_finding(_WARN, f"template files missing from the repository: {', '.join(absent)} — "
                                  f"{_ROUTE_REINSTALL}")
     return make_finding(_PASS, f"all {len(declared)} templates are registered under `{_SCAFFOLD_KEY}` and in place")
-
-  @staticmethod
-  def find_templates(text: str) -> set[str] | None:
-    """
-    Find the template paths the registry block lists under the key of the plugin.
-
-    Args:
-      text: Text of the scaffold registry rule.
-
-    Returns:
-      The template paths under the plugin's key, an empty set when the key lists none, or None when the rule has
-      no registry block or the block has no such key.
-    """
-
-    # the lines of the fenced block that follows the registry heading, up to the next heading
-    block: list[str] = []
-    in_section = False
-    in_block = False
-    for line in text.splitlines():
-      if in_block:
-        # guard: the closing fence ends the block
-        if line.startswith(_FENCE):
-          break
-        block.append(line)
-      elif in_section and line.startswith(_FENCE):
-        in_block = True
-      elif line.startswith(_HEADING_PREFIX):
-        in_section = line.strip() == _REGISTRY_HEADING
-
-    # the template paths are the keys one level under the key of the plugin
-    templates: set[str] | None = None
-    for line in block:
-      key = line.split(_KEY_END + " ")[0].rstrip().removesuffix(_KEY_END).strip().strip(_QUOTES)
-
-      # a line in the first column opens a key: the plugin's own starts the listing, any other ends it
-      if line[:1].strip():
-        # guard: the listing of the plugin's key is over
-        if templates is not None:
-          break
-        templates = set() if key == _SCAFFOLD_KEY else None
-      elif templates is not None and line.startswith(_TEMPLATE_INDENT) and line[len(_TEMPLATE_INDENT):][:1].strip() \
-          and line.rstrip().endswith(_KEY_END):
-        templates.add(key)
-    return templates
 
 
 # ----------------------------------------------------------------------------------------
@@ -1049,16 +1043,17 @@ class AgentModelsCheck:
       The verb's answer.
 
     Raises:
-      CoreVerbError: If the core plugin cannot be located, its verb cannot be started or refuses, or its answer is
-        not a JSON object.
+      CoreVerbError: If the core plugin cannot be located, its verb cannot be started, does not answer in time or
+        refuses, or its answer is not a JSON object.
     """
 
     # guard: without the core plugin nobody can tell which agents are dispatchable
     try:
       core, _stage = html_locator.plugin_root(_CORE_PLUGIN, self.consumer_dir, sibling_base = PLUGIN_ROOT.parent)
       done = subprocess.run([ sys.executable, str(core / _CORE_CLI_REL), *_DISCOVER_ARGV, str(self.consumer_dir) ],
-                            capture_output = True, text = True, check = False, encoding = _ENCODING)
-    except (html_locator.PluginNotFoundError, OSError) as error:
+                            capture_output = True, text = True, check = False, encoding = _ENCODING,
+                            timeout = SUBPROCESS_TIMEOUT)
+    except (html_locator.PluginNotFoundError, OSError, subprocess.TimeoutExpired) as error:
       raise CoreVerbError(str(error)) from error
 
     # guard: a verb that refused says why on its stderr

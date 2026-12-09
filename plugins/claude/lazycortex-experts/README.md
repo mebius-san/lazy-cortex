@@ -50,7 +50,7 @@ Requires these plugins from the same marketplace:
 
 | Skill | Description |
 |---|---|
-| `lazy-experts.audit` | Run when the operator asks whether this project's expert composition is still sound, or when an expert dispatch fails in a way that smells like config — an agent ref that does not resolve, a class-map role with no entry. Delegated from `lazy-core.doctor` Phase 3. Read-only; the fix is `/lazy-experts.install`. |
+| `lazy-experts.audit` | Run when the operator asks whether this project's expert composition is still sound, or when an expert dispatch fails in a way that smells like config — an agent ref that does not resolve, an aspect a role should not carry. Delegated from `lazy-core.doctor` Phase 3. Read-only; the fix is `/lazy-experts.install`. |
 | `lazy-experts.install` | Run when the operator asks to set up lazycortex-experts in a repo or to add or complete an expert class (`claude-plugin`, `game-dev`, `dotfiles`, `obsidian-plugin`, `data-pipeline`, `software-product`, `sci-fi`, `fantasy`), or when an expert dispatch fails because `lazy.settings.json` lacks its `experts` entry or model tier. `/lazy-experts.audit` only checks; this writes. |
 
 ## Documentation
@@ -58,7 +58,7 @@ Requires these plugins from the same marketplace:
 Step-by-step walkthroughs, troubleshooting decision-tree, and FAQ for the scenarios above:
 
 - [troubleshooting](https://github.com/mebius-san/lazy-cortex/blob/main/plugins/claude/lazycortex-experts/help/troubleshooting.md) — Common failure modes during lazycortex-experts setup — symptoms, likely causes, and fixes.
-- [faq](https://github.com/mebius-san/lazy-cortex/blob/main/plugins/claude/lazycortex-experts/help/faq.md) — Common questions about installing lazycortex-experts, the class map, composing specialists, auditing the composition, and the sixteen generic agents' lane boundaries.
+- [faq](https://github.com/mebius-san/lazy-cortex/blob/main/plugins/claude/lazycortex-experts/help/faq.md) — Common questions about installing lazycortex-experts, the class map and role-based aspects, composing specialists, auditing the composition, and the sixteen generic agents' lane boundaries.
 
 ## Agents
 
@@ -86,6 +86,12 @@ Step-by-step walkthroughs, troubleshooting decision-tree, and FAQ for the scenar
 | Command | Description |
 |---|---|
 | `lazy-experts.help` | Run when the operator asks what lazycortex-experts ships, which generic expert fits a piece of work, or how to assemble a named specialist from persona agents and aspects in `lazy.settings.json[experts]`. |
+
+## Rules
+
+| Rule | Description |
+|---|---|
+| `lazy-experts.expert-writing.md` | Authoring contract for experts and aspects — what belongs in an aspect, how aspects are assigned to roles, and what goes into an agent's text, a protocol, a skill or a plugin rule instead. |
 
 ## Installation
 

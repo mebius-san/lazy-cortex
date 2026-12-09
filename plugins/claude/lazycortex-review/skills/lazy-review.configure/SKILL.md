@@ -5,7 +5,7 @@ allowed-tools: Read, Edit, Write, AskUserQuestion, Bash(ls *), Bash(mktemp), Bas
 ---
 # lazy-review.configure
 
-Interactive wizard. Adds (or appends to) `review.classes` in `.claude/lazy.settings.json` for the consumer's first or next document class — globs, writer groups, sections, marker style — all of which are genuine project config that cannot be derived. The wizard is **read-first**: every value already persisted in the settings file is honoured silently and the matching question is skipped; only values with nothing on record are asked. Calls the configure pipeline one question at a time via `AskUserQuestion`.
+Interactive wizard. Writes the consumer's first or next document class into `review.classes` in `.claude/lazy.settings.json` — globs, writer groups, sections, marker style — all of which are genuine project config that cannot be derived. The wizard is **read-first**: every value already persisted in the settings file is honoured silently and the matching question is skipped; only values with nothing on record are asked. Calls the configure pipeline one question at a time via `AskUserQuestion`.
 
 Prerequisite: `/lazy-review.install` has run (the settings file exists).
 
@@ -150,7 +150,7 @@ If section writers (`experts.validation` / `experts.terminal`) are already recor
       - Answers: the selected expert — stored as `name` with `repo: "."` and `role: <umbrella>`; persisted in Phase 5; never re-asked for this section
       AskUserQuestion: header "Section writer", question "Which registered expert writes into section `<section-id>` (`<heading>`) of the `<token>` class?", single-select over the registry, each option's description from the catalog entry.
       ```
-   f. Add to the in-memory settings: `experts.<umbrella>.<section-id> = {"name": ..., "repo": ".", "role": <umbrella>, "section": <heading from step c>, "position": <top|bottom>}` (`role` defaults to the umbrella name — `validation` or `terminal`; operators running specialized persona routing may replace it with any other string — the agent receives it in `request.json.role`).
+   f. Add to the in-memory settings: `experts.<umbrella>.<section-id> = {"name": ..., "repo": ".", "role": <umbrella>, "section": <heading from step c>, "position": <top|bottom>}` (`role` defaults to the umbrella name — `validation` or `terminal`; operators running specialized persona routing may replace it with any other string — the agent receives it in `request.json.role`). A validation slot may also carry `when`, a condition in plain words under which the coordinator wakes that validator; this wizard never asks for it, and the operator writes it into the settings by hand.
 4. Goto 1.
 
 Outcome: `collected` (asked) or `read-from-record` (every writer group reused from a persisted class).

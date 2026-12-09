@@ -5,8 +5,6 @@ import ast
 import os
 import re
 import sys
-# noinspection PyCompatibility
-import tomllib
 from pathlib import Path
 
 from collections import defaultdict
@@ -56,16 +54,19 @@ def load_config() -> dict:
   Load configuration from the nearest `pyproject.toml` between the working directory and its checkout's root.
 
   Guarantees:
-    - Returns an empty dict, never raises, when `pyproject.toml` is missing or carries no
-      `[tool.toi]` section.
+    - Returns an empty dict, never raises, when `pyproject.toml` is missing, carries no
+      `[tool.toi]` section, or cannot be used.
+    - A `pyproject.toml` that cannot be used is reported by one line on stderr naming the file
+      and the reason.
 
   Returns:
     Configuration dictionary for the toi tool.
   """
 
   # Contract:
-  # Returns an empty dict when `pyproject.toml` is missing or carries no `[tool.toi]` section;
-  # never raises for either condition.
+  # Returns an empty dict when `pyproject.toml` is missing, carries no `[tool.toi]` section, or cannot
+  # be used; never raises for any of these conditions. A file that cannot be used is reported by one
+  # line on stderr naming the file and the reason.
 
   # the nearest project config from the working directory up to the checkout root, so a nested subproject keeps
   # its own
@@ -75,12 +76,9 @@ def load_config() -> dict:
   if found is None:
     return {}
 
-  # the whole manifest is parsed because tomllib offers no partial read
-  with open(found / 'pyproject.toml', 'rb') as fle:
-    data = tomllib.load(fle)
-
-  # only this tool's own section is of interest; an absent section means default behaviour
-  return data.get('tool', {}).get('toi', {})
+  # only this tool's own section is of interest; an absent section, or a file that cannot be used and was
+  # reported as such, means default behaviour
+  return pcf.read_tool_section(found / 'pyproject.toml', 'toi') or {}
 
 
 # ----------------------------------------------------------------------------------------

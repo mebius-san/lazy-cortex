@@ -14,6 +14,7 @@ The rules every data file follows beyond what a check proves — one way to writ
 | Extension | Variant | What it accepts beyond strict JSON |
 |---|---|---|
 | `.json` | strict JSON (RFC 8259) | nothing |
+| `.webmanifest` | strict JSON (a Web App Manifest) | nothing |
 | `.jsonc` | JSON with comments | `//` and `/* */` comments, a trailing comma |
 | `.json5` | JSON5 | comments, a trailing comma, unquoted keys, single-quoted strings and the rest of JSON5 |
 | `.jsonl` | JSON Lines | one strict JSON value per line |
@@ -65,7 +66,7 @@ Wrong — two members on one line, a space before a colon:
 
 ### Line length, blank lines, whitespace (`line-length`, `blank-lines`, `whitespace`)
 
-- At most `max_line_length` characters (`[data.dcf]` of `project.toml`); a line whose overflow is one unbreakable token is accepted.
+- At most `max_line_length` characters — the limit `"${LAZYCORTEX_PYTHON:-python3}" <data-cli> config-get dcf --key max_line_length` prints (`<data-cli>` is the plugin's `bin/lazycortex-data` file under the root `"${LAZYCORTEX_PYTHON:-python3}" cli/cortex/lazy_data_locator.py root lazycortex-data` prints); a line whose overflow is one unbreakable token is accepted.
 - Exactly one blank line separates two logical blocks. Two blank lines in a row never occur, the file never starts with one, and none stands directly before a line that closes a bracket.
 - No trailing whitespace. The file ends with exactly one newline.
 - The content of a JSON5 string continued over a line break is the author's own layout and is not checked.

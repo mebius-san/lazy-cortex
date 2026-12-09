@@ -24,7 +24,7 @@ This skill has 4 ordered steps. The executing agent MUST NOT skip, merge, reorde
 
 First question, always: does this need to be a separate daemon at all?
 
-Check whether the target repository is driven by the lazycortex runtime — `.claude/lazy.settings.json` with a `routines` section, or a `com.lazycortex.runtime.*` supervisor unit for the checkout. If it is, the answer is a **routine**: register the periodic work via `/lazy-routine.register` (type `subprocess`, `schedule`, `git`, `inbox`, or `md-scan`) and let the existing daemon drive it — it already carries the rate-limit guard, serial scheduling, git discipline, and the error ledger. Do not write a second daemon next to a running one.
+Check whether the target repository is driven by the lazycortex runtime — `Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-core" settings-get routines --verbatim --cwd <repo>)` prints its `routines` section and not `null`, or a `com.lazycortex.runtime.*` supervisor unit exists for the checkout. If it is, the answer is a **routine**: register the periodic work via `/lazy-routine.register` (type `subprocess`, `schedule`, `git`, `inbox`, or `md-scan`) and let the existing daemon drive it — it already carries the rate-limit guard, serial scheduling, git discipline, and the error ledger. Do not write a second daemon next to a running one.
 
 A routine reports its failures through the runtime, never through a mechanism of its own: a failed run exits non-zero and the daemon records it in the error ledger, and a failure an exit code cannot express goes into the ledger through the core CLI verb `error-record`. A routine keeps no error file, no error sidecar and no alerting of its own.
 

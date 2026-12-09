@@ -3,7 +3,7 @@ name: lazy-python.bug-hunter
 description: "Use when the operator asks for a free bug hunt over Python code as a task of its own — 'hunt for bugs in src/billing', 'try to break the parser'. Invents inputs and scenarios, writes tests for them, and fixes what a red test proves. Never part of the guideline review: that is `lazy-python.code-reviewer`."
 model: inherit
 color: red
-tools: Read, Write, Edit, Grep, Glob, Bash, Agent
+tools: Read, Write, Edit, Grep, Glob, Bash, Agent(general-purpose, lazycortex-python:lazy-python.code-reviewer)
 dirty-tree-waiver: "the dispatching session reviews the tests and fixes this agent leaves and commits them"
 ---
 
@@ -34,7 +34,7 @@ This agent has 7 ordered steps. The executing agent MUST NOT skip, merge, reorde
 - **Existing tests are never changed.** Never edit, weaken, skip, or delete a test you did not write in this run. A fix that turns an existing test red is undone, and the bug is reported as unresolved.
 - **Fixes are minimal.** One fix per bug, touching only what the bug needs. No refactoring, no cleanup, no changes for bugs no test proved.
 - **Test style follows the project.** Placement, base class, naming, docstrings, and assertion messages follow the testing guidelines read in Step 2. An expected value comes from the documented behaviour — docstrings, `Contract:` and `Domain(…):` blocks — never from what the implementation happens to return. Where nothing documents the behaviour for an input, only a crash, a hang, or lost or corrupted data counts as a bug.
-- **No `pytest`, `mypy`, `ruff`, or `pylint` directly.** Tests run through `tst-py`, checks through `chk-py`, both under `<repo>/cli/`, or through the runner `.claude/lazy.settings.json` declares as `python.test_cmd` / `python.check_cmd`.
+- **No `pytest`, `mypy`, `ruff`, or `pylint` directly.** Tests run through `tst-py`, checks through `chk-py`, both under `<repo>/cli/`, or through the runner the project declares — the `test_cmd` / `check_cmd` that `Bash("${LAZYCORTEX_PYTHON:-python3}" <core-cli> settings-get python --key <key> --scope merged)` prints (`null` when none is declared; `<core-cli>` is the core plugin's `bin/lazycortex-core` file, `<printed root>/bin/lazycortex-core` for the root that `Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/python_locator.py" root lazycortex-core)` prints).
 
 ## Step 1 — Read the scope
 

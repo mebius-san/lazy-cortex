@@ -128,6 +128,7 @@ Resolution follows the rules of `lazy-core.guidelines-contract.md` § 3.3: a plu
 ```
 
 - `--cwd` — the repository root the request's paths are relative to.
+- A consumer waits a bounded time for the answer (`lazycortex-wiki`: 60 seconds for the whole request). A provider that has not answered by then is read as a failed call, exactly as one that could not start.
 - stdin — one JSON object:
 
 ```json

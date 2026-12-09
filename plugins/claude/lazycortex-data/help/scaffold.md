@@ -12,14 +12,14 @@ source_skills:
   - data/json5-template.json5
   - data/jsonl-template.jsonl
   - data/scaffold.entries.json
-last_regen: 2026-12-03
-source_sha: 31681c463e981d291b4c04585087b26f3697c0d4
-surface_sha: ca5c6f78187ccbc0b51c3bdd49559c6e76e70ef2dd04e6a802c945f3c650ea87
+last_regen: 2026-12-09
+source_sha: 3a9c67460f2c9c5f69c8927e4439e20a61383492
+surface_sha: 57fe27e04448d87049ab32d39be827f725177fb49cad84b2ce9d835679499342
 ---
 
 # Scaffold
 
-A new data file is easiest to get right when it starts from the right shape. This block gives every data format the plugin covers a small starter template, so a YAML, TOML, JSON, JSONC, JSON5 or JSON Lines file begins with the structure the canon expects instead of an empty buffer. You do not run anything to use it: after install, creating a file whose name matches a registered pattern starts from the template for that format.
+A new data file is easiest to get right when it starts from the right shape. This block gives every data format the plugin covers a small starter template, so a YAML, TOML, JSON (including `.webmanifest`), JSONC, JSON5 or JSON Lines file begins with the structure the canon expects instead of an empty buffer. You do not run anything to use it: after install, creating a file whose name matches a registered pattern starts from the template for that format.
 
 ## What's in this block
 
@@ -29,12 +29,12 @@ A new data file is easiest to get right when it starts from the right shape. Thi
 - `toml-template.toml` serves `.toml` files. It holds the same purpose comment and a single `name = "example"` key.
 - `jsonc-template.jsonc` serves `.jsonc` files. It holds the purpose comment in `//` form above an object with one `name` key.
 - `json5-template.json5` serves `.json5` files. It has the same shape as the JSONC template.
-- `json-template.json` serves `.json` files. It is an empty object, because plain JSON has no comments, so there is no place for a purpose comment.
+- `json-template.json` serves `.json` and `.webmanifest` files. It is an empty object, because plain JSON has no comments, so there is no place for a purpose comment.
 - `jsonl-template.jsonl` serves `.jsonl` files. It is a single empty object on one line, the shape of one JSON Lines record.
 
 In the formats that have comments, the first line is a placeholder purpose comment. It shows where the canon wants the file's purpose stated; replace it with what the file is for, and replace the `name` key with your real content.
 
-**The registration list.** `scaffold.entries.json` is the plugin's list of which file patterns each template serves: `**/*.yaml` and `**/*.yml` for the YAML template, and one `**/*.<extension>` pattern for each of the other five. It is what install hands to `lazy-core.scaffold` so the templates are registered under the plugin's own key.
+**The registration list.** `scaffold.entries.json` is the plugin's list of which file patterns each template serves: `**/*.yaml` and `**/*.yml` for the YAML template, `**/*.json` and `**/*.webmanifest` for the JSON template, and one `**/*.<extension>` pattern for each of the other four. It is what install hands to `lazy-core.scaffold` so the templates are registered under the plugin's own key.
 
 ## How they work together
 

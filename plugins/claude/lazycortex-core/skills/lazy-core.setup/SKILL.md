@@ -55,7 +55,7 @@ The script prints one summary line, optionally followed by per-section upgrade l
 
 - `migrated: 0 sections (6 up-to-date)` — no migrations needed (also the result when the settings file is absent — every section starts at its current version).
 - `migrated: 2 sections (4 up-to-date)` followed by `  review: v1 -> v2` etc. — ladder applied.
-- `  unmigrated: <section> in <overlay path> — …` — a section of `.claude/lazy.settings.local.json` with no `_version`, no same-named section with content in the tracked file (a section holding only its `_version` does not count), and data that does not tell its version; the ladder left it as stored and names it again on every run until it is stamped. The line names the fix: stamp `_version` in that overlay section and run the migration again.
+- `  unmigrated: <section> in <overlay path> — …` — a local-overlay section with no `_version`, no same-named section with content in the tracked file (a section holding only its `_version` does not count), and data that does not tell its version; the ladder left it as stored and names it again on every run until it is stamped. The line names the fix: stamp `_version` in that overlay section and run the migration again.
 
 Capture the summary line, any per-section lines and every `unmigrated:` line for the Step 6 report.
 

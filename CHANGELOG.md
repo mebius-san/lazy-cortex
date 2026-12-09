@@ -4,6 +4,20 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 
 ## lazycortex-core
 
+### 15.0.0 — 2026-12-09 UTC
+
+- **Breaking:** The scaffold registry no longer lives as a `## Registry` block inside `.claude/rules/lazy-core.scaffold.md`. It moves to the tracked file `.claude/scaffold.registry.json`, and the rule is replaced by a short text with no registry. Your update moves every key of the block, your `_local` entries included, into that file, and keys the file already holds win. `/lazy-core.setup` applies it.
+- **Breaking:** The whole `sandbox` settings section is now read only from the local overlay `.claude/lazy.settings.local.json`. A `sandbox` section in the tracked `.claude/lazy.settings.json` is ignored, so a job can no longer loosen its own confinement. Your update merges the tracked section into the local overlay, and into the overlay of a daemon checkout on this host if there is one. Keys an overlay already sets are never overwritten. It then removes the section from the tracked file of this checkout. `/lazy-core.setup` applies it.
+- The scaffold registry is a file of its own, and a new lookup command finds the template for a new file.
+- A job's input is now a list of links in `request.json`, and the runtime embeds the entries marked for embedding when the job is claimed.
+- An inline entry of a job bundle can be marked for embedding.
+- The request reaches the expert as text, and a protocol can be marked for embedding.
+- Memory notes of an expert are written in English, and the memory persona aspect asks for no command. A note in another language is rewritten in English when a job updates it.
+- A service agent can declare `aspects: false`, and an agent's `tools` may list the subagent types it dispatches.
+- Every expert job caps skill descriptions in its listing at 512 characters, and the runtime reads an agent's `tools` aware of parentheses.
+- Install registers a repository's own agent under its bare name, the form the runtime reads.
+- The orphan sweep reports a worktree directory as removed only when git actually removed it.
+
 ### 14.0.1 — 2026-12-06 UTC
 
 - Fixed expert jobs failing to load their agent: a job now also keeps enabled every plugin that its kept plugins depend on, so Claude Code can find the expert's agent.
@@ -945,6 +959,22 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 
 ## lazycortex-specs
 
+### 18.0.0 — 2026-12-09 UTC
+
+- **Breaking:** Review classes that write or validate spec documents get a new `product-chain.json` context entry, and the `code-plan` class gets a `runners.json` entry. Experts run without a shell, so they need these files to see the project's check and test commands and the system documents of the whole product chain. Install seeds them on new classes only. `/lazy-core.setup` adds the missing entries to existing classes in `.claude/lazy.settings.json` and in `.claude/lazy.settings.local.json` if it exists. Entries you wrote yourself are left as written.
+- **Breaking:** The report, test plan, system test plan and bug review classes now name the `lazycortex-experts:lazy-experts.work-journal-job` playbook in their `protocols`. It gives the writers of these records their wording rules. Install names it on new classes only. `/lazy-core.setup` adds it to existing classes in `.claude/lazy.settings.json` and in the local overlay if it exists. Other protocols and keys stay as written.
+- **Breaking:** The `code-plan`, `test-plan` and `system-test-plan` classes now carry the design authors as validators, so a plan is checked against the approved design. The designer validates all three, and the ui-designer validates `code-plan` when the product has ui-design material. Install seeds them on new classes only. `/lazy-core.setup` adds the missing validators to existing classes in `.claude/lazy.settings.json` and in the local overlay if it exists. Validators you wired yourself stay as written, and no document changes stage.
+- Every role in a release now gets the whole design material, and the plan has to cite the attachments. Before this, a plan that named the design in one general line could be approved, and the build then made its own interface instead of the approved one.
+- A release's Build and Test jobs, and their continuations, now get their protocol, source, work journal and computed input as ready text. The test run also gets the test protocol, and these jobs name the experts' work-journal protocol.
+- The request review class now names the project's single interpreter.
+- A spec coordinator now gets its playbooks, the trigger's slice and the note as text, and the coherence check gets its document and protocol as text. The coordinators and the coherence checker list the subagent types they dispatch and declare `aspects: false`, and both coordinators issue their independent reads in the first message of a wake. Together these make wakes cheaper.
+- An operator's edit that changes only a document's text no longer wakes the spec coordinator.
+- The signals protocol declares the three outcomes of a coordinator job, and the coordinator writes exactly those.
+- Plan and research writers now get the project's runners and the product chain as job context. Every seeded review class carries the product chain, and the skills read settings through CLI verbs.
+- A document seeded at the empty stage now carries the `spec/empty` tag instead of its template's stage tag.
+- `/lazy-spec.sync-with-code` now marks fully implemented assets as done. Its gate and key writers can leave their writes uncommitted for you to review.
+- The audit now reports an asset whose state contradicts its documents or gates, and a parked asset whose state disagrees with them. The doctor queues a coordinator recheck for these assets. The coordinator also keeps the `spec_state` table in its own body, and `note-set-key` now takes the note path.
+
 ### 17.1.1 — 2026-12-06 UTC
 
 - Spec coordinators now receive the shared playbook plus only the slice for the event that woke them, and read the split protocol parts, so each job runs on less context.
@@ -1520,6 +1550,12 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 
 ## lazycortex-obsidian
 
+### 7.1.0 — 2026-12-09 UTC
+
+- The icon-map merge is now three-way. It compares your map and the shipped template against a snapshot of the template your map was last merged from. A value only the template changed is taken, and a key the template dropped that you never touched is removed. You are asked only about keys both sides changed. A map with no snapshot yet merges the old two-way way and gets its snapshot once the merged map is in place.
+- A plugin directory that the environment exports but that is no longer on disk no longer hides the installed copy of that plugin. Its icon rules apply again, and the run names each stale directory on stderr.
+- The tag-page agent lists the subagent types it may dispatch, so a session started for it no longer loads the listing of every other agent.
+
 ### 7.0.7 — 2026-12-06 UTC
 
 - `lazy-obsidian.iconize-sync` now tells a broken plugin resolve (no plugin directory found) apart from a normal vault whose plugins ship no icon registry. The diagnostic gives per-stage directory counts, and paths that no longer exist on disk are not counted.
@@ -1834,6 +1870,10 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 
 ## lazycortex-diagram
 
+### 2.1.5 — 2026-12-09 UTC
+
+- Both diagram drawing agents (mermaid and ascii) now list the only subagent types they may dispatch, so a session started for one of them no longer loads the listing of every other agent and starts lighter.
+
 ### 2.1.4 — 2026-12-06 UTC
 
 - The diagram writer guide now points at the split markdown protocol parts, so the draw and fix writers find the rules they are told to follow.
@@ -1961,6 +2001,16 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 - Initial scaffold. Format-agnostic diagram engine: planner skill + per-format writer agents (mermaid, ascii, more later). Picks kind and format from request context, ships exemplar templates plus an authoring contract, and bundles a fixture-based regression suite.
 
 ## lazycortex-review
+
+### 6.17.7 — 2026-12-09 UTC
+
+- A validator slot can now carry a `when` condition. The coordinator judges it before waking the validator, and the audit checks the condition's shape.
+- The collect routine now lands a finished job and takes the next move itself when the class and the document's frontmatter alone decide it. It hands every other case to the coordinator together with what landed. A coordinator wake can carry that landing, a retried wake keeps it, and the landing playbook comes with it.
+- The context verbs of a review class now answer for its validators and terminal writers too, and never for a repair.
+- Fixed: a main writer's answer written before an operator commit is now discarded at landing instead of overwriting that commit.
+- Fixed: a failed job's reason and dispatch warnings now go to the decision trace and never to History.
+- Fixed: sanitize now wakes the coordinator once more when its job on an operator action ended without a result.
+- Faster, lighter review runs: writers and validators get the document and the review protocol embedded as text, and the coordinator gets its playbook, slice and document the same way. The coordinator issues its independent reads in the first message of a wake, and it lists the subagent types it dispatches. The review protocol (version 16) asks for a context file only when the decision at hand touches it.
 
 ### 6.17.6 — 2026-12-06 UTC
 
@@ -2302,6 +2352,11 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 
 ## lazycortex-observe
 
+### 2.5.0 — 2026-12-09 UTC
+
+- The runtime dashboard shows the open jobs graph second, right under the daemons table.
+- The runtime dashboard no longer shows the open-incidents total. The table of open incidents and every panel below it move up into its place.
+
 ### 2.4.0 — 2026-12-06 UTC
 
 - `lazy-observe.install` now delivers the runtime alert rules to Grafana, `lazy-observe.audit` checks that they are in place, and `lazy-observe.uninstall` retires them.
@@ -2494,6 +2549,15 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 - Initial scaffold. Ship lazycortex-core runtime metrics to a Prometheus-compatible observer (Grafana Alloy or OpenTelemetry Collector) — vendor-neutral, observer-server-blind, headless-portable.
 
 ## lazycortex-experts
+
+### 4.0.0 — 2026-12-09 UTC
+
+- **Breaking:** Aspects are now assigned by role, and the interpreter becomes one expert per project, `common.interpreter`. After you update, your `lazy.settings.json` and `lazy.settings.local.json` still hold the old entries. Those entries name the retired `lazy-experts.terms-aspect` and `lazy-experts.structure-aspect`, carry aspects their role no longer needs, and keep one `<domain>.interpreter` per class. Run `/lazy-core.setup` to apply migration step `003-aspects-by-role`. It removes the retired and surplus aspects, merges the per-class interpreters into `common.interpreter`, and repoints `request` review classes at it. Interpreter entries you keep in the local overlay are reported and left for you to move by hand.
+- Aspects are assigned by role from a table the plugin ships, so each expert carries only the aspects that govern its own work.
+- Six agents (debugger, developer, editor, interpreter, reviewer, tester) carry the instructions they took from aspects their role no longer needs.
+- Job playbooks now state what a work journal or a report holds, how it is worded and how it travels back.
+- Experts take the project's runners and the product chain from their job or a CLI verb, never from the settings file.
+- The `claude-plugin` aspect names the scaffold registry file and the lookup command. The `research` aspect says what an expert does when the specs plugin is not found.
 
 ### 3.1.2 — 2026-12-06 UTC
 
@@ -2789,6 +2853,15 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 - `lazy-experts.install` skill and `lazy-experts.help` command are included: `install` registers the plugin's agents and aspects into the active project; `help` surfaces available experts and usage patterns.
 
 ## lazycortex-python
+
+### 8.2.0 — 2026-12-09 UTC
+
+- A package `__init__` may now export names through wildcard imports, or through explicit imports with `__all__`. The `init_export_style` setting pins one layout.
+- New `config-get` command prints the project's `pcf` checker settings together with the checker's defaults. It refuses a file it cannot read.
+- A `pyproject.toml` that the `pcf` and `toi` checkers cannot use is now reported in one line. The check then runs on the checkers' defaults instead of ending in a traceback.
+- The install and the audit now find PyCharm's `inspect.sh` the same way the inspection run does. They no longer report a usable PyCharm as missing.
+- The audit's scaffold check now reads the scaffold registry from its file through the core scaffold command.
+- The audit now gives a core verb and the node version probe 30 seconds each, instead of waiting forever.
 
 ### 8.1.0 — 2026-12-06 UTC
 
@@ -3176,6 +3249,15 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 
 ## lazycortex-wiki
 
+### 5.4.0 — 2026-12-09 UTC
+
+- Curator jobs now process a batch of nodes in one job and answer for all of them at once, which speeds up classification and See-also linking. Batching is always on, with limits set in code. Settings can only override them. Related fixes make the curator resolve See-also paths from the catalog's directory and accept pins in catalog form. `apply-node --from` now refuses a target outside the catalog or the node's pins. The curator waits up to 10 minutes for `apply-batch`, and `relink-all` reports a failed batch dispatch.
+- See-also candidates are now predicted from the links already made, using shared neighbours and reach over the graph, so linking suggestions improve as the wiki grows.
+- A language plugin that doesn't answer within 60 seconds is treated as a failed call, so the domain scan no longer hangs.
+- Domain documents now list unfinished code separately from discrepancies. A `TODO` or `TMP` note in the described code marks the document stale.
+- Domain documents no longer get a Terms section. Documents written earlier keep it until they are regenerated, and no migration step is needed.
+- The `lazy-wiki.terms` and `lazy-wiki.structure` skills now return the rules a writer follows along with their answers. The navigation rule sends a writer to the terms skill before naming a concept.
+
 ### 5.3.1 — 2026-12-06 UTC
 
 - Fixed: `/lazy-wiki.install` and the domain-spec writer now use the split markdown prose protocol (`lazy-core.markdown-prose`) instead of the retired `lazy-core.markdown-style`. The `lazy-wiki.scan`, `lazy-wiki.relink-weekly`, `lazy-wiki.domain-scan` and `lazy-wiki.domain-full` routines attach it, and the writer defines each new concept by one sentence at its first use.
@@ -3534,6 +3616,13 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 
 ## lazycortex-js
 
+### 1.1.0 — 2026-12-09 UTC
+
+- New `config-get` verb prints the JavaScript checker settings together with the checker's defaults.
+- `chk-js` no longer runs the eslint and cmp phases on paths listed in `jscf.exclude`.
+- The knowledge-blocks parser gets 45 seconds per request. A parser that hangs is stopped and the request is refused instead of waiting forever.
+- `lazy-js.audit` is more robust. Its scaffold check now reads the scaffold registry through the core scaffold command. The audit's core verb and the node version probe each get 30 seconds instead of waiting forever.
+
 ### 1.0.2 — 2026-12-06 UTC
 
 - `/lazy-js.install` now refuses a relative, missing or nested project root, and requires `--outside-git` when run outside a git repository.
@@ -3574,6 +3663,12 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 
 ## lazycortex-html
 
+### 2.1.0 — 2026-12-09 UTC
+
+- New `config-get` verb prints the `hcf` checker settings together with the checker's defaults, so you can see what is in effect without opening a config file.
+- The audit's scaffold check now reads the scaffold registry from its file through the core scaffold command.
+- The audit no longer hangs when a core verb does not answer: each core call gets 30 seconds, then the check reports a failure.
+
 ### 2.0.2 — 2026-12-06 UTC
 
 - `lazy-html.install` now refuses a relative, missing or nested project root, and needs `--outside-git` to run outside a git repository.
@@ -3612,6 +3707,14 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 - Initial scaffold. HTML and template markup discipline as a plugin: rules, reference guidelines, a markup checker, and the HTML language provider for other lazycortex plugins.
 
 ## lazycortex-data
+
+### 0.2.0 — 2026-12-09 UTC
+
+- A `.webmanifest` file is now checked as JSON. A file you name that cannot be checked stops the run instead of being skipped. The new `--format` option names the format of a file whose ending names none.
+- New `config-get` command prints the project's data-check settings, and the guidelines, rule and agent texts now point to it instead of telling you to open a settings file.
+- The audit's scaffold check now reads the scaffold registry from its file through the core scaffold command.
+- The audit gives each core command it starts 30 seconds to answer, then reports a failure. It no longer waits forever.
+- The plugin's agents now list the subagent types they may dispatch, so a session started for one of them no longer carries the listing of every other agent. The code reviewer also declares `aspects: false`.
 
 ### 0.1.2 — 2026-12-06 UTC
 

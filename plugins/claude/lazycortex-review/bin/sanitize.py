@@ -1,7 +1,7 @@
 """
 Sanitizer for stuck review-loop state, run by the daily `lazy-review.sanitize` routine.
 
-Repairs ONLY the three file-provable stuck states named by `state-sanitizers-design.md` — a
+Repairs ONLY the four file-provable stuck states of the review loop — a
 finding with any doubt in it reads as not-a-problem and is left exactly as found:
 
 - **Lost writer wake**: the sidecar's `active_job` marker names a bundle that reached a terminal
@@ -12,6 +12,13 @@ finding with any doubt in it reads as not-a-problem and is left exactly as found
   (kept in place for the DONE-without-payload shape, which the coordinator judges off the stuck
   marker per `collect_ops`'s contract), raise the `job-done` pending wake, and dispatch the
   coordinator directly.
+- **Lost coordinator wake**: the sidecar's coordinator job, dispatched for an operator action, ended
+  in error, died or was cancelled, and the cursor `last_seen_sha` still stands on an operator commit
+  that no coordinator commit answered. A job whose record vanished from disk is never counted as
+  lost. Repair: dispatch the coordinator again once per such cursor, remembered in the sidecar's
+  `retried_sha` only when the coordinator was actually dispatched — a live coordinator that owns the
+  document spends nothing — so a failed repair is never repeated and stays in the error ledger for
+  the operator.
 - **Orphaned review**: a document carries `review_active: true` while nothing can ever move it —
   no live coordinator job, no tracked writer job, no pending wake, and the banner is not one of
   the operator-waiting states (`ready` / `action-needed`, where silence is
@@ -68,6 +75,9 @@ import job_markers as _job_markers  # noqa: E402  # pylint: disable=import-error
 # sys.path
 # pylint: disable-next=import-error,wrong-import-position
 from keys import JobFile, JobKey, JobMarker, JobStatus, Outcome, ReviewKey  # noqa: E402
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
+from keys import BotIdentity  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 
 
 # Bundle-state token for an `active_job` marker whose job directory left no trace on disk —
@@ -79,6 +89,11 @@ _STATUS_VANISHED = "vanished"
 _OPERATOR_WAITING_STATES = frozenset({
     _banner.State.READY, _banner.State.ACTION_NEEDED,
 })
+
+# The marker every bot identity's address carries; a commit by any other author is an operator action.
+_BOT_EMAIL_MARKER = "@bot."
+# The decoding-error policy of a git query: a byte that is not UTF-8 is replaced, never a crash.
+_DECODE_ERRORS = "replace"
 
 # The `true` literal `frontmatter.parse`'s raw string values are compared against.
 _BOOL_TRUE = "true"
@@ -209,6 +224,200 @@ def _repair_lost_wake(repo: Path, doc: Path, entry: dict) -> bool:
   return True
 
 
+def _read_request_payload(jdir: Path | None) -> dict:
+  """
+  Read the payload a job bundle was queued with.
+
+  Notes:
+    - Reads the bundle's `request.json` from disk and changes nothing.
+
+  Args:
+    jdir: The job bundle directory, or `None` for a vanished bundle.
+
+  Returns:
+    The `request.json` payload, or an empty mapping when the bundle is gone or its request cannot be read.
+  """
+  # guard: a vanished bundle has no request left to read
+  if jdir is None:
+    return {}
+
+  # `ValueError` covers both a JSON syntax error and bytes that are not UTF-8 text
+  try:
+    request = json.loads((jdir / JobFile.REQUEST).read_text(encoding = "utf-8"))
+  except (OSError, ValueError):
+    return {}
+
+  # a request that is no object, or carries no object payload, names nothing
+  payload = request.get(JobKey.PAYLOAD) if isinstance(request, dict) else None
+  return payload if isinstance(payload, dict) else {}
+
+
+def _query_git_lines(repo: Path, *args: str) -> list[str] | None:
+  """
+  Run one read-only git query and return its output lines.
+
+  Notes:
+    - Spawns a `git` subprocess in the repository root; the repository is never modified.
+    - Output that is not UTF-8 is decoded with replacement characters, never an error.
+
+  Args:
+    repo: Repository root.
+    args: The git arguments.
+
+  Returns:
+    The non-empty output lines, or `None` when git fails.
+  """
+  # output that is not UTF-8 is decoded with replacement characters, never a crash
+  proc = subprocess.run([ "git", *args ], cwd = str(repo), capture_output = True, text = True, check = False,
+                        encoding = "utf-8", errors = _DECODE_ERRORS)
+
+  # guard: a failed query proves nothing, and its output is not parsed
+  if proc.returncode != 0:
+    return None
+  return [ line for line in proc.stdout.splitlines() if line ]
+
+
+def _query_unanswered_operator_commit(repo: Path, doc: Path, cursor: str) -> bool:
+  """
+  Tell whether the commit the coordinator cursor stands on is an operator action no coordinator commit answered.
+
+  Notes:
+    - Runs read-only `git` subprocess queries against the repository; nothing is modified.
+
+  Args:
+    repo: Repository root.
+    doc: The document's absolute path.
+    cursor: The `last_seen_sha` the coordinator watch stamped.
+
+  Returns:
+    True when the cursor's commit has a non-bot author and no commit by the coordinator touches the document after
+    it; False on any doubt.
+  """
+  # guard: the cursor's commit must be readable
+  # waiver: git command-line arguments, not reusable domain keys
+  if not (author := _query_git_lines(repo, "show", "-s", "--format=%ae", cursor)):
+    return False
+
+  # a commit authored by a bot is no operator action
+  if _BOT_EMAIL_MARKER in author[0]:
+    return False
+
+  # the authors of every later commit touching the document
+  # waiver: git command-line arguments, not reusable domain keys
+  later = _query_git_lines(repo, "log", "--format=%ae", f"{cursor}..HEAD", "--", str(doc.relative_to(repo)))
+  return later is not None and BotIdentity.COORDINATOR_EMAIL not in later
+
+
+def _repair_lost_coordinator(repo: Path, doc: Path, entry: dict) -> bool:
+  """
+  Dispatch the coordinator again when its job on an operator action ended without a result.
+
+  The tracked coordinator job must have ended in error, died or been cancelled; a job whose record vanished is not
+  counted as lost. The cursor must stand on an operator commit no coordinator commit answered since, and the failed
+  job must not itself be such a repair. The new wake carries the failed job's `landing` when its request held one.
+
+  Notes:
+    - On a repair, queues a new coordinator job for the document and records the cursor in the
+      sidecar's `retried_sha` only once that job was actually dispatched, so each operator action is repaired at
+      most once.
+    - A live coordinator that owns the document refuses the dispatch; nothing is recorded and the retry stays
+      available.
+    - Runs read-only `git` queries to judge the cursor; no tracked file is written.
+
+  Args:
+    repo: Repository root.
+    doc: The tracked document's absolute path (exists on disk — checked by the caller).
+    entry: The document's sidecar marker entry.
+
+  Returns:
+    True when the coordinator was dispatched again; False on every skip, including a dispatch a live coordinator
+    refused.
+  """
+
+  # Domain(review.jobs):
+  # # Lost coordinator wake
+  # An operator's action on a document under review wakes the coordinator. If the coordinator's
+  # job ends without a result — it ended in error, died, or was cancelled — and
+  # nothing from the coordinator has answered that action since, the action is lost: the watch
+  # has already moved past it, yet the banner still says it is the operator's turn, so nobody
+  # would ever pick it up. A job whose record has vanished is not counted as lost: cleanup
+  # removes the records of successful jobs too, and a failure is seen long before its record is
+  # cleaned up, so a missing record proves nothing and the sweep leaves it alone. The sweep wakes
+  # the coordinator again with the same trigger the failed job had. When the failed wake carried
+  # a landing — finished work that had already been landed and committed before the coordinator
+  # was woken — the new wake carries that same landing, so the retry sees what the first attempt
+  # saw; a failed wake without a landing is retried without one. The retry is spent only when
+  # the coordinator was actually woken again; when a live coordinator already owns the document,
+  # nothing is woken and the one retry stays available. It is spent once per operator action, and
+  # the fact is remembered apart from the job records, so the limit holds even after old job
+  # records are cleaned up. A repeat failure is not retried further: it stays in the error
+  # ledger for the operator. When the last commit is not an operator's, or the coordinator has
+  # already answered, the review is legitimately waiting and nothing happens.
+
+  job_id = entry.get(JobMarker.COORDINATOR_JOB)
+  cursor = entry.get(JobMarker.LAST_SEEN_SHA)
+
+  # guard: no coordinator job or no cursor — nothing to prove lost
+  if not isinstance(job_id, str) or not job_id or not isinstance(cursor, str) or not cursor:
+    return False
+
+  # guard: a vanished bundle proves nothing — cleanup removes finished jobs too, and a failure is visible long before
+  # its bundle is cleaned up
+  if (jdir := _find_job_bundle_dir(repo, job_id)) is None:
+    return False
+
+  # the bundle's state: a running job, or a finished one with a result, is not lost
+  # waiver: type: ignore — collect_ops is a deferred/late-bound sibling import; mypy cannot resolve it
+  status = _collect_ops.read_job_status(jdir)  # type: ignore[attr-defined]
+  if status == JobStatus.PENDING or (status == JobStatus.DONE and _read_done_outcome(jdir) != Outcome.ERROR):
+    return False
+
+  # the failed job's own request, which names its trigger and whether it was itself a repair
+  payload = _read_request_payload(jdir)
+
+  # whether the failed job was itself a repair dispatch
+  # waiver: type: ignore — review_coordinator_dispatch is a deferred/late-bound sibling import; mypy cannot resolve
+  # it
+  already_retried = payload.get(_coordinator_dispatch.RETRY_OF)  # type: ignore[attr-defined]
+
+  # one repair per operator action, remembered in the sidecar so it outlives the bundle; a failed repair stays in
+  # the error ledger for the operator
+  if entry.get(JobMarker.RETRIED_SHA) == cursor or already_retried:
+    return False
+
+  # a review whose last action was a bot's, or already answered, legitimately waits for the operator
+  if not _query_unanswered_operator_commit(repo, doc, cursor):
+    return False
+
+  # the wake the failed job carried
+  # waiver: type: ignore — review_coordinator_dispatch is a deferred/late-bound sibling import; mypy cannot resolve
+  # it
+  trigger = payload.get(_coordinator_dispatch.PAYLOAD_TRIGGER)  # type: ignore[attr-defined]
+
+  # guard: an unreadable trigger falls back to the operator-edit wake
+  if not isinstance(trigger, str) or not trigger:
+    # waiver: type: ignore — review_coordinator_dispatch is a deferred/late-bound sibling import; mypy cannot
+    # resolve it
+    trigger = _coordinator_dispatch.DEFAULT_RETRY_TRIGGER  # type: ignore[attr-defined]
+
+  # the landing a hand-over wake carried, so the retry sees what the first attempt saw
+  landing = payload.get(JobKey.LANDING)
+
+  # the same wake again, naming the job it replaces; a refused dispatch (a live coordinator) spends no retry
+  # waiver: type: ignore — review_coordinator_dispatch is a deferred/late-bound sibling import; mypy cannot resolve
+  # it
+  answer = _coordinator_dispatch.dispatch_retry(  # type: ignore[attr-defined]
+      repo, doc, trigger, job_id, landing = landing if isinstance(landing, dict) else None,
+  )
+  # waiver: the action key and token of the dispatch answer `review_coordinator_dispatch` returns
+  if answer.get("action") != "dispatched":
+    return False
+
+  # the retry is spent on this operator action
+  _job_markers.update(repo, doc, { JobMarker.RETRIED_SHA: cursor })
+  return True
+
+
 def _is_orphaned(repo: Path, doc: Path) -> bool:
   """
   Report whether a `review_active` document's loop is certainly silent forever.
@@ -298,7 +507,7 @@ def _find_all_review_active_docs(repo: Path) -> list[Path]:
 
 def sanitize(repo: Path) -> dict:
   """
-  Run the three stuck-state repairs across the repository and summarize what was applied.
+  Run the four stuck-state repairs across the repository and summarize what was applied.
 
   Guarantees:
     - A repair failure on one document never aborts the sweep; every other document is
@@ -308,9 +517,11 @@ def sanitize(repo: Path) -> dict:
     repo: Repository root.
 
   Returns:
-    `{"cleared": N, "lost_wakes": N, "orphaned": N}` counting sidecar entries dropped for
-    vanished documents, lost writer wakes re-raised, and orphaned reviews re-dispatched;
-    carries an additional `error` field when one or more documents failed to process.
+    `{"cleared": N, "lost_wakes": N, "lost_coordinators": N, "orphaned": N}` counting sidecar
+    entries dropped for vanished documents, lost writer wakes re-raised, coordinators actually
+    dispatched again after a lost wake (a refused dispatch is not counted), and orphaned reviews
+    re-dispatched; carries an additional `error` field
+    when one or more documents failed to process.
   """
 
   # Contract:
@@ -353,6 +564,18 @@ def sanitize(repo: Path) -> dict:
       sys.stderr.write(SKIP_TRACE_TEMPLATE.format(subject = key, error = error))
       failed.append(key)
 
+  # lost coordinator wakes: a coordinator job on an operator action that ended without a result
+  lost_coordinators = 0
+  for key in sorted(_job_markers.read_store(repo)):
+    doc = repo / key
+    try:
+      if _repair_lost_coordinator(repo, doc, _job_markers.read(repo, doc)):
+        lost_coordinators += 1
+    # waiver: per-document error boundary — one failed dispatch must not stop the sweep
+    except Exception as error:
+      sys.stderr.write(SKIP_TRACE_TEMPLATE.format(subject = key, error = error))
+      failed.append(key)
+
   # orphaned reviews, re-reading each document's markers so a wake the pass above just raised
   # (or the coordinator job it just stamped) reads as the loop moving again
   orphaned = 0
@@ -368,9 +591,12 @@ def sanitize(repo: Path) -> dict:
       sys.stderr.write(SKIP_TRACE_TEMPLATE.format(subject = doc, error = error))
       failed.append(str(doc))
 
-  # the "error" field is additive — a clean sweep's summary stays exactly the three counts
-  # waiver: 'cleared'/'lost_wakes'/'orphaned' are this sweep's own wire-shape keys, not keys.py-promoted constants
-  summary: dict[str, int | str] = { "cleared": cleared, "lost_wakes": lost, "orphaned": orphaned }
+  # the "error" field is additive — a clean sweep's summary stays exactly the four counts
+  # waiver: 'cleared'/'lost_wakes'/'lost_coordinators'/'orphaned' are this sweep's own wire-shape keys, not
+  # keys.py-promoted constants
+  summary: dict[str, int | str] = {
+    "cleared": cleared, "lost_wakes": lost, "lost_coordinators": lost_coordinators, "orphaned": orphaned,
+  }
 
   # a sweep with failures must not report success via exit 0 (the error-ledger contract)
   if failed:

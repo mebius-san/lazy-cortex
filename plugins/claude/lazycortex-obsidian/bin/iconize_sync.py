@@ -214,6 +214,9 @@ RESOLVE_EMPTY = "iconize_sync: plugin resolve found no plugin directory ({stages
 # Diagnostic for found plugin directories none of which ships an icon registry: a normal vault state.
 # Formatted with the directory `count` and the per-stage `stages` summary.
 RESOLVE_NO_REGISTRY = "iconize_sync: {count} plugin directories found ({stages}), no iconize registry among them.\n"
+# Diagnostic for exported plugin directories that do not exist: they are skipped and cover no installed plugin.
+# Formatted with the `env` variable name and the missing `paths`.
+RESOLVE_ENV_MISSING = "iconize_sync: {env} names directories that do not exist, skipped: {paths}\n"
 # Per-stage label in a resolve diagnostic, in stage order.
 RESOLVE_STAGE_LABELS = (
   ( ResolveStage.ENV, PLUGIN_DIRS_ENV ),
@@ -2369,6 +2372,29 @@ def plugin_root_name(root: Path) -> str:
   return name if isinstance(name, str) and name else root.name
 
 
+def _read_env_roots() -> list[Path]:
+  """
+  Read the plugin directories the environment names, in export order.
+
+  Returns:
+    Every non-empty entry of `LAZYCORTEX_PLUGIN_DIRS`, existing or not.
+  """
+  return [ Path(entry) for entry in os.environ.get(PLUGIN_DIRS_ENV, "").split(os.pathsep) if entry ]
+
+
+def find_missing_env_roots() -> list[Path]:
+  """
+  Name the exported plugin paths that are not existing directories.
+
+  Notes:
+    - Reads the `LAZYCORTEX_PLUGIN_DIRS` environment variable on every call.
+
+  Returns:
+    The paths the variable names that are not existing directories, in export order; empty when it names none.
+  """
+  return [ root for root in _read_env_roots() if not root.is_dir() ]
+
+
 def resolve_plugin_roots_by_stage(vault: Path) -> dict[str, list[Path]]:
   """
   Enumerate the root of every plugin visible from a vault, grouped by the resolve stage that found it.
@@ -2377,10 +2403,12 @@ def resolve_plugin_roots_by_stage(vault: Path) -> dict[str, list[Path]]:
     - Every `ResolveStage` key is present in the result, and a stage that found nothing maps to an empty list.
     - An installed plugin that a dev root covers by plugin name is left out of the `installed` stage.
     - The `sibling` stage lists directories only.
+    - The `env` stage lists existing directories only, and an exported path that is not on disk covers no
+      installed plugin.
 
   Notes:
     - Reads the `LAZYCORTEX_PLUGIN_DIRS` environment variable on every call.
-    - Lists the vault's `plugins/claude` directory when the environment names no dev tree.
+    - Lists the vault's `plugins/claude` directory when the environment names no existing dev tree.
     - Reads Claude Code's install registry on every call.
 
   Args:
@@ -2388,7 +2416,7 @@ def resolve_plugin_roots_by_stage(vault: Path) -> dict[str, list[Path]]:
 
   Returns:
     The roots under `env` (the dev trees the runtime daemon exports), `sibling` (the dev-vault sibling layout,
-    used only when the env names none) and `installed` (installed plugins no dev root covers).
+    used only when the env names no existing directory) and `installed` (installed plugins no dev root covers).
   """
 
   # Contract:
@@ -2403,10 +2431,16 @@ def resolve_plugin_roots_by_stage(vault: Path) -> dict[str, list[Path]]:
   # The `sibling` stage lists directories only; a plain file in the plugin tree is never reported as a
   # plugin root.
 
-  # the daemon-exported dev trees lead; an operator shell and a consumer daemon export none
-  env = [ Path(entry) for entry in os.environ.get(PLUGIN_DIRS_ENV, "").split(os.pathsep) if entry ]
+  # Contract:
+  # The `env` stage lists existing directories only; an exported path that is not on disk is never
+  # reported as a plugin root and never covers an installed plugin of the same name.
 
-  # outside the daemon the env is empty, and the dev-vault sibling layout stands in
+  # the daemon-exported dev trees lead; an operator shell and a consumer daemon export none, and a stale
+  # exported path counts as none
+  env = [ root for root in _read_env_roots() if root.is_dir() ]
+
+  # with no existing exported tree, as outside the daemon or behind stale paths, the dev-vault sibling
+  # layout stands in
   sibling: list[Path] = []
   # waiver: filesystem path idiom (plugins/claude/ plugin tree)
   if not env and (dev := vault / "plugins/claude").is_dir():
@@ -2428,7 +2462,7 @@ def resolve_plugin_roots(vault: Path) -> list[Path]:
   Enumerate the root of every plugin visible from a vault, freshly on each call.
 
   Plugin roots come from the `LAZYCORTEX_PLUGIN_DIRS` dev trees the runtime daemon exports; when
-  that is empty the dev-vault sibling layout `<vault>/plugins/claude/*` stands in. Every plugin
+  that names no existing directory the dev-vault sibling layout `<vault>/plugins/claude/*` stands in. Every plugin
   those roots do not cover then comes from Claude Code's install registry: the highest version
   installed for the vault's repository or for the whole user, never another project's install.
 
@@ -2478,6 +2512,8 @@ def load_plugin_registries(vault: Path) -> list[tuple[str, Path, dict]]:
   Notes:
     - Writes one diagnostic line to standard error when no plugin registry file is found; a registry that
       was found but failed to load counts as found and adds no line.
+    - Writes one line to standard error naming every exported plugin directory that is not on disk, whether or
+      not a registry loads.
 
   Args:
     vault: Resolved vault root, used to find the visible plugin roots.
@@ -2494,6 +2530,19 @@ def load_plugin_registries(vault: Path) -> list[tuple[str, Path, dict]]:
   # run, so a rule shipped by a newly installed or updated plugin takes effect immediately. A plugin the
   # current run cannot see for any reason simply contributes no rules of its own; nothing about resolving
   # a note's icon depends on any particular plugin being present.
+
+  # Domain(plugin.boundaries):
+  # # A stale development plugin directory never hides an installed plugin
+  # The runtime may name development source trees of plugins, and such a tree stands in for the installed copy
+  # of the same plugin. A named tree that is no longer on disk stands in for nothing: the installed copy of that
+  # plugin keeps contributing its icon rules, and when no named tree exists at all, the source trees beside the
+  # vault are consulted as if none had been named. Every run that meets such a stale name says so on the error
+  # stream, listing each missing tree, because a stale name is a setting to clean up. It never stops the run and
+  # does not change the exit code.
+
+  # a stale exported path is named on the error stream; it is skipped and the run goes on
+  if missing := find_missing_env_roots():
+    sys.stderr.write(RESOLVE_ENV_MISSING.format(env = PLUGIN_DIRS_ENV, paths = ", ".join(map(str, missing))))
 
   # collect every registry file each visible plugin root ships
   out: list[tuple[str, Path, dict]] = []

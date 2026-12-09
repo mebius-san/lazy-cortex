@@ -1,7 +1,7 @@
 ---
 name: lazy-log.recall
 description: "Use when the user asks why or when one specific thing changed — 'why was X changed?', 'when did we switch to Y?', 'what commit removed Z?'. Returns ranked matches with git SHAs. Pick this over `lazy-log.summary` (thematic narrative of a topic) and `lazy-log.timeline` (dated list) when the answer is a particular change to point at."
-tools: Read, Glob, Grep, Bash, Skill, Agent
+tools: Read, Glob, Grep, Bash, Skill, Agent(general-purpose, lazycortex-wiki:lazy-wiki.seeker, lazycortex-wiki:lazy-wiki.gatherer)
 model: inherit
 ---
 # Change-History Recall

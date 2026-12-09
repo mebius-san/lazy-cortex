@@ -22,6 +22,8 @@ Report shape (see `build_report`):
       "send_back_items": [{"line": int, "text": str, "ticked": bool}],
       "job_markers": {"coordinator_job": str | None, "active_job": str | None,
                       "pending_wake": str | None},
+      "review_class": dict | None,
+      "coordination_rules": str | None,
     }
 
 `callouts`, `ticked_question_options` and `multi_ticked_questions` list only callouts outside code fences and
@@ -47,6 +49,10 @@ resolving them is the caller's job.
 `job_markers` is the one block that does not come from the document's own bytes: the review
 loop's job markers are runtime state in `job_markers.py`'s sidecar, not frontmatter, and they
 ride along here so one `parse-note` call still shows the coordinator the whole picture.
+
+`review_class` and `coordination_rules` carry the settings the coordinator needs, so it never reads
+`.claude/lazy.settings.json` itself. `review_class` is the whole review-class entry that covers the document, and
+`coordination_rules` is the vault-wide rules path; each is `null` when there is none or the settings cannot be read.
 
 `set_key`, `repaint_banner`, `strip_open_command`, `clear_multi_ticked_questions` and `clear_both_ticked_candidates`
 are mutating writers over the same document. The first two raise `ParseError` on a malformed frontmatter block rather
@@ -75,6 +81,9 @@ if str(_BIN) not in sys.path:
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
 import review_locator as _review_locator  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
+import atomic_io as _atomic_io  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
 import banner as _banner  # noqa: E402  # pylint: disable=import-error,wrong-import-position
@@ -191,6 +200,11 @@ _COMMAND_TAG = f"{Tag.REVIEW_PREFIX}command"
 _SETTINGS_REL = Path(".claude") / "lazy.settings.json"
 # Core CLI flag naming the repository root the language verb reads.
 _ARG_CWD = "--cwd"
+
+# The exit code of a banner repaint when the job markers cannot be read, so the job state is unknown.
+_EXIT_JOB_STATE_UNKNOWN = 1
+# The exit code of a banner repaint when the document's review class cannot be resolved.
+_EXIT_CLASS_UNKNOWN = 1
 
 
 # ----------------------------------------------------------------------------------------
@@ -502,6 +516,7 @@ def _build_send_back_report(text: str, body: str) -> list[dict]:
 
 def build_report(
     text: str, job_markers: dict[str, str | None] | None = None, *, report: bool | None = False,
+    review_class: dict | None = None, coordination_rules: str | None = None,
 ) -> dict:
   """
   Parse a review document into the structural report the coordinator and watch worker act on.
@@ -512,6 +527,7 @@ def build_report(
     - `callouts`, `ticked_question_options`, `multi_ticked_questions` and `both_ticked_candidates` never list a
       callout inside a code fence or a foreign `#protected/...` section, and every listed callout's `line` is its
       line in `text`.
+    - `review_class` and `coordination_rules` pass through as given, including when `parse_failed` is `True`.
 
   Args:
     text: Full document text to inspect.
@@ -521,11 +537,16 @@ def build_report(
     report: Whether the document's review class is a report class, from the caller's own class lookup, or `None`
       when the class cannot be resolved, which leaves every banner box without a kind. Selects which kinds the
       banner's boxes can carry.
+    review_class: The review-class entry that covers the document, from the caller's own class lookup, or `None`
+      when no class covers it or the settings cannot be read. Reported verbatim under `review_class`.
+    coordination_rules: The vault-wide coordination rules path from the settings, or `None` when it is unset or the
+      settings cannot be read. Reported verbatim under `coordination_rules`.
 
   Returns:
     Dict with `parse_failed`, `frontmatter`, `unknown_review_keys`, `banner`, `sections`,
     `callouts`, `ticked_question_options`, `multi_ticked_questions`, `both_ticked_candidates`, `send_back_items`,
-    and `job_markers` — see module docstring for the exact shape. `parse_failed` is `True` when the document
+    `job_markers`, `review_class`, and `coordination_rules` — see module docstring for the exact shape.
+    `parse_failed` is `True` when the document
     carries no frontmatter block (or a malformed one), in which case every field read from the document is empty
     (`banner` takes its empty shape) and `job_markers` passes through as given.
   """
@@ -546,6 +567,11 @@ def build_report(
   # their tags, and the command wake, `strip-command` and the operator-text attribution all read the open command
   # from them; a fenced example listed here would be acted on as a live signal.
 
+  # Contract:
+  # `review_class` and `coordination_rules` are ALWAYS present in the report and pass through exactly as given, a
+  # structurally broken document included. The review coordinator reads its class config and the vault-wide rules
+  # path only from them, so a dropped or altered field would leave it without its settings.
+
   # guard: no usable frontmatter — the document is structurally broken for review purposes
   if not meta:
     return {
@@ -560,6 +586,8 @@ def build_report(
         "both_ticked_candidates": [],
         "send_back_items": [],
         "job_markers": markers,
+        "review_class": review_class,
+        "coordination_rules": coordination_rules,
     }
 
   # Domain(review.config):
@@ -594,6 +622,8 @@ def build_report(
       "both_ticked_candidates": _build_candidate_report(text, body),
       "send_back_items": _build_send_back_report(text, body),
       "job_markers": markers,
+      "review_class": review_class,
+      "coordination_rules": coordination_rules,
   }
 
 
@@ -1148,12 +1178,129 @@ def repaint_banner(
   return text[: len(text) - len(body)] + new_body
 
 
+def paint_file(repo: Path, file_path: Path) -> int:
+  """
+  Repaint the banner of one existing review document on disk, with no commit.
+
+  The banner painted is the report banner when the document's review class is configured with `report: true`, and
+  the plain banner otherwise; a report banner carries the plan-verdict line when the document has a stored verdict.
+  The verdict is the one recorded for the document's own repository root, whatever checkout is worked in; the other
+  job state comes from that checkout. The review class comes from the document's nearest
+  `.claude/lazy.settings.json` within its checkout, the checkout's root when none is nearer.
+
+  Guarantees:
+    - When the job markers cannot be read or the document's review class cannot be resolved, the banner is left as it
+      is and one stderr line says the job state or the class is unknown.
+
+  Notes:
+    - Does not check that the file exists.
+    - Rewrites the document in place, keeping its line ending.
+
+  Args:
+    repo: Root of the checkout worked in.
+    file_path: The review document, an existing file.
+
+  Returns:
+    Exit code: 0 on success, 1 when the job markers cannot be read or the review class cannot be resolved.
+
+  Raises:
+    ParseError: If the document has an opening frontmatter fence with no matching closing fence.
+    RuntimeError: If the document sits in a vault and the `lazycortex-core` language lookup fails or returns no
+      language.
+  """
+
+  # Contract:
+  # When the job markers or the document's review class cannot be resolved, the document is left untouched, never
+  # repainted from a guess, and the call exits non-zero with one line on stderr.
+  # A banner painted on a guess could put the approve banner on a report.
+
+  # the document is read once, its line ending kept for the write back
+  lf_text, ending = _atomic_io.to_lf(_atomic_io.read_text(file_path))
+
+  # guard: markers that cannot be read do not say "no job in flight"; the banner is left as it is
+  # the writer's verdict is keyed by the document's repository root, where every other verdict reader and writer
+  # keys it, whatever checkout is worked in
+  try:
+    markers = _job_markers.read_checked(repo, file_path)
+    verdict = _job_markers.read_checked(_finalize.query_repo_root_for(file_path), file_path)[JobMarker.VERDICT]
+  except OSError as error:
+    sys.stderr.write(
+        f"paint-banner: job state unknown, banner left as it is: {_job_markers.sidecar_path(repo)}: "
+        f"{type(error).__name__}: {error}\n"
+    )
+    return _EXIT_JOB_STATE_UNKNOWN
+
+  # guard: settings or a core that cannot be read say nothing about the class, and painting either banner on a guess
+  # could put the approve banner on a report; the banner is left as it is
+  try:
+    settings_root = _core_settings.query_settings_root_for(file_path)
+    settings = _core_settings.read_merged_sections(settings_root, JobKey.REVIEW)
+    report = bool(_doc_class.is_report_class(settings, settings_root, file_path))
+  except (SettingsReadError, RuntimeError) as error:
+    sys.stderr.write(
+        f"paint-banner: the document's review class is unknown, banner left as it is: "
+        f"{type(error).__name__}: {error}\n"
+    )
+    return _EXIT_CLASS_UNKNOWN
+
+  # the banner is repainted from the frontmatter state and the sidecar's job state and plan verdict, then written
+  # back with no commit
+  updated_text = repaint_banner(
+      lf_text, job_in_flight = bool(markers[JobMarker.ACTIVE_JOB]),
+      lang = resolve_language(file_path),
+      report = report, verdict = verdict)
+  _atomic_io.write_text_atomic(file_path, _atomic_io.restore_ending(updated_text, ending))
+  return 0
+
+
+def parse_main_done(value: str | None) -> list[str]:
+  """
+  Parse the `review_main_done` frontmatter value into a list of flat writer names.
+
+  Accepts a bracketed inline list (`[a, b]` / `[]`) or a bare comma-separated
+  form (`a, b`) for hand-edited fixtures. `None`, absent, or empty brackets
+  produce an empty list.
+
+  Args:
+    value: Raw `review_main_done` frontmatter value, or `None` when the key is absent.
+
+  Returns:
+    List of flat writer name strings committed in the current round.
+  """
+  # guard: an absent key means no writer has committed yet; there is nothing to strip or split
+  if value is None:
+    return []
+
+  # the bracketed inline form and the bare comma-separated form differ only by the enclosing brackets
+  raw = value.strip()
+  if raw.startswith("[") and raw.endswith("]"):
+    raw = raw[1:-1]
+
+  # empty items, from `[]` or a trailing comma, are not writer names
+  return [item.strip() for item in raw.split(",") if item.strip()]
+
+
+def serialize_main_done(names: list[str]) -> str:
+  """
+  Render a `review_main_done` list to its bracketed inline form (`[a, b]` / `[]`).
+
+  Args:
+    names: Flat writer names to serialize.
+
+  Returns:
+    Serialized string ready to write verbatim into frontmatter.
+  """
+  return "[" + ", ".join(names) + "]"
+
+
 def main(argv: list[str]) -> int:
   """
   Print the structural report for a review document as JSON to stdout.
 
   The banner's boxes are read by the document's review class, resolved from the merged settings nearest to the
-  document. When the settings cannot be read, the class is unknown and every banner box reports `kind: null`. The
+  document. The report also carries that class entry and the `coordination_rules` path from the same settings. When
+  the settings cannot be read, the class is unknown and every banner box reports `kind: null`, and both
+  `review_class` and `coordination_rules` are reported as `null`. The
   reported job markers come from the checkout the command works in, except the verdict, which is the one recorded for
   the document's own repository root.
 
@@ -1186,10 +1333,14 @@ def main(argv: list[str]) -> int:
 
   # the banner's boxes are read by the document's class; settings or a core that cannot be read leave it unknown
   report: bool | None
+  review_class: dict | None = None
+  coordination_rules: str | None = None
   try:
     settings_root = _core_settings.query_settings_root_for(file_path)
     settings = _core_settings.read_merged_sections(settings_root, JobKey.REVIEW)
-    report = _doc_class.is_report_class(settings, settings_root, file_path)
+    review_class = _doc_class.class_for_file(settings, settings_root, file_path)
+    report = (review_class or {}).get(JobKey.REPORT) is True
+    coordination_rules = settings.get(JobKey.REVIEW, {}).get(JobKey.COORDINATION_RULES) or None
   except (SettingsReadError, RuntimeError):
     report = None
 
@@ -1200,7 +1351,10 @@ def main(argv: list[str]) -> int:
 
   # build the structural report and print it as JSON
   print(json.dumps(
-      build_report(file_path.read_text(encoding = "utf-8"), markers, report = report),
+      build_report(
+          file_path.read_text(encoding = "utf-8"), markers, report = report,
+          review_class = review_class, coordination_rules = coordination_rules,
+      ),
       indent = 2,
   ))
   return 0

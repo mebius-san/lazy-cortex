@@ -1,9 +1,9 @@
 ---
 name: lazy-spec.expert-signals-protocol
-version: 7
+version: 8
 description: The wire this file owns — two `request.json` extra fields naming files the expert reads in place, the `outcome` values a spec job takes, two `response.json` extra fields of its own (a report writer's `plan_verdict` is the review protocol's field, pointed to by name), the language obligation every writer resolves via the `resolve-language` primitive, the label shape of a document's numbered principles, and the closed list of things an expert dispatched against a spec asset is forbidden to do — among them restating or quoting another spec document. Every markup shape an expert writes to signal the coordinator (asset proposals, in-doc questions, decision-candidate markers) is drawn in `lazycortex-core:lazy-core.markdown-expert-signals`, pointed to below by name.
 ---
-# Expert → coordinator signal protocol v7
+# Expert → coordinator signal protocol v8
 
 This is the wire contract for the one-directional channel every expert dispatched against a spec asset (designer, architect, planner, developer, tester — any class, any product) uses to reach `spec.coordinator` without ever acting on the spec system directly. `${CLAUDE_PLUGIN_ROOT}/references/lazy-spec.coordination-playbook.md` is the coordinator's own reasoning about what to DO once a signal arrives; `lazy-core.markdown-expert-signals` draws the concrete markup shape of every signal named below. This file owns only the two `request.json` extra fields, the `outcome` values, the two `response.json` extra fields, the language and principle-label obligations, and the hard prohibitions — on a disagreement about a markup FORMAT, that part wins (playbook § 15).
 
@@ -35,6 +35,12 @@ The envelope (`outcome` / `result` / `error`) is owned by `lazy-core.expert-runt
 - `edited` — the one success value of a job whose `request.json` names a `target_doc`. The FIRST entry of `result` is that document, under the target's own basename; every further entry is an attachment (§ Attachments policy). A response that declares `result` entries under any named word other than `error` and `deferred` is landed as if it said `edited`, under the same first-entry rule, and the collector logs one line naming the off-protocol word; every landed document still goes to the operator's review before anything closes.
 - `error` — the reserved failure value. A job whose `target_doc` is a report journal (`code-report.md`, `test-report.md`) still returns the journal in `result`, with the failed run's own entry written into it, and the collector lands it: a failed run is part of the record the journal keeps. For every other document the collector lands nothing on `error`.
 - `deferred` — the reserved value of work deliberately not done; nothing is landed.
+
+A job whose `request.json` names no `target_doc` — the coordinator's own job on a note — declares no `result` entry and takes one of three success values:
+
+- `noop` — the wake found nothing to do: the note already matched the asset's state, and the job changed and committed nothing.
+- `reconciled` — the job only brought the note back in line with the asset's state — the rows of `# Gates`, `# Status brief`, `spec_state`, the `# Attachments` registry, the note's structure — and moved nothing else.
+- `done` — the job acted on what woke it: it enacted a tick, a command or an answer, dispatched a job, opened a review, or moved a document's stage or a gate.
 
 ## `response.json` extra fields
 

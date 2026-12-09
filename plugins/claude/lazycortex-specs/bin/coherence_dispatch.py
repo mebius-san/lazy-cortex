@@ -483,16 +483,27 @@ def _queue(repo: Path, doc: str, kept: list[str]) -> str:
   """
 
   # ref: dev.plugin-boundaries § 4 — the checked document is the one `source` manifest entry; the neighbours
-  # travel as repo-relative paths in the payload. The expert reads all of them in place.
+  # travel as repo-relative paths in the payload. The checked document is embedded; the neighbours are read in place.
 
+  # Domain(spec.coherence):
+  # # What a coherence check job receives as text and by name
+  # A check job is handed its inputs in two ways. The document under check and the check's own protocol arrive as
+  # text in the first message of the job, so the checker never opens those files. The protocol for signalling to the
+  # operator and the neighbour documents are handed over by name, and the checker reads them from the working tree
+  # as they stand when it reads them.
+
+  # the checked document and the check's own protocol are marked as text of the first message; the signals protocol
+  # and the neighbours stay named
   bundle = {
       gate_dispatch.WireKey.EXPERT: CoherenceJob.EXPERT,
       gate_dispatch.WireKey.PAYLOAD: { _KIND: CoherenceJob.KIND, _CHECKED: doc, _NEIGHBOURS: sorted(kept) },
-      gate_dispatch.WireKey.SOURCE: gate_dispatch.build_path_entries([ doc ]),
+      gate_dispatch.WireKey.SOURCE: gate_dispatch.build_embedded_entries([ doc ]),
       gate_dispatch.WireKey.RESULT: gate_dispatch.build_result_entries([ CoherenceJob.RESULT ]),
       gate_dispatch.WireKey.DEDUP_KEY: f"{doc}{CoherenceJob.DEDUP_SUFFIX}:{_fingerprint(repo / doc)}",
       # the check's own list is complete, so it does not inherit the coordinator's playbooks
-      gate_dispatch.WireKey.PROTOCOLS: [ CoherenceJob.PROTOCOL, CoherenceJob.SIGNALS_PROTOCOL ],
+      gate_dispatch.WireKey.PROTOCOLS: [
+          *gate_dispatch.build_embedded_protocols([ CoherenceJob.PROTOCOL ]), CoherenceJob.SIGNALS_PROTOCOL,
+      ],
       gate_dispatch.WireKey.INHERIT_PROTOCOLS: False,
   }
   response = gate_dispatch.core_dispatch_job(repo, bundle)

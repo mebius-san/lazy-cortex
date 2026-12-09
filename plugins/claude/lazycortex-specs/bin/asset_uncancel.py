@@ -106,6 +106,8 @@ _TRUE = "true"
 
 # The review plugin verb that re-opens a stopped review, leaving the commit to this call.
 _REVIEW_START_ARGS = ( "start", "--no-commit" )
+# The refusal reason of a cancel or un-cancel asked to leave its writes uncommitted.
+_NO_COMMIT_REFUSED = "a cancel or un-cancel commits its sweep together and takes no --no-commit"
 
 # The review plugin verb that repaints a review's banner from its stored state, and the flag naming its repository.
 _REVIEW_PAINT_VERB = "paint-banner"
@@ -1695,9 +1697,12 @@ def main(argv: list[str]) -> int:
       and returns 2, never 1, which a caller reads as a refusal.
     - A cancel that fails with an exception after killing the job that ran before it adds `killed_job`, that job's
       `last_job` record, to the JSON error object; otherwise the object has no `killed_job` key.
+    - A cancel or un-cancel given `--no-commit` is refused with a JSON `refused` answer and changes nothing, because
+      its sweep is committed as one unit; every other flip takes the flag as the gate primitive does.
 
   Args:
-    argv: The `flip-gate` arguments, excluding the program name, exactly as the gate primitive takes them.
+    argv: The `flip-gate` arguments, excluding the program name, exactly as the gate primitive takes them,
+      `--no-commit` included.
 
   Returns:
     Exit code: 0 when the cancel or un-cancel flipped, 1 when it was refused, 2 when it failed with an exception
@@ -1719,7 +1724,13 @@ def main(argv: list[str]) -> int:
   parser.add_argument("--reason", default = "")
   # waiver: argparse CLI signature -- option flag + default
   parser.add_argument("--halt", default = None)
+  # waiver: argparse CLI signature -- option flag + standard argparse action
+  parser.add_argument("--no-commit", action = "store_true")
   args, extra = parser.parse_known_args(argv)
+
+  # Contract:
+  # A cancel or un-cancel given `--no-commit` is refused with a JSON `refused` answer and changes nothing, because
+  # its sweep is committed as one unit; every other flip takes the flag as the gate primitive does.
 
   # Contract:
   # A cancel or un-cancel that fails with an exception prints one JSON object `{"status": "error", "error": ...}` on
@@ -1730,6 +1741,11 @@ def main(argv: list[str]) -> int:
   # anything but a plain cancel or un-cancel is the gate primitive's own call
   if extra or args.halt is not None or args.asset_dir is None or args.gate != Gate.SPEC_CANCELLED:
     return flip_gate.main(argv)
+
+  # guard: a cancel or un-cancel commits its sweep together, so it cannot leave its writes uncommitted
+  if args.no_commit:
+    print(json.dumps({ FlipResult.STATUS: FlipResult.REFUSED, "gate": args.gate, "reason": _NO_COMMIT_REFUSED }))
+    return 1
 
   # the asset folder the cancel or un-cancel acts on
   asset_dir: Path = args.asset_dir.resolve()

@@ -307,26 +307,58 @@ def main(argv: list[str]) -> int:
 
   # guard: settings that cannot be read leave no layer chain to answer from
   try:
-    layer_notes = _find_all_layer_notes(repo, rel)
+    paths, warnings = read_rule_paths(repo, rel, args.kind)
   except ValueError as error:
     return _print_error(str(error))
-
-  # the vault-wide document first; a configured path that is no file is a warning, never a path
-  paths: list[str] = []
-  warnings: list[str] = []
-  doc_rel = (gate_dispatch.load_settings(repo).get(_SPEC_SECTION) or {}).get(_SETTING_KEYS[args.kind])
-  if isinstance(doc_rel, str) and doc_rel:
-    if (repo / doc_rel).is_file():
-      paths.append(doc_rel)
-    else:
-      warnings.append(f"{_MISSING_WARNINGS[args.kind]}{doc_rel}")
-
-  # then every note whose rule section of this kind holds text
-  paths.extend(path.relative_to(repo).as_posix() for path in layer_notes if _read_has_rule_text(path, args.kind))
 
   # the answer, one JSON line
   print(json.dumps({ _PATHS: paths, _WARNINGS: warnings }))
   return 0
+
+
+def read_rule_paths(repo: Path, rel: str, kind: str) -> tuple[list[str], list[str]]:
+  """
+  List the documents and notes that carry the rules of a release's build or test job.
+
+  Guarantees:
+    - The paths come outermost layer first: the vault-wide document, then each product note, container note and the
+      release note whose rule section of the kind holds text.
+    - A configured vault-wide document that is no file is named in the warnings and never listed.
+
+  Args:
+    repo: The settings root the paths are relative to.
+    rel: The release note's path relative to the settings root.
+    kind: The job kind, `build` or `test`.
+
+  Returns:
+    A `(paths, warnings)` pair: the paths relative to the settings root, and one warning per configured document
+    that is missing.
+
+  Raises:
+    ValueError: If the settings cannot be read, including when they are not a JSON object.
+    VaultRootError: When `spec.vault_root` names no sub-directory of the settings root.
+  """
+
+  # Contract:
+  # The paths come outermost layer first: the vault-wide document, then every product note, container note and the
+  # release note whose rule section of the kind holds text. A configured vault-wide document that is no file is one
+  # warning and never a path.
+
+  layer_notes = _find_all_layer_notes(repo, rel)
+
+  # the vault-wide document first; a configured path that is no file is a warning, never a path
+  paths: list[str] = []
+  warnings: list[str] = []
+  doc_rel = (gate_dispatch.load_settings(repo).get(_SPEC_SECTION) or {}).get(_SETTING_KEYS[kind])
+  if isinstance(doc_rel, str) and doc_rel:
+    if (repo / doc_rel).is_file():
+      paths.append(doc_rel)
+    else:
+      warnings.append(f"{_MISSING_WARNINGS[kind]}{doc_rel}")
+
+  # then every note whose rule section of this kind holds text
+  paths.extend(path.relative_to(repo).as_posix() for path in layer_notes if _read_has_rule_text(path, kind))
+  return paths, warnings
 
 
 def _insert_rule_sections(text: str) -> str:

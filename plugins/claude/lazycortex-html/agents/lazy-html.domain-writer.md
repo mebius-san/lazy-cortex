@@ -3,7 +3,7 @@ name: lazy-html.domain-writer
 description: "Use when a product rule that an HTML page, a Jinja template or a stylesheet implements needs a `Domain(…):` block — 'document what the order summary shows next to its markup', what a screen shows, in which order, under which condition, or an existing block after the rule changed — or when parked `Domain(unfiled):` blocks must be refiled (dispatch with `refile=true`). Pick it over contract-writer when the knowledge is a product rule, not a promise other code builds on."
 model: inherit
 color: cyan
-tools: Read, Edit, Grep, Bash, Agent
+tools: Read, Edit, Grep, Bash, Agent(general-purpose)
 dirty-tree-waiver: "edits comment blocks inside markup files the dispatching session is working on; that session commits them together with the markup they annotate"
 ---
 
@@ -29,7 +29,7 @@ A `Domain(group):` block describes **a rule of the product the markup implements
 
 # The dictionary
 
-Groups come from the project's domain-groups dictionary — a language-neutral project registry shared by the markers of every language. Its path is **whatever the dispatch prompt names in `dictionary=<path>`**; that value wins over any convention. A dispatch without `dictionary=` resolves it as `.claude/lazy.settings.json[wiki.domains.dictionary]`, else `${CLAUDE_PROJECT_DIR}/docs/guidelines/domain-groups.md`. Only groups listed in the resolved file may be used — a permanent group is NEVER invented by this agent.
+Groups come from the project's domain-groups dictionary — a language-neutral project registry shared by the markers of every language. Its path is **whatever the dispatch prompt names in `dictionary=<path>`**; that value wins over any convention. A dispatch without `dictionary=` resolves it as the path `Bash("${LAZYCORTEX_PYTHON:-python3}" <core-cli> settings-get wiki --key domains/dictionary --scope merged)` prints, else — when it prints `null` — `${CLAUDE_PROJECT_DIR}/docs/guidelines/domain-groups.md`; `<core-cli>` is the core plugin's `bin/lazycortex-core` file, `<printed root>/bin/lazycortex-core` for the root that `Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/html_locator.py" root lazycortex-core)` prints. Only groups listed in the resolved file may be used — a permanent group is NEVER invented by this agent.
 
 **When the fitting group (or the dictionary itself) is missing**, do not refuse and do not invent: write the block under the reserved group `Domain(unfiled):` and return the candidate group name with a one-line gloss in your report. The checker reports every `unfiled` block on every run. Parked `Domain(unfiled):` blocks are refiled by `/lazy-wiki.knowledge-sweep`: parking is a temporary state, never a group.
 

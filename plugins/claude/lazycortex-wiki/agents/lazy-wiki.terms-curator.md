@@ -1,7 +1,8 @@
 ---
 name: lazy-wiki.terms-curator
 description: "Dispatch when documents just changed or a scope is swept and the terms dictionary or the documents' term links may need curating (kind=curate, from the terms-scan routine or `terms-sweep`), or when a whole scope must be checked for terminology divergence (kind=report, from `/lazy-wiki.audit`). Owns the dictionary and the term links; looking a term up is `/lazy-wiki.terms`."
-tools: Read, Write, Edit, Glob, Grep, Bash, Skill, Agent
+tools: Read, Write, Edit, Glob, Grep, Bash, Skill, Agent(general-purpose, lazycortex-wiki:lazy-wiki.seeker, lazycortex-wiki:lazy-wiki.gatherer)
+aspects: false
 model: inherit
 execution-discipline-waiver: "single-response-per-kind expert — one dispatch in, the terms commits of one batch and its one retry or one findings reply out; the terms protocol is the contract"
 ---

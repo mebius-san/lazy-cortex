@@ -1,7 +1,7 @@
 ---
 chapter_type: faq
 summary: Answers to common questions about installing, configuring, and running the lazycortex-review document-review loop.
-last_regen: 2026-12-06
+last_regen: 2026-12-09
 no_diagram: true
 source_skills:
   - lazy-review.install
@@ -12,8 +12,8 @@ source_skills:
   - lazy-review.stop
   - lazy-review.finalize
   - lazy-review.audit
-source_sha: 9d9d6fd4bb799e634607683ef935649671177aaf
-surface_sha: ee8a507df689b929c86b31fb408ecf8ca8a4bfcf61b147a972500e446bc4878b
+source_sha: 024af779251e83869b777c027977b1dcaafe82c0
+surface_sha: 908d3913aa39180c97d78830da5538791c33711a56432627607c790b88b3d820
 ---
 # Frequently asked questions
 
@@ -139,6 +139,18 @@ A review class's `paths` glob can match documents that sit outside `review.watch
 ## `/lazy-review.audit` reports `override_glob_depth WARN`. What does that mean?
 
 A product-scoped `<type>@<product>` class carries a glob that fixes the asset's depth in the path — so an asset that sits at the product root, or one nested deeper than the glob expects, falls outside the class and loses that product's own experts. This is a class configuration drift rather than a missing setting, and fix the class's `paths` through `/lazy-review.configure` (a `**` segment below the product root reaches every depth).
+
+---
+
+## `/lazy-review.audit` reports `validator-when-shape FAIL`. What does that mean?
+
+A validation slot carries a `when` key — the plain-words condition under which the coordinator wakes that validator — and its value is empty or not a string. `/lazy-review.configure` never asks for `when`; it is the one optional slot key you write yourself, which is why a malformed value can slip in. As the audit's own guidance says, give the slot a non-empty string condition, or remove the key so the validator wakes as it did before, then re-run `/lazy-review.audit`.
+
+---
+
+## `/lazy-review.audit` reports `when-not-allowed FAIL`. What does that mean?
+
+A `when` condition sits on a slot that cannot carry one: a terminal slot or a main writer. Only validation slots may have it, because it decides when a validator is woken and the other roles have no such choice to make. Remove the `when` key from the terminal slot or main writer — or, if you meant to gate a validator, move the condition onto that validation slot as a non-empty string — and re-run `/lazy-review.audit`.
 
 ---
 

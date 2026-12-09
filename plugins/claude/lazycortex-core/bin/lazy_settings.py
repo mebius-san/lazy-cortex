@@ -14,7 +14,7 @@ Merge semantics on read mirror Claude Code's stack:
 - arrays: union + dedupe (tracked order first, novel local entries appended);
 - objects: recursive deep merge.
 
-A few keys count from the local overlay alone (`LOCAL_ONLY_KEYS`): the sandbox switches, the worktree bootstrap
+A few keys count from the local overlay alone (`LOCAL_ONLY_KEYS`): the whole `sandbox` section, the worktree bootstrap
 command, the supervisor block, the daemon's token variable and the whole `providers` section. The merged read ignores
 their tracked values; `find_tracked_local_only` names the ones the tracked file still records.
 
@@ -52,7 +52,7 @@ from importlib import import_module
 from pathlib import Path
 
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
-from constants import DaemonKey, GitConfigKey, SandboxKey, SettingsKey  # pylint: disable=import-error
+from constants import DaemonKey, GitConfigKey, SettingsKey  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 import runtime_state  # pylint: disable=import-error
 
@@ -92,13 +92,13 @@ _ABSENT = object()
 
 # Decision: these keys come from the local overlay alone, never from the tracked file — the daemon runs outside the
 # sandbox and reads the tracked file of its checkout, which a job can write, and each key lets the daemon run code
-# outside the sandbox or hand a token away.
+# outside the sandbox or hand a token away. Every key of the `sandbox` section widens or narrows the confinement of
+# the next job, so the whole section counts only from the overlay (operator decision 2026-12-09).
 
 # The keys read from the local overlay alone, each as its path of keys from the top of the file; a path of one key
 # is a whole section
 LOCAL_ONLY_KEYS: tuple[tuple[str, ...], ...] = (
-  ( SettingsKey.SANDBOX, SandboxKey.ENABLED ),
-  ( SettingsKey.SANDBOX, SandboxKey.ALLOW_UNSANDBOXED ),
+  ( SettingsKey.SANDBOX, ),
   ( SettingsKey.DAEMON, DaemonKey.GIT, GitConfigKey.WORKTREE_BOOTSTRAP_CMD ),
   ( SettingsKey.DAEMON, DaemonKey.SUPERVISOR ),
   ( SettingsKey.DAEMON, DaemonKey.TOKEN_ENV ),
@@ -507,10 +507,10 @@ def strip_local_only(section_key: str, section: dict) -> dict:
   # Domain(settings.versioning):
   # # Keys the shared settings can never set
   # Some settings let the background daemon run code outside a job's confinement or hand a credential away: the
-  # confinement switches, the command that prepares a job's working copy, the options of the unit that starts the
-  # daemon, the variable naming the daemon's token, and the whole list of model providers. The daemon runs
-  # unconfined and reads the shared settings file of its checkout, which a job can write, so for these keys only the
-  # machine's own overlay counts. A value of one of them in the shared file is ignored as if absent; one explicit
+  # whole declaration of the confinement, the command that prepares a job's working copy, the options of the unit
+  # that starts the daemon, the variable naming the daemon's token, and the whole list of model providers. The daemon
+  # runs unconfined and reads the shared settings file of its checkout, which a job can write, so for these keys only
+  # the machine's own overlay counts. A value of one of them in the shared file is ignored as if absent; one explicit
   # migration moves such values into the overlay.
 
   stripped = copy.deepcopy(section)

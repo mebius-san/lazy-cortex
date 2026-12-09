@@ -1,15 +1,15 @@
 ---
 chapter_type: block
 summary: Build root links from spec documents to the product's code files and resolve product dependencies, so every spec link opens the file it names.
-last_regen: 2026-11-28
+last_regen: 2026-12-09
 diagram_spec:
   anchor: "How the two skills compose"
   request: "Show how lazy-spec.source-url and lazy-spec.resolve-dependency work: lazy-spec.source-url takes a repo-relative path, returns a root link [name](/path) for a file or the backticked path for a folder; lazy-spec.resolve-dependency classifies an entry as product or external, reads the product record from lazy.settings.json[products] for a product entry and returns a spec wikilink, and returns the spec_url and dev_url of an external entry as-is. Output is a link or a dep record."
 source_skills:
   - lazy-spec.resolve-dependency
   - lazy-spec.source-url
-source_sha: 902130049897392c176eceb5a8d7a8348db7a9bf
-surface_sha: 2582acdf4c2f48e7bd94621e610ae21ab68da203fc253a9416ef3b46a161f9f6
+source_sha: ac03c4bacb199efd6c4709a12a2ac6fc5c990a3b
+surface_sha: fbacc766d14ab45991b66e74896152a2ba4258a163a6533201b6488bd477f0e1
 ---
 # Source links — root links and dependencies
 

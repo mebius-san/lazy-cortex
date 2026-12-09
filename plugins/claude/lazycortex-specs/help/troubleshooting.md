@@ -1,7 +1,7 @@
 ---
 chapter_type: troubleshooting
 summary: Common failure modes across lazycortex-specs skills — symptoms, likely causes, and targeted fixes.
-last_regen: 2026-12-06
+last_regen: 2026-12-09
 no_diagram: true
 source_skills:
   - lazy-spec.add-asset-type
@@ -23,8 +23,8 @@ source_skills:
   - lazy-spec.sync-with-code
   - lazy-spec.upstream-run
   - lazy-spec.audit
-source_sha: d68a8a1d7b86ade0241a3e5e79ed749ac925abca
-surface_sha: 08bc456d382b51899079b1dc3b68a185c667295dcc6e42a8ddbe41966c9e7765
+source_sha: 77f404f2e79ab0ad8de5dc3204e0e6acb8cc4fff
+surface_sha: 32d1fea9796a05075047da3d9fa45d8a087283b3b6c21dad0844f94edcad048f
 ---
 # Troubleshooting
 
@@ -105,6 +105,26 @@ surface_sha: 08bc456d382b51899079b1dc3b68a185c667295dcc6e42a8ddbe41966c9e7765
 **Likely cause**: Reconcile can rewrite individual managed keys, but it cannot merge across a genuine shape change — the recorded entry's `type` differs from what's shipped now, or it still carries an older shape (e.g. the `expert:` + `request:` pair where the shipped routine now uses `command:`). That only happens on a checkout whose routine was registered before a later plugin release changed the routine's shape.
 
 **Fix**: Pick `merge-shipped` to unregister the old entry and re-register the shipped shape, carrying your operator keys (schedule, branch, etc.) over from the removed entry — this is the normal choice. Pick `keep-local` only if you deliberately want to keep running the old shape; the conflict question resurfaces on every install run until you resolve it one way or the other.
+
+---
+
+## The request review class has no writer for the request body
+
+**Symptom**: A request opens for review but nothing writes its body, and `/lazy-spec.install` earlier finished without naming an interpreter expert for the request class's `main` slot.
+
+**Likely cause**: No interpreter expert was registered under `experts` when install ran, so install left `main` out of the request class. The interpreter is the project's one `common.interpreter`, which `/lazy-experts.install` registers once for all products; an older install may instead have left a `<domain>.interpreter`, which the slot also accepts.
+
+**Fix**: Register the interpreter with `/lazy-experts.install`, then re-run `/lazy-spec.install`. On every run, when the class has no `main` and an interpreter is on record, install writes it in and reports `refreshed`.
+
+---
+
+## `/lazy-spec.install` reports `journal-playbook: skipped-no-experts`
+
+**Symptom**: The install run reports `journal-playbook: skipped-no-experts` while seeding the review classes.
+
+**Likely cause**: `lazycortex-experts` is not installed here, so install left the work-journal playbook (`lazy-experts.work-journal-job`) out of the `protocols` of the classes whose document is a record of work: `system-test-plan`, `test-plan`, `code-report`, `test-report` and `bug`. Their writers carry no writing aspect, so without it nothing states how an entry of such a record is worded.
+
+**Fix**: Install `lazycortex-experts`, then re-run `/lazy-spec.install`; a class already on record gains the playbook on that run.
 
 ---
 
@@ -226,7 +246,17 @@ surface_sha: 08bc456d382b51899079b1dc3b68a185c667295dcc6e42a8ddbe41966c9e7765
 
 **Likely cause**: `/lazy-spec.audit` is read-only in every invocation — it reports and stops, and it has no apply mode at all. Repair is a separate move you make.
 
-**Fix**: Run the route the report names beside each finding — `/lazy-spec.set-stage` for a stage/tag drift, `/lazy-spec.flip-gate` for a gate, `"${LAZYCORTEX_PYTHON:-python3}" <specs-cli> note-set-key` / `note-drop-key` for a frontmatter key, `"${LAZYCORTEX_PYTHON:-python3}" <specs-cli> doctor --apply` for a missing `spec_doc_type` / `spec_asset_type` / `wiki_pinned_topics` pin, a stage/tag mirror drift, a cancelled asset with documents left behind, level-note schema drift, a `spec_conflicted` mismatch, a `journal-frontmatter` finding on a release's build or test journal, or a `dangling-request-link` finding on a mirrored upstream unit, `/lazy-spec.sync-with-code` for a stale tech doc, `/lazy-spec.product-config` for a product or repo record. Findings with no named verb are hand edits. `/lazy-core.doctor` runs this audit as one of its delegated checks and drives a fix/waive loop over the merged findings if you want one place to work through them.
+**Fix**: Run the route the report names beside each finding — `/lazy-spec.set-stage` for a stage/tag drift, `/lazy-spec.flip-gate` for a gate, `"${LAZYCORTEX_PYTHON:-python3}" <specs-cli> note-set-key` / `note-drop-key` for a frontmatter key, `"${LAZYCORTEX_PYTHON:-python3}" <specs-cli> doctor --apply` for a missing `spec_doc_type` / `spec_asset_type` / `wiki_pinned_topics` pin, a stage/tag mirror drift, a cancelled asset with documents left behind, level-note schema drift, a `spec_conflicted` mismatch, a `journal-frontmatter` finding on a release's build or test journal, or a `dangling-request-link` finding on a mirrored upstream unit, `/lazy-spec.sync-with-code` for a stale tech doc, `/lazy-spec.product-config` for a product or repo record, and `doctor --apply` also heals a `state-*` finding (see the entry on those below). Findings with no named verb are hand edits. `/lazy-core.doctor` runs this audit as one of its delegated checks and drives a fix/waive loop over the merged findings if you want one place to work through them.
+
+---
+
+## `/lazy-spec.audit` FAILs an asset with a `state-*` finding
+
+**Symptom**: The report includes a FAIL whose kind starts with `state-`: `state-not-deferred`, `state-deferred-live`, `state-not-in-review`, `state-in-review-idle`, `state-not-done` or `state-done-unreleased`.
+
+**Likely cause**: The asset note's `spec_state` contradicts its documents or gates. For example, every stage-bearing document sits at `deferred` while the state is not `deferred`; the state is `in-review` while no sibling document has `review_active: true` (or the reverse); `spec_released` is true while the state is still an earlier one; or the state is `done` while `spec_released` is not true. A cancelled asset gets none of these six kinds. `spec_state` is never set by hand, so a hand-edited gate or stage is the usual way the two fall out of step.
+
+**Fix**: Run `"${LAZYCORTEX_PYTHON:-python3}" <specs-cli> doctor --apply`; it queues one coordinator recheck per asset, and the coordinator rewrites `spec_state` from the documents and gates. `recheck-state <asset>` queues one asset by hand. Do not edit `spec_state` yourself. Re-run `/lazy-spec.audit` after the coordinator has woken to confirm the FAIL clears.
 
 ---
 
@@ -774,7 +804,7 @@ surface_sha: 08bc456d382b51899079b1dc3b68a185c667295dcc6e42a8ddbe41966c9e7765
 
 **Symptom**: Commits objectively implementing an open release's included assets are on the default branch, but the sync wizard never surfaces a `spec_develop_done` proposal for the release.
 
-**Likely cause**: `spec_plan_done` doesn't read `true` yet. The skill checks this itself before proposing (`/lazy-spec.flip-gate` no longer double-checks a gate's readiness on its own — see "I flipped a gate out of order" above), so an unmet plan gate silently withholds the proposal rather than surfacing one that would land wrong. A design-only asset never gets this proposal: it has no `spec_develop_done` of its own, and the sync reports its landed code as implemented outside a release instead.
+**Likely cause**: `spec_plan_done` doesn't read `true` yet. The skill checks this itself before proposing (`/lazy-spec.flip-gate` no longer double-checks a gate's readiness on its own — see "I flipped a gate out of order" above), so an unmet plan gate silently withholds the proposal rather than surfacing one that would land wrong. A design-only asset never gets this proposal: it has no `spec_develop_done` of its own, and a design-only asset whose code already works is marked done by the sync itself (see the entry on created documents above).
 
 **Fix**: Settle the release's plan — the build's architecture revision must be settled, and the release's `code-plan.md` must reach `spec_stage: approved` or `cancelled`, or the owner's `# Coordinator rules` must waive the code plan. A missing `code-plan.md` does not settle the plan on its own; without that waiver the gate stays open (and `/lazy-spec.audit` reports a true `spec_plan_done` over an absent code plan as a FAIL). Then flip the release's `spec_plan_done` yourself via `/lazy-spec.flip-gate`, or let `spec.coordinator` derive and flip it on its next wake. Re-run `/lazy-spec.sync-with-code` afterward.
 
@@ -790,13 +820,13 @@ surface_sha: 08bc456d382b51899079b1dc3b68a185c667295dcc6e42a8ddbe41966c9e7765
 
 ---
 
-## A document `/lazy-spec.sync-with-code` created is ignored by the coordinator
+## A document `/lazy-spec.sync-with-code` created is already approved and no coordinator or review reacts to it
 
-**Symptom**: After a sync run, a new asset `design.md` or `test-plan.md`, or a product's `architecture.md`, exists, but no coordinator wake or review reacts to it, even though the wiki's topics index already lists it.
+**Symptom**: After a sync run, an asset the run created (or a document it created inside an asset) exists, but no coordinator wake or review picks it up, and the asset's documents read `approved` while its note reads `spec_design_done: true`, `spec_released: true` and `spec_state: done`.
 
-**Likely cause**: Every authored document a sync run creates is born parked at `spec_stage: deferred`, so the coordinator leaves it alone until you decide it is ready. The wiki does not wait: it curates deferred documents too, and the topics index shows `[spec_stage: deferred]` beside the entry so a reader can tell it from approved text. Editing an existing document never changes its stage.
+**Likely cause**: This is by design. Every document the run creates is written at `spec_stage: draft`, and because its code already exists, the run then marks the new asset done: its stage-bearing documents move to `approved` (a `cancelled` one stays), `spec_design_done` and `spec_released` close, the asset's `# History` records `lazy-spec.sync-with-code · released: the code implements this asset` in place of a release tag, and `spec_state` reads `done`. No release, version or tag is created. An asset the scan reports as `[PARTIAL]` (only part of what its documents describe works), a cancelled asset, an asset you answered `leave` for, and an asset with no status folder-note are not marked; they keep the statuses they had (the next sync marks a note-less asset once its note exists). Editing an existing document never changes its stage until its asset is marked.
 
-**Fix**: When you want the document worked, run `/lazy-spec.set-stage <doc> draft`; the coordinator starts reacting to it from that moment, and the wiki's badge changes to `[spec_stage: draft]`. To abandon it instead, run `/lazy-spec.set-stage <doc> cancelled` — `draft` and `cancelled` are the only two exits from `deferred`.
+**Fix**: Nothing to do for a `[DONE]` asset. For a `[PARTIAL]` asset, finish the code and run `/lazy-spec.sync-with-code` again. If a document could not be approved, the run reports the verb's `reason` and leaves that asset's gates alone; settle the reason (see the `/lazy-spec.set-stage` entries) and sync again.
 
 ---
 

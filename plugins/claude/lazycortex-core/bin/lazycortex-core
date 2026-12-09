@@ -401,7 +401,6 @@ class _Field:
     SKIPPED_NOT_PERSONA: Experts memory-reflect-all skipped as not persona-marked.
     WOULD_DISPATCH: Experts memory-reflect-all would dispatch on a dry run.
     ERRORS: Per-expert dispatch failures of memory-reflect-all, and failed deletions or lost records of runtime-gc.
-    ASPECTS: Aspect list of an expert's settings entry.
     PATH: Path of a reflect-job source entry.
     DESCRIPTION: Description of a reflect-job source entry.
     KIND: Payload kind of a reflect job.
@@ -481,8 +480,6 @@ class _Field:
   WOULD_DISPATCH = "would_dispatch"
   # Per-expert dispatch failures of memory-reflect-all, and failed deletions or lost records of runtime-gc.
   ERRORS = "errors"
-  # Aspect list of an expert's settings entry.
-  ASPECTS = "aspects"
   # Path of a reflect-job source entry.
   PATH = "path"
   # Description of a reflect-job source entry.
@@ -558,7 +555,6 @@ class _Token:
 
   Attributes:
     OK: Status of a successful consume-job.
-    PERSONA_ASPECT: Aspect ref that marks an expert as persona-carrying.
     REFLECT: Payload kind and role of a reflect job.
     REFLECT_REQUEST: Request text of a reflect job.
     RECENT_RUN_LOG: Source description of a recent run log.
@@ -576,8 +572,6 @@ class _Token:
 
   # Status of a successful consume-job.
   OK = "ok"
-  # Aspect ref that marks an expert as persona-carrying.
-  PERSONA_ASPECT = "lazycortex-core:lazy-memory.persona-aspect"
   # Payload kind and role of a reflect job.
   REFLECT = "reflect"
   # Request text of a reflect job.
@@ -703,6 +697,7 @@ class _Msg:
     REQUEST_MISSING: A job request without an expert or a job id.
     CONSUME_FAILED: consume-job's call into the runtime raised.
     RETIRE_REQUEST_MISSING: A retire request without an expert or a dedup key.
+    RETIRE_KEY_NOT_STRING: A retire request whose dedup key is not a string.
     RETIRE_FAILED: retire-jobs' call into the runtime raised.
     CANCEL_FAILED: cancel-job's call into the runtime raised.
     COLLECT_FAILED: collect-job's call into the runtime raised.
@@ -736,6 +731,8 @@ class _Msg:
   CONSUME_FAILED = "consume failed: {}"
   # A retire request without an expert or a dedup key.
   RETIRE_REQUEST_MISSING = "request missing 'expert' or 'dedup_key'"
+  # A retire request whose dedup key is not a string.
+  RETIRE_KEY_NOT_STRING = "'dedup_key' must be a string, got {!r}"
   # retire-jobs' call into the runtime raised.
   RETIRE_FAILED = "retire failed: {}"
   # cancel-job's call into the runtime raised.
@@ -975,31 +972,42 @@ def _cmd_consume_job() -> int:
 
 def _cmd_retire_jobs() -> int:
   """
-  Retire every finished job of one expert that carries a given dedup key.
+  Retire every finished job of one expert that holds a given dedup key.
 
-  Reads `{expert, dedup_key}` JSON from stdin and prints `{"retired": [<job_id>, ...]}` on success. This is the
+  Reads `{expert, dedup_key}` JSON from stdin, where `dedup_key` is a string, and prints
+  `{"retired": [<job_id>, ...]}` on success. A job holds the key when its own key equals it or its list of keys
+  contains it. This is the
   contract a sibling plugin that never consumes its own jobs uses before it re-dispatches under the same key, so a
   finished earlier attempt stops answering `already-queued`.
 
   Guarantees:
-    - Only finished jobs (`DONE`, whatever their outcome) are retired, except a blocked one: a job closed because
+    - Only finished jobs (`DONE`, whatever their outcome) that hold the key, as their own string key or as a member
+      of their list of keys, are retired, except a blocked one: a job closed because
       the daemon sandbox refused one of its checks keeps holding its key, so a later dispatch under that key still
       answers `already-queued` until the operator cancels the job. A queued or running job under the same key is
       never touched, so a live job is never duplicated.
     - Idempotent: a second call finds nothing left to retire and prints an empty list.
+    - A request whose `dedup_key` is not a string is refused with exit code 1 and an error JSON, and nothing is
+      retired.
 
   Returns:
-    Process exit code: 0 on success, 1 with an error JSON on stdout on a malformed request or a runtime failure.
+    Process exit code: 0 on success, 1 with an error JSON on stdout on a malformed request, a `dedup_key` that is not
+    a string, or a runtime failure.
   """
   # waiver: lazy sibling import -- one broken subcommand module must not take the whole CLI down
   from expert_runtime import retire_completed_jobs
 
   # Contract:
-  # Only finished jobs (`DONE`, whatever their outcome) of the named expert whose dedup key matches are
-  # marked consumed, except a blocked one: a job closed because the daemon sandbox refused one of its checks
-  # keeps holding its key, so a later dispatch under that key still answers `already-queued` until the operator
-  # cancels the job. A queued or running job is NEVER touched, so retiring before a re-dispatch can never
-  # duplicate a live job. A repeated call retires nothing and still succeeds.
+  # Only finished jobs (`DONE`, whatever their outcome) of the named expert that hold the dedup key, whether as
+  # their own string key or as a member of their list of keys, are marked consumed, except a blocked one:
+  # a job closed because the daemon sandbox refused one of its checks keeps holding its key, so a later dispatch
+  # under that key still answers `already-queued` until the operator cancels the job.
+  # A queued or running job is NEVER touched, so retiring before a re-dispatch can never duplicate a live job.
+  # A repeated call retires nothing and still succeeds.
+
+  # Contract:
+  # A request whose `dedup_key` is not a string MUST be refused with exit code 1 and an error JSON, and nothing is
+  # retired.
 
   # guard: a request that is not JSON names no key
   try:
@@ -1014,6 +1022,10 @@ def _cmd_retire_jobs() -> int:
   # guard: both halves of the address are required
   if not expert or not dedup_key:
     return _print_error(_Msg.RETIRE_REQUEST_MISSING)
+
+  # guard: a job is retired by one key it holds, so anything but a string names no key
+  if not isinstance(dedup_key, str):
+    return _print_error(_Msg.RETIRE_KEY_NOT_STRING.format(dedup_key))
 
   # retire the finished jobs; any runtime failure is reported, never raised at the caller
   # noinspection PyBroadException
@@ -1117,9 +1129,15 @@ def _cmd_dispatch_job(argv: list[str]) -> int:
   `{ "expert": "<name>", "payload": {...}, "protocols": [...],
   "source": [{"path": "<repo-relative path>"}, ...], "context": [{"path": "<repo-relative path>"}, ...],
   "source_inline": {filename: text}, "context_inline": {filename: text},
-  "result": [{"path": "result/<filename>"}, ...], "job_id": "...", "dedup_key": "...", "can_commit_in_repo": true }`.
-  `source` and `context` name working-tree paths that the pump copies into the job's buckets when it claims the job;
-  `source_inline` and `context_inline` carry text that no file holds and are written at dispatch.
+  "result": [{"path": "result/<filename>"}, ...], "job_id": "...", "dedup_key": "..." or ["...", ...],
+  "can_commit_in_repo": true }`.
+  A `protocols` entry is a reference string, delivered by name, or an object `{"ref": "<reference>", "embed": true}`
+  that has the pump put the protocol's text into the expert's first message.
+  `source` and `context` name working-tree paths that the expert reads in place, checked when the pump claims the
+  job; an entry may also carry `embed`, `optional` or `command`. `source_inline` and `context_inline` carry text
+  that no file holds and are written at dispatch.
+  `dedup_key` is a string, or a non-empty list of strings for a job that works on several items; a list queues
+  a fresh job unless every one of its keys is already held by queued work.
   `can_commit_in_repo` is optional and sets the commit right of this one job, overriding the expert's
   `can_commit_in_repo` default from `lazy.settings.json`; when absent, the expert's default applies.
   `inherit_protocols` is optional and, when `false`, queues the job with exactly the bundle's `protocols`, leaving
@@ -1279,6 +1297,8 @@ def _cmd_memory_reflect_all(argv: list[str]) -> int:
   from lazy_settings import load_section
   # waiver: lazy sibling import -- one broken subcommand module must not take the whole CLI down
   from expert_runtime import dispatch_job
+  # waiver: lazy sibling import -- one broken subcommand module must not take the whole CLI down
+  from memory_cli import is_persona
   repo = query_repo_root()
   experts = load_section(repo / _RepoPath.SETTINGS, _Field.SETTINGS_EXPERTS)
 
@@ -1292,8 +1312,9 @@ def _cmd_memory_reflect_all(argv: list[str]) -> int:
     if name == _Field.SETTINGS_VERSION or not isinstance(entry, dict):
       continue
 
-    # an expert without the persona aspect keeps no memory to reflect on, so it is counted and passed over
-    if _Token.PERSONA_ASPECT not in (entry.get(_Field.ASPECTS) or []):
+    # an expert that is not persona keeps no memory to reflect on, so it is counted and passed over; the verdict
+    # is the one the single-expert verb uses, so an expert whose agent takes no aspects is passed over too
+    if not is_persona(repo, name):
       skipped_not_persona += 1
       continue
 

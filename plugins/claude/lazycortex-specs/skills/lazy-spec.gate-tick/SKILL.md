@@ -5,7 +5,7 @@ execution-discipline-waiver: "Documents a pure script (bin/gate_tick.py) dispatc
 ---
 # Gate Tick
 
-`bin/gate_tick.py` is a pure, script-only worker — it makes **no Claude calls** and decides nothing. It is invoked once per matched status folder-note by the `lazy-spec.gate-tick` `md-scan` routine registered in `lazy.settings.json[routines]` with `command: ["lazycortex-specs", "gate-tick"]`. The daemon globs the matching folder-notes, applies the routine's frontmatter filter, and runs the worker as a blocking subprocess per match.
+`bin/gate_tick.py` is a pure, script-only worker — it makes **no Claude calls** and decides nothing. It is invoked once per matched status folder-note by the `lazy-spec.gate-tick` `md-scan` routine, registered under `routines` with `command: ["lazycortex-specs", "gate-tick"]`. The daemon globs the matching folder-notes, applies the routine's frontmatter filter, and runs the worker as a blocking subprocess per match.
 
 **What moved out of this file.** Every sequencing decision this worker used to make — sibling-doc stage promotion, gate readiness, downward reconciliation, the launch-checkbox ladder (hang / remove / dispatch), and change-cascade dispatch — now belongs to `spec.coordinator`, per `${CLAUDE_PLUGIN_ROOT}/references/lazy-spec.coordination-playbook.md`. This worker keeps only the two mechanical concerns no LLM needs to be woken for. The gate model itself (the flat booleans — two on a design-only asset, six on a release's S0..S6 ladder — the shapes the coordinator's decisions produce) still lives in `${CLAUDE_PLUGIN_ROOT}/references/lazy-spec.lifecycle-protocol.md` — read it for what a healthy gate state looks like; read the playbook for who decides to reach it.
 

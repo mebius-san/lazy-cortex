@@ -7,9 +7,9 @@ source_skills:
   - lazy-html.markup-guidelines
   - lazy-html.css-guidelines
   - lazy-html.guidelines-index
-last_regen: 2026-12-06
-source_sha: 65e76988b6d2d4ce0ccfe201b82eaef5ac30f2e6
-surface_sha: 4bf13bcac0d0ff2ecc2d57443d163b8fc95fb02830b8ffae54f3292204a5c2c3
+last_regen: 2026-12-09
+source_sha: 51d4d1302a74d0183f454d89d5e37048c949c131
+surface_sha: 59fcef0a41bdb1d2f9f351c10dcfaa8f5f4bfe043ec6d0a92e0af7c098dd3000
 ---
 # Overlay: your project's own additions to the markup canon
 

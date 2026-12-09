@@ -11,9 +11,9 @@ source_skills:
   - lazy-html.audit
   - html_install_phases.py
   - html_audit_checks.py
-last_regen: 2026-12-06
-source_sha: 5799f8c41b79ed9ce83f765682fc5f6d4a482d18
-surface_sha: 38e49a9de851268c2c1925bcedc8a41e520815c5473d197bde57817df8e47eb2
+last_regen: 2026-12-09
+source_sha: 9ccbab11d148516abb2f561becc5f17d835df0bb
+surface_sha: d758b6d19a41f9ec4777f3e58150399eb59a6aa12fc4df490b15dd0e0073cd2a
 ---
 # Install and audit the markup checking setup
 
@@ -42,7 +42,7 @@ Everything the plugin owns (rules, wrapper, locator, launcher, templates) is com
 3. Check 3, artifacts present: the plugin tree carries every file the surface needs (manifest, rules, references, agents, hook, checker scripts, wrapper and file templates).
 4. Check 4, wrappers deployed: `cli/chk-html` exists, opens with a shebang and has no unfilled placeholder, and `cli/lazy_html_locator.py` matches the shipped copy.
 5. Check 7, overlay stub headers: each overlay opens with its `Project additions to` header.
-6. Check 8, scaffold registry entries: the scaffold rule lists every template the plugin declares under the `lazycortex-html` key, and each template file is in place.
+6. Check 8, scaffold registry entries: the project's scaffold registry file, `.claude/scaffold.registry.json`, read through the core plugin's `scaffold list` verb, carries the `lazycortex-html` key and every template the plugin declares under it, and each template file is in place under `.claude/templates/html/`. An entry under another plugin's key does not count.
 7. Check 10, edit hook manifest: the plugin's `hooks/hooks.json` parses and declares the `PostToolUse` hook that checks an edited file. The hook registers itself when the plugin is enabled, so there is nothing to verify in your project.
 8. Check 12, djLint installed: a `djlint` at the pinned version is on `PATH`.
 9. Check 16, reviewer expert registered: the settings register `html.code-reviewer`, and its `agent` and `aspects` fields hold what the plugin ships. Your other fields on that entry are not judged.
@@ -65,7 +65,9 @@ When the audit reports something, the repair route is on the same line. The comm
 - Check 22 says `INFO`: the home launcher is missing, different or not executable. No action is needed; `/lazy-html.install` deploys it if you want it.
 - Check 23 says `FAIL`: the message names the key in `[html.hcf]` that the checker refuses (a list that is not a list of strings, an unknown language, a line length that is not a positive integer). The checker exits with an error on every run until that key is corrected in `project.toml`. A `project.toml` that cannot be read as TOML needs the same hand fix (check 21).
 - An overlay cannot be read as text, or its header was changed (check 7): the overlay holds your own additions, so the audit never routes it through the install. Fix the file yourself; for a changed header, restore the `Project additions to` line and keep the body. An untouched stub left by an earlier install is brought up to date by `/lazy-core.migrate`.
-- A scaffold rule that cannot be read as text (check 8) holds your own entries, so fix that file by hand.
+- Check 8 says `WARN` that the registry file, the `lazycortex-html` key, a template entry or a template file is missing: run `/lazy-html.install`.
+- Check 8 says `WARN` that the core plugin cannot answer the `scaffold list` verb: install or enable `lazycortex-core`, then run `/lazy-html.install`.
+- Check 8 says `FAIL` that the scaffold registry file cannot be read as a registry: the file holds your own entries, so fix it by hand. If the plugin's own list of templates cannot be read, run `/plugin update lazycortex-html@lazycortex`.
 
 A `FAIL` in the audit is a finding, not a crash. A check that cannot read a file reports a finding naming that file and its route. If an audit command itself exits with an error, that means a wrong command line or the check crashing, so look at its error output and run that check again before judging the setup.
 

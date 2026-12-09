@@ -1,7 +1,7 @@
 ---
 chapter_type: walkthrough
 summary: Opt an existing expert into the memory subsystem, dispatch jobs to accumulate runs, run the first reflect pass, and verify the expert's first durable notes land in .memory/.
-last_regen: 2026-12-06
+last_regen: 2026-12-09
 diagram_spec:
   anchor: "How memory grows over time"
   request: "Sequence diagram showing user invoking mark-persona, then dispatching jobs (accumulating run logs), then invoking reflect which reads run logs + existing memory notes and calls lazy-memory.write to produce .memory/<expert>/<slug>.md, committing atomically under the memory-bot identity."
@@ -10,8 +10,8 @@ source_skills:
   - lazy-memory.mark-persona
   - lazy-memory.reflect
   - lazy-memory.write
-source_sha: 89f50038ff1a4fc16921c20d9fabda3c6653800a
-surface_sha: 29103d742b75291b1e671175bf8193a2f6c5c158ed8364bc5d88f201bbbd882c
+source_sha: 61ca4e05d3976d5800180666c0f7e7746b9a13ea
+surface_sha: 9cd17b49e7a315fe6efd6a1ba9bb3220565a8c668ccfa25c56800d2e06ea8c84
 ---
 # Add long-term memory to an existing expert
 

@@ -26,7 +26,7 @@ Severity is the shared vocabulary of `lazy-core.audit-contract.md` and nothing e
 Resolution says what kind of change the finding implies, and `/lazy-core.checkup` reads it to decide whether to offer a fix-flow at all:
 
 - **`mechanical`** — the repair follows unambiguously from what the check already read; there is no second defensible answer. Checks: L1 consumer-scope copy absent, L2, L3; Agent B scaffold-registry `plugin_root_var`, path hygiene, Python runtime FAIL, rule-writing 3 (inline-array `paths:`) and 9 (missing template pointer), model routing 4 (orphans) and 5 (gaps), audit-shape S4 (contract not named); Agent D D3, D4, D10 index desync, D11 rows other than `not_a_symlink` / `source_missing`, D13, D20.
-- **`selective`** — a repair exists, but which one is right is the operator's call. Checks: L1 missing plugin-source `description:`, L4, L6; Agent A oversize rule, oversize `MEMORY.md`, and every non-`PASS` description grade; Agent B MCP enablement, scaffold-registry `parse_error` / `bad_shape` / `glob_overlap` / `missing_template` / `orphan_key`, naming hygiene, every skill-writing, agent-writing and rule-writing check not listed as mechanical above, dirty-tree write-without-commit, reference-writing 11 and 12, audit-shape S1–S3; Agent D D1, D2, D5, D7, D8, D9, D11 `not_a_symlink` / `source_missing`, D12, D14, D15, D16, D17, D18, D19 `[WARN]`.
+- **`selective`** — a repair exists, but which one is right is the operator's call. Checks: L1 missing plugin-source `description:`, L4, L6; Agent A oversize rule, oversize `MEMORY.md`, and every non-`PASS` description grade; Agent B MCP enablement, scaffold-registry `parse_error` / `bad_shape` / `glob_overlap` / `missing_template` / `orphan_key`, naming hygiene, every skill-writing, agent-writing and rule-writing check not listed as mechanical above, dirty-tree write-without-commit, reference-writing 11 and 12, audit-shape S1–S3; Agent D D1, D2, D5, D7, D8, D9, D11 `not_a_symlink` / `source_missing`, D12, D14, D15, D16, D17, D18, D19 `[WARN]`, D21.
 - **`report-only`** — a measurement or an observation with no change expected. Checks: every sizing row, the `total_kb` and `descriptions_total` lines from Agents A and B, the Python-runtime `[INFO]` line, model routing 1 (`_version` provenance), 3 (merged entries) and 7 (env var), every visible-waiver `[INFO]` (execution-discipline, `size-waiver:`, dirty-tree), Agent C H1 and H2 (both clear at the next publish bump — there is no manual route), D1's experts-count line, D3's absent-section lines, D10's persona-but-empty line, and D19's not-scanned `[INFO]` lines.
 
 A check added here is assigned a resolution in the same edit; an unassigned finding counts as `report-only` downstream, which silently drops a real repair out of `/lazy-core.checkup`'s question.
@@ -99,7 +99,7 @@ Measure everything that loads at conversation start with one call, `Bash("${LAZY
 
 Also emit `[WARN]` findings for:
 
-- Any rules file > 3 KB (suggest `/lazy-core.slim-context`). An entry that carries `authored_bytes` is judged on that value, never on `bytes`: it is the installed scaffold rule, whose `## Registry` block install generates (`lazy-core.rule-writing § 2`).
+- Any rules file > 3 KB (suggest `/lazy-core.slim-context`).
 - `MEMORY.md` > 5 KB (suggest consolidation).
 
 The same call returns `descriptions`: one entry per skill, agent and command description a session lists, with `path`, `kind`, `chars`, `single_caller`, `has_example` and a `level`, longest first, plus their character sum in `descriptions_total`. Emit one finding per entry whose `level` is not `PASS`, at that level: `[WARN] description <chars> chars over its <400|150> ceiling | <path>`, `[WARN] description carries an <example> block | <path>`, or `[FAIL] description <chars> chars over the 1024 field limit | <path>`. The ceiling and the grade are the verb's; do not re-measure. These entries never count toward `always_total`.
@@ -143,7 +143,7 @@ Emit one `[INFO]` per enabled server. Emit `[WARN]`:
 
 Skip both probes silently if neither runs (sandbox restriction); the renderer treats the section as absent.
 
-**Scaffold registry validation** — for each in-scope `lazy-core.scaffold.md` (`.claude/rules/`, `$HOME/.claude/rules/`), run `"${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-core" scaffold validate --registry <path>` (`${CLAUDE_PLUGIN_ROOT}` is this plugin's own root, so in a checkout that authors the plugin that is `plugins/claude/lazycortex-core/` and in a consumer the installed copy; skip silently if the file is missing). Map each returned finding: `parse_error` / `bad_shape` / `plugin_root_var` → `[FAIL]`; `glob_overlap` / `missing_template` / `orphan_key` → `[WARN]`. The primitive's deterministic parse is the single source of structural truth — do not also eyeball the YAML.
+**Scaffold registry validation** — for each in-scope registry file (`.claude/scaffold.registry.json`: scope `project`; `$HOME/.claude/scaffold.registry.json`: scope `user`), run `"${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-core" scaffold validate --scope <scope> --cwd <repo-root>` (`${CLAUDE_PLUGIN_ROOT}` is this plugin's own root, so in a checkout that authors the plugin that is `plugins/claude/lazycortex-core/` and in a consumer the installed copy; a scope without the file returns no finding). Map each returned finding: `parse_error` / `bad_shape` / `plugin_root_var` → `[FAIL]`; `glob_overlap` / `missing_template` / `orphan_key` → `[WARN]`. The primitive's deterministic parse is the single source of structural truth — do not also eyeball the file.
 
 **Path hygiene** — grep every project-level config file (`.claude/agents/*.md`, `.claude/rules/*.md`, `.claude/skills/*/SKILL.md`, `.claude/commands/*.md`, `CLAUDE.md`) and emit `[WARN]` for:
 
@@ -178,8 +178,9 @@ Emit WARN only when the match survives all three gates.
 1. **Frontmatter complete** — `name`, `description`, `tools` all present. Missing any → `[FAIL]`.
 2. **Preamble present** (for multi-phase agents) — same check as skill-writing §1. Agents with `## Phase N` or `## Process` sections must carry the preamble OR a valid `execution-discipline-waiver:` string. Same FAIL/INFO vocabulary.
 3. **No `AskUserQuestion` in agent body** — grep for `AskUserQuestion` outside fenced code/frontmatter. Match → `[FAIL]` (agents have no user channel).
-4. **Tool allowlist hygiene** — `tools: ["*"]` → `[WARN]` (unless a justification comment on the same line). `tools:` present but missing `Agent` → `[WARN]` (`Agent` is a mandatory member per `lazy-core.agent-writing § 5`); never flag its presence. `tools:` listing `Write` without `Edit` → `[WARN]` (`Write` implies `Edit` per the same section).
+4. **Tool allowlist hygiene** — `tools: ["*"]` → `[WARN]` (unless a justification comment on the same line). `tools:` present with no `Agent` entry in either form, bare `Agent` or `Agent(<type>, …)` → `[WARN]` (`Agent` is a mandatory member per `lazy-core.agent-writing § 5`); never flag its presence, and read the list aware of parentheses, so the commas inside `Agent(a, b)` split nothing. A type listed inside `Agent(…)` that is neither the `name:` of an agent file in the scanned file set or of an enabled plugin, as `<name>` or `<plugin>:<name>`, nor a built-in type of Claude Code, such as `general-purpose`, `Explore` or `Plan`, → `[INFO]` when it is written `<plugin>:<name>` and `<plugin>` is a `plugins[].name` of a known marketplace's manifest — for each marketplace in `$HOME/.claude/plugins/known_marketplaces.json`, the on-disk `<installLocation>/.claude-plugin/marketplace.json`, Read only, no fetch — whether or not the plugin is installed on this machine: the plugin belongs to a known marketplace and is not enabled in this repository, and the agent name inside it is not verified; any other such type → `[WARN]` per the same section. `tools:` listing `Write` without `Edit` → `[WARN]` (`Write` implies `Edit` per the same section).
 5. **No "Optional" in phase/step headings** — same as skill-writing §2 → `[FAIL]`.
+6. **`aspects:` key value** — grep frontmatter for `^aspects:`. Absent → no finding (the agent takes aspects). The literal `false` → no finding (the agent takes none). Any other value (`"false"`, `False`, `no`, `true`, an empty value, a list) → `[FAIL] aspects: carries <value>, only the literal false is valid | <path>` per `lazy-core.agent-writing § 5`.
 7. **Narrative padding (heuristic)** — same denylist as skill-writing §3 → `[WARN]`.
 
 **Audit-shape conformance** — see `${CLAUDE_PLUGIN_ROOT}/references/lazy-core.audit-contract.md`. File set: `plugins/claude/*/skills/*.audit/SKILL.md` (every audit this repo ships, this skill included) plus `.claude/skills/*.audit/SKILL.md` when the consumer authors one. Four checks:
@@ -227,7 +228,7 @@ Missing files are a silent no-op — the verb prints a stub with `_version` inta
 1. **Frontmatter present** — YAML frontmatter with at minimum `description:`. Absent → `[FAIL]`.
 2. **Scope or waiver** — frontmatter must carry EITHER `paths:` (YAML block-list of globs, per Claude Code docs) OR `always_loaded: "<reason>"`. Neither present → `[FAIL]`. `always_loaded: true` / `always_loaded: ""` → `[FAIL]` (invalid waiver).
 3. **Canonical `paths:` shape** — when `paths:` is present, it MUST be a YAML **block-list** (one `- "<glob>"` per line). Inline-array shape (`paths: ["<glob>", ...]`) → `[FAIL]`. Detection: any line in the frontmatter matching `^paths:\s*\[`. This includes single-element inline arrays (`paths: ["x"]`); the canonical form has the `paths:` key on its own line followed by hyphen-prefixed entries. Per `lazy-core.rule-writing § 1`. Finding text: `non-canonical paths: shape — inline-array form, must be block-list per code.claude.com/docs/en/memory#path-specific-rules`.
-4. **Size budget** — `always_loaded:` rule > 3 KB → `[FAIL]`. `paths:`-scoped rule > 10 KB → `[WARN]`. `paths:`-scoped rule > 25 KB → `[FAIL]`. Read the frontmatter first: a `paths:`-scoped rule with a valid `size-waiver:` (`reason` a non-empty string, `max_bytes` an integer above 10240, per `lazy-core.rule-writing § 2.1`) is judged on `max_bytes` alone — at or under it `[INFO] <path> <N> B — size waived up to <max_bytes> B: <reason>`, above it `[FAIL] <path> <N> B over its waived ceiling <max_bytes> B`. An invalid waiver → `[FAIL] invalid size-waiver` and the normal budget applies. An installed `lazy-core.scaffold.md` is measured without its generated `## Registry` block: take its size from the `authored_bytes` of its `always_loaded` entry in `"${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-core" context-scan --section weight`, never from `wc -c`.
+4. **Size budget** — `always_loaded:` rule > 3 KB → `[FAIL]`. `paths:`-scoped rule > 10 KB → `[WARN]`. `paths:`-scoped rule > 25 KB → `[FAIL]`. Read the frontmatter first: a `paths:`-scoped rule with a valid `size-waiver:` (`reason` a non-empty string, `max_bytes` an integer above 10240, per `lazy-core.rule-writing § 2.1`) is judged on `max_bytes` alone — at or under it `[INFO] <path> <N> B — size waived up to <max_bytes> B: <reason>`, above it `[FAIL] <path> <N> B over its waived ceiling <max_bytes> B`. An invalid waiver → `[FAIL] invalid size-waiver` and the normal budget applies.
 5. **Code-block size** — any fenced code block > 10 lines → `[FAIL]`. **Exemption** per `lazy-core.rule-writing § 3`: fenced `yaml`, `json`, or `toml` blocks that constitute the rule's primary payload (e.g. a registry or schema the rule exists to publish) are not subject to the cap. Heuristic for "primary payload": the rule's prose introduces the block as authoritative content (phrases like "registry", "schema", "canonical mapping") rather than as an example or illustration.
 6. **Dot-namespace filename** — filename without dot separator → `[WARN]`.
 7. **Broken artifact reference** — slash-commands, subagent-types, rule filenames, `references/…` paths, hook paths, `skills/<name>/SKILL.md` paths that don't resolve on disk → `[WARN]`. Markdown section headings (`## Phase 2.5`) are NOT checked.
@@ -276,15 +277,15 @@ Severity vocabulary: `INFO` (advisory note about a passing chapter or scenario, 
 
 ### Agent D — expert runtime
 
-Scope: `lazy.settings.json[experts]`, the flat `lazy.settings.json[daemon]` and `lazy.settings.json[routines]` sections, `.jobs/` directories, runtime daemon liveness. Severity vocabulary: `INFO` (informational, non-actionable) / `WARN` (advisory or degraded state) / `FAIL` (structural violation or unresolvable reference).
+Scope: the `experts` settings section, the flat `daemon` and `routines` settings sections, `.jobs/` directories, runtime daemon liveness. Severity vocabulary: `INFO` (informational, non-actionable) / `WARN` (advisory or degraded state) / `FAIL` (structural violation or unresolvable reference).
 
 **CRITICAL PATH RULE** applies: no Bash under `$HOME/.claude/`. Expand `$HOME` once via `Bash(echo $HOME)` then substitute.
 
 **Path layout constant**: plugin cache lives under `$HOME/.claude/plugins/cache/<registry>/<plugin>/<version>/bin/<plugin>`.
 
-Perform these 20 sub-checks in order:
+Perform these 21 sub-checks in order:
 
-**D1 — `lazy.settings.json[experts]` schema**
+**D1 — `experts` section schema**
 
 Load the section with `Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-core" settings-get experts --verbatim)` (the tracked file as stored: `null` when the file or the section is absent; an unparseable file exits 1 and prints an `error` JSON). If the section is `null`/empty (after stripping `_version`): emit `[INFO] lazy.settings.json[experts] absent — no experts configured` and skip D2, D5 (D4 runs regardless — routines can exist without experts). If that call exits 1 (the file is present but not valid JSON): `[FAIL] lazy.settings.json is not valid JSON | .claude/lazy.settings.json`.
 
@@ -326,7 +327,7 @@ For each expert entry carrying `arguments`:
 
 For every directory under `.memory/<expert>/` (skip `.tags/` and the global `.memory/.tags/`):
 
-- If the directory's `<expert>` is not a key in `lazy.settings.json[experts]` → `[WARN] .memory/<expert>/ orphan — expert not in lazy.settings.json[experts] | .memory/<expert>/`.
+- If the directory's `<expert>` is not a key of the `experts` section (from D1) → `[WARN] .memory/<expert>/ orphan — expert not in lazy.settings.json[experts] | .memory/<expert>/`.
 - If the expert IS registered but `aspects[]` lacks `lazycortex-core:lazy-memory.persona-aspect` → `[FAIL] .memory/<expert>/ exists but expert is not marked persona | lazy.settings.json[experts][<expert>].aspects`. Fix options: (a) run `/lazy-memory.mark-persona <expert>`; (b) delete the orphan directory.
 
 For every memory note (`.memory/<expert>/*.md` excluding `.tags/`):
@@ -375,13 +376,13 @@ For each key/value in `routines` (skip if D3 found the section absent):
 
 - A routine names its worker in one of two shapes, and the registry validator accepts exactly one of them per routine: a `command` list, or an `expert` name together with a `request` template. Carrying neither, or carrying both, → `[FAIL] routine <name> names neither a command nor an expert + request | .claude/lazy.settings.json` (respectively `... names both a command and an expert`). Do not report a missing `command` on a routine that correctly carries `expert` + `request` — that is the shape every curator and coordinator routine ships in.
 - **`command` shape only.** The `command` value must be a plugin bin path under the 4-level plugin cache layout: `$HOME/.claude/plugins/cache/<registry>/<plugin>/<version>/bin/<plugin>`. Resolve `$HOME` via `Bash(echo $HOME)`. Check path existence via `Bash(test -f '<path>' && echo ok || echo missing)`. Missing → `[FAIL] routine <name> command path does not exist: <path> | .claude/lazy.settings.json`.
-- **`expert` shape only.** The named expert must be a key in `lazy.settings.json[experts]` (from D1). Absent → `[FAIL] routine <name> dispatches unregistered expert <expert> | .claude/lazy.settings.json`.
+- **`expert` shape only.** The named expert must be a key of the `experts` section (from D1). Absent → `[FAIL] routine <name> dispatches unregistered expert <expert> | .claude/lazy.settings.json`.
 
 **D5 — Orphan jobs**
 
 Glob `.jobs/*/` (one level deep). For each subdirectory name `<expert>`:
 
-- If `<expert>` is not a key in `lazy.settings.json[experts]` (from D1) → `[WARN] orphan job directory .jobs/<expert>/ — expert not in lazy.settings.json[experts] | .jobs/<expert>/`.
+- If `<expert>` is not a key of the `experts` section (from D1) → `[WARN] orphan job directory .jobs/<expert>/ — expert not in lazy.settings.json[experts] | .jobs/<expert>/`.
 
 **D6 — Stale DONE jobs**
 
@@ -450,12 +451,12 @@ Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-core"
 
 The verb prints `{path, present, enabled, allow_unsandboxed, missing_read, missing_write, drift}`. `present: false` → emit nothing (no sandbox file, so expert spawns run unconfined) unless `drift` is non-empty: then `[FAIL]` `sandbox settings are declared (<comma-joined drift>) but no sandbox file records them | .claude/lazy.settings.json`; `fix: run "${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-core" sandbox-sync --repo-root "$PWD"`. `enabled: false` → emit nothing (confinement is off; the allowlist neither grants nor denies). Otherwise:
 
-- `[FAIL]` `allow_unsandboxed` is not `false` — `sandbox allowUnsandboxedCommands is not recorded false, so a command the sandbox blocks is retried unsandboxed | .runtime/sandbox.settings.json`; `fix: run "${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-core" sandbox-sync --repo-root "$PWD"` when the local overlay `.claude/lazy.settings.local.json` sets no `sandbox.allowUnsandboxedCommands` (the only place the switch is read from; a `true` there is the operator's decision — report it, never flip it).
+- `[FAIL]` `allow_unsandboxed` is not `false` — `sandbox allowUnsandboxedCommands is not recorded false, so a command the sandbox blocks is retried unsandboxed | .runtime/sandbox.settings.json`; `fix: run "${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-core" sandbox-sync --repo-root "$PWD"` when `Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-core" settings-get sandbox --key allowUnsandboxedCommands --scope local)` prints `null` (the local overlay is the only layer the switch counts from; a `true` there is the operator's decision — report it, never flip it).
 - `[FAIL]` each entry of `missing_write` — `sandbox allowWrite does not record <path>, which its sources grant | .runtime/sandbox.settings.json`; `fix: run "${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-core" sandbox-sync --repo-root "$PWD"`.
 - `[WARN]` each entry of `missing_read` — `sandbox allowRead does not record <path>, which its sources grant | .runtime/sandbox.settings.json`; same fix.
-- `[WARN]` each entry of `drift` — `sandbox <key> is declared in lazy.settings.json but the sandbox file records it differently | .runtime/sandbox.settings.json` (for `enabled` and `allowUnsandboxedCommands`: the file records a value other than the one the local overlay `.claude/lazy.settings.local.json` sets, or its default `true` / `false`; a tracked value of either switch is ignored); same fix (the expert pump re-derives the file before the next spawn on its own).
+- `[WARN]` each entry of `drift`, with the message `sandbox <key> is declared in lazy.settings.local.json but the sandbox file records it differently | .runtime/sandbox.settings.json` (for `enabled` and `allowUnsandboxedCommands`: the file records a value other than the one the local overlay sets, or its default `true` / `false`; a tracked `sandbox` section is ignored, D20 reports it); same fix (the expert pump re-derives the file before the next spawn on its own).
 
-The sync rebuilds both allowlists from their sources — the checkout and the daemon write root `${XDG_CACHE_HOME:-~/.cache}/lazy-runtime/<main checkout name>/` (read and write), on macOS the host's per-user temporary directory (read and write), the plugin cache (read), the paths the local overlay `.claude/lazy.settings.local.json` declares under `sandbox.filesystem`, and every location those reach through a symlink — and drops every recorded entry no source names; `missing_*` therefore never names an entry the rebuild would drop. The confinement is checked against the resolved path, so a source reached through a symlink grants nothing where the data lives until its target is recorded: every write there fails with `Operation not permitted` while the recorded config still reads as correct.
+The sync rebuilds both allowlists from their sources — the checkout and the daemon write root `${XDG_CACHE_HOME:-~/.cache}/lazy-runtime/<main checkout name>/` (read and write), on macOS the host's per-user temporary directory (read and write), the plugin cache (read), the paths the local-overlay setting `sandbox.filesystem` declares, and every location those reach through a symlink — and drops every recorded entry no source names; `missing_*` therefore never names an entry the rebuild would drop. The confinement is checked against the resolved path, so a source reached through a symlink grants nothing where the data lives until its target is recorded: every write there fails with `Operation not permitted` while the recorded config still reads as correct.
 
 **D14 — Protocol response envelope**
 
@@ -524,7 +525,7 @@ The verb prints `{findings, scanned, skipped}` (exit 1 with an `error` when the 
 
 **D20 — Local-only keys still in the tracked file**
 
-The daemon runs outside the sandbox and reads the tracked `lazy.settings.json` of its checkout, which a job can write, so a few keys are read only from the local overlay `.claude/lazy.settings.local.json`: `sandbox.enabled`, `sandbox.allowUnsandboxedCommands`, `daemon.git.worktree_bootstrap_cmd`, the whole `daemon.supervisor` block, `daemon.token_env`, and the whole `providers` section. A tracked value of any of them is ignored. Run:
+The daemon runs outside the sandbox and a job can write the tracked settings of its checkout, so a few keys count only from the local overlay: the whole `sandbox` section, `daemon.git.worktree_bootstrap_cmd`, the whole `daemon.supervisor` block, `daemon.token_env`, and the whole `providers` section. A tracked value of any of them is ignored. Run:
 
 ```
 Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-core" settings-localize --check --cwd "$PWD")
@@ -532,8 +533,17 @@ Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-core"
 
 The verb prints `{"tracked": [<dotted key>, ...]}` and exits 0 when the list is non-empty, 1 when it is empty; exit 2 with one stderr line means a settings file does not parse — that is D3's `[FAIL]`, emit nothing here.
 
-- `[WARN]` each entry of `tracked` — `<key> is still in the tracked file, where it is ignored: the runtime reads it only from .claude/lazy.settings.local.json | .claude/lazy.settings.json`; `fix: run /lazy-core.setup — its core migration step 001-local-only-daemon-keys moves the value into the local overlay of this checkout and of the daemon checkout, then drops it from the tracked file`.
+- `[WARN]` each entry of `tracked` — `<key> is still in the tracked file, where it is ignored: the runtime reads it only from .claude/lazy.settings.local.json | .claude/lazy.settings.json`; `fix: run /lazy-core.setup — its core migration steps 001-local-only-daemon-keys and 004-local-only-sandbox-section move the value into the local overlay of this checkout and of the daemon checkout, then drop it from the tracked file`.
 - Empty `tracked` → emit nothing.
+
+**D21 — Aspects assigned to an agent that takes none**
+
+An agent whose frontmatter carries `aspects: false` takes no aspects (`lazy-core.agent-writing § 5`): the pump leaves the aspects of its entry out of the job and runs the job. For each expert entry from D1 with a non-empty `aspects[]` whose `agent` D2 resolved, `Read` the frontmatter of the file at the `path` D2 printed.
+
+- The frontmatter carries the literal `aspects: false` → `[WARN] expert <key>: agent <agent> takes no aspects, the runtime leaves out <comma-joined aspects> | lazy.settings.json[experts][<key>].aspects`; `fix: drop the aspects from the entry, or point the entry at an agent that takes aspects`.
+- No `aspects:` key, or any other value → emit nothing (another value is the agent-writing check's `[FAIL]`).
+
+Entries whose agent did not resolve are D2's finding — skip them here. Expert composition is operator content — report only, never auto-repair.
 
 ### Structured report shape (Agents A, B, C — unchanged)
 
@@ -596,6 +606,9 @@ plugins_scanned: <n>  warn: <m>
 ### aspect_conflicts
 - [INFO] aspects-conflict: expert <key>: <aspect-a> "<obligation>" vs <aspect-b> "<obligation>" | lazy.settings.json[experts][<key>].aspects
 
+### aspects_not_taken
+- [WARN] expert <key>: agent <agent> takes no aspects, the runtime leaves out <aspects> | lazy.settings.json[experts][<key>].aspects
+
 ### arguments_validation
 - [FAIL] expert <key>: arguments-key-invalid: <bad-key> | lazy.settings.json[experts]
 - [WARN] expert <key>: arguments payload <N> bytes
@@ -638,7 +651,7 @@ plugins_scanned: <n>  warn: <m>
 pass: <n>  warn: <n>  fail: <n>
 ```
 
-The `aspect_conflicts`, `external_dirs`, `inbox_ownership`, `worktree_environment`, `error_ledger` and `local_only_keys` groups are omitted entirely when they carry no findings — a repo that declares no external directories is the common case.
+The `aspect_conflicts`, `aspects_not_taken`, `external_dirs`, `inbox_ownership`, `worktree_environment`, `error_ledger` and `local_only_keys` groups are omitted entirely when they carry no findings — a repo that declares no external directories is the common case.
 
 ## Phase 3 — Render
 
@@ -711,8 +724,11 @@ Omit the whole subsection when S1–S4 produced no findings.
 - **Missing preamble** (FAIL) — multi-phase agents without preamble and without valid waiver; route: add the preamble per `lazy-core.agent-writing § 4`, or declare a concrete `execution-discipline-waiver:` string.
 - **`AskUserQuestion` in agent body** (FAIL) — one line per match; route: delete the question — an agent has no user channel; return the choice to its caller instead.
 - **`tools: ["*"]` without justification** (WARN) — one line per match; route: enumerate the tools the agent actually uses, or justify the wildcard on the same line.
-- **`tools:` missing `Agent`** (WARN) — one line per agent whose `tools:` list omits it; route: add `Agent` per `lazy-core.agent-writing § 5`.
+- **`tools:` missing `Agent`** (WARN) — one line per agent whose `tools:` list carries it in neither form; route: add `Agent`, bare or as `Agent(<type>, …)`, per `lazy-core.agent-writing § 5`.
+- **Unknown subagent type in `Agent(…)`** (WARN) — one line per listed type that no scanned or enabled agent carries and whose plugin no known marketplace lists; route: correct the type name or drop it from the list per `lazy-core.agent-writing § 5`.
+- **Subagent type of a plugin not enabled here in `Agent(…)`** (INFO) — one line per listed `<plugin>:<name>` type whose plugin a known marketplace lists; the agent name is not verified; route: none, the type resolves once that plugin is enabled here.
 - **`tools:` with `Write` but no `Edit`** (WARN) — one line per agent; route: add `Edit` per `lazy-core.agent-writing § 5`.
+- **Invalid `aspects:` value** (FAIL) — one line per agent whose `aspects:` key carries anything but the literal `false`; route: set the key to the literal `false`, or drop it when the agent takes aspects, per `lazy-core.agent-writing § 5`.
 - **"Optional" in heading** (FAIL) — one line per match; route: rename the heading, as in the skill-writing case above.
 - **Narrative-padding heuristic** (WARN) — one line per match; route: drop the passage when its removal leaves executable behaviour unchanged.
 
@@ -758,7 +774,7 @@ One line per entry. Below the table:
 - **Missing frontmatter** (FAIL) — one line per rule without YAML frontmatter; route: add at minimum a `description:` key per `lazy-core.rule-writing § 1`.
 - **Missing scope or waiver** (FAIL) — neither `paths:` nor `always_loaded:`, or invalid `always_loaded` (true/empty); route: add a `paths:` block-list (preferred) or a concrete `always_loaded: "<reason>"` per `lazy-core.rule-writing § 1` — `/lazy-core.doctor` asks per rule which of the two the rule's audience calls for.
 - **Non-canonical `paths:` shape** (FAIL) — one line per rule using inline-array form (`paths: [...]`) instead of the canonical YAML block-list; route: migrate to the block-list shape — `/lazy-core.doctor` applies that migration in place, preserving every glob.
-- **Size over budget** (FAIL / WARN) — `always_loaded:` > 3 KB (the scaffold rule on its `authored_bytes`); `paths:` > 10 KB (WARN) or > 25 KB (FAIL), or over its own `size-waiver:` `max_bytes` (FAIL); route: move the long guidance into `<plugin>/skills/<skill>/references/*.md` per `lazy-core.rule-writing § 2`, run `/lazy-core.slim-context`, or for a `paths:` rule that works better whole declare a `size-waiver:` per § 2.1.
+- **Size over budget** (FAIL / WARN) — `always_loaded:` > 3 KB; `paths:` > 10 KB (WARN) or > 25 KB (FAIL), or over its own `size-waiver:` `max_bytes` (FAIL); route: move the long guidance into `<plugin>/skills/<skill>/references/*.md` per `lazy-core.rule-writing § 2`, run `/lazy-core.slim-context`, or for a `paths:` rule that works better whole declare a `size-waiver:` per § 2.1.
 - **Rule size waived** (INFO) — one line per `paths:`-scoped rule within its valid `size-waiver:` ceiling, showing size, `max_bytes` and reason; no route. An invalid rule waiver (FAIL) routes to fixing `reason` / `max_bytes` or removing the key.
 - **Code block > 10 lines** (FAIL) — one line per match; route: shorten the block, or move it to a reference the rule points at, per `lazy-core.rule-writing § 3`.
 - **Filename lacks dot separator** (WARN) — one line per match; route: rename to `<namespace>.<name>.md` and update every reference.
@@ -787,6 +803,8 @@ Render Agent D findings, grouped by sub-check. Omit any sub-check whose findings
 **Aspect resolution** — one line per `[FAIL]` from D8. Omit the section if all pass.
 
 **Aspect conflicts** — one line per `[INFO] aspects-conflict` from D17, each carrying its own `fix:` route (edit or drop one of the two aspects, or change the entry). Rendered despite being `[INFO]` — the finding names a repair. Omit the section when D17 produced no findings.
+
+**Aspects not taken** — one line per `[WARN]` from D21, each carrying its own `fix:` route (drop the aspects from the entry, or point it at an agent that takes aspects). Omit the section when D21 produced no findings.
 
 **Arguments validation** — one line per `[FAIL]` or `[WARN]` from D9. Omit if all pass.
 

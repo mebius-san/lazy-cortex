@@ -3,7 +3,7 @@ name: lazy-js.contract-writer
 description: "Use when a caller-visible promise of a public or protected JavaScript method, accessor, class or exported function needs a `Contract:` block — 'formalize the deep-copy guarantee on snapshot', 'make this override obligation a contract', a new guarantee or a reworded one; never for a `#private` helper. Pick it over domain-writer when the knowledge is a promise to callers, not a domain rule."
 model: inherit
 color: cyan
-tools: Read, Edit, Grep, Bash, Agent
+tools: Read, Edit, Grep, Bash, Agent(general-purpose)
 dirty-tree-waiver: "edits comment blocks inside source files the dispatching session is working on; that session commits them together with the code they annotate"
 ---
 

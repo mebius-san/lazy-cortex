@@ -30,6 +30,9 @@ import catalog_note  # noqa: E402  # pylint: disable=import-error,wrong-import-p
 import coherence  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
+import coordinator_dispatch  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
 import flip_gate  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
@@ -97,6 +100,7 @@ class Check:
     CONFLICTED_FLAG: Class of a folder-note whose `spec_conflicted` flag disagrees with its conflict callouts.
     DANGLING_REQUEST_LINK: Class of an upstream unit frozen on a request link that no longer resolves.
     JOURNAL_FRONTMATTER: Class of a release's report journal whose frontmatter carries no `spec_role`.
+    STATE_RECHECK: Class of an asset whose `spec_state` the audit finds contradicting its documents or gates.
   """
 
   # Class of a cancelled asset whose documents are not all cancelled.
@@ -117,6 +121,8 @@ class Check:
   DANGLING_REQUEST_LINK = "dangling-request-link"
   # Class of a release's report journal whose frontmatter carries no `spec_role`.
   JOURNAL_FRONTMATTER = "journal-frontmatter"
+  # Class of an asset whose `spec_state` the audit finds contradicting its documents or gates.
+  STATE_RECHECK = "state-recheck"
 
 
 # ----------------------------------------------------------------------------------------
@@ -165,6 +171,8 @@ class _Message:
   CONFLICTED_FLAG = "`spec_conflicted` does not match the conflict callouts on the note"
   # Message of a release's report journal missing its spec frontmatter.
   JOURNAL_FRONTMATTER = "the report journal carries no `spec_role` and lacks the spec frontmatter a seed gives it"
+  # Suffix lead-in of an asset whose state recheck was not dispatched; the dispatch answer follows it.
+  RECHECK_NOT_DISPATCHED = "the state recheck was not dispatched"
   # Suffix lead-in of a class whose check failed before it found anything.
   CHECK_FAILED = "the check could not run"
   # Suffix lead-in of a finding whose class failed during repair.
@@ -231,6 +239,10 @@ class _Wire:
   SKIPPED = "skipped"
   # The tags of a document.
   TAGS = "tags"
+  # The action of a coordinator dispatch answer.
+  ACTION = "action"
+  # The action of a coordinator dispatch answer that left a recheck job queued.
+  DISPATCHED = "dispatched"
 
 
 # ----------------------------------------------------------------------------------------
@@ -239,12 +251,15 @@ class SpecDoctor:
   Doctor reporting, and on request repairing, the spec catalog's mechanical drift.
 
   Each drift is a finding naming its class, the path it sits at and a message; a run answers with the findings and
-  how many of them were repaired. The drift is what a deterministic repair can fix, never a judgement call.
+  how many of them were repaired. Mechanical drift is repaired deterministically; an asset state that contradicts
+  its documents or gates is the coordinator's judgement, which the doctor only hands to the coordinator.
 
   Responsibilities:
     - List every finding without writing anything, unless repair is requested.
     - When repair is requested, repair each class; the cancel sweep and the upstream release commit on their own,
-      the other repairs land in one commit under the flip-gate bot identity carrying only the files they wrote.
+      the other repairs land in one commit under the flip-gate bot identity carrying only the files they wrote,
+      and the state recheck, run after that commit, queues a coordinator job per asset and writes nothing itself,
+      though the coordinator dispatch it calls may commit the asset's status note.
     - Report one class's failure in that class's findings and carry on with the others.
 
   Guarantees:
@@ -307,7 +322,10 @@ class SpecDoctor:
 
     Notes:
       - With repair, the cancel sweep and the upstream release commit per asset and per unit as they go, and the
-        remaining repairs are committed once at the end.
+        remaining file repairs are committed once at the end.
+      - With repair, an asset whose state contradicts its documents or gates gets one coordinator recheck queued
+        after the batch commit; the doctor writes no file for it, but the coordinator dispatch may commit the
+        asset's status note (a ready-state stamp, a retired job's warning line).
 
     Returns:
       `{"findings": [...], "applied": N, "pending": M}`; each finding is `{"check", "path", "message", "applied"}`.
@@ -344,6 +362,13 @@ class SpecDoctor:
     # halt the asset. Choosing between them is a decision about the asset, not a mechanical correction of drifted
     # data, so no repair is applied and the operator picks the way out.
 
+    # Domain(spec.repair):
+    # # A contradicting asset state is judged afresh by its coordinator
+    # An asset whose state contradicts its documents or its gates cannot be corrected mechanically, because the
+    # state is the coordinator's judgement and no rule derives it from the contradiction alone. The repair wakes
+    # that asset's coordinator to judge the state afresh, once per asset however many contradictions it shows, and
+    # never writes the state itself. Each repair names the asset and the contradiction that caused it.
+
     # the classes that commit on their own run first and last, the batch classes between them
     self._run_class(Check.CANCEL_SWEEP, self._run_cancel_sweep)
     self._run_class(Check.STAGE_TAG_MIRROR, self._run_stage_tags)
@@ -362,6 +387,9 @@ class SpecDoctor:
     # the batch repairs land together in one commit
     if self.apply:
       self._commit_batch()
+
+    # the state recheck runs after the batch commit, since a queued recheck may commit the asset's note itself
+    self._run_class(Check.STATE_RECHECK, self._run_state_recheck)
 
     # the report counts what was repaired and what is left
     applied = sum(1 for finding in self._findings if finding[_Out.APPLIED])
@@ -469,6 +497,55 @@ class SpecDoctor:
       self._failed = True
       if (finding := found.get(entry[_Wire.ASSET])) is not None:
         finding[_Out.MESSAGE] = f"{finding[_Out.MESSAGE]}; {_Message.SWEEP_FAILED}: {entry[_Wire.REASON]}"
+
+  def _run_state_recheck(self) -> None:
+    """
+    Report assets whose `spec_state` contradicts their documents or gates and, when repairing, recheck them.
+
+    Notes:
+      - The doctor never writes `spec_state` itself; the repair is a recheck job queued once per asset.
+    """
+    # every state finding, grouped by the status note of its asset
+    content_root = spec_paths.spec_content_root(self.repo)
+    by_note: dict[Path, list[dict]] = {}
+    for entry in spec_check.scan_spec_tree(content_root):
+      # guard: only a state finding is this class's
+      if entry[_Wire.KIND] not in spec_check.STATE_KINDS:
+        continue
+
+      # the asset's status note: the finding's own path, or the note of the document's folder
+      path = content_root / entry[_Wire.PATH]
+      note = path if path.stem == path.parent.name else path.parent / f"{path.parent.name}{path.suffix}"
+      # the message names the document when the finding sits on one rather than on the note
+      message = f"{entry[_Wire.KIND]}: {entry[_Wire.DETAIL]}"
+      if path != note:
+        message = f"{message} ({self._to_root_rel(path)})"
+      by_note.setdefault(note, []).append(self._add(Check.STATE_RECHECK, self._to_root_rel(note), message))
+
+    # a dry run ends at the listing
+    if not self.apply:
+      return
+
+    # one recheck per asset; its findings are repaired when the job was queued
+    for note, findings in by_note.items():
+      # a dispatch that raises fails this asset alone, and the run; the other assets are still rechecked
+      try:
+        answer = coordinator_dispatch.coordinator_dispatch(note, {}, state_recheck = True)
+      # waiver: one asset's failed recheck must not stop the others; it is named in its findings and the run exits
+      # as failed
+      except Exception as error:  # pylint: disable=broad-exception-caught
+        self._failed = True
+        for finding in findings:
+          reason = f"{type(error).__name__}: {error}"
+          finding[_Out.MESSAGE] = f"{finding[_Out.MESSAGE]}; {_Message.REPAIR_FAILED}: {reason}"
+        continue
+
+      # the asset's findings are repaired when the recheck was queued
+      dispatched = answer.get(_Wire.ACTION) == _Wire.DISPATCHED
+      for finding in findings:
+        finding[_Out.APPLIED] = dispatched
+        if not dispatched:
+          finding[_Out.MESSAGE] = f"{finding[_Out.MESSAGE]}; {_Message.RECHECK_NOT_DISPATCHED}: {json.dumps(answer)}"
 
   def _find_all_tag_drift(self) -> dict[str, str]:
     """

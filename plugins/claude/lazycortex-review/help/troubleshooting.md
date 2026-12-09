@@ -1,7 +1,7 @@
 ---
 chapter_type: troubleshooting
 summary: Common failure modes across lazycortex-review skills — symptoms, likely causes, and fixes.
-last_regen: 2026-12-06
+last_regen: 2026-12-09
 diagram_spec:
   anchor: "Diagnostic flowchart"
   request: "Decision tree routing on observed symptom. Top-level branches: install/bootstrap failures (settings missing, permission error, malformed JSON), configure failures (audit FAIL after wizard, section-id loop), start/submit problems (file not opted in, no-op on re-run when unexpected), status reporting nothing useful, stop/resume confusion, finalize blocked or partial, audit FAIL findings. Each leaf names the troubleshooting entry that resolves it."
@@ -15,8 +15,8 @@ source_skills:
   - lazy-review.stop
   - lazy-review.finalize
   - lazy-review.audit
-source_sha: 9d9d6fd4bb799e634607683ef935649671177aaf
-surface_sha: ee8a507df689b929c86b31fb408ecf8ca8a4bfcf61b147a972500e446bc4878b
+source_sha: 024af779251e83869b777c027977b1dcaafe82c0
+surface_sha: 908d3913aa39180c97d78830da5538791c33711a56432627607c790b88b3d820
 ---
 # Troubleshooting
 
@@ -187,6 +187,16 @@ surface_sha: ee8a507df689b929c86b31fb408ecf8ca8a4bfcf61b147a972500e446bc4878b
 **Likely cause**: A class was configured referencing an expert that was never registered in the experts registry, or the expert entry was deleted after the class was created.
 
 **Fix**: Run `/lazy-review.configure` to re-enter the wizard and supply the missing expert, or to remove the class member that references a non-existent expert. Audit will pass once every class reference has a corresponding `experts` entry.
+
+---
+
+## `/lazy-review.audit` reports `validator-when-shape FAIL` or `when-not-allowed FAIL`
+
+**Symptom**: Audit returns FAIL with check `validator-when-shape` or `when-not-allowed`, naming a section expert in a review class.
+
+**Likely cause**: A validation slot can carry an optional `when` key — a condition in plain words under which the coordinator wakes that validator. The configure wizard never asks for it; it is the one value written into the settings by hand, so a mistake there is easy to make. `validator-when-shape` means the `when` value is empty or is not a string. `when-not-allowed` means `when` sits on a slot that cannot take it: a terminal slot or a main writer. Only validation slots accept it.
+
+**Fix**: For `validator-when-shape`, set the validator's `when` to a non-empty string describing the condition, or remove the key so the validator wakes unconditionally. For `when-not-allowed`, remove the `when` key from the terminal slot or main writer it was placed on; if the condition was meant to gate a validator, move it to that validation slot. Then re-run `/lazy-review.audit` to confirm the FAIL clears.
 
 ---
 

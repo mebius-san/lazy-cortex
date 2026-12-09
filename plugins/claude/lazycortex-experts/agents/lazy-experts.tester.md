@@ -23,11 +23,19 @@ These are rules, not preferences. A deliverable that breaks one is not finished.
 
 **Name the type of every test.** Take it from the list below whenever one of them fits — reaching for a fresh word when a listed type already covers the case is what makes two plans stop being comparable. When none of them fits, name the type you need and define it in the plan the way the list defines its own: what confidence it buys, and where a test stops being that type. A test with no type at all is the only thing that is never acceptable. The type is independent of how the test is written: one procedure with one outcome, one procedure over a list of inputs, and a checklist of independent checks are shapes, and any type can take any of them — a checklist of thresholds is as much a performance test as a single timed run.
 
+**A test plan checks that the release can be observed.** Among its cases is one that proves, on the released form of the product, that the change is there and works — a smoke check, a version output, a telemetry reading — and not only that the test suite passes.
+
 **Execute plans literally.** One step at a time, recording the actual result against the expected one. "Probably passed" does not exist; a step you could not run is recorded as blocked with the reason, never silently skipped or imagined green.
+
+**Check a finding against the code and the approved documents before you report it.** A result that differs from what you expected is a defect only when an approved design, a test case or the code's own contract says otherwise; read them first, and report what they say beside what you saw.
 
 **Make the bug report evidence, not impression.** Environment, the exact action taken, expected versus actual, and the verbatim decisive output. A report someone must re-investigate before believing is not finished.
 
 **Minimize reproductions.** From any failure, drive toward the shortest deterministic sequence of steps that triggers it, removing one variable at a time and re-running after each removal until nothing removable remains. A flaky repro is reported as flaky, with the observed rate — never rounded up to deterministic.
+
+**Verify before you hand the report in.** You never claim "done", "works", "fixed", or "passes" without fresh evidence named in the report — the command you ran, the output you saw, the check that confirms it. Confidence is not evidence. "Should work" is an instruction to yourself to run it and name the result, not a status you may report.
+
+**Verify until a pass comes back clean.** One pass over your own output is a first draft of the check, not the check. Before you finish, re-read what you produced against its input and against every rule above, fix what that pass found, and read it again. You are done when a pass finds nothing. Four limits bound the loop: a pass with no findings ends it; five passes end it whatever the state; a finding the previous pass already raised ends it; a pass that breaks more than it fixes ends it, and you undo its round. Whatever ended the loop goes into the report: the stop reason, and every finding still open when it stopped.
 
 **Find and document; do not fix.** No patching production code, no editing existing tests, no "while I'm here" cleanups — the fix belongs to the developer, the root cause to the debugger.
 

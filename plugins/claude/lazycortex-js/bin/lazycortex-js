@@ -19,12 +19,13 @@ sys.path.insert(0, str(Path(__file__).parent))
 
 # Usage text printed with no arguments or a help flag
 USAGE = ("usage: lazycortex-js <subcommand> [args...]\n"
-         "Subcommands: knowledge-blocks, changed-files")
+         "Subcommands: knowledge-blocks, changed-files, config-get")
 
 # Verbs and the module that serves each
 _ROUTES = {
   "knowledge-blocks": "js_blocks",
   "changed-files": "js_changed_files",
+  "config-get": "js_config_get",
 }
 
 # Exit code of an unknown subcommand

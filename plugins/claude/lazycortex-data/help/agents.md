@@ -8,9 +8,9 @@ source_skills:
   - lazy-data.code-reviewer
   - lazy-data.domain-writer
   - lazy-data.contract-writer
-last_regen: 2026-12-03
-source_sha: 6d80b9e418b9f62b0da05f787d5b854e3a29bfea
-surface_sha: ebd1b50420c6038e39d8d96f3d23910585fd165dfb5a4269eb7dae4b0b38b4b5
+last_regen: 2026-12-09
+source_sha: 6a1cdd31b22edf6a05d34d084bf9fa441609d6cf
+surface_sha: fc43b11d353591f29e91b04dd5ba3134194fb902dab0aa9c2ae05d5703472416
 ---
 
 # Agents
@@ -19,7 +19,7 @@ The checker proves the form of a data file: layout, parsing, duplicate keys, the
 
 ## What's in this block
 
-**`lazy-data.code-reviewer` judges what no checker can prove.** It is the agent behind the guideline review. When `chk-data review` collects the changed files, it writes a manifest and names this agent. The reviewer reads the manifest, reads every guideline layer in full, and builds its checklist from the canon of that run: the items the checking guidelines list under "What the review judges", plus every sentence the YAML, JSON, TOML and comment guidelines mark as judged in review. It then reads each file of the scope, checks the checklist against it, and writes its findings as JSON for `chk-data review --render` to print. It never edits a file it reviews. The findings document is its only write. You can also dispatch it directly with a list of files.
+**`lazy-data.code-reviewer` judges what no checker can prove.** It is the agent behind the guideline review. When `chk-data review` collects the changed files, it writes a manifest and names this agent. The reviewer reads the manifest, reads every guideline layer in full, and builds its checklist from the canon of that run: the items the checking guidelines list under "What the review judges", plus every sentence the YAML, JSON, TOML and comment guidelines mark as judged in review. It then reads each file of the scope, checks the checklist against it, and writes its findings as JSON for `chk-data review --render` to print. It never edits a file it reviews. The findings document is its only write. You can also dispatch it directly with a list of files: with no manifest it takes the canon from the plugin, finds the other layers itself, and writes the findings under `.runtime/lazy-data/review/`. For a changed file it also reads the diff, so it can tell a touched region from an untouched one, but it judges the current state of the file, not only the diff.
 
 Several rules keep a review repeatable:
 

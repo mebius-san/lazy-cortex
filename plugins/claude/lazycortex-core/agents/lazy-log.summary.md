@@ -1,7 +1,7 @@
 ---
 name: lazy-log.summary
 description: "Use when the user wants the whole story of a feature, refactor, or area — 'how did the plugin system evolve', 'catch me up on the logging skills', 'explain the auth middleware migration'. Pick this over `lazy-log.recall` (ranked matches with SHAs) and `lazy-log.timeline` (dated list) when the answer is an explanation rather than a list."
-tools: Read, Glob, Grep, Bash, Skill, Agent
+tools: Read, Glob, Grep, Bash, Skill, Agent(general-purpose, lazycortex-wiki:lazy-wiki.seeker, lazycortex-wiki:lazy-wiki.gatherer)
 model: inherit
 ---
 # Topic Summary

@@ -205,10 +205,17 @@ _TRIGGER_SLICES: dict[str, tuple[str, ...]] = {
     CoordinatorTrigger.DOC_LANDED: (),
     CoordinatorTrigger.RELEASE_MEMBER: (),
     CoordinatorTrigger.TICK_PENDING: (),
+    CoordinatorTrigger.STATE_RECHECK: (),
 }
 
 # The two keys of the snapshot whose change of value wakes the release owner above the asset
 _APPROVAL_EDGES = ( Gate.DESIGN_DONE, Gate.SPEC_CANCELLED )
+# The `recheck-state` verb's status-note suffix, error key and failure exit code.
+_RECHECK_NOTE_SUFFIX = ".md"
+_RECHECK_ERROR = "error"
+_RECHECK_EXIT_FAILED = 2
+# The dispatch answers the `recheck-state` verb exits 0 on: a queued recheck, or one the note has no use for.
+_RECHECK_ACCEPTED = frozenset({ TickAction.DISPATCHED, TickAction.NOOP })
 # Prefix of the error-ledger incident key a failed release-owner or release-member wake opens, followed by the
 # woken note's path
 _WAKE_INCIDENT_PREFIX = "spec-wake:"
@@ -299,6 +306,21 @@ _AUTHOR_LOG_FORMAT = f"--format=%x1e%ae%x00%(trailers:key={_WATCH_TRAILER_KEY},v
 # and the format read instead: a record separator, the author email, a NUL, then the whole message.
 _TRAILER_PLACEHOLDER = "%(trailers"
 _AUTHOR_MESSAGE_FORMAT = "--format=%x1e%ae%x00%B"
+
+# `git log --format` for the text-only window: a record separator, the commit sha, a NUL, the author email, a NUL,
+# then the whole message.
+_WINDOW_LOG_FORMAT = "--format=%x1e%H%x00%ae%x00%B"
+
+# The revision the text-only window ends at.
+_GIT_HEAD = "HEAD"
+
+# The git change status of a modified file, the opening letters of a rename's or a copy's status, the extension of
+# an asset document, and the asset's report files whose every edit wakes the coordinator: the release gates read
+# them as a journal.
+_GIT_STATUS_MODIFIED = "M"
+_GIT_STATUS_PAIRED = ( "R", "C" )
+_MARKDOWN_SUFFIX = ".md"
+_WAKING_REPORT_NAMES = frozenset({ "code-report.md", "test-report.md" })
 # A paragraph break of a commit message, one trailer line of its closing paragraph (a key, a colon, the value),
 # and the openings of a trailer's continuation line.
 _PARAGRAPH_BREAK_RE = re.compile(r"\n[ \t]*\n")
@@ -1178,8 +1200,9 @@ def _resolve_group_trigger(repo_root: Path,
 
   Returns:
     A `(trigger, transitions)` pair. `trigger` is a `CoordinatorTrigger` token, or None when
-    nothing wakes the coordinator this tick. `transitions` maps every sibling basename that
-    transitioned to its new `review_result` value; non-empty only when `trigger` is
+    nothing wakes the coordinator this tick, among other cases when every operator commit on the
+    asset since `cursor` changed only the text of its documents. `transitions` maps every sibling
+    basename that transitioned to its new `review_result` value; non-empty only when `trigger` is
     `CoordinatorTrigger.DOC_TRANSITION`.
   """
   # a non-empty commands section wakes the coordinator even on a halted asset — the same
@@ -1226,7 +1249,230 @@ def _resolve_group_trigger(repo_root: Path,
   # neither the item's own commit nor a recent bot-buried one on the signal paths was the operator's
   if not _has_operator_authored_recently(repo_root, item, cursor, paths = signal_paths):
     return None, {}
+
+  # an operator who changed only the text of the asset's documents gave the coordinator nothing to act on
+  # (operator decision 2026-12-09)
+  if _is_text_only_window(repo_root, asset_note, cursor):
+    return None, {}
   return CoordinatorTrigger.OPERATOR_EDIT, {}
+
+
+def _is_text_only_window(repo_root: Path, asset_note: Path, cursor: str | None) -> bool:
+  """
+  Check whether every operator commit on the asset since the cursor changed only the text of its documents.
+
+  Notes:
+    - Spawns `git` subprocesses to list the span's commits and read each one's changes.
+
+  Args:
+    repo_root: The repository root to run `git` in.
+    asset_note: The asset's own status folder-note path.
+    cursor: The note's dispatch cursor; None when nothing is recorded yet.
+
+  Returns:
+    True when the span from `cursor` to `HEAD` holds at least one operator commit on the asset's folder and each
+    such commit only modified existing markdown documents of this asset, other than its status note and its
+    report files, whose frontmatter is the same at `cursor` and at `HEAD`; False otherwise, including when no
+    cursor is given or git cannot answer.
+  """
+
+  # Domain(spec.lifecycle):
+  # # Text-only operator edits do not wake the coordinator
+  # Once a tick is judged an operator edit, the coordinator looks at every operator commit on the
+  # asset's folder made since the last commit it reacted to, up to the tip. An operator commit is
+  # one that is not the automation's own, is not marked to be skipped by the watcher, and is not
+  # a merge. The tick wakes nobody when each such commit only modified existing markdown
+  # documents of this asset, and every one of those documents has a textually identical
+  # frontmatter block at the last reacted-to commit and at the tip. Fixing a typo or rewording a
+  # paragraph changes nothing the coordinator decides on, so it is not worth a job.
+  # The status note and the code and test reports are never covered by this exemption: an edit
+  # of any of them is a decision input and wakes as usual. So does a frontmatter change, an added,
+  # deleted or renamed file, and a file that is not markdown. A file of a nested asset is that
+  # asset's own business and is ignored here, and a document under active review belongs to the
+  # review loop and is ignored as before.
+  # Any doubt wakes: no recorded last reacted-to commit, or a span or file that cannot be read.
+  # A tick that wakes nobody leaves the last reacted-to commit where it was, so a filtered commit
+  # is judged again on every later tick, and a later commit that does wake, within the same span,
+  # wakes the coordinator.
+
+  # guard: without a cursor there is no window to compare, and a doubt wakes
+  if not cursor:
+    return False
+  asset_dir = asset_note.parent.resolve()
+  scope = [ asset_dir.relative_to(repo_root.resolve()).as_posix() ]
+
+  # guard: a span git cannot read, or one with no operator commit to judge, wakes
+  if not (shas := _query_operator_commits(repo_root, f"{cursor}..{_GIT_HEAD}", scope)):
+    return False
+
+  # one waking path in any operator commit of the span wakes the whole tick
+  verdicts: dict[str, bool] = {}
+  for sha in shas:
+    changes = _query_commit_changes(repo_root, sha, scope)
+
+    # guard: a commit git cannot read wakes
+    if changes is None:
+      return False
+    for status, names in changes:
+      if not all(_is_text_only_change(repo_root, asset_note, cursor, status, name, verdicts) for name in names):
+        return False
+  return True
+
+
+def _query_operator_commits(repo_root: Path, span: str, paths: list[str]) -> list[str] | None:
+  """
+  Query git for the operator commits of a span that touched the given paths.
+
+  Notes:
+    - Spawns one `git log` subprocess over the span.
+
+  Args:
+    repo_root: The repository root to run `git` in.
+    span: The `<from>..<to>` range to scan.
+    paths: The repo-relative paths whose commits are listed.
+
+  Returns:
+    The shas, in log order, of the non-merge commits whose author email is not `@bot.`-marked and whose
+    `Lazy-Watch` trailer has no value equal to `skip`; None when git cannot read the span.
+  """
+  logged = subprocess.run(
+      [ "git", "log", "--no-merges", _WINDOW_LOG_FORMAT, span, "--", *paths ],
+      cwd = str(repo_root), capture_output = True, text = True, check = False, encoding = "utf-8",
+      errors = _DECODE_ERRORS,
+  )
+
+  # guard: a span git cannot read names no commit
+  if logged.returncode != 0:
+    return None
+
+  # one record per commit: the sha, the author email and the message, a bot's or a skip-marked one left out
+  shas: list[str] = []
+  for record in logged.stdout.split("\x1e"):
+    sha, _, rest = record.partition("\x00")
+    email, _, message = rest.partition("\x00")
+
+    # guard: the leading piece before the first separator is empty, and an automated commit is no operator's
+    if not sha.strip() or _BOT_MARK in email or any(
+        value.lower() == _WATCH_TRAILER_SKIP for value in _parse_trailer_values(message, _WATCH_TRAILER_KEY)
+    ):
+      continue
+    shas.append(sha.strip())
+  return shas
+
+
+def _query_commit_changes(repo_root: Path, sha: str, paths: list[str]) -> list[tuple[str, list[str]]] | None:
+  """
+  Query git for one commit's own changes under the given paths.
+
+  Notes:
+    - Spawns one `git diff-tree` subprocess with rename detection.
+
+  Args:
+    repo_root: The repository root to run `git` in.
+    sha: The commit to inspect.
+    paths: The repo-relative paths the changes are narrowed to.
+
+  Returns:
+    One `(status letter, names)` pair per changed file, against the commit's first parent: one repo-relative
+    name, or the old and the new name of a rename or a copy; None when git cannot read the commit.
+  """
+  changed = subprocess.run(
+      [ "git", "diff-tree", "--no-commit-id", "--name-status", "-r", "-z", "-M", "--root", sha, "--", *paths ],
+      cwd = str(repo_root), capture_output = True, text = True, check = False, encoding = "utf-8",
+      errors = _DECODE_ERRORS,
+  )
+
+  # guard: a commit git cannot read has no changes to judge
+  if changed.returncode != 0:
+    return None
+
+  # NUL-separated fields: a status, then one name, or two for a rename or a copy
+  fields = iter(field for field in changed.stdout.split("\x00") if field)
+  return [
+    ( status[:1], [ next(fields, "") for _ in range(2 if status.startswith(_GIT_STATUS_PAIRED) else 1) ] )
+    for status in fields
+  ]
+
+
+def _is_text_only_change(repo_root: Path,
+                         asset_note: Path,
+                         cursor: str,
+                         status: str,
+                         name: str,
+                         verdicts: dict[str, bool]) -> bool:
+  """
+  Check whether one changed file of an operator commit leaves the coordinator nothing to act on.
+
+  Notes:
+    - Records a newly reached frontmatter verdict in `verdicts`.
+    - Spawns `git` subprocesses to read the file's frontmatter at `cursor` and at `HEAD`.
+
+  Args:
+    repo_root: The repository root the name resolves against.
+    asset_note: The asset's own status folder-note path.
+    cursor: The note's dispatch cursor the frontmatter is compared at.
+    status: The git change status letter of the file.
+    name: The file's repo-relative name.
+    verdicts: Frontmatter verdicts already reached in this window, by name; a new verdict is recorded in it.
+
+  Returns:
+    True when the file belongs to another asset, is a member under active review, or is a modified markdown
+    document of this asset, other than its status note and its report files, whose frontmatter is the same at
+    `cursor` and at `HEAD`; False otherwise, including when either version cannot be read.
+  """
+  path = repo_root.resolve() / name
+  note = asset_note.resolve()
+
+  # a file a nested asset owns is that asset's business, judged on its own tick
+  if _find_owner_status_note(path.parent, note.parent) != note:
+    return True
+
+  # the status note, a report, a non-markdown file and any change of the file set wake
+  if path == note or status != _GIT_STATUS_MODIFIED or path.suffix != _MARKDOWN_SUFFIX \
+      or path.name in _WAKING_REPORT_NAMES:
+    return False
+
+  # a member under active review belongs to the review loop, never an operator signal
+  if path.is_file() and not _is_member_signal_eligible(path):
+    return True
+
+  # Decision: compare the frontmatter block's exact text, not the parsed mapping — a reformatted block wakes,
+  # which a doubt allows, and the text needs no YAML reading that could itself fail or normalise a change away
+
+  # a document's frontmatter is compared once per window, at the cursor and at the tip
+  if name not in verdicts:
+    at_cursor = _read_frontmatter_block(repo_root, cursor, name)
+    verdicts[name] = at_cursor is not None and at_cursor == _read_frontmatter_block(repo_root, _GIT_HEAD, name)
+  return verdicts[name]
+
+
+def _read_frontmatter_block(repo_root: Path, rev: str, name: str) -> str | None:
+  """
+  Read a file's frontmatter block as committed at one revision.
+
+  Notes:
+    - Spawns one `git show` subprocess.
+
+  Args:
+    repo_root: The repository root to run `git` in.
+    rev: The revision to read the file at.
+    name: The file's repo-relative name.
+
+  Returns:
+    The file's text up to the end of its frontmatter, empty when it has none; None when git cannot read the file
+    at `rev`.
+  """
+  shown = subprocess.run(
+      [ "git", "show", f"{rev}:{name}" ],
+      cwd = str(repo_root), capture_output = True, text = True, check = False, encoding = "utf-8",
+      errors = _DECODE_ERRORS,
+  )
+
+  # guard: a file missing at the revision, or a revision git does not know, has no block to compare
+  if shown.returncode != 0:
+    return None
+  _, fm_end = flip_gate.parse_frontmatter(shown.stdout)
+  return shown.stdout[:fm_end]
 
 
 def _find_all_level_doc_transitions(frontmatter: dict, members: list[Path], *,
@@ -2402,16 +2648,11 @@ def _has_group_wake(frontmatter: dict,
                     basenames: frozenset[str] | None = None,
                     roots: Mapping[str, str] | None = None) -> bool:
   """
-  Check whether a tick the busy-job guard is about to decline actually carries a wake-worthy
-  signal — a cheap "is there anything to catch up on" probe, not the full trigger ladder.
+  Check whether a tick carries a signal that a coordinator still has to act on.
 
-  Mirrors the front of `_resolve_group_trigger`'s own ladder (COMMAND, ANSWER, sibling
-  transition) plus the operator-edit signal the caller judged, WITHOUT `_resolve_group_trigger`'s halt
-  override or its `JobMarker.PENDING_WAKE` short-circuit — a busy job has no
-  wake to preempt yet, and halting an asset must not suppress recording that something happened
-  while the job was running (the halt override governs DISPATCH, not bookkeeping). Bot-authored
-  noise with none of these signals must never set the busy-guard's sidecar flag, or every git-
-  watch tick during a long-running job would stamp `declined` for nothing to actually redeem.
+  Counts only changes a coordinator has not yet acted on: operator input, pending coordinator
+  commands and answers, and review-state movement of member documents. A tick of bot-authored
+  changes that carry none of these signals returns False.
 
   Args:
     frontmatter: The asset status folder-note's parsed frontmatter.
@@ -2434,6 +2675,11 @@ def _has_group_wake(frontmatter: dict,
     what this worker last recorded for it or lags its stage with no wake on the stage-lag record, or
     `operator_signal` is True.
   """
+
+  # Decision: probe the front of the trigger ladder without the halt override or the pending-wake short-circuit,
+  # not the full ladder — a busy job has no wake to preempt yet, and a halt governs dispatch, never the record
+  # that something happened while the job ran
+
   # an operator command waiting in `# Coordinator commands` is always worth a wake
   if read_section_body(body, Section.COORD_COMMANDS):
     return True
@@ -2486,7 +2732,8 @@ def coordinator_dispatch(asset_note: Path,  # pylint: disable=too-many-branches
                          release_start: bool = False,
                          release_published: bool = False,
                          release_member: bool = False,
-                         swept_wake: bool = False) -> dict:
+                         swept_wake: bool = False,
+                         state_recheck: bool = False) -> dict:
   """
   Detect operator activity on one coordinated folder-note and dispatch its expert when it wakes.
 
@@ -2571,6 +2818,12 @@ def coordinator_dispatch(asset_note: Path,  # pylint: disable=too-many-branches
       recorded, after the commit of the final write of a dispatching call, and the first two after the stamp commit
       of a call that resolves no trigger. When the runtime record that follows the commit (stale bundle retirement,
       job marker, wake, cursor, stage-lag record) raises, the hops still run and that error then propagates.
+    - A state recheck answers `dispatched` only when a coordinator job for the note is queued and unfinished after
+      the call, whether the call queued it or joined one already queued; every other answer leaves no recheck
+      pending (`noop` for a halted or busy note, `refused` for any note that is not an asset's status note,
+      `dispatch-stale` for a dedup hit on a finished job).
+    - A state recheck that finds the note's coordinator job queued or running remembers nothing to redeem
+      afterwards: no wake flag is kept, so the finished job is never followed by a second job for the same recheck.
 
   Notes:
     - A raise here does not lose the wake it carried: a non-zero exit from this CLI invocation is caught by
@@ -2650,11 +2903,15 @@ def coordinator_dispatch(asset_note: Path,  # pylint: disable=too-many-branches
       after a retired coordinator job left a ticked launch row standing, with no commit behind it. The trigger is
       resolved from the note's current state and its raised `job-done` or `tick-pending` flag alone, the way a
       remembered wake is redeemed; with no flag raised the call does nothing. `item` is `{}` on this path.
+    state_recheck: True when this call asks the coordinator to judge the asset's state afresh. Accepted only by an
+      asset's status note, a release's included — any other note refuses it; trigger resolution short-circuits to the
+      `state-recheck` trigger (honoring the halt override), and a note busy with a job keeps nothing, since the
+      running job judges the state itself; `item` is `{}` on this path.
 
   Returns:
     `{"action": "refused", "reason"}` when `release_start` names a note that is not a release, or
     `release_published` names a note that is not a level note, or `release_member` names a release or a level
-    note;
+    note, or `state_recheck` names a note that is not an asset's status note;
     `{"action": "noop"}`; `{"action": "dispatch-stale", "trigger", "job_id"}` when the dispatch
     matched an already-finished bundle — the trigger is retired, not retried, since the
     git-watch routine's own cursor has already advanced past this item regardless (N2); or
@@ -2749,6 +3006,13 @@ def coordinator_dispatch(asset_note: Path,  # pylint: disable=too-many-branches
         TickAction.REASON: f"release-published on a note that is not a level note: {asset_note.name}",
     }
 
+  # guard: a state recheck judges an asset's state, which only an asset's status note carries
+  if state_recheck and role != _SPEC_ROLE_STATUS:
+    return {
+        TickAction.ACTION: TickAction.REFUSED,
+        TickAction.REASON: f"state-recheck on a note that is not an asset's status note: {asset_note.name}",
+    }
+
   # guard: a release-member wake belongs to the status note of an asset a release carries and to nothing else
   if release_member and (is_level or asset_type == ReleaseKey.ASSET_TYPE):
     return {
@@ -2787,6 +3051,17 @@ def coordinator_dispatch(asset_note: Path,  # pylint: disable=too-many-branches
   # a job is still active for that note never dispatches a second job until the running one
   # finishes.
 
+  # Contract:
+  # A state recheck answers `dispatched` only when a coordinator job for the note is queued and
+  # unfinished after the call, whether the call queued it or joined one already queued; every
+  # other answer leaves no recheck pending (`noop` for a halted or busy note, `refused` for any
+  # note that is not an asset's status note, `dispatch-stale` for a dedup hit on a finished job).
+
+  # Contract:
+  # A state recheck that finds the note's coordinator job queued or running remembers nothing to
+  # redeem afterwards: no wake flag is kept, so the finished job is never followed by a second job
+  # for the same recheck.
+
   # one active coordinator job per asset — unconditional, no halt/command exception
   coordinator_job = markers[JobMarker.COORDINATOR_JOB]
   if isinstance(coordinator_job, dict):
@@ -2811,6 +3086,11 @@ def coordinator_dispatch(asset_note: Path,  # pylint: disable=too-many-branches
           repo_root, coordinator_job[JobMarker.EXPERT], coordinator_job[JobMarker.JOB_ID],
       ):
         _stamp_dispatch_cursor(repo_root, asset_note, item.get(_ITEM_SHA))
+        return { TickAction.ACTION: TickAction.NOOP }
+
+      # a recheck asked while a job runs is that job's own reading — the running job rewrites the state
+      # itself, so nothing is kept to redeem
+      if state_recheck:
         return { TickAction.ACTION: TickAction.NOOP }
 
       # the claim head is the commit a claimed job's inputs were checked against; the job read them at or
@@ -2849,6 +3129,12 @@ def coordinator_dispatch(asset_note: Path,  # pylint: disable=too-many-branches
         operator_signal = _BOT_MARK not in item.get(_ITEM_AUTHOR_EMAIL, "") and (
             doc is None or _is_member_signal_eligible(doc)
         )
+
+      # an operator who changed only the text of the asset's documents leaves nothing to redeem once the job
+      # finishes, under the same judgement the trigger ladder applies (operator decision 2026-12-09); a level note's
+      # documents and a note's own tick are outside that rule
+      if operator_signal and level_doc is None and ( group_members is not None or sibling_doc is not None ):
+        operator_signal = not _is_text_only_window(repo_root, asset_note, cursor)
 
       # a level document that entered review while the note still hangs its `Write` row is the DOC_LANDED wake
       # `_resolve_level_trigger` fires for any author, so the stale row is redeemed once the running job finishes
@@ -2991,6 +3277,9 @@ def coordinator_dispatch(asset_note: Path,  # pylint: disable=too-many-branches
   elif release_member:
     # halt silences the release's member wake the same way; `item` is empty on this synthetic path
     trigger = None if flip_gate.is_true(frontmatter, SpecHaltKey.HALTED) else CoordinatorTrigger.RELEASE_MEMBER
+  elif state_recheck:
+    # halt silences the recheck the same way; `item` is empty on this synthetic path
+    trigger = None if flip_gate.is_true(frontmatter, SpecHaltKey.HALTED) else CoordinatorTrigger.STATE_RECHECK
   elif swept_wake:
     # the postman's direct wake carries no git item, so nothing here may read as an operator edit: the
     # raised flag alone decides, through the same redemption a remembered wake takes below
@@ -3050,6 +3339,12 @@ def coordinator_dispatch(asset_note: Path,  # pylint: disable=too-many-branches
       # would have set `trigger` above, never reaching this branch), and forcing a fallback trigger
       # anyway would both dispatch AND consume the flag below, permanently losing the wake instead
       # of leaving it for the operator to lift the halt and redeem later.
+
+      # Decision: the text-only judgement gates the busy branch that raises `declined`, not this fallback — a
+      # `declined` flag is also raised by a release-member wake or a landed level document, whose wake is real
+      # and would be lost here whenever the same span also holds a text-only operator edit
+
+      # the generic token per the redeemed flag, a halted asset excepted
       if not flip_gate.is_true(frontmatter, SpecHaltKey.HALTED):
         trigger = (
             CoordinatorTrigger.JOB_DONE if redeemed_wake == JobMarker.JOB_DONE
@@ -3232,11 +3527,11 @@ def coordinator_dispatch(asset_note: Path,  # pylint: disable=too-many-branches
   if trigger == CoordinatorTrigger.JOB_DONE and isinstance(last_job := markers.get(JobMarker.LAST_JOB), dict):
     payload[JobMarker.LAST_JOB] = last_job
 
-  # the wire bundle names the expert, the payload, the source and the dedup key
+  # the wire bundle names the expert, the payload, the source — the note, marked as text — and the dedup key
   bundle = {
       gate_dispatch.WireKey.EXPERT: expert,
       gate_dispatch.WireKey.PAYLOAD: payload,
-      gate_dispatch.WireKey.SOURCE: gate_dispatch.build_path_entries(source),
+      gate_dispatch.WireKey.SOURCE: gate_dispatch.build_embedded_entries(source),
       gate_dispatch.WireKey.DEDUP_KEY: dedup_key,
   }
 
@@ -3254,13 +3549,20 @@ def coordinator_dispatch(asset_note: Path,  # pylint: disable=too-many-branches
   # playbook, beside the same common playbook, markdown shapes and slice. A slice tied to a condition rather than to
   # a cause of waking is never handed over; the coordinator reads it when the condition the common playbook names
   # holds.
+  # The links split by how the coordinator gets them. The common playbook, the level playbook on a level note, the
+  # slice of the cause of waking and the note the job woke on arrive as text in the first message of the job, so the
+  # coordinator never opens those files. The markdown shapes of the operator's channel are handed over by name, and
+  # the coordinator opens them before it writes its first block into a note. Context files are handed over by name
+  # too, and the coordinator opens one when a decision bears on it.
 
   # the level playbook (if any), the common playbook, the channel's markdown part and the trigger's slice; core
   # unions them with the dispatching routine's own protocols, which is how one routine serves two ladders with two
-  # playbooks
+  # playbooks. The playbooks and the slice are marked as text of the first message; the channel's markdown part
+  # stays named
   bundle[_WIRE_PROTOCOLS] = [
-      *protocols, CoordinatorPlaybook.COORDINATION_PLAYBOOK, CoordinatorPlaybook.DISPATCHER_CALLOUTS,
-      *_TRIGGER_SLICES.get(trigger, ()),
+      *gate_dispatch.build_embedded_protocols([ *protocols, CoordinatorPlaybook.COORDINATION_PLAYBOOK ]),
+      CoordinatorPlaybook.DISPATCHER_CALLOUTS,
+      *gate_dispatch.build_embedded_protocols(list(_TRIGGER_SLICES.get(trigger, ()))),
   ]
 
   # queue the coordinator job through core; its answer names the queued job
@@ -3850,6 +4152,63 @@ def main(argv: list[str]) -> int:
   # print the tick's result as JSON on stdout, where the daemon reads it
   print(json.dumps(_dispatch_single_path(changed, item, args.today)))
   return 0
+
+
+def main_recheck_state(argv: list[str]) -> int:
+  """
+  Run `recheck-state` from the command line: wake an asset's coordinator to judge its state afresh.
+
+  Guarantees:
+    - The exit code is 0 only when the dispatch answered `dispatched` or `noop`.
+    - Every other dispatch answer (`refused`, `dispatch-stale`) exits 2 with that answer printed as the one JSON
+      object on stdout.
+    - A missing status note or a raised dispatch exits 2 with one JSON object carrying an `error` key.
+
+  Args:
+    argv: Command-line arguments, excluding the program name — the asset folder or its status note, and an
+      optional `--cwd` a relative path is read against.
+
+  Returns:
+    Exit code: 0 when the dispatch answered `dispatched` or `noop`; 2 for any other dispatch answer (`refused`,
+    `dispatch-stale`), with the answer printed; 2 with a JSON `error` object when the note is missing or the
+    dispatch raised.
+  """
+
+  # Contract:
+  # The exit code is 0 only when the dispatch answered `dispatched` or `noop`. Every other dispatch
+  # answer (`refused`, `dispatch-stale`) exits 2 with that answer printed as the one JSON object on
+  # stdout. A missing status note or a raised dispatch exits 2 with one JSON object carrying an
+  # `error` key.
+
+  # waiver: argparse CLI signature, not domain keys
+  parser = argparse.ArgumentParser(prog = "lazycortex-specs recheck-state")
+  # waiver: argparse CLI signature, not domain keys
+  parser.add_argument("asset", type = Path)
+  # waiver: argparse CLI signature, not domain keys
+  parser.add_argument("--cwd", type = Path, default = None)
+  args = parser.parse_args(argv)
+
+  # the status note the argument names: the note itself, or the note named after the folder
+  target: Path = args.asset if args.asset.is_absolute() or args.cwd is None else args.cwd / args.asset
+  target = target.resolve()
+  note = target if target.suffix == _RECHECK_NOTE_SUFFIX else target / f"{target.name}{_RECHECK_NOTE_SUFFIX}"
+
+  # guard: the status note must exist
+  if not note.is_file():
+    print(json.dumps({ _RECHECK_ERROR: f"no status folder-note: {note}" }))
+    return _RECHECK_EXIT_FAILED
+
+  # the recheck wake, a failure answered as an error object
+  try:
+    answer = coordinator_dispatch(note, {}, state_recheck = True)
+  # waiver: the verb's boundary — any failure of the dispatch leaves as exit 2 with an `error` object
+  except Exception as error:  # pylint: disable=broad-exception-caught
+    print(json.dumps({ _RECHECK_ERROR: f"{type(error).__name__}: {error}" }))
+    return _RECHECK_EXIT_FAILED
+
+  # the answer goes to stdout; anything but a queued or unneeded recheck exits 2
+  print(json.dumps(answer))
+  return 0 if answer.get(TickAction.ACTION) in _RECHECK_ACCEPTED else _RECHECK_EXIT_FAILED
 
 
 if __name__ == "__main__":

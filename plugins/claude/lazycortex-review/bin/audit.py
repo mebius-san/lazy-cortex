@@ -50,6 +50,11 @@ _LEVEL_TYPE_PREFIX = "system-"
 # single index.
 _CHECK_CLASS_IDENTITY_DUP = "class_identity_dup"
 
+# Finding ids for a slot's `when` condition: a condition that is not a non-empty string, and a condition on a
+# writer that is no validator. The tests of the audit read both.
+CHECK_WHEN_SHAPE = "validator-when-shape"
+CHECK_WHEN_NOT_ALLOWED = "when-not-allowed"
+
 # The closed vocabulary for `#review/<tag>` callouts: the two operator/coordinator-facing
 # marker tags plus every banner state tag `banner.py` itself recognises. Computed from
 # `banner.State` rather than hardcoded so a future banner state stays in sync automatically.
@@ -209,6 +214,20 @@ def _check_section_writers_new_schema(settings: dict, findings: list[dict]) -> N
                f'expert "{name}" referenced in'
                f" {class_name}.experts.{umbrella}.{section_id}"
                f" is not registered in root experts catalog")
+
+        # Rule 9: a condition belongs to a validator alone and is a non-empty string
+        if JobKey.WHEN in writer:
+          condition = writer[JobKey.WHEN]
+          if umbrella != Bucket.VALIDATION:
+            # waiver: one-off human-facing message
+            _add(findings, ReviewStatus.FAIL, CHECK_WHEN_NOT_ALLOWED,
+                 f"writer at {class_name}.experts.{umbrella}.{section_id} carries `when` — only a validator"
+                 f" slot may carry a condition")
+          elif not isinstance(condition, str) or not condition.strip():
+            # waiver: one-off human-facing message
+            _add(findings, ReviewStatus.FAIL, CHECK_WHEN_SHAPE,
+                 f"writer at {class_name}.experts.{umbrella}.{section_id} has an empty or non-string `when` —"
+                 f" the condition is a non-empty string in plain words")
 
 
 def _check_watch_root(settings: dict, findings: list[dict]) -> None:
@@ -475,6 +494,13 @@ def _check_all(settings: dict, findings: list[dict], *, settings_root: Path) -> 
                f"class #{i} group {group_key!r} member missing 'name': {m!r}")
           continue
         referenced.add(m[JobKey.NAME])
+
+        # a condition belongs to a validator slot alone: a writer of a list group is always woken
+        if JobKey.WHEN in m:
+          # waiver: one-off human-facing message
+          _add(findings, ReviewStatus.FAIL, CHECK_WHEN_NOT_ALLOWED,
+               f"class #{i} group {group_key!r} member {m[JobKey.NAME]!r} carries `when` — only a validator"
+               f" slot may carry a condition")
 
   # a class may only reference an expert the top-level table actually declares
   for name in referenced:

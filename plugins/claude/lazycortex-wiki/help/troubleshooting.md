@@ -1,7 +1,7 @@
 ---
 chapter_type: troubleshooting
 summary: Common failure modes across lazycortex-wiki skills — symptoms, likely causes, and fixes.
-last_regen: 2026-12-06
+last_regen: 2026-12-09
 no_diagram: true
 source_skills:
   - lazy-wiki.install
@@ -14,8 +14,8 @@ source_skills:
   - lazy-wiki.domains
   - lazy-wiki.domain-sync
   - lazy-wiki.knowledge-sweep
-source_sha: 59ee24f0e4c1dd3e58e597f7d8535dc36a34f659
-surface_sha: c9287784e63acf9c7f752c71977ecb4bc178200cb333419dff82ae3971f60ff5
+source_sha: b245b9d09f246309925500728dc5ccdb76425b70
+surface_sha: ad3835f9e9659849dae5fd11473140a5e23ee43d7e7a1e72b1562193b366960c
 ---
 # Troubleshooting
 
@@ -455,7 +455,7 @@ surface_sha: c9287784e63acf9c7f752c71977ecb4bc178200cb333419dff82ae3971f60ff5
 
 **Symptom**: Asking for a specific section (e.g. `Contracts`) of a group's document returns that the section isn't present.
 
-**Likely cause**: Only `Principles`, `Mechanics`, and `Related` always exist on a block document. `Terms`, `Contracts`, and `Discrepancies` appear only when that document has such content — for example, `Contracts` only when its `Domain(…)` block carries attributed `Contract:` annotations. A section is also meaningful only together with a document slug.
+**Likely cause**: Only `Principles`, `Mechanics`, and `Related` always exist on a block document. `Contracts`, `Discrepancies`, and `Unfinished` appear only when that document has such content — for example, `Contracts` only when its `Domain(…)` block carries attributed `Contract:` annotations. A section is also meaningful only together with a document slug.
 
 **Fix**: Re-query with a section that's actually present on that document — the failure names the sections it does have, so check that list first.
 

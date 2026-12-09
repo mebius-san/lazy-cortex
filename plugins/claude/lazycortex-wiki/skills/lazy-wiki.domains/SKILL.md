@@ -10,7 +10,7 @@ Query the domain-spec tree — the `docs/domains/` output `wiki.domains` materia
 
 Invocation: `/lazy-wiki.domains group <group-key> [<doc-slug>] [<section>]` or `/lazy-wiki.domains term "<text>"`
 
-Prerequisites: `wiki.domains` is configured (`.claude/lazy.settings.json[wiki][domains]`, via `/lazy-wiki.configure domains`) and the tree has been generated at least once (`/lazy-wiki.domain-sync` or the daemon routine).
+Prerequisites: `wiki.domains` is configured (via `/lazy-wiki.configure domains`) and the tree has been generated at least once (`/lazy-wiki.domain-sync` or the daemon routine).
 
 ## Execution discipline (MANDATORY — read before any action)
 
@@ -39,7 +39,7 @@ Outcome: `loaded` or `not-configured`.
 
 ## Phase 2 — Resolve query target
 
-Parse the invocation: `group <group-key> [<doc-slug>] [<section>]` or `term "<text>"`. `<group-key>` is the dot-separated dictionary key (e.g. `billing.invoices`). Each group is a folder holding a folder note and one document per `Domain(…)` block; `<doc-slug>` names one of those documents by its file stem (e.g. `late-fee`), and `<section>` is a `##` section of that document, case-insensitive. A block document always carries `Principles`, `Mechanics` and `Related`, and carries `Terms`, `Contracts` or `Discrepancies` only when it has such content. `<section>` is meaningful only with `<doc-slug>`.
+Parse the invocation: `group <group-key> [<doc-slug>] [<section>]` or `term "<text>"`. `<group-key>` is the dot-separated dictionary key (e.g. `billing.invoices`). Each group is a folder holding a folder note and one document per `Domain(…)` block; `<doc-slug>` names one of those documents by its file stem (e.g. `late-fee`), and `<section>` is a `##` section of that document, case-insensitive. A block document always carries `Principles`, `Mechanics` and `Related`, and carries `Contracts`, `Discrepancies` or `Unfinished` only when it has such content. `<section>` is meaningful only with `<doc-slug>`.
 
 Neither keyword given → ask.
 
@@ -86,5 +86,5 @@ One line per task in the canonical list, with its outcome word.
 - **Reports "Domain service not configured"** — `wiki.domains` is absent from `lazy.settings.json`, or the tree was never generated → run `/lazy-wiki.configure domains`, then `/lazy-wiki.domain-sync` (or wait for the daemon routine), then re-run.
 - **Group query reports "not in the domain tree"** — the key is new, not yet generated, or misspelled → check `<output>/domains.md` for the current group list.
 - **Group query reports "not a document of"** — the slug names no file in the group's folder → take the slug from the folder note's Documents list and re-query.
-- **Group query reports "not a section of this document"** — `Principles` / `Mechanics` / `Related` always exist on a block document; `Terms`, `Contracts` and `Discrepancies` exist only when the document has such content → re-query with a section the answer listed.
+- **Group query reports "not a section of this document"** — `Principles` / `Mechanics` / `Related` always exist on a block document; `Contracts`, `Discrepancies` and `Unfinished` exist only when the document has such content → re-query with a section the answer listed.
 - **Term query reports "not found"** — the term is not referenced anywhere in the generated tree yet, or the tree is stale → run `/lazy-wiki.domain-sync` to refresh, then re-run.

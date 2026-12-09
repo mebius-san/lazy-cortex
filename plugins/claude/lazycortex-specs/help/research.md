@@ -1,12 +1,12 @@
 ---
 chapter_type: block
 summary: Answer one question against the spec tree without loading whole documents into your context.
-last_regen: 2026-11-28
+last_regen: 2026-12-09
 no_diagram: true
 source_skills:
   - lazy-spec.lookup
-source_sha: 902130049897392c176eceb5a8d7a8348db7a9bf
-surface_sha: 30601dc3c861b3cdd1c1949bcda1f0cc35ba6061339816d0bc71aa48fee2079d
+source_sha: ac03c4bacb199efd6c4709a12a2ac6fc5c990a3b
+surface_sha: 848eade7d3566343a5e9d99866f0cd81b448d938c19168628909b76a241d1faa
 ---
 # Research: bounded lookups over the spec tree
 
@@ -23,6 +23,8 @@ There's one skill in this block, but it does its work in three separate passes s
 - **Up** — from an asset anchor, it reads the asset's own status note and pulls the `# Summary` line; from a product anchor (or the product that owns an asset anchor), it reads `design.md` / `tech.md` and keeps only the paragraphs that mention your query token. If nothing turns up, it falls back to a vault-wide grep for the token.
 - **Down** — it follows the path-qualified wikilinks in the anchor's authored docs (a materialized `[!asset-proposal]` link, and for a product anchor the product's own `architecture.md`), pulling each target's `# Summary`.
 - **Across** — for an asset anchor it checks the sibling assets in the same folder; for a product-only anchor it checks every folder under the product root, at any depth, whose folder-note is a status note. In both cases it keeps only the siblings whose docs actually mention your token. It also greps the whole vault for backlinks to the anchor's own path and the token, and — for a change asset — pulls the summaries of its `spec_targets`.
+
+With no anchor, every pass greps the whole vault for your token instead of walking one product's tree. The vault-wide fallback in the Up pass skips paths the pass has already covered, so nothing is listed twice.
 
 Every match is deduplicated by path, trimmed to the one line that justified it, and grouped by direction (`Up` / `Down` / `Across`) in the answer. No whole file ever lands in your context just to answer one question.
 

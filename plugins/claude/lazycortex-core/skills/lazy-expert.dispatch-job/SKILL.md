@@ -23,17 +23,24 @@ This skill has 4 ordered steps. The executing agent MUST NOT skip, merge, reorde
 ## Step 1 — Validate inputs
 
 Required inputs from the caller:
-- `expert_name` (string) — the key in `lazy.settings.json[experts]`.
+- `expert_name` (string) — a key of the `experts` settings section.
 - `payload` (dict) — the request body.
-- `protocols` (list of strings, optional, default `[]`) — protocol refs for this job. May be empty if the caller knows the expert ships without protocols.
-- `source` / `context` (lists of `{"path": "<repo-relative path>"}` objects, optional) — **path manifests**, never file content. An entry may carry a `description` beside `path`; nothing else names the path. They are recorded into the job's `config.json`; nothing is copied, at dispatch or at claim. The expert reads each entry in place, from its working directory, as the file stands when it reads it; `<job_dir>/source/` and `<job_dir>/context/` hold inline content only. The pump checks at claim that every entry is a string, exists and lies inside the work tree; an entry that fails the check fails the job with a `logical` error.
-- `source_inline` / `context_inline` (dicts of filename → text, optional) — content that exists in no file, written into the same two buckets at dispatch time.
+- `protocols` (list, optional, default `[]`) — protocol refs for this job. May be empty if the caller knows the expert ships without protocols. An entry is a reference string, delivered to the expert by name, or `{"ref": "<reference>", "embed": true}`, whose text the pump puts into the expert's prompt at claim. See `${CLAUDE_PLUGIN_ROOT}/references/lazy-core.expert-runtime-schema.md` § Input links.
+- `source` / `context` (lists of `{"path": "<repo-relative path>"}` objects, optional) — **path manifests**, never file content. An entry may carry a `description` beside `path`; nothing else names the path. They are recorded into the job's `request.json` under the reserved `_inputs` key; nothing is copied, at dispatch or at claim. The expert reads each entry in place, from its working directory, as the file stands when it reads it; `<job_dir>/source/` and `<job_dir>/context/` hold inline content and the output of `command` entries only. The pump checks at claim that every entry is a string, exists and lies inside the work tree; an entry that fails the check fails the job with a `logical` error. An entry may also carry these marks, described in `${CLAUDE_PLUGIN_ROOT}/references/lazy-core.expert-runtime-schema.md` § Input links:
+  - `embed: true` — the pump puts the file's text into the expert's prompt at claim. Absent: the prompt names the path.
+  - `optional: true` — a path missing at claim is left out and the job runs. Absent: a missing path fails the job.
+  - `command: ["<plugin>", ...]` — a computed entry: `path` is `source/<filename>` or `context/<filename>`, and the pump writes the command's output there at claim and embeds it. It carries neither `embed` nor `optional`.
+- `source_inline` / `context_inline` (dicts of filename → value, optional) — content that exists in no file, written into the same two buckets at dispatch time. A value is the text itself, or an object `{"text": "<text>", "embed": true}`:
+  - Text: the file is written and not listed in `_inputs`; the prompt names only the bucket's directory, and the expert opens the file there by the name the payload gives it.
+  - Object with `embed: true`: the file is written the same way and listed in `_inputs` as a link of the job directory, and the pump puts its text into the expert's prompt at claim under the header `source/<filename>` or `context/<filename>`.
+  - Any other value, an object without a string `text`, with an `embed` that is not a boolean, or with any other key: refused by `dispatch-job`.
 - `result` (list of `{"path": "result/<filename>"}` objects, optional) — each names one file created as an empty placeholder under `<job_dir>/result/` for the expert to fill.
 - `can_commit_in_repo` (boolean, optional) — the commit right of this one job, overriding the expert's `can_commit_in_repo` default; `false` makes the pump inject the no-commit clause. Absent, the expert's default applies; a non-boolean is refused by `dispatch-job`.
 - `inherit_protocols` (boolean, optional) — whether the job also receives the protocols of the routine or job that dispatches it.
   - Absent or `true`: the job receives the dispatching routine's or job's protocols, then the bundle's `protocols`.
   - `false`: the job receives only the bundle's `protocols`.
   - Non-boolean, `null` included: `dispatch-job` refuses the bundle and queues no job.
+- `dedup_key` (string or non-empty list of strings, optional) — the key or keys the job holds against a second dispatch of the same work. See the same reference, § Dedup key.
 
 Pre-flight checks:
 1. `expert_name` must be a non-empty string. If absent → abort: "`expert_name` is required."
@@ -66,7 +73,7 @@ Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-core"
 
 If it prints `null` → abort with outcome `aborted-no-experts-entry` and the message "`<expert_name>` is not registered in `lazy.settings.json[experts]`."
 
-Then run the core `dispatch-job` verb with the job bundle on stdin — `expert`, `payload`, `protocols` (a JSON array, `[]` when empty), plus whichever of the io keys `source` / `context` / `source_inline` / `context_inline` / `result` and the `can_commit_in_repo` and `inherit_protocols` overrides the caller passed:
+Then run the core `dispatch-job` verb with the job bundle on stdin — `expert`, `payload`, `protocols` (a JSON array, `[]` when empty), plus whichever of the io keys `source` / `context` / `source_inline` / `context_inline` / `result` and the `can_commit_in_repo`, `inherit_protocols` and `dedup_key` fields the caller passed:
 
 ```
 Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-core" dispatch-job <<'EOF'
@@ -77,9 +84,9 @@ EOF
 
 Capture and parse the JSON output: `{job_id, queue_path}` on a fresh dispatch, `{job_id, status: "already-queued"}` on a dedup hit, `{"error": "…"}` with exit 1 on a bundle parse or dispatch failure.
 
-`dispatch-job` writes `<jdir>/config.json` itself — agent ref, protocols, aspects, arguments, git_author, plus the `source_paths` / `context_paths` manifests the pump checks at claim, and `inputs_in_place` — and touches `READY` last. Do not write that file a second time from here: a later write lands after the primitive's own and drops the manifests, leaving the pump with no declared inputs. Aspects, arguments, and git_author are read from `lazy.settings.json[experts][<expert_name>]` by the primitive; the caller passes none of them. Protocols are the dispatching routine's own plus whatever the caller passed.
+`dispatch-job` writes `<jdir>/config.json` itself — agent ref, aspects, arguments, git_author — and `<jdir>/request.json`: the payload plus the `_inputs` list of the job's protocols and `source` / `context` entries, which the pump checks and delivers at claim. It touches `READY` last. Do not write either file a second time from here: a later write lands after the primitive's own and drops the `_inputs` list, and the pump then refuses the job. Aspects, arguments, and git_author are taken by the primitive from the expert's own `experts` settings entry; the caller passes none of them. Protocols are the dispatching routine's own plus whatever the caller passed, or only the caller's when `inherit_protocols` is `false`.
 
-Outcome: `dispatched`, `aborted-no-experts-entry` (when the expert is not in `lazy.settings.json[experts]`), or `error`. Before dispatching, the skill must verify the expert entry exists; if `settings-get` prints `null`, abort with `aborted-no-experts-entry` and the message "`<expert_name>` is not registered in `lazy.settings.json[experts]`."
+Outcome: `dispatched`, `aborted-no-experts-entry` (when the expert has no `experts` settings entry), or `error`. Before dispatching, the skill must verify the expert entry exists; if `settings-get` prints `null`, abort with `aborted-no-experts-entry` and the message "`<expert_name>` is not registered in `lazy.settings.json[experts]`."
 
 ## Step 4 — Report
 

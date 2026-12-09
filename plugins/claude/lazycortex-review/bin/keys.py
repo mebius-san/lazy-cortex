@@ -69,6 +69,95 @@ class ReportVerdictKind(StrEnum):
 
 
 # ----------------------------------------------------------------------------------------
+class ContinuationKind(StrEnum):
+  """
+  Moves of the review loop the postman makes itself after an expert job finishes.
+
+  A move is mechanical when it follows from the review class configuration and the note's frontmatter keys alone and
+  the operator entered no text of their own; every other case is left to the coordinator.
+
+  Attributes:
+    NEXT_MAIN: A main writer finished and the next main writer takes the turn.
+    LAST_MAIN: The last main writer finished and the turn passes to the operator.
+    AUTORUN_APPROVE: The last main writer finished under autorun and the document is approved automatically.
+    CLEAN_FINALIZE: The validators finished clean and the document is finalized.
+    CLEAN_STOP: The validators finished clean and autorun stops.
+  """
+
+  NEXT_MAIN = "next-main"
+  LAST_MAIN = "last-main"
+  AUTORUN_APPROVE = "autorun-approve"
+  CLEAN_FINALIZE = "clean-finalize"
+  CLEAN_STOP = "clean-stop"
+
+
+# ----------------------------------------------------------------------------------------
+class HandoverKind(StrEnum):
+  """
+  Stable reasons a finished job is left to the coordinator instead of a mechanical continuation.
+
+  The values are stable identifiers: they are never reworded once published.
+
+  Attributes:
+    NOT_ACTIVE: The document is not under review.
+    NO_CLASS: No review class covers the document.
+    REPORT_CLASS: The document's review class is a report class.
+    DIRTY_WORKTREE: The document has uncommitted changes.
+    OPERATOR_COMMIT: A commit by the operator follows the review's last own commit.
+    FOREIGN_BOT_BODY: Another system identity changed the document outside what it owns.
+    HISTORY_UNREADABLE: The document's history cannot be read.
+    OPEN_COMMAND: An operator command stands open.
+    TICKED_ANSWER: A question option or a decision candidate is ticked.
+    BANNER_GESTURE: A gesture box of the banner is ticked.
+    SEND_BACK: A send-back item is ticked.
+    PARSE_FAILED: The document does not parse.
+    UNKNOWN_KEYS: The frontmatter carries unknown review keys.
+    JOB_SHAPE: The finished jobs do not have the shape of a continuation.
+    HISTORY_ENTRY_SHAPE: The writer's history entry is empty or spans several lines.
+    NO_CASE: The document's state matches no continuation case.
+    VALIDATOR_CONCERNS: A validator left concerns.
+    BARRIER_OPEN: A validator of the barrier has not finished cleanly.
+    HISTORY_EMPTY: The document's history section holds no line.
+    QUESTION_AFTER_LANDING: An unanswered question or decision candidate stands after the landing.
+    LANDING_FAILED: The landing failed.
+    LANDING_UNFINISHED: The landing could not be finished or taken back.
+    STALE_ANSWER: The main writer's answer was discarded because the operator committed after its dispatch.
+    DISPATCH_REFUSED: The next writer's dispatch was refused.
+    FINALIZE_REFUSED: The finalize was refused.
+    FINALIZE_UNCOMMITTED: The finalize wrote the document but could not commit it.
+    ERROR: Any other failure.
+  """
+
+  NOT_ACTIVE = "not-active"
+  NO_CLASS = "no-class"
+  REPORT_CLASS = "report-class"
+  DIRTY_WORKTREE = "dirty-worktree"
+  OPERATOR_COMMIT = "operator-commit"
+  FOREIGN_BOT_BODY = "foreign-bot-body"
+  HISTORY_UNREADABLE = "history-unreadable"
+  OPEN_COMMAND = "open-command"
+  TICKED_ANSWER = "ticked-answer"
+  BANNER_GESTURE = "banner-gesture"
+  SEND_BACK = "send-back"
+  PARSE_FAILED = "parse-failed"
+  UNKNOWN_KEYS = "unknown-keys"
+  JOB_SHAPE = "job-shape"
+  HISTORY_ENTRY_SHAPE = "history-entry-shape"
+  NO_CASE = "no-case"
+  VALIDATOR_CONCERNS = "validator-concerns"
+  BARRIER_OPEN = "barrier-open"
+  HISTORY_EMPTY = "history-empty"
+  QUESTION_AFTER_LANDING = "question-after-landing"
+  LANDING_FAILED = "landing-failed"
+  LANDING_UNFINISHED = "landing-unfinished"
+  STALE_ANSWER = "stale-answer"
+  DISPATCH_REFUSED = "dispatch-refused"
+  FINALIZE_REFUSED = "finalize-refused"
+  FINALIZE_UNCOMMITTED = "finalize-uncommitted"
+  ERROR = "error"
+
+
+# ----------------------------------------------------------------------------------------
 class LockitKey:
   """
   Keys of the user-visible strings the review plugin reads from its lockit files.
@@ -199,6 +288,8 @@ class JobMarker:
     PENDING_WAKE: The wake the postman raised and the watch worker has yet to consume.
     LAST_SEEN_SHA: The last git-watch item sha the wake worker judged for this document.
     VERDICT: The plan verdict the report's main writer gave in its last landed job.
+    RETRIED_SHA: The `LAST_SEEN_SHA` a failed coordinator job was already dispatched again for.
+    DISPATCH_SHA: The document's newest commit when its main writer job in flight was dispatched.
     JOB_DONE: The `PENDING_WAKE` value a landed expert payload raises.
     KIND_COORDINATOR: The `mark-job` CLI token selecting `COORDINATOR_JOB`.
     KIND_WRITER: The `mark-job` CLI token selecting `ACTIVE_JOB`.
@@ -214,6 +305,10 @@ class JobMarker:
   LAST_SEEN_SHA = "last_seen_sha"
   # The plan verdict the report's main writer gave in its last landed job.
   VERDICT = "verdict"
+  # The `LAST_SEEN_SHA` a failed coordinator job was already dispatched again for.
+  RETRIED_SHA = "retried_sha"
+  # The document's newest commit when its main writer job in flight was dispatched.
+  DISPATCH_SHA = "dispatch_sha"
   # The `PENDING_WAKE` value a landed expert payload raises.
   JOB_DONE = "job-done"
   # The `mark-job` CLI token selecting `COORDINATOR_JOB`.
@@ -369,6 +464,7 @@ class JobKey:
     GROUP: A concern-record writer-group field.
     WRITER: A concern-record / writer-name field.
     POSITION: A section-writer position field.
+    WHEN: A validator slot's condition, in plain words, under which the validator is woken.
     FRONTMATTER: A routine-filter / expert frontmatter block.
     ALLOW: A frontmatter-overlay allow-list field.
     REQUIRE: A frontmatter-overlay require-list field.
@@ -377,6 +473,7 @@ class JobKey:
     CLASS: A class-entry name field.
     PATHS: A class-entry paths-glob list field.
     REPORT: A class-entry flag marking the class's documents as reports decided by accept or fix.
+    COORDINATION_RULES: The `review` block key naming the vault-wide coordinator rules file.
     CHECK: An audit-finding check-id field.
     LEVEL: An audit-bundle aggregate-level field.
     FINDINGS: An audit-bundle findings-list field.
@@ -407,6 +504,7 @@ class JobKey:
     LAST_COMMIT_IS_HUMAN: A dispatcher-context operator-commit-detect flag field.
     TARGET_FILE: The per-job request target-file marker field.
     REVIEW_JOB: The per-job request mark that only the review plugin's own dispatch sets.
+    LANDING: The coordinator-job request field carrying the landing already made and committed for the wake.
     WRITER_COMMIT_TIMESTAMP: The per-job dispatch-time writer-commit timestamp field.
     FILE_SNAPSHOT_HASH: The per-job dispatch-time file-content snapshot-hash field.
     DEDUP_TRACKER: The per-job dispatch-dedup tracker key field.
@@ -521,6 +619,8 @@ class JobKey:
   WRITER = "writer"
   # A section-writer position field.
   POSITION = "position"
+  # A validator slot's condition, in plain words, under which the validator is woken.
+  WHEN = "when"
   # A routine-filter / expert frontmatter block.
   FRONTMATTER = "frontmatter"
   # A frontmatter-overlay allow-list field.
@@ -537,6 +637,8 @@ class JobKey:
   PATHS = "paths"
   # A class-entry flag marking the class's documents as reports decided by accept or fix.
   REPORT = "report"
+  # The `review` block key naming the vault-wide coordinator rules file.
+  COORDINATION_RULES = "coordination_rules"
   # An audit-finding check-id field.
   CHECK = "check"
   # An audit-bundle aggregate-level field.
@@ -597,6 +699,8 @@ class JobKey:
   TARGET_FILE = "_target_file"
   # The per-job request mark that only the review plugin's own dispatch sets.
   REVIEW_JOB = "_review_job"
+  # The coordinator-job request field carrying the landing already made and committed for the wake.
+  LANDING = "landing"
   # The per-job dispatch-time writer-commit timestamp field.
   WRITER_COMMIT_TIMESTAMP = "_writer_commit_timestamp"
   # The per-job dispatch-time file-content snapshot-hash field.
@@ -721,6 +825,8 @@ class ReviewProtocol:
     COORDINATION_PLAYBOOK: The coordinator's common playbook, attached to every coordinator job.
     ENTRY_PLAYBOOK: The playbook slice for a review-entry wake, attached beside the common playbook.
     COMMANDS_PLAYBOOK: The playbook slice for a command wake, attached beside the common playbook.
+    LANDING_PLAYBOOK: The playbook slice for a wake that carries a landing, attached beside the playbooks of the
+      wake's trigger.
     DISPATCHER_CALLOUTS: The core markdown part of the operator <-> dispatcher channel, attached to every coordinator
       job.
     EDIT_MARKERS: The core edit-marker rules common to every style, attached to every main-writer job.
@@ -736,6 +842,8 @@ class ReviewProtocol:
   ENTRY_PLAYBOOK = "lazycortex-review:lazy-review.entry-playbook"
   # The playbook slice for a command wake, attached beside the common playbook.
   COMMANDS_PLAYBOOK = "lazycortex-review:lazy-review.commands-playbook"
+  # The playbook slice for a wake that carries a landing, attached beside the playbooks of the wake's trigger.
+  LANDING_PLAYBOOK = "lazycortex-review:lazy-review.landing-playbook"
   # The core markdown part of the operator <-> dispatcher channel, attached to every coordinator job.
   DISPATCHER_CALLOUTS = "lazycortex-core:lazy-core.markdown-dispatcher-callouts"
   # The core edit-marker rules common to every style, attached to every main-writer job.
@@ -907,6 +1015,7 @@ class Paths:
     RUNTIME_DIR: The per-repo gitignored runtime-state directory name.
     JOBS_SIDECAR: The job-marker sidecar filename inside `RUNTIME_DIR`.
     ORPHANS_SIDECAR: The filename inside `RUNTIME_DIR` of the orphan review jobs already reported.
+    CONTINUATIONS_LOG: The repo-relative directory of the journal of the postman's continuation decisions.
   """
 
   # The per-repo `.claude` configuration directory name.
@@ -921,6 +1030,8 @@ class Paths:
   JOBS_SIDECAR = "lazy-review.jobs.json"
   # The filename inside `RUNTIME_DIR` of the orphan review jobs already reported.
   ORPHANS_SIDECAR = "lazy-review.orphans.json"
+  # The repo-relative directory of the journal of continuation decisions.
+  CONTINUATIONS_LOG = ".logs/lazy-review/continuations"
 
 
 # ----------------------------------------------------------------------------------------

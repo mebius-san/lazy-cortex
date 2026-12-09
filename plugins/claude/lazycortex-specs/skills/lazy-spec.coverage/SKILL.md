@@ -24,7 +24,7 @@ This skill has 7 ordered steps. The executing agent MUST NOT skip, merge, reorde
 
 ## Input
 
-Signature: `<product>` — the product compound-key (e.g. `specs`, `core`). If omitted, ask which registered product to scan — context first: where (`/lazy-spec.coverage · Input`), found (the keys under `lazy.settings.json[products]`, each code-bound or design-only), why asking (no product was named and a gap-scan covers exactly one), answers (one option per key — that product is scanned; nothing persisted); `AskUserQuestion` header "Product", question "Which registered product should be gap-scanned against its code?", one option per key with its `spec_path` as description.
+Signature: `<product>` — the product compound-key (e.g. `specs`, `core`). If omitted, ask which registered product to scan — context first: where (`/lazy-spec.coverage · Input`), found (the registered product keys, each code-bound or design-only: the top-level keys, minus the `_version` marker, of the registry `Bash("${LAZYCORTEX_PYTHON:-python3}" <core-cli> settings-get products --scope merged)` prints, `<core-cli>` resolved as in Phase 2), why asking (no product was named and a gap-scan covers exactly one), answers (one option per key — that product is scanned; nothing persisted); `AskUserQuestion` header "Product", question "Which registered product should be gap-scanned against its code?", one option per key with its `spec_path` as description.
 
 ## Phase 1 — Resolve the product
 

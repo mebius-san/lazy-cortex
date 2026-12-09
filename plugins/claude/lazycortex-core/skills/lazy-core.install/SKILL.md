@@ -62,8 +62,6 @@ No diff preview, no merge, no question in any of the three. A no-longer-shipped 
 
 **The verdict is the script's, not yours.** `${CLAUDE_PLUGIN_ROOT}/bin/file_sync.py` byte-compares (`filecmp.cmp(shallow=False)`), writes, and re-compares each write before reporting it. Reading two files and judging them current is the defect this policy exists to prevent: an `unchanged` / `already-current` claim with no receipt behind it is a reporting defect, and a `failed` entry in a receipt means the write did not land — surface it, never restate it as applied.
 
-Sole exception: `lazy-core.scaffold.md` wraps a consumer-owned `## Registry` block inside a plugin-owned file — see §5a under Step 3.
-
 ### Consumer-owned config — union in, ask only on contradiction
 
 Files the consumer authors, where this skill contributes keys or sections: `settings.json`, `lazy.settings.json`, `.gitignore`, the sandbox and permission files, `pyproject.toml`-shaped config. Add what is missing, leave what is there byte-for-byte — except the values this plugin wrote itself, which the section below governs.
@@ -167,31 +165,33 @@ An enabled plugin installs its whole rule surface — the rules are install-mana
 
 Owned namespaces: the plugin name minus the `lazycortex-` prefix (so `lazycortex-core` → `lazy-core`), plus every unique `<ns>.` prefix appearing in source rule filenames under `<installPath>/rules/` (for this plugin that includes both `lazy-core` and `lazy-guard`).
 
+### Move an old registry block into the registry file first
+
+A consumer set up by an earlier version keeps its scaffold registry as a `## Registry` block inside `lazy-core.scaffold.md`, the operator's `_local` entries included. The rule copy below would erase that block, so the block moves into the registry file before any rule is copied:
+
+```
+Bash("${LAZYCORTEX_PYTHON:-python3}" <core-cli> scaffold migrate-block --scope <scope> --cwd <repo-root>)
+```
+
+`<core-cli>` is `<installPath>/bin/lazycortex-core`, run through the interpreter like every other verb — the file carries no exec bit. `<scope>` is the detected install scope (`project` / `user`). The verb prints one JSON line with `status`:
+
+- **`migrated`**: the block's entries are now in `.claude/scaffold.registry.json` of the scope and the rule is the shipped one. Outcome `migrated`.
+- **`unchanged`**: the scope has no rule, or its rule carries no block. Outcome `no-block`.
+- **`error`** (exit 1): the block or the registry file does not parse; nothing was written. Stop the step before the copy, report `message` verbatim, and leave both files alone.
+
 ### Run the script — it is the whole step
 
 The mirror is script-driven end to end: byte comparison decides, the script writes, and it verifies each write. There is nothing here for you to judge. Run (one `--owned-glob` per owned namespace):
 
 ```
-Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/file_sync.py" --src <installPath>/rules --dst <targetRulesDir> --copy-diverged --exclude lazy-core.scaffold.md --owned-glob 'lazy-core.*.md' --owned-glob 'lazy-guard.*.md')
+Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/file_sync.py" --src <installPath>/rules --dst <targetRulesDir> --copy-diverged --owned-glob 'lazy-core.*.md' --owned-glob 'lazy-guard.*.md')
 ```
 
 The script creates the destination directory, copies absent targets (**installed**), byte-compares the rest (**unchanged**), overwrites every stale target from the shipped source (**refreshed**), and reports owned targets with no source as **kept-orphan** (left in place). Exit code 3 with a non-empty `failed` array means a write did not verify — report it as `failed: <path>`, never as applied.
 
-`lazy-core.scaffold.md` is excluded here and handled by §5a below. Target files outside this plugin's owned namespaces (other plugins, user-authored rules) are never touched and never reported as orphans.
+Target files outside this plugin's owned namespaces (other plugins, user-authored rules) are never touched and never reported as orphans.
 
 **Quote the receipt's `counts` line in the report.** It is the evidence for whatever this step claims; an `already-current` verdict with no receipt behind it is a reporting defect.
-
-### `lazy-core.scaffold.md` — registry-block exemption (§5a)
-
-`lazy-core.scaffold.md` is the one mirror with consumer state inside it: its `## Registry` fenced block is **primitive-owned** — written only by `"${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-core" scaffold`, and holding the consumer's `_local` key alongside every installed plugin's key. Blind-overwriting it would wipe that. The prose and frontmatter around the block are plugin-owned like any other mirror.
-
-One deterministic primitive resolves both halves — it takes the shipped file whole and grafts the consumer's existing block body back in:
-
-```
-Bash("${LAZYCORTEX_PYTHON:-python3}" <core-cli> scaffold sync-rule --src <installPath>/rules/lazy-core.scaffold.md --registry <targetRulesDir>/lazy-core.scaffold.md)
-```
-
-`<core-cli>` is `<installPath>/bin/lazycortex-core`, run through the interpreter like every other verb — the file carries no exec bit. Status is `installed` (target absent — shipped file lands with its empty `{}` block, Step 4 then populates it), `unchanged`, `refreshed` (stale prose replaced, block carried over), `failed` (the write did not verify), or `error` (the consumer's block does not parse — report it and leave the file alone). Never hand-merge this file: surgical per-key registry writes are the `scaffold sync-plugin` verb's job, and the prose is the primitive's.
 
 ## Step 4: Sync authoring templates
 
@@ -433,13 +433,13 @@ The phase also seeds the base session spend limit `models.max_budget_usd` = 27 a
 - `unchanged`: the seed already carries the shipped default.
 - `refreshed`: an untouched seed followed a moved shipped default.
 - `kept-local`: the operator's own number, or an edited seed, stays as it is.
-- `error <message>`: the `models` section is not an object; the phase exits non-zero and writes nothing to `models`. Report the line verbatim; the operator fixes `models` in `.claude/lazy.settings.json` and re-runs.
+- `error <message>`: the `models` section is not an object; the phase exits non-zero and writes nothing to `models`. Report the line verbatim; the operator fixes the `models` settings section and re-runs.
 
 ## Step 10: Bootstrap experts directory
 
 If Step 9 was skipped (outcome `skipped-not-in-git-repo`), inherit the same outcome and skip this step.
 
-Otherwise, perform the following two idempotent operations. The `lazy.settings.json[experts]` section is not this step's: Step 11 always registers its two built-in candidates (§ 1b) through keyed `settings-set experts --key …` writes, and the first such write creates the section with its `_version` stamp.
+Otherwise, perform the following two idempotent operations. The `experts` settings section is not this step's: Step 11 always registers its two built-in candidates (§ 1b) through keyed `settings-set experts --key …` writes, and the first such write creates the section with its `_version` stamp.
 
 ### Ensure `lazy.runtime.sh` shim
 
@@ -541,7 +541,7 @@ Append both to the candidate list unconditionally:
 
 Each then flows through §§ 2–4 exactly like a scanned candidate (skipped if already registered, bot `git_author`), with one addition these two candidates carry and a scanned one does not: their entry is `{agent, git_author, can_commit_in_repo: true}`. Both exist to commit — the doctor commits the system-noise cleanups it decides on, the autocheckup commits the mechanical fixes it applied — and without the flag the pump appends the no-commit clause and their whole output strands. Unlike the other install-managed fields, this one is seeded on creation only: an existing entry carrying an explicit `false` is the operator's choice and stays.
 
-Additionally, ensure lazycortex-core's own agent-model tiers — the doctor's included — exist in the **project** `agent_models.lazycortex` (the expert runtime resolves models from `<repo-root>/.claude/lazy.settings.json` only). Run the shared seeding verb instead of hand-rolling the SOT lookup (same pattern as Step 4 running `scaffold sync-plugin`):
+Additionally, ensure lazycortex-core's own agent-model tiers — the doctor's included — exist in the **project** `agent_models.lazycortex` (the expert runtime resolves models from the project settings only). Run the shared seeding verb instead of hand-rolling the SOT lookup (same pattern as Step 4 running `scaffold sync-plugin`):
 
 ```
 Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-core" agent-models-seed --prefix lazycortex-core --scope project --cwd <repo-root>)
@@ -566,6 +566,7 @@ If no candidate is left to register or refresh, state **all-already-registered**
 For every remaining candidate:
 
 - **expert key** = its `agent_name` with the leading `lazy-` stripped: `lazy-runtime.doctor` becomes `runtime.doctor`, `lazy-core.autocheckup` becomes `core.autocheckup`. The key is `<domain>.<role>` per `lazy-core.hygiene` § Naming — an expert key names a composition of domain and role, not the artifact serving it, so it never carries the plugin namespace the way the agent file does. The `agent` field below is what still points at the namespaced artifact. An `agent_name` with no `lazy-` prefix is already in that shape and is used verbatim.
+- **agent** = the reference the runtime reads for the candidate's scope: `<plugin>:<agent_name>` for a `plugin` candidate, `user:<agent_name>` for a `user` candidate, and the bare `<agent_name>` for a `project` candidate. A `project:` prefix is never written: the runtime reads any prefix other than `user` as a plugin name.
 - **git_author** = a deterministic bot identity, NOT the operator's `git config`: `{name: <expert key>, email: <expert key>@bot.invalid}`. The daemon distinguishes expert commits from operator commits by this email and runs loop-detection over it — reusing the human's identity would make operator commits look like bot commits and break that safety net. The domain is always `@bot.invalid` (RFC 2606 reserves `.invalid`, so the address is undeliverable by construction, and consumers that classify commits by the `@bot.` substring recognise it as-is).
 
 ### 4. Write all candidates to `lazy.settings.json[experts]`
@@ -573,10 +574,10 @@ For every remaining candidate:
 For each candidate, merge the new entry via (the verb reads and writes the tracked file only, so the local overlay never leaks into it):
 
 ```bash
-Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-core" settings-set experts --key '<expert_key>' --value '{"agent": "<plugin>:<agent_name>", "git_author": {"name": "<expert_key>", "email": "<expert_key>@bot.invalid"}}' --cwd <repo-root>)
+Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-core" settings-set experts --key '<expert_key>' --value '{"agent": "<agent>", "git_author": {"name": "<expert_key>", "email": "<expert_key>@bot.invalid"}}' --cwd <repo-root>)
 ```
 
-The two names differ on purpose: the key is the § 3 `<domain>.<role>` form, the `agent` value keeps the artifact's own namespaced name.
+`<agent>` is the § 3 reference. The two names differ on purpose: the key is the § 3 `<domain>.<role>` form, the `agent` value keeps the artifact's own name in the form of its scope.
 
 State one line per candidate: `<expert_key>: registered`.
 
@@ -584,7 +585,7 @@ State one line per candidate: `<expert_key>: registered`.
 
 If Step 9 was skipped (outcome `skipped-not-in-git-repo`), inherit the same outcome and skip this step. A registered routine is not daemon-only config: `/lazy-runtime.tick` runs the same set, in the same priority order, on a checkout that never starts a daemon. The set is `lazy-expert.pump`, `lazy-runtime.doctor`, `lazy-core.index-guard`, `lazy-core.runtime-gc` (a daily `runtime-gc` sweep that removes expired job bundles, job folders without an expert folder and ownerless `.runtime/` files, and reports jobs stuck in the queue to the error ledger), and `lazy-core.autocheckup`.
 
-Otherwise, check one condition: the `experts` section of `<repo-root>/.claude/lazy.settings.json` contains at least one expert entry (a key that is not `_version` and whose value is a dict).
+Otherwise, check one condition: `Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-core" settings-get experts --cwd <repo-root>)` prints at least one expert entry (a key that is not `_version` and whose value is a dict).
 
 Run the bootstrap whenever it holds — including on a repository that already has the routines. An existing entry is reconciled rather than skipped: a default key the entry predates is filled in (a repository installed before `hooks_enabled` existed would otherwise keep an expert-spawn allow-list nobody ever set, and the secret scan would stay off there forever), and the one key the built-ins claim as their own — the autocheckup's `type`, without which the daemon cannot tell how to run the entry at all — is corrected to the shipped value. Every other value the operator has set, empty list included, is never touched.
 
@@ -751,10 +752,10 @@ The sources of the rebuild, and nothing else (`lazy-core.expert-runtime-schema.m
 - the daemon write root `${XDG_CACHE_HOME:-~/.cache}/lazy-runtime/<main checkout name>/` — read and write; the expert pump points the tool caches of every job at `cache/` inside it, so no tool writes to the operator's own caches;
 - on macOS, the host's per-user temporary directory (`getconf DARWIN_USER_TEMP_DIR`, `/var/folders/…/T/`) in its spelled and its resolved form — read and write; `mktemp` without a template, `mktemp -t` and the system's other temp-file calls write there whatever `TMPDIR` says, so every tool a project adds may. No link inside it is followed;
 - the LazyCortex marketplace's cache root `~/.claude/plugins/cache/lazycortex` — read; ONE entry, never a versioned `<plugin>/<version>` directory and never another marketplace's directory;
-- the paths the local overlay `<repo-root>/.claude/lazy.settings.local.json` declares under `sandbox.filesystem.allowRead` (read) and `sandbox.filesystem.allowWrite` (write);
+- the paths the local-overlay settings `sandbox.filesystem.allowRead` (read) and `sandbox.filesystem.allowWrite` (write) declare;
 - every location those reach through a symlink.
 
-A recorded entry from none of these sources is dropped — a shared home cache added by hand (`~/.cache/mypy`, `~/.cache/python-bytecode`, …) included. `sandbox.filesystem.allowRead` / `allowWrite` in the tracked `lazy.settings.json` are ignored: a job can write the tracked files of its checkout and would otherwise widen its own sandbox. For the same reason `<repo-root>/.claude/lazy.settings.local.json` and `<repo-root>/.claude/settings.local.json` always land in `sandbox.filesystem.denyWrite`.
+A recorded entry from none of these sources is dropped — a shared home cache added by hand (`~/.cache/mypy`, `~/.cache/python-bytecode`, …) included. A sandbox declaration in the tracked settings is ignored whole: a job can write the tracked files of its checkout and would otherwise widen its own sandbox. For the same reason `<repo-root>/.claude/lazy.settings.local.json` and `<repo-root>/.claude/settings.local.json` always land in `sandbox.filesystem.denyWrite`.
 
 **Where project paths go.** A path a job needs outside the checkout and the write root — a service-account key file, a tool's own config directory (`CLOUDSDK_CONFIG`), a working directory a test plan writes to — is the operator's to declare, in the local overlay of the checkout the daemon runs from, split by access:
 
@@ -771,7 +772,7 @@ A recorded entry from none of these sources is dropped — a shared home cache a
 
 Tool caches are not project paths: the plugins' wrappers already send them to the write root.
 
-The call also lays the rest of the `sandbox` section of `lazy.settings.json` over the file — the operator's network allowlist above all, in Claude Code's own `sandbox` shape; the file's `sandbox` block becomes the declaration, and the two switches `enabled` and `allowUnsandboxedCommands` come only from the local overlay `.claude/lazy.settings.local.json` (`sandbox.enabled`, `sandbox.allowUnsandboxedCommands`), `true` and `false` when it sets none; a switch in the tracked `lazy.settings.json` or recorded in the file itself is never kept, because a job can write both. A pass that changes nothing leaves the file untouched. `allowUnsandboxedCommands` defaults to `false` here because Claude Code defaults it to `true`, under which a command the sandbox blocks is retried unsandboxed and only meets the permission check — which Block 2's bare `Bash` allow passes — so a confined spawn could still delete outside its write scope on the second try.
+The call also lays the rest of the local overlay's `sandbox` declaration over the file — the operator's network allowlist above all, in Claude Code's own `sandbox` shape; the file's `sandbox` block becomes the declaration, and the two switches `enabled` and `allowUnsandboxedCommands` come from the overlay's `sandbox.enabled` and `sandbox.allowUnsandboxedCommands`, `true` and `false` when the overlay sets none; a switch recorded in the file itself is never kept, because a job can write it. A pass that changes nothing leaves the file untouched. `allowUnsandboxedCommands` defaults to `false` here because Claude Code defaults it to `true`, under which a command the sandbox blocks is retried unsandboxed and only meets the permission check — which Block 2's bare `Bash` allow passes — so a confined spawn could still delete outside its write scope on the second try.
 
 Block 2 — `<repo-root>/.claude/settings.local.json` (permission scope; loaded by every session in the checkout). Its source of truth is the `EXPERT_PERMISSION_BLOCK` constant in `${CLAUDE_PLUGIN_ROOT}/bin/lazy_install_phases.py`, and its only writer is the `install-phase permissions` verb (13.5c); the block below documents what the constant holds:
 
@@ -852,7 +853,7 @@ The verb prints one JSON line with `state`, `host` and `path`. Branch on `state`
 "${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-core" sandbox-sync --repo-root <daemon-root>
 ```
 
-   Read its JSON as 13.5c items 1–3 (**sandbox-created** / **sandbox-merged** / **sandbox-unchanged**). `enabled: false` → state **sandbox-conflict** with a WARN line naming `<daemon-root>/.runtime/sandbox.settings.json`; this step never asks about it — the operator flips it with `sandbox.enabled` in that checkout's `.claude/lazy.settings.local.json`, the only place the switch is read from.
+   Read its JSON as 13.5c items 1–3 (**sandbox-created** / **sandbox-merged** / **sandbox-unchanged**). `enabled: false` → state **sandbox-conflict** with a WARN line naming `<daemon-root>/.runtime/sandbox.settings.json`; this step never asks about it — the operator flips it with the local-overlay setting `sandbox.enabled` of that checkout, the only layer the switch counts from.
 
 2. The permission file:
 
@@ -868,7 +869,7 @@ Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-core"
 Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-core" daemon-unit sync --repo-root <daemon-root>)
 ```
 
-   The verb re-checks the gates (`daemon.enabled`, `daemon.run_here` naming this host and exactly `<daemon-root>`), renders the unit from the shipped template with the `daemon.supervisor` options of `<daemon-root>/.claude/lazy.settings.local.json` (the only place that block is read from), writes it only when its bytes differ, and reloads the supervisor only when it wrote the unit or the unit is not loaded — a running daemon whose unit did not change is left alone. It writes no tracked file. Its one JSON line carries `state`: **launchd-installed** / **launchd-refreshed** / **launchd-unchanged** or the **systemd-** equivalents on exit 0, with **-reloaded** appended when `reloaded` is true; exit 1 with `state` **refused** or **failed** → that word as the sub-state and a WARN line carrying the verb's `reason`. A **failed** reload that left the daemon unloaded is also an open `daemon-unit:<repo_id>` incident in the error ledger.
+   The verb re-checks the gates (`daemon.enabled`, `daemon.run_here` naming this host and exactly `<daemon-root>`), renders the unit from the shipped template with the local-overlay `daemon.supervisor` options of `<daemon-root>` (the only layer that block counts from), writes it only when its bytes differ, and reloads the supervisor only when it wrote the unit or the unit is not loaded — a running daemon whose unit did not change is left alone. It writes no tracked file. Its one JSON line carries `state`: **launchd-installed** / **launchd-refreshed** / **launchd-unchanged** or the **systemd-** equivalents on exit 0, with **-reloaded** appended when `reloaded` is true; exit 1 with `state` **refused** or **failed** → that word as the sub-state and a WARN line carrying the verb's `reason`. A **failed** reload that left the daemon unloaded is also an open `daemon-unit:<repo_id>` incident in the error ledger.
 
 Outcome: `daemon-disabled` / `driver-checkout` / `run-here-unset` / `daemon-elsewhere` / `daemon-checkout-missing` / `daemon-checkout-synced · <sandbox state> · <perms outcome> · <migration> · <unit state>`.
 
@@ -878,7 +879,7 @@ Report to the user:
 - Python version probe outcome (Step 0)
 - Scope detected (user vs project)
 - Plugin version/commit synced from: `<version>` / `<gitCommitSha>` (from `installed_plugins.json`)
-- For each rule: state (**installed**, **unchanged**, **refreshed**, **kept-orphan**, or **failed**) and target `<path>`, plus the receipt's `counts` line verbatim and the `scaffold sync-rule` status for `lazy-core.scaffold.md`
+- For each rule: state (**installed**, **unchanged**, **refreshed**, **kept-orphan**, or **failed**) and target `<path>`, plus the receipt's `counts` line verbatim and the `scaffold migrate-block` outcome (`migrated` / `no-block`)
 - For each authoring template: state and target `<path>` (Step 4)
 - Per-key `agent_models` seed outcome from Step 6
 - Per-key `git` flag seed outcome (Step 6.5), including the pathspec behaviour-change note when `pathspec_enabled` was newly written

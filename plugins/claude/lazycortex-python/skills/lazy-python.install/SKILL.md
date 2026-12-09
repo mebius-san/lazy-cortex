@@ -179,7 +179,7 @@ Outcome: one line per `templates` entry (`<group>/<file>: <state>`), then the `s
 
 ## Step 7: Record python.env_source when a project env script is present
 
-`python.env_source` (in `<settings-root>/.claude/lazy.settings.json`, a path relative to `<settings-root>`) names a shell script that `chk-py` / `tst-py` source after the venv is active — so a repo that bootstraps its environment (secret paths, provider credentials) from its own wrapper keeps working under the plugin runners. This step records that key when the repo ships a recognised bootstrap script, and never overwrites a value already on record.
+This step writes the key `python.env_source` to `<settings-root>/.claude/lazy.settings.json` when the repo ships a recognised bootstrap script, and never overwrites a value already on record. The key holds a path relative to `<settings-root>` and names a shell script that `chk-py` / `tst-py` source after the venv is active — so a repo that bootstraps its environment (secret paths, provider credentials) from its own wrapper keeps working under the plugin runners.
 
 Run phase6:
 

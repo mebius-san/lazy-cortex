@@ -1,15 +1,15 @@
 ---
 chapter_type: block
 summary: Keep specs aligned with the product's code — sync the whole spec tree, one product or one asset with the code, and gap-scan for capabilities no asset documents.
-last_regen: 2026-12-06
+last_regen: 2026-12-09
 diagram_spec:
   anchor: "How the two skills relate"
   request: "Decision-tree showing when to reach for lazy-spec.sync-with-code vs lazy-spec.coverage — inputs are 'code changed since last sync' and 'looking for capabilities the spec tree never documented'; outputs are document rewrites, created and deleted assets, gate proposals, and gap-candidate reports with proposed category+slug."
 source_skills:
   - lazy-spec.sync-with-code
   - lazy-spec.coverage
-source_sha: d68a8a1d7b86ade0241a3e5e79ed749ac925abca
-surface_sha: 7405f2726ba130791999e9085b248cbdd1ed9a5410c987384259d250340d7909
+source_sha: ac03c4bacb199efd6c4709a12a2ac6fc5c990a3b
+surface_sha: 7a9046609303b3040e417f787b9c372bbda89d924931cd4987b3d585aad61b59
 ---
 # Keeping specs aligned with source code
 
@@ -27,11 +27,12 @@ Beyond rewriting, a sync run:
 
 - **Links dictionary terms.** In every document a writer edits, each term of the repository's terms dictionary that appears in the prose is written as a link to its term file, in the rewritten sections and in the rest of the document alike.
 - **Refreshes diagrams, never adds them.** Only a diagram whose own heading was just rewritten is redrawn; a rewritten section with no diagram gets none.
-- **Creates assets for uncovered code.** Each feature-sized unit of code that no asset describes is scaffolded as a new feature asset, with its documents authored from the code. You review the new folders in the run's diff rather than answering a question per candidate.
+- **Creates assets for uncovered code.** Each feature-sized unit of code that no asset describes is scaffolded as a new feature asset, with its documents authored from the code, each born as a draft. You review the new folders in the run's diff rather than answering a question per candidate.
 - **Deletes assets whose code is gone.** An asset none of whose described behavior exists in the code any more is removed; an asset with only part of its behavior gone is rewritten instead. A folder holding a nested asset that is not itself gone is reported, not deleted.
 - **Marks abandoned decisions obsolete.** A recorded decision the code no longer follows is marked obsolete through the decisions registry — the record of what was chosen is never edited by hand.
 - **Scaffolds missing folder-notes.** A folder with authored documents but no status folder-note gets one. If the asset type cannot be told from the folder, you are asked once.
-- **Proposes gate and stage corrections.** When an open release's included assets objectively landed on the default branch and the release's plan gate already reads true, it proposes flipping the release's `spec_develop_done` (otherwise the release is reported as held at its plan gate). A design-only asset has no develop gate of its own: one whose code landed with no release carrying it is reported as implemented outside a release, for you to fold into the next one. A document whose stage is objectively wrong against the code gets a stage-correction proposal. Every change goes through `/lazy-spec.flip-gate` and `/lazy-spec.set-stage` after you confirm; the skill never edits gate frontmatter itself.
+- **Marks implemented assets done.** After the documents are rewritten, diagrams refreshed and uncovered assets created, an asset whose code implements everything its documents describe is marked done: every stage-bearing document reaches `approved` (a parked one leaves `deferred` for `draft` first; a cancelled one is left alone), its design gate and its released gate close, its note gets a History line recording that the code implements it, and its state reads `done`. This creates no release, opens none and sets no version tag — it records only that the code exists. An asset whose code implements only part of what its documents describe keeps every status it has and is listed in the report as partly implemented. A cancelled asset, an asset you answered `leave` for, and an asset with no status folder-note are never marked (a missing folder-note is scaffolded in the same run, so the next sync marks the asset). If a document refuses its stage change, the reason is reported and that asset's gates are not flipped.
+- **Proposes gate and stage corrections.** When an open release's included assets objectively landed on the default branch and the release's plan gate already reads true, it proposes flipping the release's `spec_develop_done` (otherwise the release is reported as held at its plan gate). A design-only asset has no develop gate of its own: its code is recorded by marking it done, as above. A document whose stage is objectively wrong against the code gets a stage-correction proposal. Every change goes through `/lazy-spec.flip-gate` and `/lazy-spec.set-stage` after you confirm; the skill never edits gate frontmatter itself.
 - **Leaves protected and cancelled material alone.** Sections other plugins own (the Sources and See also blocks, and every other protected section) stay byte-for-byte, apart from the one History line the sync adds. A cancelled asset is not reported on and not touched.
 - **Asks only where it must.** Beyond the approved-asset questions below, it asks when the scope argument matches several products or none, and when a folder-note has to be scaffolded for a folder whose asset type cannot be told.
 - **Runs the spec audit** at the end and reports its findings next to the diff, without fixing them.
@@ -54,7 +55,7 @@ You can also run either in isolation. Sync is for any moment source code has mov
 
 **First sync.** A product with no sync checkpoint yet runs full: every document of the product is compared with the current code, whatever changed when. Once the run is committed, the checkpoint records HEAD and later runs only look at newer commits. An old checkpoint file left under the previous naming convention is renamed automatically on first read.
 
-**Newly authored docs start parked.** When a sync run creates a document rather than editing one — a new asset's documents, for instance — it lands at `spec_stage: deferred`, a stage alongside `empty`, `draft`, `approved`, `rejected`, and `cancelled`. The sync run writes that stage and its `spec/deferred` tag itself, in the same still-uncommitted edit that creates the file, so the born-parked state is part of the diff you review. Nothing downstream (gates, the coordinator, another sync) reads a `deferred` doc until you move it to `draft` yourself with `/lazy-spec.set-stage <doc> draft`. A document the run only edits keeps whatever stage it already carried. This keeps a sync run from starting work on your behalf just because it noticed a gap.
+**Newly authored docs are born as drafts.** When a sync run creates a document rather than editing one — a new asset's documents, for instance — it lands at `spec_stage: draft`. The sync run writes that stage and its `spec/draft` tag itself, in the same still-uncommitted edit that creates the file, so the born-draft state is part of the diff you review. The code of such an asset already exists, so the same run then marks the asset done: its documents move on to `approved` and its gates close, all still uncommitted until you allow the commit. A document the run only edits keeps whatever stage it already carried, unless its asset is marked done.
 
 **Syncing one asset instead of a whole product.** Pass an asset to `/lazy-spec.sync-with-code` and it reconciles just that asset's documents against the current code, with the owning product supplying the source binding and language. A bug asset is accepted too. An asset scope always runs full on its one asset and writes no checkpoint. Run it on demand before you trust an old design doc; `/lazy-spec.drive` and the spec coordinator can also use it as a pre-step.
 

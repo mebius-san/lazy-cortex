@@ -3,7 +3,8 @@ name: lazy-html.code-reviewer
 description: "Use when new or changed HTML pages, Jinja templates or CSS need judging against the `lazy-html.*` guidelines and the project overlay — 'review templates/shop/cart.html against our guidelines'. Dispatched when `chk-html review` prints a manifest, or directly with a file list. Reports findings only and never edits; `/lazy-html.check-style` is the check-and-clean-up pass."
 model: inherit
 color: yellow
-tools: Read, Write, Edit, Grep, Glob, Bash, Agent
+tools: Read, Write, Edit, Grep, Glob, Bash, Agent(general-purpose)
+aspects: false
 ---
 # Markup Guideline Reviewer
 

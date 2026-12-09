@@ -1,7 +1,7 @@
 ---
 chapter_type: faq
 summary: Answers to common questions about setting up scopes, running relinks, mirroring foreign repos, querying the wiki, the terms dictionary, the structure map, the domain-spec tree, the tag-values canon, and the wiki's own writing language.
-last_regen: 2026-12-06
+last_regen: 2026-12-09
 no_diagram: true
 source_skills:
   - lazy-wiki.install
@@ -21,8 +21,8 @@ source_skills:
   - lazy-wiki.structure-curator
   - lazy-wiki.tag-curator
   - lazy-wiki.terms-curator
-source_sha: 59ee24f0e4c1dd3e58e597f7d8535dc36a34f659
-surface_sha: c177b6c71f678077c9fa9fb645bd335fafea4765ecb657e30419b9d72a223555
+source_sha: aa96212485bffe01ae03cc4aaec932b17cf6c509
+surface_sha: 4bb41ce08402e5e22621466ff89c18c9b3914f20b5e49a9e06c6ad2646f4d2e2
 ---
 # Frequently asked questions
 
@@ -300,9 +300,9 @@ One structure finding is a FAIL rather than a drift report: `structure-watch-fil
 
 ## What are the domain-spec tree and `Domain(…)` markers?
 
-`wiki.domains` (configured via `/lazy-wiki.configure domains`) generates a tree of documentation — `docs/domains/` by default — synthesised from `Domain(…)` markers annotated on code, grouped by a dictionary of accepted group keys. Each group gets its own folder, opened by a folder note named like the folder: an overview of what the group covers plus a `Documents` list. Inside the folder sits one document per `Domain(…)` block. Every block document carries `Principles`, `Mechanics`, and `Related` sections, with behaviour verified against the annotated code; `Terms`, `Contracts` (for attributed `Contract:` blocks), and `Discrepancies` (where the comment and the code disagree — the code is the truth there) appear only when the block has such content. A `domains.md` index at the top lists the groups and flags the documents that carry discrepancies.
+`wiki.domains` (configured via `/lazy-wiki.configure domains`) generates a tree of documentation — `docs/domains/` by default — synthesised from `Domain(…)` markers annotated on code, grouped by a dictionary of accepted group keys. Each group gets its own folder, opened by a folder note named like the folder: an overview of what the group covers plus a `Documents` list. Inside the folder sits one document per `Domain(…)` block. Every block document carries `Principles`, `Mechanics`, and `Related` sections, with behaviour verified against the annotated code; `Contracts` (for attributed `Contract:` blocks), `Discrepancies` (where the comment and the code disagree — the code is the truth there), and `Unfinished` (the `TODO` / `TMP` notes the block carries) appear only when the block has such content. A `domains.md` index at the top lists the groups and flags the documents that carry discrepancies.
 
-Query the generated tree with `/lazy-wiki.domains group <group-key> [<doc-slug>] [<section>]` or `/lazy-wiki.domains term "<text>"`. With only a group key you get the folder note's overview and its document list; add a `<doc-slug>` (a document's file name without `.md`, taken from that list) to read one document, and a `<section>` to read just one of its `##` sections. A `<section>` is meaningful only together with a `<doc-slug>`. The query never returns a whole document or the whole tree, mirroring how `/lazy-wiki.structure query` works over the project-structure map.
+Query the generated tree with `/lazy-wiki.domains group <group-key> [<doc-slug>] [<section>]` or `/lazy-wiki.domains term "<text>"`. With only a group key you get the folder note's overview and its document list; add a `<doc-slug>` (a document's file name without `.md`, taken from that list) to read one document, and a `<section>` to read just one of its `##` sections (`Principles`, `Mechanics` and `Related` always exist; `Contracts`, `Discrepancies` and `Unfinished` only when the document has such content). A `<section>` is meaningful only together with a `<doc-slug>`. The query never returns a whole document or the whole tree, mirroring how `/lazy-wiki.structure query` works over the project-structure map.
 
 Each generated file — folder note and block document alike — also carries `wiki/<axis>/<value>` tags in its own frontmatter, drawn from the same repository-wide `wiki.tag_axes` vocabulary the wiki scopes use, and reusing a value already settled in the tag-values dictionary where one fits. You never set these by hand — the domain-spec writer chooses them from the group's `Domain(…)` blocks, carrying forward any tags a file already had rather than re-minting them on every regeneration.
 
@@ -312,7 +312,7 @@ Setting up `wiki.domains` for the first time only asks you for the code globs to
 
 ## How do I regenerate the domain-spec tree, and do I need the background daemon?
 
-Run `/lazy-wiki.domain-sync` — it works entirely inside your current session, with no daemon required. It computes what changed since the last generation, dispatches the domain-spec writer per changed group — which rewrites the group's folder note and the documents of only those `Domain(…)` blocks whose content changed — removes docs whose block or group no longer exists or was renamed out of the dictionary, repairs moved anchors and dead `Related` links, rebuilds the `domains.md` index, and makes one commit. An optional group key limits the run to that group. If a group's writer returns a missing or empty file, none of that group's files are landed and the run moves on to the next group, so a folder note never describes documents that were not rewritten. If your project does run the background daemon, the same regeneration happens automatically: a git-watch routine reacts per commit, and a weekly routine does a full sweep — `/lazy-wiki.domain-sync` is the manual equivalent for a checkout without it, or for right after a `/lazy-wiki.knowledge-sweep` backfill.
+Run `/lazy-wiki.domain-sync` — it works entirely inside your current session, with no daemon required. It computes what changed since the last generation, dispatches the domain-spec writer per changed group — which rewrites the group's folder note and the documents of only those `Domain(…)` blocks whose content changed — removes docs whose block or group no longer exists or was renamed out of the dictionary, repairs moved anchors and dead `Related` links, rebuilds the `domains.md` index, and makes one commit. The run's report also lists every discrepancy and every unfinished note the writers found, each with its anchor in the code. An optional group key limits the run to that group. If a group's writer returns a missing or empty file, none of that group's files are landed and the run moves on to the next group, so a folder note never describes documents that were not rewritten. If your project does run the background daemon, the same regeneration happens automatically: a git-watch routine reacts per commit, and a weekly routine does a full sweep — `/lazy-wiki.domain-sync` is the manual equivalent for a checkout without it, or for right after a `/lazy-wiki.knowledge-sweep` backfill.
 
 ---
 

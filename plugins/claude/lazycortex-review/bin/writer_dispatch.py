@@ -19,7 +19,7 @@ from pathlib import Path
 
 from typing import TYPE_CHECKING
 if TYPE_CHECKING:
-  from collections.abc import Sequence
+  from collections.abc import Mapping, Sequence
 
 
 _BIN = Path(__file__).resolve().parent
@@ -80,7 +80,8 @@ import structure_repair as _structure_repair  # noqa: E402  # pylint: disable=im
 # sys.path
 # pylint: disable-next=import-error,wrong-import-position
 from errors import (  # noqa: E402
-    DispatchQueueError, DispatchRefusalError, JobConsumeError, ParseError, QueueAnswerError, SettingsReadError,
+    DispatchQueueError, DispatchRefusalError, GitOpsError, JobConsumeError, ParseError, QueueAnswerError,
+    SettingsReadError,
 )
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
@@ -92,6 +93,13 @@ from keys import (  # noqa: E402  # pylint: disable=import-error,wrong-import-po
 # The bundle fields that carry content existing in no file, keyed by the file name it becomes.
 _SOURCE_INLINE = "source_inline"
 _CONTEXT_INLINE = "context_inline"
+
+# The keys of a bundle entry the dispatcher marks so the runtime hands it to the expert as text: a protocol named as
+# an object carries its reference and the mark, inline content named as an object carries its text and the mark, and
+# a source path entry carries the mark beside its path.
+_LINK_REF = "ref"
+_LINK_TEXT = "text"
+_LINK_EMBED = "embed"
 
 # The bundle field that sets the commit right of one job, overriding the expert's default.
 _CAN_COMMIT_IN_REPO = "can_commit_in_repo"
@@ -121,12 +129,12 @@ _FRONTMATTER_UNRESOLVED_TEMPLATE = "frontmatter {key}: {value!r} names no file i
 # repository root alone, filled with the refusal.
 _FRONTMATTER_ROOT_REFUSED_TEMPLATE = "frontmatter context resolved against the repository root only: {error}"
 
-# The warning a main dispatch reports for one non-empty stderr line of a class verb that answered, filled with the
-# entry's file name and the line.
+# The warning a writer dispatch reports for one non-empty stderr line of a class verb that answered, filled with
+# the entry's file name and the line.
 _VERB_WARNING_TEMPLATE = "verb for {name}: {line}"
 
-# The refusal of a main dispatch whose class verb exited non-zero, filled with the entry's file name, the exit code,
-# the command and the verb's own error text.
+# The refusal of a writer dispatch whose class verb exited non-zero, filled with the entry's file name, the exit
+# code, the command and the verb's own error text.
 _VERB_FAILED_TEMPLATE = "verb for {name} exited {code}: {command}: {error}"
 
 # The reason a refusal names for a failed class verb that printed no reason of its own.
@@ -409,7 +417,7 @@ def _resolve_writer(
   raise DispatchRefusalError(f"{expert!r} is not in the document's class chain")
 
 
-def _collect_concerns(class_cfg: dict, doc_body: str) -> list[dict]:
+def collect_concerns(class_cfg: dict, doc_body: str) -> list[dict]:
   """
   Gather the validation findings that currently stand in a document.
 
@@ -721,12 +729,16 @@ def _run_context_verbs(repo: Path, rel_doc: str, class_cfg: dict | None) -> tupl
   """
 
   # Domain(review.dispatch):
-  # # Command answers reach the main writer as computed context
+  # # Command answers reach every writer of the class as computed context
   # A review class may declare commands of other plugins whose answers about the document become
-  # context for the main writer. The answers are computed when the main writer's turn is set up
+  # context for every writer of the class: the main writer, a validator and a terminal section
+  # writer. The answers are data about the document, such as its product, its chain and the
+  # project's runners, not keys of its frontmatter, and every writer whose work reads that data
+  # needs it. The answers are computed when the writer's turn is set up
   # and exist in no file, so they travel as computed content, never as a path. The writer is
   # meant to work from them, so any way an answer can fail to arrive refuses the turn before
-  # anything is written: a malformed declaration, a command no lookup finds, a command that
+  # anything is written, for a validator or a terminal writer exactly as for the main writer:
+  # a malformed declaration, a command no lookup finds, a command that
   # fails, one that hangs past the time limit, one that answers nothing, or a name that clashes
   # with another context file. When a command fails, the refusal names the command, its exit
   # code and the reason the command itself gave in its answer. An empty reason counts as none, and
@@ -737,7 +749,8 @@ def _run_context_verbs(repo: Path, rel_doc: str, class_cfg: dict | None) -> tupl
   # warning attributed to that command, and the answer is still required. A missing answer is
   # never downgraded to a warning, which differs from context named by the document's
   # frontmatter, where an unresolved value is only a warning.
-  # Section writers and repairs never receive these answers.
+  # A structure repair never receives these answers: it holds no place in the class and only mends the
+  # file, and a failing command must never block a repair.
 
   # every declared verb runs in turn, its answer kept under the entry's file name
   answers: dict[str, str] = {}
@@ -817,6 +830,34 @@ def _build_protocols(review: dict, class_cfg: dict | None, mode: str, style: str
   ]))
 
 
+def _mark_protocols(refs: Sequence[str], mode: str, style: str) -> list[str | dict]:
+  """
+  Mark the protocols of a writer job that the runtime hands to the expert as text.
+
+  Args:
+    refs: The protocol references the job carries, in order.
+    mode: The job mode; only `Phase.MAIN` has the edit-marker parts marked.
+    style: The document's edit-marker style, naming the style's part of the edit-marker rules.
+
+  Returns:
+    The job's `protocols` bundle field: the review plugin's own protocol and, for a main writer, the edit-marker
+    parts as objects carrying the reference and the embed mark, every other reference as given.
+  """
+
+  # Domain(review.dispatch):
+  # # Which protocols a writer is handed as text
+  # The rules every writer's job works by are handed to the writer as text in its first message: the review
+  # protocol and, for the main writer only, the edit-marker rules with the part of the document's marker style.
+  # The protocols that the review settings and the document's class add are reference material, consulted
+  # section by section. They are handed over by name, and the writer opens one when its work reaches it.
+
+  # the review protocol is marked for every job; the marker parts only for the writer the dispatcher gives them to
+  markers = { ReviewProtocol.EDIT_MARKERS, ReviewProtocol.EDIT_MARKERS_STYLE.format(style = style) } \
+      if mode == Phase.MAIN else set()
+  embedded = { ReviewProtocol.DOC_REVIEW, *markers }
+  return [ { _LINK_REF: ref, _LINK_EMBED: True } if ref in embedded else ref for ref in refs ]
+
+
 # waiver: too-many-locals — the bundle is one wire object whose every field is derived here, side by side
 def _build_bundle(  # pylint: disable=too-many-locals
     repo: Path, file_path: Path, expert: str, *,
@@ -828,8 +869,10 @@ def _build_bundle(  # pylint: disable=too-many-locals
 
   Every request check runs here, before the caller has a side effect to undo.
 
-  A main-mode dispatch also carries the context its review class declares for the main writer. Context that cannot
-  be found is reported as a warning, while a failing context source refuses the dispatch.
+  A main-mode dispatch carries the files the document's frontmatter names under the keys its review class declares,
+  and every writer dispatch, a section writer's included, carries the answers of the class's verbs; a repair carries
+  neither. A frontmatter value that names no file is reported as a warning, while a failing verb refuses the
+  dispatch.
 
   A writer dispatch also carries the guidelines its role reads: repository-relative guideline paths join the
   context, while the absolute paths of the plugin canon are named in the request's `guidelines` field. A repair
@@ -839,6 +882,10 @@ def _build_bundle(  # pylint: disable=too-many-locals
   document) are named in the request by repository-relative path with the `repo` root and read in place by the
   expert. Only content that exists in no file (verb answers, a repair's defect report, the writer's body view) lives
   in the job's own `source/` and `context/` folders.
+
+  The runtime hands the expert as text the review protocol, for a main writer the edit-marker protocols, and the
+  document the job works on: a writer's body view, a repair's file. The protocols of the review settings and of the
+  document's class, and every context file, are handed over by name.
 
   A main-mode dispatch on a report class also tells the writer that its document is a report. Every dispatch on a
   report class (main writer, section writer or repair) withholds the right to commit in the repository; a job on a
@@ -934,8 +981,8 @@ def _build_bundle(  # pylint: disable=too-many-locals
   canon_paths = [ path for path in guidelines[_guidelines_context.PATHS_KEY] if Path(path).is_absolute() ]
   repo_guidelines = [ path for path in guidelines[_guidelines_context.PATHS_KEY] if not Path(path).is_absolute() ]
 
-  # Decision: only the main writer reads the class's frontmatter keys — section writers judge the document, and a
-  # repair mends it; neither works from the request the document came from
+  # Decision: only the main writer reads the class's frontmatter keys, not every writer slot — section writers
+  # judge the document, and a repair mends it; neither works from the request the document came from
 
   # the files the class's frontmatter keys name, for the main writer alone
   frontmatter_paths, frontmatter_warnings = (
@@ -948,15 +995,20 @@ def _build_bundle(  # pylint: disable=too-many-locals
       *frontmatter_paths,
   ]))
 
-  # in-memory context: a repair's defect report or the main writer's verb answers, their names reserved up front so
-  # a clash refuses before any verb runs; a repository file is read where it stands and takes no name in the job
+  # Decision: the class's verbs answer for every writer slot (main, validation, terminal), not for the main writer
+  # alone — their answers are data about the document (its product, its chain, the project's runners), not the keys
+  # of its frontmatter, and every writer whose aspect reads that data needs it. A repair holds no class slot and
+  # gets none: it mends the file, and a failing verb must never block a repair
+
+  # in-memory context: a repair's defect report or a writer's verb answers, their names reserved up front so a
+  # clash refuses before any verb runs; a repository file is read where it stands and takes no name in the job
   inline_context: dict[str, str] = {}
-  verb_names = [ name for name, _command in _parse_verb_entries(class_cfg) ] if mode == Phase.MAIN else []
+  verb_names = [] if is_repair else [ name for name, _command in _parse_verb_entries(class_cfg) ]
   _validate_unique_names([ *( [ _DEFECTS_FILE ] if is_repair else [] ), *verb_names ])
 
-  # the verbs the class declares answer for the main writer alone; any that fails refuses the dispatch, and an
-  # answering verb's own warnings join the report
-  if mode == Phase.MAIN:
+  # the verbs the class declares answer for every writer of the class and never for a repair; any that fails
+  # refuses the dispatch, and an answering verb's own warnings join the report
+  if not is_repair:
     answers, verb_warnings = _run_context_verbs(repo, rel_doc, class_cfg)
     inline_context.update(answers)
     warnings.extend(verb_warnings)
@@ -993,7 +1045,7 @@ def _build_bundle(  # pylint: disable=too-many-locals
       context_paths = [ f"{_CONTEXT_DIR}{name}" for name in inline_context ],
       result_path = f"{_RESULT_DIR}{result_name}",
       edit_marker_style = style,
-      concerns = _collect_concerns(class_cfg or {}, _fm.parse(text)[1]) if mode == Phase.MAIN else None,
+      concerns = collect_concerns(class_cfg or {}, _fm.parse(text)[1]) if mode == Phase.MAIN else None,
   )
   request[JobKey.TARGET_FILE] = str(file_path)
 
@@ -1057,7 +1109,7 @@ def _build_bundle(  # pylint: disable=too-many-locals
   bundle: dict = {
       JobKey.EXPERT: expert,
       JobKey.PAYLOAD: request,
-      JobKey.PROTOCOLS: _build_protocols(review, class_cfg, mode, style),
+      JobKey.PROTOCOLS: _mark_protocols(_build_protocols(review, class_cfg, mode, style), mode, style),
       # the writer's own list is complete, so it does not inherit the coordinator's playbook
       JobKey.INHERIT_PROTOCOLS: False,
       JobKey.RESULT: request[JobKey.RESULT],
@@ -1072,14 +1124,16 @@ def _build_bundle(  # pylint: disable=too-many-locals
   # A repair fixes the file's own structure, so it is pointed at the file itself and reads it where
   # it stands in the working tree. A main writer revises the body and is handed the body with its edit
   # markup untouched. A validation or terminal writer judges the final state and is handed the
-  # body with the markup resolved. Neither body view exists as a file, so both travel as text.
+  # body with the markup resolved. Neither body view exists as a file: each is written for the job and handed
+  # to the writer as text in its first message. The repair's file is likewise handed as text, while the repair
+  # still reads it in place where it stands.
 
   # the source: the whole file by path for a repair, checked at claim, a computed body view as text for a writer
   if is_repair:
-    bundle[JobKey.SOURCE] = [ { JobKey.PATH: rel_doc } ]
+    bundle[JobKey.SOURCE] = [ { JobKey.PATH: rel_doc, _LINK_EMBED: True } ]
   else:
     view = read_body_view(file_path) if mode == Phase.MAIN else read_resolved_body_view(file_path)
-    bundle[_SOURCE_INLINE] = { file_path.name: view }
+    bundle[_SOURCE_INLINE] = { file_path.name: { _LINK_TEXT: view, _LINK_EMBED: True } }
 
   # the context buckets appear only when they hold something
   if path_context:
@@ -1223,9 +1277,9 @@ def _ask_core(repo: Path, bundle: dict) -> dict:
   return answer
 
 
-def _restore_marker(repo: Path, file_path: Path, previous: str | None) -> bool:
+def _restore_marker(repo: Path, file_path: Path, previous: Mapping[str, str | None]) -> bool:
   """
-  Put the document's `active_job` marker back to the value it held before a dispatch.
+  Put the marker fields a dispatch wrote back to the values they held before it.
 
   Notes:
     - A marker that cannot be put back is reported on stderr, and the caller keeps the error it is already raising.
@@ -1234,20 +1288,41 @@ def _restore_marker(repo: Path, file_path: Path, previous: str | None) -> bool:
   Args:
     repo: The repository root.
     file_path: The review document.
-    previous: The job id the marker held before the dispatch, or `None` when it named no job.
+    previous: The marker fields the dispatch wrote, each with the value it held before the dispatch.
 
   Returns:
     `True` when the marker was put back, `False` when it could not be.
   """
   # a marker that cannot be put back is reported; the error that stopped the dispatch stays the one raised
   try:
-    _job_markers.update(repo, file_path, { JobMarker.ACTIVE_JOB: previous })
+    _job_markers.update(repo, file_path, previous)
   except OSError as error:
     sys.stderr.write(
-        f"dispatch-writer: {file_path}: the job marker could not be restored to {previous!r}: {error}\n"
+        f"dispatch-writer: {file_path}: the job marker could not be restored to "
+        f"{previous[JobMarker.ACTIVE_JOB]!r}: {error}\n"
     )
     return False
   return True
+
+
+def _read_document_head(repo: Path, file_path: Path) -> str | None:
+  """
+  Read the sha of the newest commit that touched the document.
+
+  Args:
+    repo: The repository root.
+    file_path: The review document.
+
+  Returns:
+    The sha, or `None` when the document has no commit or its history cannot be read.
+  """
+  # a history git cannot give leaves the dispatch without a recorded commit, and the reason is traced
+  try:
+    history = _git_ops.read_history_for_file(repo, file_path)
+  except (GitOpsError, RuntimeError, OSError) as error:
+    sys.stderr.write(f"dispatch-writer: {file_path}: the document's history could not be read: {error}\n")
+    return None
+  return history[0].sha if history else None
 
 
 def dispatch_writer(
@@ -1278,6 +1353,14 @@ def dispatch_writer(
       naming the job id prepared by this call, so a job that was queued can still deliver its completion, and
       `DispatchQueueError` is raised with `marker_restored` of `False`. The job may or may not stand in the queue.
       This also holds for the second queue call made after a failed job was retired.
+    - A main writer's dispatch (no `section_id`, not a repair) writes the document's newest commit into the
+      `dispatch_sha` marker in the same write that names the job in `active_job`, before the queue is called, and
+      every path that puts `active_job` back puts `dispatch_sha` back with it. A dispatch that adopts a standing
+      job leaves `dispatch_sha` at the value it held before the call. A section writer and a repair never write it.
+
+  Notes:
+    - A document history that cannot be read at a main writer's dispatch is reported on stderr, and the dispatch
+      records no commit.
 
   Args:
     repo: The repository root.
@@ -1338,12 +1421,35 @@ def dispatch_writer(
   except (RuntimeError, OSError, ValueError) as error:
     raise DispatchRefusalError(f"the dispatch could not be prepared: {error}") from error
 
-  # the marker goes up first: it is what turns the job's completion into a coordinator wake
-  previous = _job_markers.read(repo, file_path)[JobMarker.ACTIVE_JOB]
+  # a main writer rewrites the whole document, so the commit it starts from is read before the job is queued
+  is_main = section_id is None and not is_repair
+  dispatch_sha = _read_document_head(repo, file_path) if is_main else None
+
+  # Domain(review.jobs):
+  # # A main writer's answer is tied to the document it started from
+  # When the main writer is asked to write, the review remembers which revision of the document was the newest
+  # one at that moment, and it remembers it before the request goes out. The answer that later comes back is
+  # trusted only while nobody but the review system has changed the document since that revision. A repeated
+  # request that adopts a job already standing keeps the revision remembered for that job, because that job
+  # started from it. A request that could not be sent leaves the remembered revision as it was.
+
+  # Contract:
+  # A main writer's dispatch MUST write the document's newest commit into the `dispatch_sha` marker in the same
+  # write that names the job in `active_job`, BEFORE the queue is called, and every path that puts `active_job`
+  # back puts `dispatch_sha` back with it. A dispatch that adopts a standing job leaves `dispatch_sha` at the value
+  # it held before the call. A section writer and a repair never write it.
+
+  # the marker goes up first: it is what turns the job's completion into a coordinator wake, and a main writer's
+  # marker carries the commit the job starts from
   job_id = uuid.uuid4().hex[:12]
   bundle[JobKey.JOB_ID] = job_id
+  written: dict[str, str | None] = { JobMarker.ACTIVE_JOB: job_id }
+  if is_main:
+    written[JobMarker.DISPATCH_SHA] = dispatch_sha
+  entry = _job_markers.read(repo, file_path)
+  previous = { field: entry[field] for field in written }
   try:
-    _job_markers.update(repo, file_path, { JobMarker.ACTIVE_JOB: job_id })
+    _job_markers.update(repo, file_path, written)
   except OSError as error:
     raise DispatchRefusalError(f"the job marker could not be written: {error}") from error
 
@@ -1379,9 +1485,12 @@ def dispatch_writer(
   # a dedup hit answers with the live job's id, and the turn then belongs to that job
   queued_id = str(answer.get(JobKey.JOB_ID) or job_id)
   if queued_id != job_id:
+    # an adopted standing job keeps the commit recorded for it; any other answer keeps the one just written
+    kept = previous if answer.get(JobKey.STATUS) == _STATUS_QUEUED else {}
+
     # the queue call went through; a marker that cannot be re-pointed is reported as what it is
     try:
-      _job_markers.update(repo, file_path, { JobMarker.ACTIVE_JOB: queued_id })
+      _job_markers.update(repo, file_path, { **kept, JobMarker.ACTIVE_JOB: queued_id })
     except OSError as error:
       raise RuntimeError(
           f"job {queued_id} holds the turn, but the document's job marker could not be pointed at it: {error}"

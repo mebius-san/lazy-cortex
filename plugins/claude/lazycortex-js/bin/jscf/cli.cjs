@@ -209,9 +209,6 @@ class JscfCli
   // Suffix that turns a noun of the summary line into its plural.
   static PLURAL_SUFFIX = "s";
 
-  // Setting that lists the excluded path parts.
-  static KEY_EXCLUDE = "exclude";
-
   // Setting that carries the project root to the rules.
   static KEY_PROJECT_ROOT = "project_root";
 
@@ -331,25 +328,12 @@ class JscfCli
 
 
   /**
-   * Excludes the settings list, as they are written there.
-   *
-   * @type {string[]}
-   */
-  get #configExcludes() {
-    return JscfConfig.readStrings(this.#config.values, JscfCli.KEY_EXCLUDE);
-  }
-
-
-  /**
    * Excludes of the settings that do not lie on the path of the target itself.
    *
    * @type {string[]}
    */
   get #trimmedExcludes() {
-    // an explicitly requested directory is never silently skipped by an exclude that names it; an exclude written
-    // with a trailing slash names a directory, and is compared without the slash
-    const targetParts = path.relative(this.#cwd, this.#basePath).split(path.sep);
-    return this.#configExcludes.filter((exclude) => !targetParts.includes(exclude.replace(/\/+$/, "")));
+    return this.#config.listExcludesFor(this.#cwd, this.#basePath);
   }
 
 
@@ -390,7 +374,7 @@ class JscfCli
    */
   #runFile() {
     // an explicitly named file is checked; only with `--honor-excludes` do the untrimmed settings excludes apply
-    const fromConfig = this.#request.isHonoringExcludes ? this.#configExcludes : this.#trimmedExcludes;
+    const fromConfig = this.#request.isHonoringExcludes ? this.#config.listExcludes() : this.#trimmedExcludes;
     if (SourceTree.isExcluded(this.#basePath, [ ...fromConfig, ...this.#request.excludes ])) {
       JscfCli.#print(JscfCli.MSG_SKIPPED);
       return JscfCli.EXIT_OK;

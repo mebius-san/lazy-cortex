@@ -87,6 +87,10 @@ The content of a YAML literal or folded block scalar, of a TOML multi-line strin
 
 A JSON, JSONC, JSON5, JSON Lines or TOML file that does not parse gets exactly one `parse` finding, on the line the parser names or on line 1, and no other finding: its layout and its comments cannot be read with certainty, and no waiver is read from its raw text. A YAML file the checker's own reading cannot follow gets only the checks that read lines — a tab in the indentation, trailing whitespace, the end of the file, line length and `tool-directive` — and no comment check.
 
+### A named file of no known ending
+
+A file's ending decides its format; `.webmanifest` is strict JSON. A file named on the command line whose ending names no format is never skipped in silence: `chk-data` stops with a setup error (exit 2) that tells you to name the format. `--format <name>` (`yaml`, `json`, `jsonc`, `json5`, `jsonl` or `toml`) makes such a file be checked as that format. A file named on the command line that sits in a folder never checked (a dependency folder, a virtual environment, an editor's settings folder) is refused the same way, with or without the option; a walk of a directory still passes such folders over in silence. The option applies only to a named file of no known ending: a file with a known ending keeps its own format, and a file of an unknown ending met while walking a directory is still skipped.
+
 ### Line ends of a YAML file
 
 A YAML file is checked whatever its line ends: a line feed, a carriage return with or without a line feed after it, and the other characters YAML counts as a line end. Every finding of both phases names the line the YAML parser counts. The `yml` phase hands yamllint a copy of such a file with plain line feeds and puts the file's own path into the findings; the file on disk is never changed.
@@ -147,7 +151,7 @@ A finding is silenced by a `waiver: <reason>` comment on the line directly above
 
 ## Configuration
 
-The runner reads the optional `[data.dcf]` table of the `project.toml` nearest to each path it is given, at or above that path and never above the repository root, so every path is checked under its own settings. Both phases read it: `yml` takes its files and its `exclude` from the same table and states its rule set itself (§ Rule set of the `yml` phase). The edit hook looks it up from the edited file. The review phase reads no settings. Every key is optional, and an absent key means the default.
+The runner reads the optional `[data.dcf]` table of the `project.toml` nearest to each path it is given, at or above that path and never above the repository root, so every path is checked under its own settings. Both phases read it: `yml` takes its files and its `exclude` from the same table and states its rule set itself (§ Rule set of the `yml` phase). The edit hook looks it up from the edited file. The review phase reads no settings. Every key is optional, and an absent key means the default. The value in effect for a key is what `"${LAZYCORTEX_PYTHON:-python3}" <data-cli> config-get dcf --key <key>` prints, defaults included; `<data-cli>` is the plugin's `bin/lazycortex-data` file under the root `"${LAZYCORTEX_PYTHON:-python3}" cli/cortex/lazy_data_locator.py root lazycortex-data` prints.
 
 ```toml
 [data.dcf]

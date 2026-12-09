@@ -1313,6 +1313,9 @@ class CoordinatorTrigger:
     TICK_PENDING: A retired coordinator job left a ticked launch row standing on the note and a
       `JobMarker.PENDING_WAKE` of `tick-pending` was raised; the fallback trigger when redeeming that flag resolves
       nothing more specific. A job carrying it never raises the flag again on its own retirement.
+    STATE_RECHECK: A request to judge the asset's `spec_state` and `# Status brief` afresh, raised on an asset's
+      status note by the spec doctor for an asset whose state the audit found wrong, or by hand through the
+      `recheck-state` verb. Synthetic, never derived from `item`; it creates and launches nothing.
   """
 
   # A non-`@bot.`-authored commit that changed the asset note, or — on a grouped tick — a sibling doc not carrying
@@ -1363,7 +1366,15 @@ class CoordinatorTrigger:
   # `tick-pending` was raised; the fallback trigger when redeeming that flag resolves nothing more specific. A job
   # carrying it never raises the flag again on its own retirement.
   TICK_PENDING = "tick-pending"
+  # A request to judge the asset's `spec_state` and `# Status brief` afresh, raised on an asset's status note by the
+  # spec doctor for an asset whose state the audit found wrong, or by hand through the `recheck-state` verb.
+  # Synthetic, never derived from `item`; it creates and launches nothing.
+  STATE_RECHECK = "state-recheck"
 
+
+
+# The answer key of a gate or key write that did not commit, naming every file it rewrote for the caller's commit.
+TOUCHED_PATHS = "touched_paths"
 
 # ----------------------------------------------------------------------------------------
 class CoordinatorPlaybook:
