@@ -577,6 +577,33 @@ def _parse_inline(kind: str, inline: dict[str, str | dict] | None) -> tuple[dict
   return texts, links
 
 
+def _commit_after_run_prefixes(expert: str, entry: dict) -> list[str]:
+  """
+  Return the path prefixes an expert entry names for the runtime to commit after every session.
+
+  Args:
+    expert: The expert's name, for the error message.
+    entry: The expert's settings entry.
+
+  Returns:
+    The prefixes in entry order; empty when the entry names none.
+
+  Raises:
+    ValueError: When the key is present but is not a list of non-empty strings.
+  """
+  value = entry.get(JobConfigKey.COMMIT_AFTER_RUN)
+
+  # guard: an absent key names no prefix
+  if value is None:
+    return []
+
+  # guard: anything but a list of non-empty strings is refused before any bundle exists
+  if not isinstance(value, list) or not all(isinstance(item, str) and item for item in value):
+    raise ValueError(f"experts.{expert}.{JobConfigKey.COMMIT_AFTER_RUN} must be a list of non-empty path strings, "
+                     f"got {value!r}")
+  return list(value)
+
+
 def dispatch_job(repo: Path,
                  expert: str,
                  payload: dict,
@@ -931,6 +958,9 @@ def dispatch_job(repo: Path,
   # the expert's own session time limit is validated NOW, before any bundle exists
   resolve_session_timeout_sec(repo, expert)
 
+  # the paths the runtime commits after every session are validated NOW, before any bundle exists
+  commit_prefixes = _commit_after_run_prefixes(expert, expert_entry)
+
   # the bundle slot: a caller-supplied id keeps dispatches addressable, otherwise mint one
   job_id = job_id or uuid.uuid4().hex[:12]
   bundle_dir = job_dir(repo, expert, job_id)
@@ -1017,6 +1047,11 @@ def dispatch_job(repo: Path,
   # durable output already sits on the branch, so it may end with nothing new to commit. Absent means off.
   if allow_no_commit:
     cfg_blob[JobConfigKey.ALLOW_NO_COMMIT] = True
+
+  # the paths the runtime commits after every session of the expert are snapshotted when the entry names any;
+  # absent means off, so an ordinary bundle stays exactly as it was
+  if commit_prefixes:
+    cfg_blob[JobConfigKey.COMMIT_AFTER_RUN] = commit_prefixes
 
   # the snapshot the pump reads at spawn time
   (bundle_dir / JobFile.CONFIG).write_text(json.dumps(cfg_blob, indent = 2), encoding = "utf-8")

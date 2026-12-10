@@ -1,13 +1,13 @@
 ---
 chapter_type: block
-summary: Bootstrap lazycortex-experts via a synced rule, seeded tiers and composed experts, then verify with the plugin's own read-only audit skill.
+summary: "Bootstrap lazycortex-experts via a synced rule, seeded tiers and composed experts, then verify with the plugin's own read-only audit skill."
 last_regen: 2026-12-10
 no_diagram: true
 source_skills:
   - lazy-experts.install
   - lazy-experts.audit
-source_sha: 0ffe9c9d4f8e31546bc5b978cf064b2b53663c18
-surface_sha: 8104ee8401fe90644557e313d4f0b9215e7de306dae690f65ac22504683d746a
+source_sha: 4d257b89b9e6c2dffbadedee2aedecb6291c1219
+surface_sha: 46dfce43c50ae9da29e99d3bda66478daff5cc4c4f7bb2695958e742bfe69d6a
 ---
 # Installing and auditing lazycortex-experts
 
@@ -61,7 +61,8 @@ An entry has this shape (the aspect list comes from the role table):
     "email": "<expert-key>@bot.invalid"
   },
   "workspace": "branch",        // developer, data-writer, docs-writer, debugger only
-  "can_commit_in_repo": true    // writing roles and tester
+  "can_commit_in_repo": true,   // writing roles and tester
+  "commit_after_run": ["trials/"]   // tester only
 }
 ```
 
@@ -69,9 +70,12 @@ An entry has this shape (the aspect list comes from the role table):
 
 **`can_commit_in_repo` marks which roles may land their own work in the tracked tree.** Every writing role (`designer`, `system-designer`, `architect`, `planner`, `use-case-writer`, `ui-designer`, `developer`, `data-writer`, `docs-writer`, `researcher`, `debugger`) is seeded with `can_commit_in_repo: true`, and so is the `tester`. The tester keeps the scenarios of its release runs in the product's repository under `trials/<product key>/` and commits each one as soon as it works, so a run stopped by the session limit loses nothing and the next run reuses them; its report still goes back through `result/`. `interpreter`, `reviewer`, `editor`, `fiction-writer`, and `fiction-editor` never get the flag: they deliver through the document they were handed, or through findings without editing at all (`reviewer`). A document or attachment bound for the spec catalog goes back through `result/` for the collector to place whatever the flag says; the flag matters for what lands outside the catalog, such as code, data, and product documentation committed on the job's branch, or the tester's scenarios. Without it the runtime adds a no-commit clause to the expert's spawn prompt, so that work never lands.
 
-**What a re-run does to entries you already have.** Expert entries are only written when absent. An existing entry keeps every field you own, its `aspects` included: install never edits the aspects of an entry that exists, and an aspect an older install seeded that the role no longer composes is removed by the plugin's migration step, which `/lazy-core.setup` runs after the install chain. Three things are treated as completion of a gap rather than an override:
+**`commit_after_run: ["trials/"]` is seeded for the `tester` alone.** A tester run can stop before it commits a scenario it wrote, because it hit its time limit or was cancelled. After every session the runtime then commits the uncommitted files under the prefixes this key names, so a scenario left behind never halts the runtime as an unclean working tree. No other role gets the key.
+
+**What a re-run does to entries you already have.** Expert entries are only written when absent. An existing entry keeps every field you own, its `aspects` included: install never edits the aspects of an entry that exists, and an aspect an older install seeded that the role no longer composes is removed by the plugin's migration step, which `/lazy-core.setup` runs after the install chain. Four things are treated as completion of a gap rather than an override:
 
 - **A missing `can_commit_in_repo` key on a writing-role or `tester` entry is set to `true`.** An explicit `false` is your choice and is left alone.
+- **A missing `commit_after_run` key on a `tester` entry is set to `["trials/"]`.** An entry you barred from committing with an explicit `can_commit_in_repo: false` keeps no run files either, so it gets nothing. Any value already there, an empty list included, is left alone.
 - **A missing `workspace` key on a `developer`, `data-writer`, `docs-writer`, or `debugger` entry is backfilled to `"branch"`** and reported `refreshed`. An explicit `"main"` is a deliberate opt-out and is never touched. A `researcher` or `tester` entry left over from before this split, still carrying `workspace: "branch"`, is handled in reverse: the key is removed and the entry reported `refreshed`.
 - **The session limits on every `developer` entry are seeded on every run** (described next).
 
@@ -112,13 +116,13 @@ Each finding comes back as `PASS`, `WARN`, `FAIL`, or `INFO`, grouped by severit
 
 **An expert still points at the old `lazy-experts.implementer` agent.** The agent was renamed to `lazy-experts.developer` so its name matches the `developer` role it registers under. An entry or an `agent_models` tier written before the rename still names the old agent, so the audit reports `agent-ref-unresolved` for that entry and dispatch finds nothing to run. Run `/lazy-core.setup`: it runs the plugin's migration step after the install chain, which rewrites every expert whose `agent` is exactly the old agent and moves the matching model tier to the new key, in the project's settings, its local overlay, and your user-scope settings. An agent you deliberately pointed elsewhere is left alone. While that migration step is still waiting to run, the install's own read-back reports the stale ref as `pending-migration` rather than as a failure. Then run `/lazy-experts.audit` to confirm nothing is left unresolved.
 
-**The tester cannot commit its scenarios.** An older install left the `tester` entry without `can_commit_in_repo`, and an earlier migration step removed the key, so the runtime keeps the tester from committing and every run writes its scenarios from scratch instead of reusing the ones under `trials/<product key>/`. Run `/lazy-core.setup`: after the install chain it runs the plugin's migration step, which sets `can_commit_in_repo: true` on every expert whose agent is the tester, in the tracked `lazy.settings.json` and in the gitignored local overlay `lazy.settings.local.json`. An entry that already carries the key, `false` included, is left as it is, and an overlay that does not exist is never created. Re-running `/lazy-experts.install` also fills a missing key on a tracked tester entry, and `/lazy-experts.audit` reports one still absent as `key-absent`.
+**The tester cannot commit its scenarios.** An older install left the `tester` entry without `can_commit_in_repo`, and an earlier migration step removed the key, so the runtime keeps the tester from committing and every run writes its scenarios from scratch instead of reusing the ones under `trials/<product key>/`. Run `/lazy-core.setup`: after the install chain it runs the plugin's migration step, which sets `can_commit_in_repo: true` on every expert whose agent is the tester, in the tracked `lazy.settings.json` and in the gitignored local overlay `lazy.settings.local.json`. An entry that already carries the key, `false` included, is left as it is, and an overlay that does not exist is never created. Re-running `/lazy-experts.install` also fills a missing `can_commit_in_repo` key on a tracked tester entry, and a missing `commit_after_run` key with `["trials/"]`, so a scenario left uncommitted by a stopped run is still committed after the session. `/lazy-experts.audit` reports a `can_commit_in_repo` key still absent as `key-absent`.
 
 **Adding a new class to an existing project.** Because the skill derives its class set from your current domain-class `experts` entries, it won't add a class you haven't registered yet. To introduce a new domain, add one expert of the new class by hand (any role of the class's kind will do), then re-run `/lazy-experts.install`. The skill derives the expanded class set and fills in the remaining entries the role table prescribes for the new class. Alternatively, remove every domain-class entry and re-run to be asked again; system experts seeded by sibling plugins don't block the question.
 
 **Changing a tier after install.** If you want a different Claude tier for one of the agents than the default provides, run `/lazy-core.agent-models`, the skill that owns the `agent_models` section of `lazy.settings.json`. `/lazy-experts.install` will then report `kept-local` on subsequent runs so your customisation is visible.
 
-**Customising a composed expert.** Install never overwrites a hand-authored or hand-modified entry on re-run, and never edits an existing entry's `aspects`. The only things it completes are a missing `can_commit_in_repo` key (on a writing role or the tester) and a missing `workspace` value on one of the four isolated roles (see above); the two `developer` session limits (`max_budget_usd`, `timeout_sec`) follow their own rule: an untouched seeded value is refreshed on every run, while a number you set yourself is kept. Aspects of your own project or of another plugin that you add to an entry are never flagged by the audit.
+**Customising a composed expert.** Install never overwrites a hand-authored or hand-modified entry on re-run, and never edits an existing entry's `aspects`. The only things it completes are a missing `can_commit_in_repo` key (on a writing role or the tester), a missing `commit_after_run` key on the tester, and a missing `workspace` value on one of the four isolated roles (see above); the two `developer` session limits (`max_budget_usd`, `timeout_sec`) follow their own rule: an untouched seeded value is refreshed on every run, while a number you set yourself is kept. Aspects of your own project or of another plugin that you add to an entry are never flagged by the audit.
 
 **Removing the memory side-effect.** An expert whose role the table gives `lazycortex-core:lazy-memory.persona-aspect` accumulates private memory across runs under `.memory/<expert-key>/`. Dropping that aspect from a seeded expert is supported: the expert just stops growing memory, and install never re-adds it on re-run. The audit's `aspect-not-for-role` check only fires in the other direction, when an entry carries the persona aspect on a role the table leaves without it.
 

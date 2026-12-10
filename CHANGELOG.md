@@ -4,6 +4,10 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 
 ## lazycortex-core
 
+### 15.0.3 — 2026-12-10 UTC
+
+- Expert sessions that have produced a final answer now end at once, and the files an expert declares in `commit_after_run` are committed after every session.
+
 ### 15.0.2 — 2026-12-10 UTC
 
 - On the shared checkout, expert jobs now commit each piece of work as soon as it is finished when their agent or a job protocol says so, instead of waiting for the end-of-job commit, so a stopped session keeps its finished work.
@@ -2574,6 +2578,11 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 - Initial scaffold. Ship lazycortex-core runtime metrics to a Prometheus-compatible observer (Grafana Alloy or OpenTelemetry Collector) — vendor-neutral, observer-server-blind, headless-portable.
 
 ## lazycortex-experts
+
+### 6.0.0 — 2026-12-10 UTC
+
+- **Breaking:** an older install left the tester expert without a `commit_after_run` entry, so scenarios a stopped or cancelled tester run left under `trials/` could halt the runtime as an unclean tree. Updating adds `commit_after_run: ["trials/"]` to every tester expert in `.claude/lazy.settings.json` and in the local overlay `.claude/lazy.settings.local.json`, if the overlay exists. A tester you barred from committing, or one that already has a value set, stays as it is. Run `/lazy-core.setup` to apply it.
+- `/lazy-experts.install` now gives a new tester expert `commit_after_run: ["trials/"]` and fills it in on an existing tester that lacks it. The runtime then commits the tester's leftover scenarios after every session, whatever the session's outcome, so they no longer halt it.
 
 ### 5.0.0 — 2026-12-10 UTC
 

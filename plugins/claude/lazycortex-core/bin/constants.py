@@ -512,6 +512,8 @@ class JobConfigKey:
     GIT_AUTHOR: The git identity block for any commits the expert makes.
     MODEL: The model tier pin, or unset to inherit the CLI default.
     CAN_COMMIT_IN_REPO: Whether the expert may write and commit inside the repo it runs in.
+    COMMIT_AFTER_RUN: The path prefixes whose uncommitted files the runtime commits after every session of the
+      expert, whatever its outcome; unset for none.
     HALT_EXEMPT: Whether the pump still serves this job while the system is halted or dirty;
       written only by a dispatcher whose job is the triage of that very condition.
     ALLOW_NO_COMMIT: Whether an isolated job continuing a branch that existed before its first attempt may finish
@@ -537,6 +539,9 @@ class JobConfigKey:
   MODEL = "model"
   # Whether the expert may write and commit inside the repo it runs in.
   CAN_COMMIT_IN_REPO = "can_commit_in_repo"
+  # The path prefixes whose uncommitted files the runtime commits after every session of the expert, whatever its
+  # outcome; unset for none.
+  COMMIT_AFTER_RUN = "commit_after_run"
   # Whether the pump still serves this job while the system is halted or dirty; written only by a dispatcher whose
   # job is the triage of that very condition.
   HALT_EXEMPT = "halt_exempt"

@@ -94,7 +94,7 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
   from typing import IO, TypeGuard
 
-  from collections.abc import Iterable, Mapping
+  from collections.abc import Callable, Iterable, Mapping
 
 
 # The message of the error a session killed at its time limit raises; the job's own error names the limit.
@@ -1448,6 +1448,75 @@ def _start_job_worktree(jdir: Path,
   # the tip before the spawn anchors the did-anything-land check — on a continuation the
   # branch already carries earlier rounds' commits, so "commits over base" would not do
   return _JobWorktree(worktree_dir, branch_created, branch_preexisted, _worktree_head(worktree_dir), first_claim_tip)
+
+
+def _commit_after_run(tree: Path, cfg: dict, expert: str, job_id: str) -> None:
+  """
+  Commit the uncommitted files under the path prefixes a job's config names, under the expert's identity.
+
+  Notes:
+    - Runs `git add` and then the commit with an explicit pathspec of the prefixes that hold changes, in `tree`.
+    - A job whose config names no prefix, or whose prefixes hold no change, commits nothing.
+    - A failed git call is reported on stderr and leaves the files as they are; never raises.
+
+  Args:
+    tree: The working tree the session ran in.
+    cfg: Parsed `config.json` of the job.
+    expert: The expert's name, named in the commit message.
+    job_id: The job's id, named in the commit message.
+  """
+  prefixes = cfg.get(JobConfigKey.COMMIT_AFTER_RUN) or []
+
+  # only the prefixes that hold a change are named, since git refuses a pathspec that matches nothing
+  changed = [
+    prefix for prefix in prefixes
+    if isinstance(prefix, str) and prefix and _has_changes(tree, prefix)
+  ]
+
+  # guard: nothing under the named prefixes changed
+  if not changed:
+    return
+
+  # the commit is authored under the expert's own identity when its config names one
+  author = _parse_merge_author(cfg)
+  identity = [ "-c", f"user.name={author[0]}", "-c", f"user.email={author[1]}" ] if author else []
+  message = f"chore: keep the run files of {expert} job {job_id}"
+  steps = (
+    ( "add", [ "add", "--", *changed ] ),
+    ( "commit", [ *identity, "commit", "-q", "-m", message, "--", *changed ] ),
+  )
+  for step, argv in steps:
+    # waiver: git CLI vocabulary, not a domain constant
+    done = subprocess.run([ "git", *argv ], cwd = str(tree), capture_output = True, text = True, check = False,
+                          encoding = "utf-8",
+                          # waiver: stdlib decode-error mode, not a domain constant
+                          errors = "replace")
+
+    # guard: a failed step leaves the files for the tree check, which reports them; what the add staged is taken
+    # back out of the index first, since the index of a shared checkout is the operator's
+    if done.returncode != 0:
+      sys.stderr.write(f"commit-after-run: {expert}/{job_id}: git {step} failed: {done.stderr.strip()[-500:]}\n")
+      # waiver: git CLI vocabulary, not a domain constant
+      subprocess.run([ "git", "reset", "-q", "--", *changed ], cwd = str(tree), capture_output = True, check = False)
+      return
+
+
+def _has_changes(tree: Path, prefix: str) -> bool:
+  """
+  Tell whether anything under one path prefix of a working tree is changed or untracked.
+
+  Args:
+    tree: The working tree to look at.
+    prefix: The path prefix, relative to the tree.
+
+  Returns:
+    True when git lists at least one changed or untracked path under the prefix; False when it lists none or fails.
+  """
+  # the listing is only tested for being empty, so its bytes are never decoded
+  # waiver: git CLI vocabulary, not a domain constant
+  done = subprocess.run([ "git", "status", "--porcelain", "-z", "--", prefix ], cwd = str(tree),
+                        capture_output = True, check = False)
+  return done.returncode == 0 and bool(done.stdout)
 
 
 def _parse_merge_author(cfg: dict) -> tuple[str, str] | None:
@@ -4481,10 +4550,14 @@ def _process_one(repo: Path, expert_name: str, jdir: Path) -> None:
   else 300 seconds. One deadline counts from the moment the job is taken, so the work before the spawn counts
   against it, and it spans every stall re-spawn. A session still running at it is killed and its transcript is
   kept. A stall that ends at or past the deadline gets no re-spawn and counts as reaching the time limit, and so
-  does a job whose work before the spawn used up the whole limit, which is not spawned. A job stopped at the time
-  limit is left queued with a transient error while `daemon.time_limit_max_retries` (one when absent) lasts, then
-  closed as a logical error. A malformed expert `timeout_sec` closes the job as a logical error before the claim
-  is written, and nothing is spawned.
+  does a job whose work before the spawn used up the whole limit, which is not spawned. A session stopped at the
+  time limit whose `response.json` already carries an outcome other than an error is a clean finish: the job is
+  closed as an ordinary finished run (done), with no transient error and no time-limit retry. A session whose turn
+  ends while its answer is already finished is ended at once, together with everything it started, background
+  tasks included, and counts as a clean finish too. Any other job stopped at the time limit is left queued with a
+  transient error while `daemon.time_limit_max_retries` (one when absent) lasts, then closed as a logical error. A
+  malformed expert `timeout_sec` closes the job as a logical error before the claim is written, and nothing is
+  spawned.
 
   A job's input reaches the expert as the links its request lists: a path line, or a block of the file's text when
   the link is marked to be embedded. A request with no list of links, as in a bundle queued in the old form, closes
@@ -4501,8 +4574,10 @@ def _process_one(repo: Path, expert_name: str, jdir: Path) -> None:
   A transient-error `response.json` an earlier attempt left is moved aside as `response.transient-<n>.json` before
   the claim is written, so the new claim starts without a response. When a `workspace: branch` job's session is
   killed at the time limit, finishes with every spawn stalled, or is stopped at its spend limit, the uncommitted
-  work of its worktree is kept as a `worktree-leftover-<n>.patch` in the bundle before the worktree is removed. On a
-  retry of an isolated job, a commit the job's earlier attempt made on its branch counts as the branch having moved.
+  work of its worktree is kept as a `worktree-leftover-<n>.patch` in the bundle before the worktree is removed. A
+  session stopped at the time limit with a finished answer is a clean finish instead: no leftover patch is written,
+  and its tree is judged like that of any finished run. On a retry of an isolated job, a commit the job's earlier
+  attempt made on its branch counts as the branch having moved.
 
   Notes:
     - Each run rewrites the checkout's `.claude/settings.local.json` in place, before the expert is spawned,
@@ -4963,9 +5038,11 @@ def _process_one(repo: Path, expert_name: str, jdir: Path) -> None:
     # it: a stall that ends at or past the deadline gets no fresh session and counts as reaching the
     # limit. A session still running at its limit is stopped together with everything it started,
     # its output so far is kept as the job's transcript, and an isolated job's uncommitted work is
-    # kept as a patch in the job's bundle before its worktree is removed. The job stays queued with
-    # a transient error so that a later tick retries it, bounded by a time-limit retry budget of
-    # its own rather than the transient one. A job barred
+    # kept as a patch in the job's bundle before its worktree is removed. Unless the job's answer
+    # is already final, the job stays queued with a transient error so that a later tick retries it,
+    # bounded by a time-limit retry budget of its own rather than the transient one. A session
+    # stopped at its limit whose answer already carries an outcome other than an error has finished
+    # its work: the answer stands, the job closes as done, and no retry is charged. A job barred
     # from committing that committed is still failed for that commit first. The daemon waits for
     # the routine that runs queued jobs by the longest of these limits plus a settling grace, and
     # that routine's own timeout counts as one of the limits the wait is computed from. An expert
@@ -4993,7 +5070,7 @@ def _process_one(repo: Path, expert_name: str, jdir: Path) -> None:
         returncode, stdout, stderr, stalled, timed_out = _spawn_within_deadline(
           # an isolated job's agent works inside its worktree; every other job on the checkout
           claude_argv, env = env, cwd = worktree_dir or repo, idle_timeout_sec = idle_timeout_sec,
-          deadline = deadline,
+          deadline = deadline, finished = lambda: _has_finished_response(jdir),
         )
       except OSError as error:
         # with the binary there, the spawn failed over something of this job (an argument list
@@ -5038,6 +5115,20 @@ def _process_one(repo: Path, expert_name: str, jdir: Path) -> None:
       commit_guard.record(repo, expert_name, jdir, verdict, triggered_by = PUMP_ROUTINE, on_halt = record_halt)
       if verdict[1] is None:
         raise _ExpertForbiddenCommitError(expert_name, jdir.name)
+
+    # Domain(runtime.job-execution):
+    # # Files an expert keeps after its session
+    # An expert's entry may name path prefixes whose files the runtime keeps. After every session of that
+    # expert, whatever its outcome (a clean exit, an error, the time limit or a cancel), the runtime commits
+    # the uncommitted files under those prefixes under the expert's own identity, in the tree the session ran
+    # in. This happens before any check of the tree, so kept files never read as leftover dirt. Files outside
+    # the prefixes are never committed this way and still stop the runtime as an unclean tree. An expert that
+    # names no prefix gets nothing committed. When the commit fails, the files stay uncommitted and the check
+    # of the tree reports them.
+
+    # the files the expert names for keeping are committed after every session, whatever its outcome, before any
+    # check of the tree reads them as leftover dirt
+    _commit_after_run(worktree_dir or repo, cfg, expert_name, jdir.name)
 
     # Domain(runtime.job-execution):
     # # Spend-limit stop of a session
@@ -5412,12 +5503,44 @@ def _record_unfinished_session(jdir: Path, stdout: str, *, stalled: bool, timed_
   return True
 
 
+def _has_finished_response(jdir: Path) -> bool:
+  """
+  Tell whether the job's `response.json` already holds a final answer that is not an error.
+
+  Args:
+    jdir: Job bundle directory.
+
+  Returns:
+    True when the response carries at least one outcome token and none of them is `error`.
+  """
+  tokens = outcome_tokens(read_response(jdir))
+  return bool(tokens) and JobOutcome.ERROR not in tokens
+
+
+def _is_result_frame(line: str) -> bool:
+  """
+  Tell whether one stream-json line is the result frame a session prints when its turn ends.
+
+  Args:
+    line: One line of the session's stdout.
+
+  Returns:
+    True for a JSON object whose `type` is `result`; any other line, a malformed one included, is not.
+  """
+  try:
+    frame = json.loads(line)
+  except ValueError:
+    return False
+  return isinstance(frame, dict) and frame.get(SessionResultFrame.TYPE) == SessionResultFrame.RESULT
+
+
 def _spawn_within_deadline(argv: list[str],
                            *,
                            env: dict,
                            cwd: Path,
                            idle_timeout_sec: float,
-                           deadline: float) -> tuple[int, str, str, bool, bool]:
+                           deadline: float,
+                           finished: Callable[[], bool] | None = None) -> tuple[int, str, str, bool, bool]:
   """
   Run one spawn under the idle watchdog and its deadline, reporting a kill at the deadline as a result.
 
@@ -5430,10 +5553,12 @@ def _spawn_within_deadline(argv: list[str],
     cwd: Working directory the spawn runs inside.
     idle_timeout_sec: Seconds of stdout silence tolerated before the spawn is treated as stalled.
     deadline: The `time.monotonic()` moment past which the spawn is killed.
+    finished: Check asked at each result frame of the session; when it holds, the session is ended there.
 
   Returns:
-    Tuple of the exit code (-1 for a spawn killed at its deadline), captured stdout, captured stderr, whether the
-    spawn stalled, and whether it was killed at its deadline.
+    Tuple of the exit code (-1 for a spawn killed at its deadline, 0 for one killed there with its answer finished),
+    captured stdout, captured stderr, whether the spawn stalled, and whether it was killed at its deadline with no
+    finished answer.
 
   Raises:
     OSError: When the spawn cannot be started.
@@ -5445,10 +5570,13 @@ def _spawn_within_deadline(argv: list[str],
   # the session runs under the idle watchdog until it ends, stalls or reaches the deadline
   try:
     returncode, stdout, stderr, stalled = _spawn_with_idle_watchdog(
-      argv, env = env, cwd = cwd, idle_timeout_sec = idle_timeout_sec, deadline = deadline,
+      argv, env = env, cwd = cwd, idle_timeout_sec = idle_timeout_sec, deadline = deadline, finished = finished,
     )
-  # a session past its limit was killed; its output so far is the run's output
+  # a session past its limit was killed; its output so far is the run's output, and an answer it had already
+  # finished stands as a clean exit
   except _SessionTimeLimitError as error:
+    if finished is not None and finished():
+      return 0, error.stdout, error.stderr, False, False
     return -1, error.stdout, error.stderr, False, True
 
   # the spawn ended on its own or stalled
@@ -5528,7 +5656,8 @@ def _spawn_with_idle_watchdog(argv: list[str],
                               env: dict,
                               cwd: Path,
                               idle_timeout_sec: float,
-                              deadline: float | None = None) -> tuple[int, str, str, bool]:
+                              deadline: float | None = None,
+                              finished: Callable[[], bool] | None = None) -> tuple[int, str, str, bool]:
   """
   Run a `claude -p` spawn under an idle-stdout watchdog and an optional deadline.
 
@@ -5543,14 +5672,26 @@ def _spawn_with_idle_watchdog(argv: list[str],
     cwd: Working directory the spawn runs inside.
     idle_timeout_sec: Seconds of stdout silence tolerated before the spawn is treated as stalled.
     deadline: The `time.monotonic()` moment past which the spawn is killed, or None for no deadline.
+    finished: Check asked at each result frame of the session, or None for none; when it holds, the spawn's
+      process group is killed there and the run is reported as a clean exit.
 
   Returns:
-    Tuple of the process exit code, captured stdout, captured stderr, and whether the spawn
-    was killed for going idle on stdout past `idle_timeout_sec`.
+    Tuple of the process exit code (0 for a session ended at a result frame whose answer was finished), captured
+    stdout, captured stderr, and whether the spawn was killed for going idle on stdout past `idle_timeout_sec`.
 
   Raises:
     _SessionTimeLimitError: When the spawn is still running at `deadline`; its process group has been killed.
   """
+
+  # Domain(runtime.job-execution):
+  # # Ending a session whose answer is final
+  # A session does not always exit when its work is done: it can end its turn and then linger,
+  # waiting on background tasks it started. When a turn ends and the job's answer is already
+  # finished, the work is complete and nothing the session still waits on can change it, so the
+  # runtime ends the session at once together with everything it started, background tasks
+  # included, instead of waiting for it to exit, and the run counts as a clean finish. A turn that
+  # ends without a finished answer is not an end of the work: the session is left to run on.
+
   # start_new_session gives the spawn its own process group, so a stall can be torn down
   # with os.killpg without signalling the pump itself.
   # waiver: the process must outlive this call's local scope while its pipes are polled
@@ -5616,6 +5757,13 @@ def _spawn_with_idle_watchdog(argv: list[str],
       if tag == "out":
         out_parts.append(line)
         last_out = time.monotonic()
+
+        # a turn that ended with its answer already final ends the session here: whatever it still waits on,
+        # background tasks included, goes with its process group
+        if finished is not None and _is_result_frame(line) and finished():
+          _kill_process_group(proc)
+          proc.wait()
+          return 0, "".join(out_parts), "".join(err_parts), False
       else:
         err_parts.append(line)
 

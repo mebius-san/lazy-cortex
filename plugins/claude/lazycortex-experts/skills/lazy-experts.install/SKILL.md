@@ -174,7 +174,8 @@ The composed entry's shape:
     "email": "<expert-key>@bot.invalid"
   },
   "workspace": "branch",   // developer/data-writer/docs-writer/debugger roles only — omit for every other role
-  "can_commit_in_repo": true   // writing roles and tester (see below) — omit for interpreter/reviewer/editor/fiction-writer/fiction-editor
+  "can_commit_in_repo": true,   // writing roles and tester (see below) — omit for interpreter/reviewer/editor/fiction-writer/fiction-editor
+  "commit_after_run": [ "trials/" ]   // tester only — omit for every other role
 }
 ```
 
@@ -205,18 +206,22 @@ Bash("${LAZYCORTEX_PYTHON:-python3}" <core-cli> seed-value experts --key <expert
 
 `can_commit_in_repo: true` is seeded for every **writing role** — `designer`, `system-designer`, `architect`, `planner`, `use-case-writer`, `ui-designer`, `developer`, `data-writer`, `docs-writer`, `researcher`, `debugger` — and for the `tester`, and omitted for `interpreter`, `reviewer`, `editor`, `fiction-writer`, and `fiction-editor`. What each role may land in the tree is decided by the destination rule (`lazy-core.expert-runtime-contract.md` § Working tree), not by this flag: a document or attachment bound for the spec catalog goes back through `result/` for the collector to place, whatever the flag says. The flag exists for what lands OUTSIDE the catalog — the build roles committing code, data and product documentation on their job-scoped branch, debugger fixing code in the tree, the tester committing its release scenarios under `trials/<product key>/` in the tree it runs on, with no branch. Without it, `expert_pump` extends the spawn prompt with a no-commit clause and that branch work never lands. The change-cascade dispatch is not one of those cases: the designer folds a change's delta into another asset's document and returns the folded document through `result/`, for the coordinator to land on the job-done wake (`lazy-spec.install` § 6e). The non-writing roles deliver through the review payload channel (interpreter, fiction-writer, and both editors, whose product is the document they were handed) or deliver findings without editing at all (reviewer), so they stay without commit rights. The tester returns its report through `result/`, and its scenarios are the one thing it commits.
 
+`commit_after_run: ["trials/"]` is seeded for the `tester` alone. A tester run can stop before it commits a scenario it wrote, at its time limit or by a cancel; the runtime then commits, after every session, the uncommitted files under the prefixes this key names, so a scenario left behind never halts the runtime as an unclean tree (`lazy-core.expert-runtime-schema.md` § Commit rights).
+
 ### Apply
 
 Ensure `experts` exists as an object with `_version: 1` (create if absent — never overwrite). For each composed entry, per-key semantics:
 
 - **absent** → add the entry verbatim. State `added`.
-- **present** (any shape) → leave every field the operator owns untouched. State `kept-local`. Do NOT overwrite a differing `agent` ref, `git_author`, `workspace`, or `aspects` — operators may have customized. Two exceptions complete what an older run left out rather than overriding anything: a `workspace` key absent from one of the four isolated roles (above), and an absent `can_commit_in_repo` (below). Both are gaps, not choices — a differing value is a choice and stays.
+- **present** (any shape) → leave every field the operator owns untouched. State `kept-local`. Do NOT overwrite a differing `agent` ref, `git_author`, `workspace`, or `aspects` — operators may have customized. Three exceptions complete what an older run left out rather than overriding anything: a `workspace` key absent from one of the four isolated roles (above), an absent `can_commit_in_repo`, and an absent `commit_after_run` of the tester (below). All three are gaps, not choices — a differing value is a choice and stays.
 
 ### Complete the commit flag
 
 An existing entry of a writing role or of the `tester` (per the role list above) that carries NO `can_commit_in_repo` key at all gets `true` seeded — the absence is an incomplete entry from before the flag shipped, and without it the expert's own branch work, or the tester's scenarios, never land. An explicit `false` is an operator's choice and stays untouched, exactly like a customized `workspace`.
 
-State one line per touched entry: `experts.<expert-key> (completed: can_commit_in_repo)`.
+An existing `tester` entry that carries NO `commit_after_run` key and no explicit `can_commit_in_repo: false` gets `["trials/"]` seeded — an entry the operator barred from committing keeps no run files either. Any value already there, an empty list included, stays untouched.
+
+State one line per touched entry, naming every key the pass wrote: `experts.<expert-key> (completed: can_commit_in_repo, commit_after_run)`.
 
 Every write goes through `Bash("${LAZYCORTEX_PYTHON:-python3}" <core-cli> settings-set <section> --key '<key>' --value '<json>' <settings-flag>)`, which reads and writes the tracked file only, so the local overlay never leaks into it and the `_version` stamp of `agent_models` and `experts` is preserved.
 
@@ -272,7 +277,7 @@ Outcome: `system-experts: complete` or `system-experts: <N> missing`.
   - The rule sync result of Step 2, one line per rule.
   - Per-key outcome for `experts`, a `pending-migration` key included.
   - System-expert check result (Step 6): the `system-experts:` outcome plus one line per missing/unknown key.
-  - One line per entry the Step 5 completion pass touched: `experts.<expert-key> (completed: can_commit_in_repo)`.
+  - One line per entry the Step 5 completion pass touched: `experts.<expert-key> (completed: <keys>)`.
   - One line per unresolved agent ref deferred to a pending migration step: the `pending-migration: <expert-key> (…)` lines above.
 
 Outcome: `verified`, `verified-pending-migration` (every check passed except agent refs reported as `pending-migration`), or `verify-failed: <reason>`.

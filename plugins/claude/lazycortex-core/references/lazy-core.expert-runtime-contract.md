@@ -150,6 +150,8 @@ Write `response.json` (path given in your user message):
 
 Write artifact files into the `result/` directory inside your job dir. The dispatcher reads them from there — they are runtime artifacts, not committable content. See the **Working tree** section above: never `git add` anything under your job dir.
 
+**Stop every process you started before you write `response.json`.** A background command, a server, a watcher — anything you launched that is still running — is stopped first, and you check that it is gone. A process left running keeps your session alive after your answer, and the runtime ends such a session itself, with everything still running in it.
+
 ## What you must not touch
 
 - The `DONE` marker inside your job dir — the daemon writes this after you exit cleanly.

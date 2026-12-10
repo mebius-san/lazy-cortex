@@ -31,6 +31,22 @@ Absent or `false`, the pump appends the foreign-execution no-commit clause to th
 
 A dispatching routine may override the entry's value for its own jobs; today only `md-scan` does — see `lazy-core.routine-types-schema.md`.
 
+An expert whose session can stop before it commits files it is meant to keep names their path prefixes in its entry:
+
+```
+experts:
+  <name>:
+    commit_after_run: [ "trials/" ]
+```
+
+- Key present: after every session of the expert, whatever its outcome — a clean exit, an error, the time limit, a cancel — the pump commits the uncommitted files under these prefixes with an explicit pathspec, under the expert's `git_author`, in the tree the session ran in, before any check of the tree.
+- Files outside the prefixes: never committed by the pump; left dirty, they halt the runtime as before.
+- Key absent: nothing is committed for the expert.
+- A value that is not a list of non-empty path strings: refused at dispatch, no job is queued.
+- A git call that fails: reported on the daemon's stderr; the files stay for the tree check.
+
+`/lazy-experts.install` seeds `commit_after_run: ["trials/"]` for the tester, whose scenarios live under `trials/`.
+
 ### Protocol inheritance — on by default
 
 A job's `request.json` lists, under `_inputs`, the protocols its agent works by: the dispatching routine's own, followed by the ones the dispatcher names. A dispatcher whose job names its complete protocol list switches the routine's protocols off for that job with the bundle field of the `dispatch-job` verb:

@@ -1,6 +1,6 @@
 ---
 chapter_type: troubleshooting
-summary: Common failure modes during lazycortex-experts setup — symptoms, likely causes, and fixes.
+summary: "Common failure modes during lazycortex-experts setup — symptoms, likely causes, and fixes."
 last_regen: 2026-12-10
 no_diagram: true
 source_skills:
@@ -22,8 +22,8 @@ source_skills:
   - lazy-experts.editor
   - lazy-experts.fiction-writer
   - lazy-experts.fiction-editor
-source_sha: 0ffe9c9d4f8e31546bc5b978cf064b2b53663c18
-surface_sha: c356b27430893dce6aa5bb462967452e8c11ec840d3e6228e524c3730447298f
+source_sha: 4d257b89b9e6c2dffbadedee2aedecb6291c1219
+surface_sha: 7358b711c7c896253e5c19d5764c93dacd71e6c6f684c4156e83dfbf96e423a1
 ---
 # Troubleshooting
 
@@ -129,7 +129,7 @@ surface_sha: c356b27430893dce6aa5bb462967452e8c11ec840d3e6228e524c3730447298f
 
 ## Report lists `experts.<key> (completed: can_commit_in_repo)` for entries that already existed
 
-**Symptom**: The report includes a line like `experts.claude-plugin.planner (completed: can_commit_in_repo)` for an expert entry that was already in `lazy.settings.json` before this run — nothing you asked to be added. For a `developer` entry the line can also carry `max_budget_usd: added` or `timeout_sec: added`.
+**Symptom**: The report includes a line like `experts.claude-plugin.planner (completed: can_commit_in_repo)` for an expert entry that was already in `lazy.settings.json` before this run — nothing you asked to be added. For a `developer` entry the line can also carry `max_budget_usd: added` or `timeout_sec: added`; for a `tester` entry the completed list can also name `commit_after_run`.
 
 **Likely cause**: `/lazy-experts.install` never touches a field an operator owns on an existing entry — `agent`, `git_author`, `workspace`, and `aspects` stay exactly as they are, and an aspect the role's row in the role table composes but the entry lacks is never re-appended. One thing is treated as mandatory rather than as an operator choice: the `can_commit_in_repo` flag on every writing-role entry (`designer`, `system-designer`, `architect`, `planner`, `use-case-writer`, `ui-designer`, `developer`, `data-writer`, `docs-writer`, `debugger`, `researcher`) and on the `tester`. An entry seeded before the flag shipped (or hand-authored without it) is incomplete, so every re-run seeds `can_commit_in_repo: true` on a writing-role entry that carries no such key at all, without touching anything else on the entry. On every run the `developer` entries also get the session limits `max_budget_usd` and `timeout_sec`; a number you already set is kept (`kept-local`), and only an untouched seed is refreshed.
 
@@ -184,6 +184,8 @@ surface_sha: c356b27430893dce6aa5bb462967452e8c11ec840d3e6228e524c3730447298f
 **Likely cause**: The tester returns its report through the job's `result/` and commits exactly one thing: its reusable run scenarios in the product's `trials/<product key>/` folder, in the tree it runs on, with no branch. That needs `can_commit_in_repo: true` on its entry and no `workspace`. An older install seeded `workspace: "branch"` on the tester, which the runtime's branch rule rejects. An earlier release then removed `can_commit_in_repo` from the tester, so an entry migrated by that release has no commit rights and the runtime keeps the tester from committing.
 
 **Fix**: Run `/lazy-core.setup`. One migration step removes `workspace` from every expert whose `agent` is the tester agent, and the newest step grants `can_commit_in_repo: true` to every tester entry that carries no such key, in the tracked settings and in the local overlay. An explicit `false` you set yourself stays as it is, and an expert you pointed at a different agent is left alone. A re-run of `/lazy-experts.install` does the same completion (reported as `completed: can_commit_in_repo`) and removes a stale `workspace` (reported as `refreshed: workspace`).
+
+A tester run can also stop before it commits a scenario it wrote — at its time limit or on a cancel — and leave uncommitted files under `trials/`, which would halt the runtime on an unclean tree. To prevent that, the install seeds `commit_after_run: ["trials/"]` on a tester entry that has no such key and no explicit `can_commit_in_repo: false`; the runtime then commits those files after every session. It is reported as `completed: commit_after_run`. A value already on the entry, an empty list included, stays untouched.
 
 ---
 
