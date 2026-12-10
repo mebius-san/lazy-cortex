@@ -21,7 +21,7 @@ git commit -m "<expert-name>: <one-line summary>" -- <path> <path>
 
 **When to commit depends on where you run.**
 
-- Shared checkout (the default): commit once, at the end of the job.
+- Shared checkout (the default): commit at the end of the job, unless your agent or a protocol of the job tells you to commit a piece of work as soon as it is finished. That rule wins: commit each such piece the moment it works, because a stopped session keeps only committed work.
 - Isolated worktree on a job branch (your prompt says so): commit after each finished piece of work. A stopped session keeps only committed work.
 
 The `git add -N` line registers a file your job created and is skipped for a file that was already tracked; it stages no content. Never run a plain `git add` — the pathspec on `git commit` carries the worktree content straight into the commit. Never stage with a wildcard, never sweep the whole worktree into a commit, and never commit without a pathspec. The checkout's index is shared with the operator and with every other routine: a wildcard stage or a pathspec-less commit publishes work that is not yours. Your own persona memory under `.memory/<self>/` is committable too, but you never stage it by hand — the memory-write skill writes the note, its tag index and its commit as one atomic act, and running that skill is the whole of your part. Run logs under `.logs/` are the same shape.

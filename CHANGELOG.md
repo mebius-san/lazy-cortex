@@ -4,6 +4,10 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 
 ## lazycortex-core
 
+### 15.0.2 — 2026-12-10 UTC
+
+- On the shared checkout, expert jobs now commit each piece of work as soon as it is finished when their agent or a job protocol says so, instead of waiting for the end-of-job commit, so a stopped session keeps its finished work.
+
 ### 15.0.1 — 2026-12-10 UTC
 
 - A daemon checkout no longer updates plugins on its own: the pump, preflight, doctor and daemon-setup lock plugin auto-update in its local settings.
