@@ -18,9 +18,9 @@ source_skills:
   - data_review.py
   - data_changed_files.py
   - lazy-data.check-style
-last_regen: 2026-12-09
-source_sha: 3a9c67460f2c9c5f69c8927e4439e20a61383492
-surface_sha: 98477549b8a966a6b1002ef9087f6ffd9ee3dce67feb45d7235b0752c27cbcfd
+last_regen: 2026-12-10
+source_sha: 792caa2ac9d2cbfb2f2538660f237811a479bfaa
+surface_sha: 8d88b3eaf4f66cef496405710a8a9972315b2612edda166591eb56c79753d3a5
 ---
 
 # Checkers
@@ -47,7 +47,7 @@ JSON and JSON Lines carry no comments, so they get none of the comment checks. T
 
 **The changed-files listing.** The scope of a review (and Step 2 of `/lazy-data.check-style`) comes from the `changed-files` verb of the plugin CLI. It prints, one repository-relative path per line, the files changed against `HEAD` and the untracked files git does not ignore that carry one of the plugin's extensions, leaving out the templates install deploys. Outside a git repository, or without `git` on `PATH`, it fails with a one-line message; pass the files explicitly in that case.
 
-**`/lazy-data.check-style`.** The guided pass for a batch of data-file edits, run before you commit. It follows seven ordered steps and reports one outcome line for each: read the canon and your overlays; identify the modified files; a manual review of what no checker can prove (one way of doing a job, nothing empty, honest names, no duplicated values, no leftover aliases, purpose comments, waiver reasons, knowledge blocks, preserved marker comments); the automated `chk-data all -q` checks per file, per directory, then project-wide; the guideline review; fixes; and a re-verify. A `FAIL` fixed in the review triggers one more review round on the same files. `WARN` and `INFO` findings are counted per file and put to you as a question; none is fixed before you answer.
+**`/lazy-data.check-style`.** The guided pass for a batch of data-file edits, run before you commit. It follows seven ordered steps and reports one outcome line for each: read the canon and your overlays; identify the modified files; a manual review of what no checker can prove (one way of doing a job, nothing empty, honest names, no duplicated values, no leftover aliases, purpose comments, waiver reasons, knowledge blocks, preserved marker comments); the automated `chk-data all -q` checks per file, per directory, then project-wide; the guideline review; fixes; and a re-verify. Which review findings the pass fixes, and how many review rounds it runs, follow the rule of the session or job it runs in: every finding that rule calls for is fixed, and when fixes to review findings landed, the review runs again on the same files, as many rounds as that rule calls for. Findings that remain are listed with their file and line, and the pass never re-enters the fix loop silently. The remaining `WARN` and `INFO` findings are counted per file and put to you as a question whether they are to be fixed too; none is fixed before you answer.
 
 ## How they work together
 

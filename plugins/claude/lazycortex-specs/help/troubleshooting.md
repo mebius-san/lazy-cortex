@@ -1,7 +1,7 @@
 ---
 chapter_type: troubleshooting
 summary: Common failure modes across lazycortex-specs skills — symptoms, likely causes, and targeted fixes.
-last_regen: 2026-12-09
+last_regen: 2026-12-10
 no_diagram: true
 source_skills:
   - lazy-spec.add-asset-type
@@ -23,8 +23,8 @@ source_skills:
   - lazy-spec.sync-with-code
   - lazy-spec.upstream-run
   - lazy-spec.audit
-source_sha: 77f404f2e79ab0ad8de5dc3204e0e6acb8cc4fff
-surface_sha: 32d1fea9796a05075047da3d9fa45d8a087283b3b6c21dad0844f94edcad048f
+source_sha: 0ffe9c9d4f8e31546bc5b978cf064b2b53663c18
+surface_sha: 10dd16500005f2e7e66675b2f723db8a1b89e776ea5c83e5bbc91a85a4ccf1eb
 ---
 # Troubleshooting
 
@@ -246,7 +246,7 @@ surface_sha: 32d1fea9796a05075047da3d9fa45d8a087283b3b6c21dad0844f94edcad048f
 
 **Likely cause**: `/lazy-spec.audit` is read-only in every invocation — it reports and stops, and it has no apply mode at all. Repair is a separate move you make.
 
-**Fix**: Run the route the report names beside each finding — `/lazy-spec.set-stage` for a stage/tag drift, `/lazy-spec.flip-gate` for a gate, `"${LAZYCORTEX_PYTHON:-python3}" <specs-cli> note-set-key` / `note-drop-key` for a frontmatter key, `"${LAZYCORTEX_PYTHON:-python3}" <specs-cli> doctor --apply` for a missing `spec_doc_type` / `spec_asset_type` / `wiki_pinned_topics` pin, a stage/tag mirror drift, a cancelled asset with documents left behind, level-note schema drift, a `spec_conflicted` mismatch, a `journal-frontmatter` finding on a release's build or test journal, or a `dangling-request-link` finding on a mirrored upstream unit, `/lazy-spec.sync-with-code` for a stale tech doc, `/lazy-spec.product-config` for a product or repo record, and `doctor --apply` also heals a `state-*` finding (see the entry on those below). Findings with no named verb are hand edits. `/lazy-core.doctor` runs this audit as one of its delegated checks and drives a fix/waive loop over the merged findings if you want one place to work through them.
+**Fix**: Run the route the report names beside each finding — `/lazy-spec.set-stage` for a stage/tag drift, `/lazy-spec.flip-gate` for a gate (`/lazy-spec.flip-gate <asset> spec_cancelled` for a cancelled asset with documents or reviews left behind), `"${LAZYCORTEX_PYTHON:-python3}" <specs-cli> note-set-key` / `note-drop-key` for a frontmatter key, `"${LAZYCORTEX_PYTHON:-python3}" <specs-cli> doctor --apply` for a missing `spec_doc_type` / `spec_asset_type` / `wiki_pinned_topics` pin, a stage/tag mirror drift, level-note schema drift, a `spec_conflicted` mismatch, a `journal-frontmatter` finding on a release's build or test journal, or a `dangling-request-link` finding on a mirrored upstream unit, `/lazy-spec.sync-with-code` for a stale tech doc, `/lazy-spec.product-config` for a product or repo record, and `doctor --apply` also heals a `state-*` finding (see the entry on those below). Findings with no named verb are hand edits. `/lazy-core.doctor` runs this audit as one of its delegated checks and drives a fix/waive loop over the merged findings if you want one place to work through them.
 
 ---
 
@@ -366,7 +366,7 @@ surface_sha: 32d1fea9796a05075047da3d9fa45d8a087283b3b6c21dad0844f94edcad048f
 
 **Likely cause**: The flag was written without the cancel verb. `/lazy-spec.flip-gate <asset> spec_cancelled` is the move that stops the asset's reviews, strips their banners, moves its staged documents to `cancelled`, and cancels its running job in one commit; a hand-set flag skips all of that.
 
-**Fix**: Follow the repair route the finding names (the common coordinator playbook's "A cancel the verb did not make"), or un-cancel with `/lazy-spec.flip-gate <asset> spec_cancelled --off` and cancel again through the verb. Then re-run `/lazy-spec.audit`.
+**Fix**: Run `/lazy-spec.flip-gate <asset> spec_cancelled` once. On a note whose flag was already set by hand, that one call finishes the cancel in place without rewriting the flag: it stops the reviews, moves the staged documents to `cancelled` and cancels the running job in one commit. It is not a `doctor --apply` repair. Then re-run `/lazy-spec.audit` to confirm the FAIL clears.
 
 ---
 

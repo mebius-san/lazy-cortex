@@ -28,7 +28,7 @@ It prints one JSON line `{"status", "stage", "approved_at", "attachments", "touc
 
 - **Success is `status` `set` or `noop`, and nothing else.** Never report a stage as moved without one of those two answers in hand.
 - **The verb writes and does not commit.** Fold every path in `touched_paths` into the SAME commit as the caller's own edits — the document, its attachments, the container notes, and the decision registries `decide promote` wrote all travel together.
-- **A refusal is reported, never worked around.** Pass `reason` to the caller verbatim; never edit the frontmatter by hand, retry with different arguments, or hand-edit `decisions.md`. A refusal writes nothing and comes back with an empty `touched_paths`, so there is nothing to commit. Every `reason` the verb can return is listed under Failure modes.
+- **A refusal is reported, never worked around.** Pass `reason` to the caller verbatim; never edit the frontmatter by hand, retry with different arguments, or hand-edit `decisions.md`. A refusal writes nothing and comes back with an empty `touched_paths`, so there is nothing to commit.
 
 ## Output
 
@@ -36,16 +36,9 @@ The verb's JSON: the file's new `stage`, the `attachments` the cascade re-stampe
 
 ## Failure modes
 
+- **`/lazy-spec.set-stage` refuses** — the verb's `reason` names the check that failed; the checks live in `${CLAUDE_PLUGIN_ROOT}/bin/set_stage.py` `validate`, and a `decide promote` reason comes from `${CLAUDE_PLUGIN_ROOT}/bin/spec_decisions.py` `promote_refusal`. Which moves between stages are legal, and why, is `${CLAUDE_PLUGIN_ROOT}/references/lazy-spec.doc-stage-protocol.md` § Transitions. Report the reason; the fix is the one it names, never a hand edit.
 - **`/lazy-spec.set-stage` refuses with: document carries no spec_doc_type** — run `"${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-specs" doc-type backfill` to type the catalog, or add the key to that one document.
-- **`/lazy-spec.set-stage` refuses with: type `<type>` is not declared in this product's scope** — fix the typo, or declare the type under `products[<key>].doc_types` in `.claude/lazy.settings.json`.
-- **`/lazy-spec.set-stage` refuses with: type `<type>` carries no spec_stage** — that kind of document has no independently-settable stage; nothing to set.
-- **`/lazy-spec.set-stage` refuses with: stage `<value>` is not in the closed set** — pass `draft` + set `review_active: true` for in-review, `approved` for accepted, or the correct closed-set value per intent.
-- **`/lazy-spec.set-stage` refuses with: document is an attachment of `<owner>`** — set the stage on the owner document; the cascade re-stamps the attachment.
-- **`/lazy-spec.set-stage` refuses with: document carries a decision-candidate at line <N> — fold it through the document's review before approving** — a writer round folds the callout; never a hand deletion.
-- **`/lazy-spec.set-stage` refuses with: document is deferred** — set it to `draft` first to bring it back (the coordinators start reacting to the document again the moment it lands), or to `cancelled` to abandon it.
-- **`/lazy-spec.set-stage` refuses with: cancelled not allowed on `<file>`** — cancellation belongs on `system-tech`, `code-plan`, or `test-plan`; use those instead.
-- **`/lazy-spec.set-stage` refuses with: --restamp is valid only with `approved`** — drop the flag, or pass `approved`.
-- **`/lazy-spec.set-stage` refuses with a `decide promote` reason** — the owning asset is cancelled, halted, or released; nothing was written and the document keeps its previous stage, so report the reason and commit nothing for it.
+- **`/lazy-spec.set-stage` refuses with: document carries a decision-candidate at line <N>** — a writer round folds the callout; never a hand deletion.
 
 ## Key Rules
 

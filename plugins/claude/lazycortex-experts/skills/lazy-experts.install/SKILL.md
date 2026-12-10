@@ -174,7 +174,7 @@ The composed entry's shape:
     "email": "<expert-key>@bot.invalid"
   },
   "workspace": "branch",   // developer/data-writer/docs-writer/debugger roles only — omit for every other role
-  "can_commit_in_repo": true   // writing roles only (see below) — omit for interpreter/reviewer/editor/fiction-writer/fiction-editor
+  "can_commit_in_repo": true   // writing roles and tester (see below) — omit for interpreter/reviewer/editor/fiction-writer/fiction-editor
 }
 ```
 
@@ -184,7 +184,7 @@ The `git_author.name` is the expert key with the `.` separator and any `-` repla
 
 `workspace: branch` is seeded ONLY when `<role>` is `developer`, `data-writer`, `docs-writer`, or `debugger` — the roles whose job changes code or data in the repository and commits it itself, on a job-scoped branch (`lazy-core.expert-runtime-schema.md` § Workspace). Every other role stays on `workspace: main`, which the schema expresses as the field being absent; the literal `"main"` is never written.
 
-The `researcher` and the `tester` are deliberately NOT among them: the researcher's only product is a catalog document, and the tester's only product is its report, which both travel back through the job's `result/`, so an isolated branch they would never commit to fails the runtime's own branch rule on every run. The `debugger` is the opposite case and gains the key here — it edits code in the tree, and that work belongs on a branch.
+The `researcher` and the `tester` are deliberately NOT among them: the researcher's only product is a catalog document that travels back through the job's `result/`, and the tester commits only its scenarios folder, and only when a run writes or changes a scenario, so an isolated branch that a run reusing its scenarios never commits to fails the runtime's own branch rule. The `debugger` is the opposite case and gains the key here — it edits code in the tree, and that work belongs on a branch.
 
 **The branch roles get the key on every run, not only at creation.** An existing entry for one of those roles with no `workspace` is missing an install-managed value, not carrying an operator's choice — absence is indistinguishable from the default, so there is nothing of the operator's to preserve. Write `workspace: "branch"` in and state `refreshed`. An entry that already carries the key keeps whatever value it holds, in either direction: `"main"` written by hand is a deliberate opt-out and stays. Without this backfill the role set that runs isolated drifts per repository. A `researcher` or `tester` entry that still carries `workspace: "branch"` from an earlier install is a stale install-managed value, not an operator choice: remove the key and state `refreshed`.
 
@@ -203,7 +203,7 @@ Bash("${LAZYCORTEX_PYTHON:-python3}" <core-cli> seed-value experts --key <expert
 
 `merge` (`auto` / `ask`) is deliberately not seeded. It defaults to `ask`, it is read only by the spec coordinator's own prompt logic, and `ask` is the right pairing for an isolated workspace; writing it would only restate the default.
 
-`can_commit_in_repo: true` is seeded for every **writing role** — `designer`, `system-designer`, `architect`, `planner`, `use-case-writer`, `ui-designer`, `developer`, `data-writer`, `docs-writer`, `researcher`, `debugger` — and omitted for `interpreter`, `tester`, `reviewer`, `editor`, `fiction-writer`, and `fiction-editor`. What each role may land in the tree is decided by the destination rule (`lazy-core.expert-runtime-contract.md` § Working tree), not by this flag: a document or attachment bound for the spec catalog goes back through `result/` for the collector to place, whatever the flag says. The flag exists for what lands OUTSIDE the catalog — the build roles committing code, data and product documentation on their job-scoped branch, debugger fixing code in the tree. Without it, `expert_pump` extends the spawn prompt with a no-commit clause and that branch work never lands. The change-cascade dispatch is not one of those cases: the designer folds a change's delta into another asset's document and returns the folded document through `result/`, for the coordinator to land on the job-done wake (`lazy-spec.install` § 6e). The non-writing roles deliver through the review payload channel (interpreter, fiction-writer, and both editors, whose product is the document they were handed), deliver findings without editing at all (reviewer), or check the deployed product and return only their report through `result/` (tester), so they stay without commit rights.
+`can_commit_in_repo: true` is seeded for every **writing role** — `designer`, `system-designer`, `architect`, `planner`, `use-case-writer`, `ui-designer`, `developer`, `data-writer`, `docs-writer`, `researcher`, `debugger` — and for the `tester`, and omitted for `interpreter`, `reviewer`, `editor`, `fiction-writer`, and `fiction-editor`. What each role may land in the tree is decided by the destination rule (`lazy-core.expert-runtime-contract.md` § Working tree), not by this flag: a document or attachment bound for the spec catalog goes back through `result/` for the collector to place, whatever the flag says. The flag exists for what lands OUTSIDE the catalog — the build roles committing code, data and product documentation on their job-scoped branch, debugger fixing code in the tree, the tester committing its release scenarios under `trials/<product key>/` in the tree it runs on, with no branch. Without it, `expert_pump` extends the spawn prompt with a no-commit clause and that branch work never lands. The change-cascade dispatch is not one of those cases: the designer folds a change's delta into another asset's document and returns the folded document through `result/`, for the coordinator to land on the job-done wake (`lazy-spec.install` § 6e). The non-writing roles deliver through the review payload channel (interpreter, fiction-writer, and both editors, whose product is the document they were handed) or deliver findings without editing at all (reviewer), so they stay without commit rights. The tester returns its report through `result/`, and its scenarios are the one thing it commits.
 
 ### Apply
 
@@ -214,7 +214,7 @@ Ensure `experts` exists as an object with `_version: 1` (create if absent — ne
 
 ### Complete the commit flag
 
-An existing writing-role entry (per the role list above) that carries NO `can_commit_in_repo` key at all gets `true` seeded — the absence is an incomplete entry from before the flag shipped, and without it the expert's own branch work never lands. An explicit `false` is an operator's choice and stays untouched, exactly like a customized `workspace`.
+An existing entry of a writing role or of the `tester` (per the role list above) that carries NO `can_commit_in_repo` key at all gets `true` seeded — the absence is an incomplete entry from before the flag shipped, and without it the expert's own branch work, or the tester's scenarios, never land. An explicit `false` is an operator's choice and stays untouched, exactly like a customized `workspace`.
 
 State one line per touched entry: `experts.<expert-key> (completed: can_commit_in_repo)`.
 

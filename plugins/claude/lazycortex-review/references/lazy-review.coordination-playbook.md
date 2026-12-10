@@ -101,7 +101,7 @@ Three layers; the one closest to the document wins any conflict:
 
 There is no per-document layer: a document carries no rules section; its class covers the specificity. The `[!todo] #review/command` callout is no rules layer either: a one-shot instruction, executed and cleared (Chapter 5).
 
-**Read contract.** Before deciding anything the layers bear on, have read: `parse-note`'s structural report, the document itself (content, not only markup), every rule layer that exists, the class config naming the expert chains, and on a job-done wake that job's own `response.json`. The banner is never an input: it projects frontmatter.
+**Read contract.** Before deciding anything the layers bear on, have read: `parse-note`'s structural report, the document's body whenever the decision turns on its content, every rule layer that exists, the class config naming the expert chains, and on a job-done wake that job's own `response.json`. The banner is never an input: it projects frontmatter.
 
 ## 3. The review ladder
 

@@ -1,7 +1,7 @@
 ---
 chapter_type: faq
 summary: FAQ on products, assets, vision/design docs, gates, release specialists and build/test rules, requests, decisions, and lookups.
-last_regen: 2026-12-09
+last_regen: 2026-12-10
 no_diagram: true
 source_skills:
   - lazy-spec.install
@@ -31,8 +31,8 @@ source_skills:
   - lazy-spec.request-classify
   - lazy-spec.request-find-candidates
   - lazy-spec.resolve-dependency
-source_sha: 77f404f2e79ab0ad8de5dc3204e0e6acb8cc4fff
-surface_sha: 597eec5d04c9b2af4272a89438b7e0c5a18a456924af605dea2bcdffbfd81d9e
+source_sha: 0ffe9c9d4f8e31546bc5b978cf064b2b53663c18
+surface_sha: e1dc882d38aec8434d0a6501e855c9b8930ff9e6962d4686b90ea6e84c32055a
 ---
 # Frequently asked questions
 
@@ -289,7 +289,7 @@ An asset can also be ahead of the code rather than behind it: a recorded decisio
 
 Nothing is committed on its own. The run leaves every rewrite, created or deleted asset, obsoleted decision and sync checkpoint uncommitted, shows you a summary and the diff of every path it wrote, and commits only after you have read it and said yes as a whole; a rejected diff is reverted path by path, checkpoints included, so the next sync sees the same window again. Any document the run creates from scratch is born `draft` (`spec_stage: draft` with the matching tag), because its code already exists. Statuses then follow the code: the scan labels each design-only, not yet released asset `[DONE]` (the code implements every behaviour its documents describe) or `[PARTIAL]`. Every `[DONE]` asset and every asset the run created is marked done: its documents are approved, its design gate and its released gate close, its history records a line saying the code implements it, and its `spec_state` reads `done`. No release, version or tag is created for it. A `[PARTIAL]` asset, a cancelled asset, an asset you answered `leave` for, and an asset without a status folder-note keep their statuses. A document the run only edits keeps its stage until then. Diagrams are refreshed, never created: a fence is redrawn only when the heading directly above it was rewritten.
 
-It also proposes a `spec_develop_done` flip on an open release when the synced commits objectively landed its included assets' code on the default branch, or a `spec_stage` correction when a document's stage is objectively wrong against the code — always via a confirmation, never silently. A folder holding authored documents but no status folder-note gets one scaffolded, asking only which asset type it is when that cannot be read from where it sits. The skill no-ops on a design-only product that has no source binding, and it always finishes by running `/lazy-spec.audit` so you see whether the sync introduced any structural issues.
+It proposes no gate flip: every release gate except `spec_released` is derived and closed by the coordinator, and a design-only asset's `spec_released` is the done-marking described above. It does propose a `spec_stage` correction when a document's stage is objectively wrong against the code — always via a confirmation, never silently. A folder holding authored documents but no status folder-note gets one scaffolded, asking only which asset type it is when that cannot be read from where it sits. The skill no-ops on a design-only product that has no source binding, and it always finishes by running `/lazy-spec.audit` so you see whether the sync introduced any structural issues.
 
 Given one feature, change or bug asset instead of a product key, `/lazy-spec.sync-with-code <asset>` runs the same reconciliation on just that asset, always in full, against the owning product's code, and writes no checkpoint. It has no scheduled routine of its own; it runs on demand, as a pre-step inside `/lazy-spec.drive`, or as a check `spec.coordinator` makes before a gate-flip or status-brief decision that depends on code state.
 

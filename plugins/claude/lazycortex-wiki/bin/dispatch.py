@@ -302,12 +302,14 @@ class CoreDispatch:
   # Payload field naming the curation kind, which also scopes the dedup key.
   _PAYLOAD_KIND = "kind"
 
-  # Payload fields of a batch job: the scope, the node list, and each node's own path, pins and shortlist.
-  _PAYLOAD_SCOPE_ID   = "scope_id"
-  _PAYLOAD_NODES      = "nodes"
-  _PAYLOAD_NODE_PATH  = "node_path"
-  _PAYLOAD_PINS       = "pins"
-  _PAYLOAD_CANDIDATES = "candidates"
+  # Payload fields of a batch job: the scope, the node list, and each node's own path, pins, shortlist and
+  # link-input fingerprint.
+  _PAYLOAD_SCOPE_ID         = "scope_id"
+  _PAYLOAD_NODES            = "nodes"
+  _PAYLOAD_NODE_PATH        = "node_path"
+  _PAYLOAD_PINS             = "pins"
+  _PAYLOAD_CANDIDATES       = "candidates"
+  _PAYLOAD_LINK_FINGERPRINT = "link_fingerprint"
 
   # Bundle fields of a batch job: the caller-minted id and the links to the job's input.
   _BUNDLE_JOB_ID = "job_id"
@@ -404,19 +406,21 @@ class CoreDispatch:
     """
     Queue a `wiki.curator` job for one node via `dispatch-job`, as a batch of that one node.
 
-    The per-node payload is split into the batch form: its `kind` and `scope_id` name the batch, its node path,
-    pins and shortlist make up the one node, and every other field is shared by the batch. The curation `kind`
-    (`classify` / `link`) MUST be carried inside `payload["kind"]` by the caller — this method never supplies it.
+    Serves callers that curate a single node through the same queueing as a batch.
 
     Guarantees:
-      - The job is queued exactly as `dispatch_curator_batch` queues a batch of the one node.
-      - A node lying outside the repository is refused with a `RuntimeError` before anything is queued.
+      - The job is queued exactly as `dispatch_curator_batch` queues a batch of the one node: the payload's node
+        path, pins, shortlist and link-input fingerprint make up the node, and every other field except `kind` and
+        `scope_id` is shared by the batch.
+      - A node lying outside the repository is refused with a `RuntimeError` before anything is queued, so no job
+        exists for it afterwards.
 
     Args:
       repo: Absolute path to the repository root.
       node_path: Absolute or repo-relative path to the node being curated.
-      payload: Caller-assembled curation payload dict (curation `kind`, scope id, node path, pins, and the fields
-        of its kind).
+      payload: Caller-assembled curation payload dict (scope id, node path, pins, and the fields of its kind). The
+        caller MUST carry the curation `kind` (`classify` / `link`) in `payload["kind"]`; the method never supplies
+        it.
 
     Returns:
       Parsed JSON response from `dispatch-job`, typically `{"job_id": "<id>", "queue_path": "<abs-path>"}`.
@@ -429,8 +433,9 @@ class CoreDispatch:
     """
 
     # Contract:
-    # A one-node dispatch is queued exactly as a batch of that one node: the payload's node path, pins and
-    # shortlist make up the node, and every other field except `kind` and `scope_id` is shared by the batch.
+    # A one-node dispatch is queued exactly as a batch of that one node: the payload's node path, pins, shortlist
+    # and link-input fingerprint make up the node, and every other field except `kind` and `scope_id` is shared by
+    # the batch.
 
     # Contract:
     # A node lying outside the repository is refused with a `RuntimeError` before anything is queued, so no job
@@ -438,10 +443,11 @@ class CoreDispatch:
 
     # the node's own fields make up the one item; everything else but the batch's name is shared
     item = { self._PAYLOAD_NODE_PATH: str(node_path), self._PAYLOAD_PINS: payload.get(self._PAYLOAD_PINS) }
-    if self._PAYLOAD_CANDIDATES in payload:
-      item[self._PAYLOAD_CANDIDATES] = payload[self._PAYLOAD_CANDIDATES]
+    for key in ( self._PAYLOAD_CANDIDATES, self._PAYLOAD_LINK_FINGERPRINT ):
+      if key in payload:
+        item[key] = payload[key]
     own = { self._PAYLOAD_KIND, self._PAYLOAD_SCOPE_ID, self._PAYLOAD_NODE_PATH, self._PAYLOAD_PINS,
-            self._PAYLOAD_CANDIDATES }
+            self._PAYLOAD_CANDIDATES, self._PAYLOAD_LINK_FINGERPRINT }
     outcome = self.dispatch_curator_batch(
       repo = repo, kind = str(payload.get(self._PAYLOAD_KIND, "")),
       scope_id = str(payload.get(self._PAYLOAD_SCOPE_ID, "")), items = [ item ],

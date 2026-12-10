@@ -11,9 +11,9 @@ source_skills:
   - hcf.py
   - html_changed_files.py
   - html_review.py
-last_regen: 2026-12-05
-source_sha: a1dbf486819ab2b19517f2a6bf1cdd1d16392911
-surface_sha: 8b10e454aba1e79e7f97efa56fdd1262f6400f2287f42612f4a7cf444bdb860b
+last_regen: 2026-12-10
+source_sha: 792caa2ac9d2cbfb2f2538660f237811a479bfaa
+surface_sha: f99f1d42f285b4528507e437f34980bc871e8e75b1e28f3f570c7682201da161
 ---
 # Checking markup with one command
 
@@ -39,7 +39,7 @@ A page without template tags is simply a template that uses none, so there is no
 
 Day to day you rarely type the phases yourself. The edit hook, covered in its own block, runs the `hcf` phase on each file Claude edits and feeds findings back as context. When you want the full picture, run `bash ./cli/chk-html all <file> -q` on one file, or on the directory when more than three files in it changed, and `bash ./cli/chk-html all -q` for the whole project before you commit. A file you touched leaves the loop clean as a whole, including findings that were there before your edit.
 
-A green `chk-html all` proves form only. Reach for `/lazy-html.check-style` when you want the judged rules covered too: it adds the manual read and the review phase, dispatches `lazy-html.code-reviewer` for you when the review is pending, and carries every `FAIL` back into the fix step. The review repeats only while a `FAIL` is open. `WARN` and `INFO` findings are not fixed on their own: the report counts them per file and asks you whether to fix those too.
+A green `chk-html all` proves form only. Reach for `/lazy-html.check-style` when you want the judged rules covered too: it adds the manual read and the review phase, dispatches `lazy-html.code-reviewer` for you when the review is pending, and carries back into the fix step every finding that the rule of your session or job calls to fix. That same rule decides how many review rounds run: after fixes land, the review runs again on the same files for as many rounds as the rule calls for. Findings the rule does not call to fix are not fixed on their own: the report counts them per file as `WARN` and `INFO` and asks you whether to fix those too, and none is touched before you answer.
 
 If the review is pending and the agent cannot be dispatched where you are working, the pass asks you what to do. You can leave the manifest for a session that can dispatch it, or skip the review for this run; a pending review is never passed over silently.
 

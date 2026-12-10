@@ -242,7 +242,8 @@ class Gate:
     TESTS_PASSING: The tests-passing gate.
     BUILT: A release's built gate — its tests pass and its build is merged, not yet published.
     RELEASED: The released gate — published and ready for a downstream consumer.
-    SPEC_CANCELLED: The asset-cancelled flag that refuses every gate flip.
+    SPEC_CANCELLED: The asset-cancelled gate that freezes the ladder: while it is raised every other gate flip is
+      refused, and only its own clearing goes through.
     VISION_DONE: The level ladder's vision-accepted gate.
     USE_CASES_DONE: The level ladder's use-cases-accepted gate.
     UI_DESIGN_DONE: The level ladder's ui-design-accepted gate.
@@ -250,14 +251,14 @@ class Gate:
   """
 
   # Domain(spec.lifecycle):
-  # # Derived gates versus human-confirmed gates
-  # A checkpoint closes one of two ways. Every checkpoint of a product's or the catalog's ladder,
-  # and the first two checkpoints of a release note's six-step ladder (design accepted, plan
-  # accepted), are settled entirely by a sibling document's own approval — once that document is
-  # accepted, the checkpoint simply reflects it, with no separate confirmation of its own. The
-  # remaining four checkpoints of the release ladder — development complete, tests passing, built,
-  # released — answer a question no document approval can settle by itself, so each one waits for
-  # a signal from outside the automation before it closes; released is the operator's publish.
+  # # Derived gates versus the operator's gate
+  # A checkpoint closes one of two ways. Every checkpoint but released is derived: it reflects what
+  # the documents and the build already show, closes the moment its condition holds and opens again
+  # the moment the condition stops holding, with no separate confirmation of its own. On a product's
+  # or the catalog's ladder that condition is a document's approval. On a release it is the approved
+  # plan, the accepted build report with its branch merged, the accepted green test report, and the
+  # merged build after passing tests. Released alone waits for a signal from outside the automation:
+  # the operator's publish.
 
   # The design-accepted gate.
   DESIGN_DONE = "spec_design_done"
@@ -271,7 +272,8 @@ class Gate:
   BUILT = "spec_built"
   # The released gate — published and ready for a downstream consumer.
   RELEASED = "spec_released"
-  # The asset-cancelled flag that refuses every gate flip.
+  # The asset-cancelled gate that freezes the ladder: while it is raised every other gate flip is refused, and only
+  # its own clearing goes through.
   SPEC_CANCELLED = "spec_cancelled"
   # The level ladder's vision-accepted gate.
   VISION_DONE = "spec_vision_done"
@@ -1287,7 +1289,7 @@ class CoordinatorTrigger:
       (`gate_tick.apply_job_marker`). Wakes the coordinator regardless of who authored the
       commit this tick carries: the bot-suppression rule exists to ignore the coordinator's own
       idle re-triggers, not to hide a real state transition the playbook's acceptance cycle
-      (Chapter 6) needs to react to — the exemption is per-transition, not per-author, and
+      (Chapter 8) needs to react to — the exemption is per-transition, not per-author, and
       the raised flag rather than any commit's identity is what makes the wake visible.
     DOC_TRANSITION: A sibling doc's `review_result` appeared or changed against the value
       previously recorded on the asset's status note (`SpecCoordinatorDocStateKey.STATE`).
@@ -1383,6 +1385,7 @@ class CoordinatorPlaybook:
 
   Attributes:
     COORDINATION_PLAYBOOK: The coordinators' common playbook, carried by every coordinator job.
+    GATE_RULES: The one source of the gate rules, carried by every coordinator job beside the common playbook.
     JOB_RESULT_PLAYBOOK: The playbook slice for a `job-done` wake, carried beside the common playbook.
     COHERENCE_PLAYBOOK: The playbook slice for a `doc-transition` wake, carried beside the common playbook.
     DISPATCHER_CALLOUTS: The core markdown part of the operator <-> dispatcher channel, carried by every coordinator
@@ -1391,6 +1394,8 @@ class CoordinatorPlaybook:
 
   # The coordinators' common playbook, carried by every coordinator job.
   COORDINATION_PLAYBOOK = "lazycortex-specs:lazy-spec.coordination-playbook"
+  # The one source of the gate rules, carried by every coordinator job beside the common playbook.
+  GATE_RULES = "lazycortex-specs:lazy-spec.gate-rules"
   # The playbook slice for a `job-done` wake, carried beside the common playbook.
   JOB_RESULT_PLAYBOOK = "lazycortex-specs:lazy-spec.job-result-playbook"
   # The playbook slice for a `doc-transition` wake, carried beside the common playbook.
@@ -1600,6 +1605,8 @@ class ReleaseKey:
       coordinator in the dispatch commit.
     VERSION_PINNED: The `spec_version_pinned` frontmatter key — true once an operator set the version outright, so a
       bump leaves it standing.
+    RUN_PASSING: The `spec_run_passing` frontmatter key on a release's `test-report.md` — whether the last test run
+      passed, overwritten with the tests-passing gate's value on every flip of that gate.
     TAG_PREFIX: Prefix of the mirror tag of a version, written with the dots replaced by hyphens.
     ASSET_TYPE: The asset type name a release note carries in `spec_asset_type`.
     FOLDER: The reserved folder under a product root where releases live.
@@ -1633,6 +1640,9 @@ class ReleaseKey:
   # The `spec_version_pinned` frontmatter key — true once an operator set the version outright, so a bump leaves it
   # standing.
   VERSION_PINNED = "spec_version_pinned"
+  # The `spec_run_passing` frontmatter key on a release's `test-report.md` — whether the last test run passed,
+  # overwritten with the tests-passing gate's value on every flip of that gate.
+  RUN_PASSING = "spec_run_passing"
   # Prefix of the mirror tag of a version, written with the dots replaced by hyphens.
   TAG_PREFIX = "release/"
   # The asset type name a release note carries in `spec_asset_type`.

@@ -4,6 +4,12 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 
 ## lazycortex-core
 
+### 15.0.1 — 2026-12-10 UTC
+
+- A daemon checkout no longer updates plugins on its own: the pump, preflight, doctor and daemon-setup lock plugin auto-update in its local settings.
+- The stale-routine alert no longer fires after a pause, because daemon service records are no longer counted as routine ticks.
+- The worktree sweep now removes a directory that git refuses to treat as a worktree, and records a locked worktree in the error ledger.
+
 ### 15.0.0 — 2026-12-09 UTC
 
 - **Breaking:** The scaffold registry no longer lives as a `## Registry` block inside `.claude/rules/lazy-core.scaffold.md`. It moves to the tracked file `.claude/scaffold.registry.json`, and the rule is replaced by a short text with no registry. Your update moves every key of the block, your `_local` entries included, into that file, and keys the file already holds win. `/lazy-core.setup` applies it.
@@ -958,6 +964,13 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 - `lazy-log.audit` verifies the logging rule is installed and coherent.
 
 ## lazycortex-specs
+
+### 18.0.1 — 2026-12-10 UTC
+
+- A release's test report now shows a failed run in red even after its review approves it. The tester records the run's result in the report, and each flip of the tests-passing gate updates it to match.
+- The release tester now runs committed scenarios from `trials/<product key>/` first, then writes, updates or deletes scenarios as the product changes and commits them at once. A new release-testing canon limits a release's regression to the parts the release changes and what directly depends on them.
+- Each rule the plugin used to retell in many files now has one source. The gate rules are in a new reference that every coordinator receives as text, and the audit warns about files that retell a rule.
+- `flip-gate` now finishes a cancel or un-cancel that was made by hand, in one call in the same direction. It refuses to un-cancel an asset that was never cancelled. A content or research design can no longer be cancelled apart from its asset.
 
 ### 18.0.0 — 2026-12-09 UTC
 
@@ -2002,6 +2015,10 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 
 ## lazycortex-review
 
+### 6.17.8 — 2026-12-10 UTC
+
+- Review coordinator wakes now start from the document's structural report (frontmatter, callouts, ticks, send-back items) and read the full text only when a decision depends on it, which cuts the per-wake cost of a review.
+
 ### 6.17.7 — 2026-12-09 UTC
 
 - A validator slot can now carry a `when` condition. The coordinator judges it before waking the validator, and the audit checks the condition's shape.
@@ -2352,6 +2369,10 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 
 ## lazycortex-observe
 
+### 2.5.1 — 2026-12-10 UTC
+
+- The stale-routine alert (`LazyCortexRoutineStaleNoTick`) now ignores the daemon's own service records, meaning any routine name starting with `_`, in both the Prometheus rules and the Grafana provisioning file. Pausing or resuming the daemon no longer raises a false "has not ticked in over 1h" alert an hour later.
+
 ### 2.5.0 — 2026-12-09 UTC
 
 - The runtime dashboard shows the open jobs graph second, right under the daemons table.
@@ -2549,6 +2570,11 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 - Initial scaffold. Ship lazycortex-core runtime metrics to a Prometheus-compatible observer (Grafana Alloy or OpenTelemetry Collector) — vendor-neutral, observer-server-blind, headless-portable.
 
 ## lazycortex-experts
+
+### 5.0.0 — 2026-12-10 UTC
+
+- **Breaking:** The update sets `can_commit_in_repo: true` on every release-tester expert entry that has no such key, in `.claude/lazy.settings.json` and in the local overlay `.claude/lazy.settings.local.json`, so the tester can commit its scenarios. A value you set yourself, `false` included, stays as it is. `/lazy-core.setup` applies this.
+- The release tester now commits each working run scenario under `trials/<product key>/` right away. A run cut off by the session limit loses nothing, and the next run reuses the saved scenarios instead of writing them again.
 
 ### 4.0.0 — 2026-12-09 UTC
 
@@ -2853,6 +2879,11 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 - `lazy-experts.install` skill and `lazy-experts.help` command are included: `install` registers the plugin's agents and aspects into the active project; `help` surfaces available experts and usage patterns.
 
 ## lazycortex-python
+
+### 8.2.1 — 2026-12-10 UTC
+
+- The Python canon now asks for one blank line between consecutive methods of a class, as PEP 8 does, in line with the checkers. It used to ask for two.
+- The guideline-review rule no longer says the operator must close a review that has findings. The review now runs as many rounds as the rule of the session or the job calls for, and the final gate waits on that instead of "the last review left no open finding".
 
 ### 8.2.0 — 2026-12-09 UTC
 
@@ -3249,6 +3280,10 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 
 ## lazycortex-wiki
 
+### 5.4.1 — 2026-12-10 UTC
+
+- Link curation skips nodes whose input has not changed since their last completed link job, so the daemon runs fewer redundant curator jobs.
+
 ### 5.4.0 — 2026-12-09 UTC
 
 - Curator jobs now process a batch of nodes in one job and answer for all of them at once, which speeds up classification and See-also linking. Batching is always on, with limits set in code. Settings can only override them. Related fixes make the curator resolve See-also paths from the catalog's directory and accept pins in catalog form. `apply-node --from` now refuses a target outside the catalog or the node's pins. The curator waits up to 10 minutes for `apply-batch`, and `relink-all` reports a failed batch dispatch.
@@ -3616,6 +3651,10 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 
 ## lazycortex-js
 
+### 1.1.1 — 2026-12-10 UTC
+
+- The JavaScript style rule and checking guide no longer say when a guideline review ends or who closes it. They now say the review runs as many rounds as the rule of your session or job calls for, so your own rule decides how many rounds run and what happens to leftover findings.
+
 ### 1.1.0 — 2026-12-09 UTC
 
 - New `config-get` verb prints the JavaScript checker settings together with the checker's defaults.
@@ -3663,6 +3702,10 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 
 ## lazycortex-html
 
+### 2.1.1 — 2026-12-10 UTC
+
+- The HTML review rule and `lazy-html.check-style` no longer fix when a guideline review ends or who closes it. The review now runs as many rounds as your session's or job's own rule calls for. Findings that rule says to fix are fixed, and the rest are counted per file in the report. Before this, rounds repeated only while a `FAIL` was open, and only the operator could close a review that had findings.
+
 ### 2.1.0 — 2026-12-09 UTC
 
 - New `config-get` verb prints the `hcf` checker settings together with the checker's defaults, so you can see what is in effect without opening a config file.
@@ -3707,6 +3750,10 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 - Initial scaffold. HTML and template markup discipline as a plugin: rules, reference guidelines, a markup checker, and the HTML language provider for other lazycortex plugins.
 
 ## lazycortex-data
+
+### 0.2.1 — 2026-12-10 UTC
+
+- The data-file guideline review no longer ends on a fixed condition, such as the last review leaving no open `FAIL`, and the canon no longer says that only the operator closes it. The style rule, the checking guide and `lazy-data.check-style` now say the review runs as many rounds as the session's or job's own rule calls for. That rule also decides which findings get fixed and which are only counted in the report.
 
 ### 0.2.0 — 2026-12-09 UTC
 

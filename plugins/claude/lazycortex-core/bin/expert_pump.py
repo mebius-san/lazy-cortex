@@ -71,6 +71,8 @@ import recover  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 import sandbox_scope  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
+import autoupdate_lock  # pylint: disable=import-error
+# waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 from daemon_write_root import DaemonWriteRoot  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 from sandbox_denial import find_check_denials  # pylint: disable=import-error
@@ -3544,6 +3546,34 @@ def _sanitize_local_settings(repo: Path) -> list[str]:
   return removed
 
 
+def _lock_plugin_autoupdate(repo: Path) -> None:
+  """
+  Turn Claude Code's plugin auto-update off in the daemon checkout's local settings before a spawn loads them.
+
+  Notes:
+    - Rewrites the operator's gitignored `.claude/settings.local.json` in place, in the daemon checkout only.
+    - Writes one line to stderr when keys are written, and one line when the tracked project settings force plugin
+      updates back on.
+
+  Args:
+    repo: Repository root whose local settings carry the lock.
+
+  Raises:
+    ValueError: If a Claude settings file is not valid JSON or holds a non-object where the lock goes; nothing is
+      written then.
+    OSError: If a settings file cannot be read or the local file cannot be written.
+  """
+  # the lock writes only in the checkout the daemon runs in on this host
+  report = autoupdate_lock.AutoUpdateLock(repo = repo).apply()
+
+  # what was written, and what only the operator can remove, is reported beside the pump's other notices
+  if changed := report[autoupdate_lock.LockReportKey.CHANGED]:
+    sys.stderr.write(f"local settings: locked plugin auto-update {changed} in {repo / ClaudeSettingsFile.LOCAL}\n")
+  if unfixable := report[autoupdate_lock.LockReportKey.UNFIXABLE]:
+    sys.stderr.write(f"local settings: the tracked {ClaudeSettingsFile.PROJECT} sets {unfixable}, which forces "
+                     f"plugin auto-update back on; only the operator can remove it\n")
+
+
 def resolve_user_instructions_file(env: Mapping[str, str]) -> Path:
   """
   Locate the operator's user-scope instructions file a `claude` session would load.
@@ -4541,13 +4571,16 @@ def _process_one(repo: Path, expert_name: str, jdir: Path) -> None:
   # the sandbox file is re-derived from the declared settings before the command line names it,
   # so a domain declared since the last install reaches this very job; a TCC-gated directory in
   # the local overlay would hang the spawn at startup on a consent prompt no background process
-  # can answer, so it is stripped before the spawn loads the file. Both touch the checkout's own
+  # can answer, so it is stripped before the spawn loads the file; in the daemon checkout the same
+  # file turns plugin auto-update off, so the session never updates plugins under the running
+  # daemon. All three touch the checkout's own
   # settings and nothing of the job, so they run before the job's bundle is read or written: a
   # fault here is the checkout's, and the job is still exactly as it was queued
   try:
     _refresh_sandbox_file(repo)
     _sanitize_local_settings(repo)
-  # waiver: every failure of the two settings rewrites is re-labelled, whatever its type, so the
+    _lock_plugin_autoupdate(repo)
+  # waiver: every failure of the settings rewrites is re-labelled, whatever its type, so the
   # pump's per-job boundary does not charge it to the job
   except Exception as error:  # pylint: disable=broad-exception-caught
     raise _PumpEnvironmentError(f"checkout settings could not be prepared: {error}") from error

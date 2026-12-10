@@ -19,6 +19,10 @@ from enum import StrEnum
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
+import error_ledger  # pylint: disable=import-error
+# waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
+from constants import IncidentActor, IncidentKey, IncidentKind, IncidentPhase  # pylint: disable=import-error
+# waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 from lazy_install_phases import ensure_self_ignoring_dir  # pylint: disable=import-error
 
 from typing import TYPE_CHECKING
@@ -1635,14 +1639,26 @@ class WorktreeTaskManager:
 
   def sweep(self) -> list[str]:
     """
-    Prune git's worktree bookkeeping and remove crash-orphaned worktree directories.
+    Clear the worktree root of the directories that crashed runs left behind.
 
-    Every directory under the worktree root is an orphan by definition: a live worktree only
-    exists inside one synchronous pump run, and the serial main loop never runs `sweep`
-    concurrently with it.
+    Every directory under the worktree root counts as a leftover, because a live worktree
+    exists only inside one synchronous run and a sweep never overlaps it. A worktree that
+    git refuses to remove stays in place, and a directory that cannot be deleted never
+    stops the sweep from reaching the others.
+
+    Notes:
+      - Deletes the leftover directories, uncommitted work in them included. A symbolic
+        link under the root is only unlinked, never followed.
+      - A directory that git refuses to remove and does not know as a worktree is deleted
+        by the sweep itself, but only when git could list the worktrees.
+      - Writes one incident to the error ledger for each locked worktree left in place.
 
     Returns:
-      The paths of the orphan worktree directories that were removed.
+      The paths of the directories that were removed.
+
+    Raises:
+      OSError: If any directory could not be deleted; raised after the whole root has been
+        walked, and the message names every such directory.
     """
 
     # Domain(runtime.job-execution):
@@ -1651,6 +1667,20 @@ class WorktreeTaskManager:
     # inspection: an isolated job's worktree exists only for the length of one synchronous
     # run, and the runtime never starts a second run while a sweep is in progress, so nothing
     # under that root can ever be a worktree still in active use at the moment a sweep walks it.
+    # Git is asked to remove each orphan together with its registration, uncommitted work
+    # included. What happens when git refuses depends on what the directory is. A directory
+    # that git does not know as a worktree is removed by the sweep itself. A worktree that
+    # someone locked stays in place: the runtime never locks a worktree, so a lock is a
+    # person's deliberate act and is respected, and the error ledger receives one incident
+    # about that worktree so the operator sees it is still there. Any other worktree that git
+    # refuses to remove also stays in place.
+    # The sweep deletes by hand only when it could read the list of the repository's worktrees.
+    # Without that list nothing tells a plain directory from a worktree, so nothing that git
+    # refused is deleted: the sweep fails toward keeping what it cannot identify.
+    # A symbolic link found under the worktree root is only removed itself and never followed:
+    # the directory it points at lies outside the sweep's reach and is never touched.
+    # A directory that cannot be deleted does not stop the sweep. Every other directory is
+    # still handled, and only then is the failure reported, naming each directory left behind.
 
     # waiver: git CLI vocabulary, not a domain constant
     self._git("worktree", "prune")
@@ -1660,20 +1690,107 @@ class WorktreeTaskManager:
     if not self._root.is_dir():
       return removed
 
+    # the worktrees git knows, read once, tell a refused worktree from a directory that never was one
+    known = self._read_registered_worktrees()
+    failures: list[str] = []
+
     # every directory left under the root is taken for a leftover worktree
     for child in self._root.iterdir():
       # guard: only directories are worktrees
       if not child.is_dir():
         continue
 
+      # a symbolic link is never followed: only the link goes, the directory it points at stays
+      if child.is_symlink():
+        child.unlink()
+        removed.append(str(child))
+        continue
+
       # git is asked to remove the worktree and its registration, uncommitted work included
       # waiver: git CLI vocabulary, not a domain constant
       done = self._git("worktree", "remove", "--force", str(child))
 
-      # guard: git refused — the directory is still there and is not reported as removed
-      if done.returncode != 0:
+      # git removed the worktree, so its path joins the answer
+      if done.returncode == 0:
+        removed.append(str(child))
         continue
 
-      # the worktree is gone, so its path joins the answer
+      # guard: without git's list no refused directory can be told from a worktree, so none is deleted by hand
+      if known is None:
+        continue
+      registered, locked = known
+
+      # a worktree someone locked stays where it is, and the ledger tells the operator it is there
+      if child.resolve() in locked:
+        self._record_locked_leftover(child)
+        continue
+
+      # guard: any other worktree git refused stays in place
+      if child.resolve() in registered:
+        continue
+
+      # git refused a directory it does not know as a worktree, so the sweep removes it itself; a failure is
+      # kept for the end, so one stuck directory never stops the walk
+      try:
+        shutil.rmtree(child)
+      except OSError as error:
+        failures.append(f"{child}: {error}")
+        continue
       removed.append(str(child))
+
+    # guard: every directory the sweep could not delete is reported at once, after the walk is complete
+    if failures:
+      raise OSError("worktree sweep could not remove: " + "; ".join(failures))
     return removed
+
+  def _read_registered_worktrees(self) -> tuple[set[Path], set[Path]] | None:
+    """
+    List the worktrees git knows for this repository and the ones among them that are locked.
+
+    Returns:
+      A pair of sets of resolved worktree paths: every registered worktree, and the locked ones; None when git
+      cannot list the worktrees.
+    """
+    # git's own bookkeeping, one block of lines per worktree
+    # waiver: git CLI vocabulary and stdlib decode-error mode, not domain constants
+    listing = self._git("worktree", "list", "--porcelain", errors = "surrogateescape")
+
+    # guard: git cannot list the worktrees — the caller is told it does not know
+    if listing.returncode != 0:
+      return None
+
+    # a `worktree` line opens a block, and a `locked` line in that block marks it locked
+    registered: set[Path] = set()
+    locked: set[Path] = set()
+    current: Path | None = None
+    for line in listing.stdout.splitlines():
+      # waiver: git porcelain vocabulary, not domain constants
+      if line.startswith("worktree "):
+        current = Path(line[len("worktree "):]).resolve()
+        registered.add(current)
+      # waiver: git porcelain vocabulary, not domain constants
+      elif current is not None and ( line == "locked" or line.startswith("locked ") ):
+        locked.add(current)
+    return registered, locked
+
+  def _record_locked_leftover(self, worktree: Path) -> None:
+    """
+    Record in the error ledger that a locked worktree was left under the worktree root.
+
+    Notes:
+      - Opens one incident for each locked directory, identified by the repository name
+        and the directory name.
+
+    Args:
+      worktree: Path of the locked worktree directory.
+    """
+    # one incident per locked directory, so each one is seen and resolved on its own
+    error_ledger.record(self._repo, {
+      IncidentKey.INCIDENT: f"worktree:sweep-locked/{self._repo.name}/{worktree.name}",
+      IncidentKey.PHASE: IncidentPhase.OPENED,
+      IncidentKey.KIND: IncidentKind.WORKTREE_TASK_ERROR,
+      # waiver: error-ledger cause token, not an internal key
+      IncidentKey.CAUSE: "sweep_locked",
+      IncidentKey.ACTOR: IncidentActor.DAEMON,
+      IncidentKey.DETAIL: f"locked worktree left in place: {worktree}",
+    })

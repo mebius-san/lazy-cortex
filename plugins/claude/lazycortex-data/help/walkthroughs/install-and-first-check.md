@@ -8,9 +8,9 @@ source_skills:
   - lazy-data.install
   - chk
   - lazy-data.check-style
-last_regen: 2026-12-09
-source_sha: 3a9c67460f2c9c5f69c8927e4439e20a61383492
-surface_sha: 365de67e0ae22d7dfeb5e5b18788e6dea811e8d41ba4d73b356c3cad4d78b330
+last_regen: 2026-12-10
+source_sha: 792caa2ac9d2cbfb2f2538660f237811a479bfaa
+surface_sha: 05d166711a18b278f27e774ffff6a6ad2714dbdab8b46b9682cfa0994fdf469c
 ---
 
 # Install and first check
@@ -59,12 +59,12 @@ You have a project full of YAML, JSON and TOML files that nobody has held to a s
    - reads each one for what no checker can prove: one way of doing a job, nothing empty, honest key names, no duplicated values, no leftover aliases, purpose comments that state a purpose, waivers whose reason makes the data right as written, knowledge blocks, preserved marker comments;
    - runs `chk-data all <file> -q`, then the whole project;
    - runs the guideline review: `chk-data review` writes a manifest and exits 2 while the review is pending, the skill dispatches the `lazy-data.code-reviewer` agent, and the findings are rendered with a severity of `FAIL`, `WARN` or `INFO`;
-   - fixes each manual issue, each checker finding and each review `FAIL`;
-   - re-verifies, and runs the review once more if a `FAIL` was fixed.
+   - fixes each manual issue, each checker finding and each review finding that the rule of your session calls to fix; the rest are counted per file for the report;
+   - re-verifies, and runs the review again on the same files when review findings were fixed, for as many rounds as that rule calls for. Findings that remain are listed with their file and line; the fix loop is not re-entered silently.
 
 7. **Fix what the pass finds, the right way.** Each finding is fixed in the data file. A `waiver: <reason>` comment on the line above is allowed only where the data is right as written; the reason must say why, not why the fix was skipped. A check is never switched off to make a file pass: no `exclude` entry, extra language or raised line limit is added to make a finding go away. If a `Domain(…):` or `Contract:` block is missing, the skill dispatches the matching writer agent rather than writing it by hand.
 
-8. **Decide on the leftovers.** `WARN` and `INFO` review findings are not fixed automatically. The report counts them per file and asks you whether to fix those too; nothing more is touched until you answer.
+8. **Decide on the leftovers.** Review findings that the rule of your session did not call to fix are not fixed automatically. The report counts them per file as `WARN` and `INFO` totals and asks you whether to fix those too; nothing more is touched until you answer.
 
 9. **Confirm the file is clean.** The skill ends with a re-verify. Run the baseline again yourself:
 

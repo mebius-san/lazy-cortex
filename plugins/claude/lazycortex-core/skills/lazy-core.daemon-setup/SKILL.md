@@ -135,7 +135,7 @@ The verb prints a JSON list of collisions (each with a `detail`) and exits 1 whe
 
 Pick the branch from Step 3's outcome:
 
-- **run-here** (and Step 4 **inbox-ok**) → 5a, then 5b.
+- **run-here** (and Step 4 **inbox-ok**) → 5a, then 5b, then 5d when 5b exited 0.
 - **not-this-host** / **not-this-checkout** → 5c (teardown).
 - **run-here-declined** → state **supervisor-skipped**.
 
@@ -188,6 +188,24 @@ Linux:
 4. State **stray-unit-removed**.
 
 Never touch a unit whose `<REPO_ID>` differs — it belongs to another checkout.
+
+### 5d. Turn off plugin auto-update in the daemon checkout (CLI)
+
+Reached only when 5b exited 0. Every job is a Claude Code session, and a session updates plugins on its own at start; the daemon checkout gets a new plugin version only through rollout. The core verb writes the lock into the gitignored `.claude/settings.local.json` of this checkout, no question asked:
+
+```bash
+Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-core" autoupdate-lock --repo-root <repo-root>)
+```
+
+It prints one JSON line `{status, path, changed, unfixable}`:
+
+- Exit 0, `status` **locked** → state **autoupdate-locked**, listing `changed`.
+- Exit 0, `status` **unchanged** → state **autoupdate-already-locked**.
+- Exit 0, `status` **not-daemon-checkout** → state **autoupdate-skipped-not-run-here**.
+- `unfixable` non-empty → append **-force-in-tracked** and print it: the tracked `.claude/settings.json` sets `env.FORCE_AUTOUPDATE_PLUGINS`, which turns updates back on and which the operator removes there.
+- Exit 1 → print `error` verbatim and state **autoupdate-failed**: the local file is not a JSON object and was left as it was.
+
+The file is gitignored, so there is nothing to commit. Step 5's outcome joins the 5b and 5d words.
 
 ## Step 6 — Provision metrics
 
@@ -269,6 +287,7 @@ One line per task in the canonical list, with its outcome word. A missing line i
 - **`/lazy-core.daemon-setup` stops with "run /lazy-core.install first"** — the repo has no `daemon` section in `.claude/lazy.settings.json` → run `/lazy-core.install`, then re-run.
 - **Step 5 states `supervisor-failed` with "cannot render the unit"** — `templates/runtime/com.lazycortex.runtime.plist` or `lazy-core-runtime.service` is missing from the plugin cache, or `.claude/settings.local.json` is not valid JSON → run `/plugin update lazycortex-core@lazycortex` or fix the file, then re-run.
 - **Step 5 states `supervisor-failed` with a `launchctl bootstrap` / `systemctl` reason** — the unit was written but the supervisor refused it → `launchctl print gui/$UID/com.lazycortex.runtime.<REPO_ID>` or `systemctl --user status lazy-core-runtime-<REPO_ID>.service` names the error; correct it and re-run.
+- **Step 5 states `autoupdate-failed`** — `.claude/settings.local.json` of the checkout is not valid JSON or not a JSON object → fix the file by hand, then re-run.
 - **Step 5 states `supervisor-failed` with "cannot write unit"** — `~/Library/LaunchAgents/` (macOS) or `~/.config/systemd/user/` (Linux) is not writable → fix the permission and re-run; the running daemon was left as it was.
 - **Daemon never starts for this checkout** — `daemon.run_here` names a different machine or checkout → point this host's entry at this checkout (`{"<this host>": "<this path>"}`) in the tracked `lazy.settings.json` and re-run.
 - **The daemon exits at once with `refuses to start: … inside a Dropbox folder`** — the checkout `run_here` names sits under a Dropbox folder → clone the project with git outside Dropbox (for example `~/lazy-runtime/<repo>`), point this host's entry at the clone, and re-run from the clone.

@@ -1,7 +1,7 @@
 ---
 chapter_type: block
 summary: Project-specific guideline files in docs/guidelines/python/ plus [tool.pcf] declarations in pyproject.toml let you extend the project-neutral canon per repo.
-last_regen: 2026-12-09
+last_regen: 2026-12-10
 no_diagram: true
 source_skills:
   - lazy-python.install
@@ -10,8 +10,8 @@ source_skills:
   - lazy-python.comment-guidelines
   - lazy-python.testing-guidelines
   - lazy-python.guidelines-index
-source_sha: f17852aa2d86c11cfc48a7a71da18b4e09b7e2eb
-surface_sha: 510c057d8ba3ab01d9e99285afff9e26b31ced48143d9c9fd5374529f4b58cbf
+source_sha: f3c5e847bd04faceb1212f2052d833b1f26a9cab
+surface_sha: faa762305abbb03b562e458affb0b7e1acd48cfc071e4f92d6b3548d9d576a7e
 ---
 # Per-repo overlay guidelines
 

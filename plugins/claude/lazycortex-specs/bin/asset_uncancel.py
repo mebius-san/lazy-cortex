@@ -12,9 +12,9 @@ job cannot be stopped is refused with nothing written: every document is put bac
 and the pending wake are given back and the reviews that lost a job to a stop are woken again. A cancel that fails
 or is refused after it killed the asset's running job does not give that job back: it stays retired as the last job
 with a wake raised. A cancel or an un-cancel that fails part-way, before its commit lands, puts every other file
-back the same way. An asset already cancelled that still holds documents its cancel did not take, or a job
-still tracked as running or a wake still pending, can have the same abandon applied to it, with its flag left as
-it is.
+back the same way. A cancel of an asset already cancelled that still holds documents its cancel did not take, or
+a job still tracked as running or a wake still pending, applies the same abandon to it in one commit, with its
+flag left as it is.
 
 Clearing the cancellation returns only the documents marked as taken by the asset, each to the stage its mark
 records: an empty, deferred or rejected stage as it was, every other one, a legacy mark included, to `draft`. A
@@ -27,9 +27,11 @@ its record carries the cancellation's stamp, is unlanded and names the release's
 dropped from the record of an un-cancelled asset's last job. The members of a release and the asset's own coordinator
 are woken once the flip has landed, so the asset can take its ordinary path again. A release is refused its
 un-cancel, with nothing written, when another release of its owner is open or when it sits in the releases
-archive. The documents move through the stage primitive, so each one's `spec/<stage>` tag follows, and the
-flag and the moved documents land in one commit. Every other `flip-gate` call is handed to the gate-flip primitive
-unchanged.
+archive. An un-cancel of an asset whose flag was lowered by hand while a document still carries a mark of its
+cancel restores those documents the same way, with the flag left as it is; an asset with neither the flag nor
+a mark is refused. The documents move through the stage primitive, so each one's `spec/<stage>` tag follows, and
+the flag and the moved documents land in one commit. Every other `flip-gate` call is handed to the gate-flip
+primitive unchanged.
 """
 from __future__ import annotations
 
@@ -98,6 +100,7 @@ _STOPPED_KEY = "stopped"
 _REFUSED_KEY = "refused"
 _RESUMED_KEY = "resumed"
 _GATE_KEY = "gate"
+_VALUE_KEY = "value"
 _DOC_KEY = "doc"
 _REASON_KEY = "reason"
 
@@ -181,6 +184,7 @@ _STOPS_FAILED = "a review in the asset folder could not be stopped"
 _OPEN_RELEASE = "another release of the same owner is open"
 _ARCHIVED_RELEASE = "the release sits in the releases archive"
 _PUBLISHED_RELEASE = "the release is already published"
+_NOT_CANCELLED = "asset is not cancelled"
 _STILL_CANCELLED = "the document is still cancelled, so its review was not resumed"
 
 
@@ -238,8 +242,11 @@ def cancel(asset_dir: Path, *, auto: bool = False, reason: str = "", today: str 
     - The live members of a cancelled release whose note does not read `spec_design_done: false` are repainted
       `awaiting-release` in the same commit as the raised flag and, once the flip has landed, woken on a
       best-effort basis.
-    - An already cancelled asset, or a note that is not a status note, has no document touched and gets the gate
-      flip's own refusal.
+    - A status note that already reads `spec_cancelled: true` while documents, a running job or a pending wake are
+      left behind has them abandoned in one commit, the flag not rewritten, and answers as a flipped cancel; a
+      refusal of that abandon is returned as is.
+    - A note that is not a status note, or an already cancelled asset with nothing left behind, has no document
+      touched and gets the gate flip's own refusal (`asset is cancelled` for the latter).
 
   Args:
     asset_dir: The asset folder holding its status note `<asset_dir.name>.md`.
@@ -250,7 +257,9 @@ def cancel(asset_dir: Path, *, auto: bool = False, reason: str = "", today: str 
   Returns:
     The gate-flip result for `spec_cancelled` turned on, plus `"cancelled"` — the file names of the documents moved
     to `cancelled`, sorted — `"stopped"` — the file names whose review was stopped, sorted — and `"refused"` — one
-    `{"doc", "reason"}` entry per document left where it was. A refused result carries `"killed_job"` — the
+    `{"doc", "reason"}` entry per document left where it was. For an already cancelled asset with something left
+    behind the answer has the same shape, `{"status": "flipped", "gate": "spec_cancelled", "value": true}` with
+    those lists, and a refused abandon is returned as is. A refused result carries `"killed_job"` — the
     `last_job` record of the job the cancel had already killed — when it killed one.
   """
 
@@ -322,8 +331,14 @@ def cancel(asset_dir: Path, *, auto: bool = False, reason: str = "", today: str 
   # flip has landed, woken on a best-effort basis.
 
   # Contract:
-  # An asset that is already cancelled, or a note that is not a status note, has NO document touched and gets the
-  # gate flip's own refusal.
+  # A status note that already reads `spec_cancelled: true` while documents, a running job or a pending wake are left
+  # behind has them abandoned in ONE commit with the flag not rewritten, and the call answers `flipped` for
+  # `spec_cancelled` turned on with the `cancelled`, `stopped` and `refused` lists; a refusal of that abandon is
+  # returned as is.
+
+  # Contract:
+  # A note that is not a status note, or an asset that is already cancelled with nothing left behind, has NO document
+  # touched and gets the gate flip's own refusal.
 
   # Domain(spec.lifecycle):
   # # Cancelling an asset
@@ -360,13 +375,23 @@ def cancel(asset_dir: Path, *, auto: bool = False, reason: str = "", today: str 
   # document of the folder by an earlier cancellation is cleared. Every staged document of the asset
   # moves to cancelled, the defining documents included; attachments follow the document that owns them. A report
   # without a stage only has its review stopped. A document that cannot be moved stays where it is and is named.
-  # Documents of an asset nested inside are not touched. Cancelling an asset that is already cancelled, or a note
-  # that is not an asset's own, moves nothing.
+  # Documents of an asset nested inside are not touched. Cancelling an asset that is already cancelled finishes what
+  # the earlier cancel left behind, the cancellation itself left as it is, and answers as a cancel that went through;
+  # when nothing is left behind it moves nothing and is refused. A note that is not an asset's own moves nothing.
 
   note = asset_dir / f"{asset_dir.name}.md"
   fm_values, _end = spec_frontmatter.parse(spec_paths.read_text(note))
   done = _Abandoned()
   halt = review_halt.ReviewHalt()
+
+  # a flag already raised by hand over work the cancel never took is finished in place, the flag left as it is
+  if is_sweep_due(asset_dir):
+    swept = sweep_cancelled(asset_dir, today = today)
+    if swept[FlipResult.STATUS] != _SWEPT:
+      return swept
+    return { FlipResult.STATUS: FlipResult.FLIPPED, _GATE_KEY: Gate.SPEC_CANCELLED, _VALUE_KEY: True,
+             _CANCELLED_KEY: swept[_CANCELLED_KEY], _STOPPED_KEY: swept[_STOPPED_KEY],
+             _REFUSED_KEY: swept[_REFUSED_KEY] }
 
   # only a live asset's own status note takes its documents with it; any other note is the primitive's to refuse
   if not flip_gate.is_true(fm_values, Gate.SPEC_CANCELLED) \
@@ -1094,6 +1119,10 @@ def uncancel(asset_dir: Path, *, auto: bool = False, reason: str = "", today: st
   Guarantees:
     - On a cancelled asset the cleared flag and every moved document land in one commit, when the asset is in a
       git repository.
+    - A status note that reads `spec_cancelled: false` while some document still carries `spec_cancelled_with_asset`
+      or `spec_review_stopped_with_asset` gets the same restore with the flag not rewritten; its writes land in one
+      commit, none outside a git repository, and the call answers `flipped` for `spec_cancelled` turned off, with
+      the same lists and the same wakes.
     - A document whose move is refused keeps its bytes and is reported in the result with its reason.
     - Only documents carrying a `spec_cancelled_with_asset` mark return from `cancelled`: a recorded `empty`,
       `deferred` or `rejected` stage returns as it is, and every other value, `approved` and the legacy `true`
@@ -1125,8 +1154,10 @@ def uncancel(asset_dir: Path, *, auto: bool = False, reason: str = "", today: st
     - A release beside another open release of its owner, or under `releases/archive/`, is refused with nothing
       written.
     - The result always carries `drafted`, `restored`, `resumed` and `refused`.
-    - An asset that is not cancelled, or a note that is not a status note, has no document moved and gets the gate
-      flip's own refusal before anything is written.
+    - A note that is not a status note has no document moved and gets the gate flip's own refusal before anything
+      is written.
+    - A status note with neither `spec_cancelled: true` nor a document carrying a mark of its cancel is refused with
+      `asset is not cancelled`, with nothing written and nobody woken.
     - A refused flip, and any exception raised before the flip's commit has landed, give every file the call may
       have written its original bytes back: the documents, the status note, the containers above it and the members
       of a release. An exception is re-raised after that.
@@ -1145,7 +1176,8 @@ def uncancel(asset_dir: Path, *, auto: bool = False, reason: str = "", today: st
     today: Optional ISO date pinned into the flip's run log.
 
   Returns:
-    The gate-flip result for `spec_cancelled` turned off, plus `"drafted"` — the file names of the documents moved
+    The gate-flip result for `spec_cancelled` turned off, the same shape for a flag already off over marked
+    documents, plus `"drafted"` — the file names of the documents moved
     to `draft`, sorted — `"restored"` — the file names returned to `empty`, `deferred` or `rejected`, sorted —
     `"resumed"` — the file names whose review was opened or re-opened, sorted — and `"refused"` — one
     `{"doc", "reason"}` entry per document left where it was or whose review could not be opened. A refused
@@ -1216,8 +1248,18 @@ def uncancel(asset_dir: Path, *, auto: bool = False, reason: str = "", today: st
   # moved nothing.
 
   # Contract:
-  # An asset that is not cancelled, or a note that is not a status note, has NO document moved and gets the gate
-  # flip's own refusal before anything is written.
+  # A status note that reads `spec_cancelled: false` while some document still carries `spec_cancelled_with_asset` or
+  # `spec_review_stopped_with_asset` gets the normal restore with the flag not rewritten: its writes land in ONE
+  # commit, none outside a git repository, and the call answers `flipped` for `spec_cancelled` turned off with the
+  # restore's lists, waking the members and the asset's coordinator as usual.
+
+  # Contract:
+  # A note that is not a status note has NO document moved and gets the gate flip's own refusal before anything is
+  # written.
+
+  # Contract:
+  # A status note with neither `spec_cancelled: true` nor a document carrying a mark of its cancel is refused with
+  # `asset is not cancelled`: nothing is written and nobody is woken.
 
   # Contract:
   # A refused flip, and any exception raised before the flip's commit has landed, give every file the call may have
@@ -1246,8 +1288,11 @@ def uncancel(asset_dir: Path, *, auto: bool = False, reason: str = "", today: st
   # Until then the asset refuses every checkpoint move but the clearing itself. A document
   # that cannot be moved stays where it is and is named, never guessed at. A clearing that is refused, or that fails
   # part-way before its commit has landed, puts every file back exactly as it was; a failure after the commit has
-  # landed puts nothing back, the committed clearing stands and the failure is reported. Clearing the flag on
-  # an asset that was never cancelled moves nothing — a single document cancelled on a live asset stays cancelled.
+  # landed puts nothing back, the committed clearing stands and the failure is reported. A cancellation whose flag
+  # was already lowered by hand while documents still carry its marks is finished the same way, the flag left as it
+  # is and the writes landing in one commit of their own. Clearing a cancellation on an asset with neither the flag
+  # nor any mark of a cancel is refused and writes nothing, so a single document cancelled on a live asset stays
+  # cancelled and nobody is woken.
 
   note = asset_dir / f"{asset_dir.name}.md"
   fm_values, _end = spec_frontmatter.parse(spec_paths.read_text(note))
@@ -1258,9 +1303,18 @@ def uncancel(asset_dir: Path, *, auto: bool = False, reason: str = "", today: st
   painted: list[Path] = []
   halt = review_halt.ReviewHalt()
 
-  # only a cancelled asset's own status note has documents abandoned with it to bring back; any other note is the
-  # primitive's to refuse before it writes anything
-  if flip_gate.is_true(fm_values, Gate.SPEC_CANCELLED) and flip_gate.note_role(fm_values) == SpecValue.ROLE_STATUS:
+  # whether the note is an asset's own status note, and whether its cancel flag is still raised
+  is_status = flip_gate.note_role(fm_values) == SpecValue.ROLE_STATUS
+  is_flagged = flip_gate.is_true(fm_values, Gate.SPEC_CANCELLED)
+
+  # guard: a status note with neither the flag nor a mark of a cancel has nothing to take back, so it is refused
+  # before anything is written and before anyone is woken
+  if is_status and not is_flagged and not _has_cancel_marks(asset_dir, note):
+    return { **_create_refusal(_NOT_CANCELLED, []), _DRAFTED_KEY: [], _RESTORED_KEY: [], _RESUMED_KEY: [] }
+
+  # a status note brings back the documents its cancel took, whether the flag is still raised or was lowered by hand
+  # over marks left behind; any other note is the primitive's to refuse before it writes anything
+  if is_status:
     # guard: a release that cannot be open again refuses before anything is written
     if (blocker := _find_release_blocker(asset_dir, note, fm_values)) is not None:
       return { **_create_refusal(blocker, []), _DRAFTED_KEY: [], _RESTORED_KEY: [], _RESUMED_KEY: [] }
@@ -1285,9 +1339,14 @@ def uncancel(asset_dir: Path, *, auto: bool = False, reason: str = "", today: st
       painted = _repaint_members(note, fm_values, AssetState.IN_RELEASE)
       touched.extend(painted)
 
-      # the cleared flag carries the moved documents into the flip's own commit
-      flipped = flip_gate.flip_gate(asset_dir, Gate.SPEC_CANCELLED, off = True, auto = auto, reason = reason,
-                                    today = today, extra_paths = list(dict.fromkeys(touched)))
+      # the cleared flag carries the moved documents into the flip's own commit; a flag already lowered by hand is
+      # not written again, so the restored documents and the note land in a commit of their own
+      if is_flagged:
+        flipped = flip_gate.flip_gate(asset_dir, Gate.SPEC_CANCELLED, off = True, auto = auto, reason = reason,
+                                      today = today, extra_paths = list(dict.fromkeys(touched)))
+      else:
+        _commit_finished_uncancel(asset_dir, [ note, *touched ])
+        flipped = { FlipResult.STATUS: FlipResult.FLIPPED, _GATE_KEY: Gate.SPEC_CANCELLED, _VALUE_KEY: False }
     except Exception:
       # a failure before the flip's commit takes every write back; one after it leaves the committed tree alone
       if not halt.rollback_uncommitted():
@@ -1304,15 +1363,56 @@ def uncancel(asset_dir: Path, *, auto: bool = False, reason: str = "", today: st
     return { **flipped, _DRAFTED_KEY: [], _RESTORED_KEY: [], _RESUMED_KEY: [], _REFUSED_KEY: refused }
 
   # the cancellation is taken back, so its stamp on the last job goes with it
-  if flip_gate.note_role(fm_values) == SpecValue.ROLE_STATUS:
+  if is_status:
     _drop_cancel_stamp(note)
 
   # the repainted members and the asset's own coordinator learn of it only once the flip has landed
   _wake_members(asset_dir, painted, today)
-  if flip_gate.note_role(fm_values) == SpecValue.ROLE_STATUS:
+  if is_status:
     _wake_own_coordinator(note, today)
   return { **flipped, _DRAFTED_KEY: sorted(drafted), _RESTORED_KEY: sorted(restored), _RESUMED_KEY: sorted(resumed),
            _REFUSED_KEY: refused }
+
+
+def _has_cancel_marks(asset_dir: Path, note: Path) -> bool:
+  """
+  Tell whether a document of the asset still carries a mark its cancel left.
+
+  Args:
+    asset_dir: The asset folder.
+    note: The asset's status note, never a candidate.
+
+  Returns:
+    True when a markdown file directly in the folder, an attachment aside, sits at `cancelled` carrying
+    `spec_cancelled_with_asset`, or any markdown file there carries `spec_review_stopped_with_asset: true`.
+  """
+  return bool(_cancelled_docs(asset_dir, note) or _find_all_stopped_docs(asset_dir, note))
+
+
+def _commit_finished_uncancel(asset_dir: Path, paths: list[Path]) -> None:
+  """
+  Commit the writes of an un-cancel whose flag was already lowered by hand.
+
+  The commit carries exactly the given paths under the flip-gate bot identity; outside a git repository nothing is
+  committed.
+
+  Args:
+    asset_dir: The asset folder.
+    paths: Every path the un-cancel wrote, the status note included.
+
+  Raises:
+    subprocess.CalledProcessError: If the commit fails.
+    OSError: If git cannot be run.
+  """
+
+  # guard: outside a repository the writes are the whole result and nothing is committed
+  repo = flip_gate.find_repo_top(asset_dir)
+  if repo is None:
+    return
+
+  # the restored documents, the settled note and the repainted members land in one commit under the flip-gate bot
+  flip_gate.commit_paths(repo, list(dict.fromkeys(paths)), subject = f"{FLIP_GATE_NAME}: un-cancel sweep on "
+                         f"{asset_dir.name}", author_name = _SWEEP_AUTHOR_NAME, author_email = _SWEEP_AUTHOR_EMAIL)
 
 
 def _restore_docs(asset_dir: Path, note: Path) -> tuple[list[str], list[str], list[str], list[dict], list[Path]]:

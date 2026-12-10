@@ -9,9 +9,9 @@ source_skills:
 diagram_spec:
   anchor: "How one edit is handled"
   request: "Flow of the PostToolUse hook for one Edit or Write call: daemon gate, file kind and exclude filters, hcf run, then either silence or findings returned as context"
-last_regen: 2026-12-03
-source_sha: bcbf35409a05e8ec42761163dbc70046e5205245
-surface_sha: b9aa2be21676369aab04154ff3dcd391ed175002916287846c182d8e9f118b7b
+last_regen: 2026-12-10
+source_sha: 792caa2ac9d2cbfb2f2538660f237811a479bfaa
+surface_sha: 717eb6dfca5602255d621f1ee0c9fecfec6a6ac3e79e791185833822cc764489
 ---
 
 # Hook

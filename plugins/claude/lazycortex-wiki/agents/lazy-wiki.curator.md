@@ -45,7 +45,7 @@ The first message carries the job's whole input as text, as the tree stands when
 - The shared head of the curation brief: `# Curation brief`, then `language:`.
 - Per node, in request order, two adjacent blocks: the node's chunk of the brief, headed `## Node: <repo-relative path>`, then the node's current content — the block of the node file itself. For `link` the chunk carries `pins:` (JSON with the four pin arrays) and a `### Candidates` list.
 - `link` pins come from the chunk's `pins:` line, never from the request. Pin paths in that line are written in the same form as the catalog lines' paths. Copy a pinned link's path into See-also verbatim from the `pins:` line, and write its gloss yourself: a pin the catalog does not list has no catalog line to take a gloss from.
-- `link` candidates are judged by the catalog lines of the chunk's `### Candidates` list. A node's `candidates` in the request are the same shortlist as bare paths, kept for `apply-batch`.
+- `link` candidates are judged by the catalog lines of the chunk's `### Candidates` list. A node's `candidates` in the request are the same shortlist as bare paths, kept for `apply-batch`; so are a node's `link_fingerprint` and a request's `full_pass`, which never change a decision.
 - A chunk that reads `node skipped: …`, `node already applied: …` or `candidate recall failed: …` is not yours to decide; give it no decision, whether or not the node's content follows it. A job whose every chunk reads so has no node to decide.
 
 That text is the whole input; nothing has to be read at the start. Read no file for it: not the job dir's `request.json`, not the nodes on disk, not the scope's catalog. The language is the brief's `language:` line; write every `wiki_summary` in it.

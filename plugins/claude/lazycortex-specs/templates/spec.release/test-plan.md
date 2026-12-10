@@ -13,7 +13,7 @@ spec_source_requests: []
 spec_source_docs: []
 ---
 # {{slug}} — test-plan
-<!-- How the deployed release is accepted: what is under test, the mechanisms the repository ships for testing a running product, the criteria for finishing, and the tests themselves. It is composed from the product's standing test-plan, the test cases of every asset the release carries, and the product's regression, in that order. The unit tests of the code live in the build and its code-report, and what the run returned lives in the test-report. -->
+<!-- How the deployed release is accepted: what is under test, the mechanisms the repository ships for testing a running product, the criteria for finishing, and the tests themselves. It is composed from the smoke of the product's standing test-plan, the test cases of every asset the release carries, and the regression of the parts the release changes and of what directly depends on them, in that order. The unit tests of the code live in the build and its code-report, and what the run returned lives in the test-report. -->
 
 ## Scope
 <!-- What is under test and what is deliberately left out of this run. One bullet per item in and per item out. What proves the run complete lives in Exit criteria. -->

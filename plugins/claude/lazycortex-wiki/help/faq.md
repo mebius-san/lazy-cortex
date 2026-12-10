@@ -1,7 +1,7 @@
 ---
 chapter_type: faq
 summary: Answers to common questions about setting up scopes, running relinks, mirroring foreign repos, querying the wiki, the terms dictionary, the structure map, the domain-spec tree, the tag-values canon, and the wiki's own writing language.
-last_regen: 2026-12-09
+last_regen: 2026-12-10
 no_diagram: true
 source_skills:
   - lazy-wiki.install
@@ -21,8 +21,8 @@ source_skills:
   - lazy-wiki.structure-curator
   - lazy-wiki.tag-curator
   - lazy-wiki.terms-curator
-source_sha: aa96212485bffe01ae03cc4aaec932b17cf6c509
-surface_sha: 4bb41ce08402e5e22621466ff89c18c9b3914f20b5e49a9e06c6ad2646f4d2e2
+source_sha: 0b87ad73fdbd763975da7d809423a6817a62ae98
+surface_sha: 9001414422605bd006429daa0fc74d96d6621fc0f4f7419fb8a201fc6cf4257a
 ---
 # Frequently asked questions
 

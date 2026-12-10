@@ -56,17 +56,12 @@ The implementer writes every automated test that lives in the project for the co
 
 **A failed check fails the build.** A checker, a validator or a unit-test run that fails or cannot run ends the build with `outcome: error` and the exact error text, in the response's `error.message` and in the build's `#### build <k>` entry. A check wrapper that cannot create its virtual environment inside the job's sandbox is such a check. A build with a failed check never ends in success: it never returns `outcome: edited`.
 
-**By default the guideline review repeats its rounds only while a `FAIL` is open.** The guideline-review agent of the repo's language runs again after every round whose findings the build fixed. A finding with the rule slug `bug` is a defect of behaviour; a finding with any other slug is a guideline violation.
+**The guideline review runs as many rounds as the rules of the job or of the session say.** The job's rules are the `# Build rules` layer, which reaches the job in the payload's `rules` (What the build reads, above; `lazy-spec.config-protocol.md`, "Rules of a release job").
 
-- A round reports no `FAIL`: the review ends.
-- One of the first six rounds reports a `FAIL`: the build fixes every `FAIL` of that round and the next round runs.
-- The seventh round or a later one reports a `bug` finding: the build fixes it and the next round runs, however many rounds that takes.
-- The seventh round or a later one reports a `FAIL` with another slug: the build does not fix it, and it is an open problem of the `#### build <k>` entry with its box to send it back (Builds and the journal, below).
-- The seventh round or a later one reports no `bug` finding: the review ends.
-- The review ends with `WARN` or `INFO` findings: the build does not fix them, and each is an open problem of the `#### build <k>` entry with its box to send it back.
+**A review finding and the build's outcome.** A finding with the rule slug `bug` is a defect of behaviour; a finding with any other slug is a guideline violation.
+
 - The build cannot fix a `bug` finding: the build ends with `outcome: error`, and `error.message` and the `#### build <k>` entry name the finding, its trigger and its wrong outcome.
 - An open problem the review leaves does not fail the build.
-- The build rules change this default: the document `spec.build_rules` names and the `# Build rules` sections of the product, container and release notes, which reach the job in the payload's `rules` (What the build reads, above; `lazy-spec.config-protocol.md`, "Rules of a release job").
 
 **Goals are verified by what the product does.** Each goal of the plan is checked by a behaviour test that runs, or by the command itself run against the product. "A test with this name exists" is never a goal check: a search for test names or a grep over a test file proves only that text exists.
 
@@ -93,7 +88,7 @@ The implementer writes every automated test that lives in the project for the co
 
 ## What "done" means
 
-The release's `spec_develop_done` closes when its `code-report.md` is **accepted by review** — `review_result` reads `approved` or `approved-with-concerns` and `review_active` is not `true` — while the journal holds the `#### build <spec_impl_build>` entry, and the branch `build-<spec_impl_build>` is merged. The journal carries no stage, so the verdict is never compared with `spec_impl_build_at`: `lazy-review.submit` clears an older verdict, and a verdict present after the build's report was submitted belongs to that build; the coordinator flips it with `flip-gate --auto` (`lazy-spec.release-type.md`, "The gates of the build"). Not "the job returned DONE", not "the code is committed": a job's terminal marker only opens review on the fresh report, and it is the accepted report that closes the gate.
+What closes the release's `spec_develop_done` is `lazy-spec.gate-rules.md` § 3; the coordinator flips it, never the job. Not "the job returned DONE", not "the code is committed": a job's terminal marker only opens review on the fresh report, and it is the accepted report that closes the gate.
 
 That one report covers the whole build, every specialist's material included, so there is no second report for the gate to wait on.
 

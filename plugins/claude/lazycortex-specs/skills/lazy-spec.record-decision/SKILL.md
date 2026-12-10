@@ -37,7 +37,7 @@ AskUserQuestion: header "Operation", question "Which decisions-registry operatio
 - `add` — a new entry in an asset's, product's, or the project's `decisions.md`.
 - `supersede <id>` — a new entry that also marks an older one `superseded-by`.
 - `obsolete <id>` — marks an existing entry `obsolete — <reason>`.
-- `promote <living-doc>` — transfers decision blocks out of a `vision.md` / `design.md` / `bug.md` / `tech.md` / `architecture.md` body into its sibling registry.
+- `promote <living-doc>` — transfers decision blocks out of a living doc's body into its sibling registry. A living doc is read by its `spec_role`, never by its file name: `vision`, `design`, `bug`, `tech` or `architecture`.
 
 ## Step 2 — Resolve the target
 
@@ -83,6 +83,6 @@ One line per step above, plus: operation, target path(s), primitive outcome, id(
 
 - **`lazy-spec.record-decision` reports `status: refused`, `reason: no such record: D-NNN`** — the id given to `supersede` or `obsolete` is not in that file → re-check the id against the file's own `## D-NNN` headings.
 - **`lazy-spec.record-decision` reports `status: refused`, `reason: no such doc: <path>`** — the living-doc path passed to `promote` does not exist → check the path.
-- **`lazy-spec.record-decision` reports `status: refused`, `reason: spec_role '<x>' is not a living doc (…)`** — the document passed to `promote` is a plan or a report → write the decision statement in the living doc the reason lists, approve it, and promote that one.
+- **`lazy-spec.record-decision` reports `status: refused`, `reason: spec_role '<x>' is not a living doc (…)`** — the document passed to `promote` is not a living doc → write the decision statement in a document of a role the reason lists, approve it, and promote that one.
 - **`lazy-spec.record-decision` reports `status: refused`, `reason: asset flag <flag> is true`** — the owning asset is cancelled, halted, or released → clear the flag (or un-halt the asset) and re-run `promote`, or leave the block in place.
 - **`lazy-spec.record-decision` reports `status: duplicate`** — an existing record already carries the same thesis and body; nothing was written, not an error.

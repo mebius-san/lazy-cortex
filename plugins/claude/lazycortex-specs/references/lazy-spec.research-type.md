@@ -19,16 +19,7 @@ This file is the law of the wake on which `spec.coordinator` works an asset whos
 
 ## Gates
 
-| Gate | What closes it on a research asset |
-|---|---|
-| `spec_design_done` | `design.md.spec_stage == approved` — the research design is accepted by review. |
-| `spec_released` | `research.md.spec_stage == approved` — the report is accepted by review (approved-with-concerns counts). No release ships a research asset, no version tag is added, and the asset is excluded from every release delta. |
-
-The gates remain a strict ladder — `spec_released` requires `spec_design_done` — and the `lazy-spec.flip-gate` primitive flips whichever it is called on, unconditionally (it refuses every flip on a cancelled asset but the un-cancel `spec_cancelled --off`, and it refuses to turn `spec_plan_done`, `spec_develop_done`, `spec_tests_passing` or `spec_built` on, because those keys exist on a release note only). The order is held by the coordinator's reasoning.
-
-`spec_released` is the one terminal gate the asset's own coordinator derives from document state: on every other type the publishing release writes it; here the approved report is the deliverable, and the asset is done the moment review accepts it. A re-approved `design.md` leaves the gate and the approved `research.md` as they are: a changed question is answered by a new research asset.
-
-**Downward reconciliation.** A gate already true goes stale when its governing document reappears at a stage other than `approved`. The coordinator flips the gate back with `flip-gate --off` and re-runs its upward checks in the same pass. A re-approved document never lowers the stage of a document that depends on it (`lazy-spec.coordination-playbook.md` Chapter 4); contradictions between documents are caught by the coherence check after approval (`lazy-spec.coordination-playbook.md` Chapter 19).
+A research asset carries `spec_design_done`, `spec_released` and `spec_cancelled`; what closes and reopens each is `lazy-spec.gate-rules.md` § 3, its `research` rows included. The approved report is the deliverable, so this coordinator closes `spec_released` itself, with no release and no version tag, and a changed question is answered by a new research asset.
 
 ## The checkboxes
 

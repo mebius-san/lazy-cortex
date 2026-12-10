@@ -28,7 +28,8 @@ if TYPE_CHECKING:
 sys.path.insert(0, str(Path(__file__).parent))
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path; the locator is standard-library only, so loading it up front cannot take a subcommand down
-from plugin_locator import query_repo_root  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# pylint: disable-next=import-error,wrong-import-position
+from plugin_locator import PluginNotFoundError, installed_plugin_root, query_repo_root  # noqa: E402
 
 # Claude Code puts `<installPath>/bin` of every installed plugin on the session's PATH at
 # startup and never refreshes it, so after `/plugin update` a long-lived session — and every
@@ -71,7 +72,8 @@ USAGE = ("usage: lazycortex-core <subcommand> [args...]\n"
          "markdown-style-split, "
          "resolve-language, "
          "routine-ensure-filter, permission-allow, add-protocols, detect-scope, daemon-pause, daemon-resume, "
-         "daemon-list, metrics-alloc-port, metrics-scrape-file, sandbox-sync, sandbox-audit, index-guard, "
+         "daemon-list, metrics-alloc-port, metrics-scrape-file, sandbox-sync, sandbox-audit, autoupdate-lock, "
+         "index-guard, "
          "history-append, reconcile-routine, plugin-root, resolve-ref, guidelines-resolve, external-dirs, "
          "language-providers, inbox-check, "
          "protocol-audit, error-ledger-audit, provider-validate, provider-token, routine-validate, "
@@ -821,6 +823,7 @@ _DELEGATED = {
   "routine-migrate":       ( "routine_cli", "cmd_routine_migrate" ),
   "install-phase":         ( "install_cli", "cmd_install_phase" ),
   "daemon-run-here":       ( "install_cli", "cmd_daemon_run_here" ),
+  "autoupdate-lock":       ( "autoupdate_lock", "cmd_autoupdate_lock" ),
   "daemon-unit":           ( "daemon_unit", "cmd_daemon_unit" ),
   "git-lock":              ( "git_lock_cli", "cmd_git_lock" ),
   "recover":               ( "recover_cli", "cmd_recover" ),
@@ -876,8 +879,6 @@ def _find_newer_cached_cli() -> Path | None:
     return None
 
   # the install the registry names for this plugin, for the repo the call works in or for the user
-  # waiver: lazy sibling import -- the registry reader is needed only on the cache-resident path, before forwarding
-  from plugin_locator import installed_plugin_root
   installed = installed_plugin_root(_PLUGIN_NAME, query_repo_root())
 
   # guard: no install record, or the record names this very copy — nothing newer to forward to
@@ -1780,9 +1781,9 @@ def _cmd_plugin_root(argv: list[str]) -> int:
   Print the directory a plugin's sources are read from.
 
   The directory is the daemon's `LAZYCORTEX_PLUGIN_DIRS` entry, else the dev-vault sibling plugin tree, else the
-  current checkout's `plugins/claude/<plugin>/` when it ships the plugin, else the install that
-  `installed_plugins.json` records for this repo's main checkout or for the whole user. This is the single
-  implementation every install, audit, and seed skill points at instead of reading `installed_plugins.json` itself.
+  install that `installed_plugins.json` records for this repo's main checkout or for the whole user. This is the
+  single implementation every install, audit, and seed skill points at instead of reading `installed_plugins.json`
+  itself.
 
   Args:
     argv: Argument tail: the plugin and an optional `--cwd` directory inside the checkout.
@@ -1792,8 +1793,6 @@ def _cmd_plugin_root(argv: list[str]) -> int:
   """
   # waiver: lazy sibling import -- one broken subcommand module must not take the whole CLI down
   from lazy_setup import resolve_plugin_root
-  # waiver: lazy sibling import -- one broken subcommand module must not take the whole CLI down
-  from plugin_locator import PluginNotFoundError
 
   # parse the plugin and the optional checkout root
   parser = argparse.ArgumentParser(prog = f"{_PROG} {_Verb.PLUGIN_ROOT}")

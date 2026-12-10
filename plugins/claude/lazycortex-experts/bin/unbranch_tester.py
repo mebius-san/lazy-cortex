@@ -3,10 +3,10 @@
 """
 Tester branch removal for the lazycortex-experts plugin.
 
-Backs the `unbranch-tester` verb: the tester now checks the deployed product and commits nothing, so the
-`workspace` and `can_commit_in_repo` keys an older install seeded into its entry no longer apply. The verb removes
-those two keys from every expert whose `agent` is the tester agent, in the tracked settings and in the gitignored
-local overlay at the toplevel of the checkout the run works in.
+Backs the `unbranch-tester` verb: the tester runs on the checkout without a job branch, so the `workspace` key an
+older install seeded into its entry no longer applies. The verb removes that key from every expert whose `agent` is the
+tester agent, in the tracked settings and in the gitignored local overlay at the toplevel of the checkout the run works
+in. The tester keeps `can_commit_in_repo`: it commits its run scenarios.
 """
 
 from __future__ import annotations
@@ -33,7 +33,7 @@ import experts_locator  # noqa: E402  # pylint: disable=import-error,wrong-impor
 
 # The dispatch string of the tester agent, the keys removed from its entries and the section and field that name it.
 TESTER_AGENT = "lazycortex-experts:lazy-experts.tester"
-_REMOVED_KEYS = ( "workspace", "can_commit_in_repo" )
+_REMOVED_KEYS = ( "workspace", )
 _EXPERTS_SECTION = "experts"
 _AGENT_FIELD = "agent"
 
@@ -72,7 +72,7 @@ def compute_removals(settings: dict) -> list[str]:  # waiver: parsed settings JS
   Report the `<expert key>/<removed key>` pairs a removal would delete from one parsed settings layer.
 
   Guarantees:
-    - Only a key of `workspace` / `can_commit_in_repo` on an expert whose `agent` is the tester agent is reported.
+    - Only a `workspace` key on an expert whose `agent` is the tester agent is reported.
     - Sections and entries of another shape than an object are skipped.
 
   Args:
@@ -158,14 +158,18 @@ def _read_layer(settings_path: Path) -> dict | None:  # waiver: parsed settings 
 
 def migrate(repo: Path, core_cli: Path | None, *, dry_run: bool = False) -> dict[str, list[str]]:
   """
-  Remove the branch and commit keys from the tester entries of the repository's settings.
+  Remove the branch key from the tester entries of the repository's settings.
 
   Guarantees:
-    - Only `workspace` and `can_commit_in_repo` of experts naming the tester agent are removed; every other key,
+    - Only `workspace` of experts naming the tester agent is removed; every other key, `can_commit_in_repo` included,
       the key order and every other entry stay as read.
     - The tracked file and the local overlay are each read and written alone; an absent overlay is never created.
     - A dry run writes nothing.
     - A second run finds nothing to do.
+
+  Notes:
+    - Reads the tracked settings file and the local overlay, and spawns the core CLI once per removed pair to write
+      it.
 
   Args:
     repo: The repository root.
@@ -182,8 +186,8 @@ def migrate(repo: Path, core_cli: Path | None, *, dry_run: bool = False) -> dict
   """
 
   # Contract:
-  # Only the `workspace` and `can_commit_in_repo` keys of experts naming the tester agent are ever removed;
-  # every other key, the key order and every other entry stay exactly as read.
+  # Only the `workspace` key of experts naming the tester agent is ever removed; every other key,
+  # `can_commit_in_repo` included, the key order and every other entry stay exactly as read.
 
   # Contract:
   # The tracked settings file and the local overlay are each read and written alone, and an absent

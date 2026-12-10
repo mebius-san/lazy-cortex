@@ -256,8 +256,8 @@ class _DropKeyStatus:
 _SPEC_KEY_PREFIX = "spec_"
 
 
-# The closed schema `note-set-key` may write — exactly the coordinator's own frontmatter-owned keys
-# per `lazy-spec.coordinator.md`'s verb table: its lifecycle, cascade and release bookkeeping keys.
+# The closed schema `note-set-key` may write: the coordinator's lifecycle, cascade and release bookkeeping keys.
+# The gate keys are in it too, but a gate is flipped through `flip-gate`, the one writer the gate rules name.
 # Every other frontmatter key on a status folder-note is written by a different worker's own
 # primitive and stays out of this verb's reach; the two job markers are written through `mark-job`
 # into the runtime sidecar instead.

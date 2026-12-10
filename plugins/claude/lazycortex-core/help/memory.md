@@ -1,6 +1,6 @@
 ---
 chapter_type: block
-summary: Per-expert memory tracked in git: consult notes before work, write new ones as a job side-effect, consolidate via reflect passes.
+summary: "Per-expert memory tracked in git: consult notes before work, write new ones as a job side-effect, consolidate via reflect passes."
 last_regen: 2026-12-09
 diagram_spec:
   anchor: "How the four skills compose"

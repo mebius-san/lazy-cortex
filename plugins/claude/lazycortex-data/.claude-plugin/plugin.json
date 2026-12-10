@@ -1,6 +1,6 @@
 {
   "name": "lazycortex-data",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "YAML, JSON and TOML data-file discipline as a plugin: one canon and one chk-data checker for data files, plus the YAML, JSON and TOML language provider for other lazycortex plugins. Installs once per repo via /lazy-data.install.",
   "author": {
     "name": "Mebius-san"

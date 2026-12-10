@@ -1415,6 +1415,28 @@ class MarkdownNode:
     return self._source_digest(self._text)
 
   @property
+  def link_input(self) -> str:
+    """
+    The document as input to its own linking: everything but the See-also section the link phase writes.
+
+    Guarantees:
+      - Writing the See-also section never changes the value, whether the section existed before or not, except
+        that the first write into a body ending inside an open code fence also closes that fence.
+      - Any other change of the document's content changes it, classification writes included; trailing whitespace
+        on a line, line-ending style and blank lines at the edges of the text are not read.
+    """
+
+    # Contract:
+    # Writing the See-also section NEVER changes the value, whether or not the document had the section before, so a
+    # node's own link result never makes its next link input look new. The one exception is the first write into a
+    # body that ends inside an open code fence: it also closes the fence. Any other change of the text's content
+    # changes it; trailing whitespace on a line, line-ending style and blank lines at the edges of the text are not
+    # read.
+
+    # the See-also section is the link phase's own output; the blank lines it leaves behind are read as no change
+    return _normalise_for_hash(_drop_see_also_section(self._text))
+
+  @property
   def stored_src_hash(self) -> str | None:
     """
     Current `wiki_src_hash` frontmatter value, or `None` when absent.
@@ -1718,6 +1740,10 @@ _COMMENT_STYLE_MAP: dict[str, str] = {
 
 # Sentinel value for block-comment-only languages.
 _BLOCK_COMMENT_SENTINEL = "/*"
+
+# Keys of a code node's link input: the source outside the `<wiki>` block, and the block's fields.
+_LINK_INPUT_SOURCE = "source"
+_LINK_INPUT_BLOCK  = "block"
 
 # Markers that delimit the wiki block inside comments.
 _WIKI_OPEN_TAG  = "<wiki>"
@@ -2393,6 +2419,33 @@ class CodeNode:
     source = _code_source_for_hash(self._lines, self._prefix)
     digest = hashlib.sha256(source.encode(self._ENCODING)).hexdigest()
     return digest[:_SRC_HASH_LEN]
+
+  @property
+  def link_input(self) -> str:
+    """
+    The file as input to its own linking: the source and the `<wiki>` block without the `see-also` field.
+
+    Guarantees:
+      - Writing the `see-also` field never changes the value, whether the block existed before or not.
+      - Any other change of the source's content or of a block field's value changes it, classification writes
+        included; whitespace the source hash ignores and the layout the block is written in are not read.
+    """
+
+    # Contract:
+    # Writing the `see-also` field NEVER changes the value, whether or not the file had a `<wiki>` block before, so a
+    # node's own link result never makes its next link input look new. Any other change of the source's content or of
+    # a block field's value changes it; whitespace the source hash ignores and the block's layout are not read.
+
+    # the block's fields other than the link phase's own, beside the source outside the block; an empty field reads
+    # as absent, since a rewrite of the block drops it
+    block = {
+      key: value for key, value in (self._read_block() or {}).items()
+      if key != _FK_SEE_ALSO and value not in ( "", [] )
+    }
+    source = _code_source_for_hash(self._lines, self._prefix)
+    return json.dumps(
+      { _LINK_INPUT_SOURCE: source, _LINK_INPUT_BLOCK: block }, sort_keys = True, ensure_ascii = False,
+    )
 
   @property
   def stored_src_hash(self) -> str | None:

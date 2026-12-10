@@ -17,16 +17,9 @@ This file is the law of the wake on which `spec.coordinator` works an asset whos
 
 ## The gates
 
-| Gate | What closes it on a content asset |
-|---|---|
-| `spec_design_done` | `design.md.spec_stage == approved` — the entity's design is accepted by review. |
-| `spec_released` | the release that carries the asset in its `spec_includes` is published: the operator's `Publish` tick on the release note sets `spec_released: true` and `spec_released_at`, and adds the version tag `release/<major>-<minor>-<patch>` to the note. A re-approved `design.md` turns it off again (`lazy-spec.coordination-playbook.md` Chapter 4), and the asset waits for the next release (`spec_state: awaiting-release`; `in-release` once an open release's `spec_includes` carries it). |
+The asset carries `spec_design_done`, `spec_released` and `spec_cancelled`; what closes and reopens each is `lazy-spec.gate-rules.md` § 3. Here the start document is `design.md`, so its approval closes `spec_design_done`. `spec_released` is never this coordinator's to close: the release that carries the asset in its `spec_includes` closes it when it is published. Between the two the asset reads `awaiting-release`, and `in-release` once an open release's `spec_includes` carries it.
 
-The gates are a strict ladder — `spec_released` requires `spec_design_done`. The `lazy-spec.flip-gate` primitive flips whichever gate it is called on, unconditionally (it refuses every flip on a cancelled asset but the un-cancel `spec_cancelled --off`, and it refuses to turn `spec_plan_done`, `spec_develop_done`, `spec_tests_passing` or `spec_built` on, because those keys exist on a release note only), so the ORDER is held by the coordinator's reasoning, not by a script.
-
-The data is written inside the product's release build, which the release implementer leads for the product as a whole (`lazy-spec.release-type.md`, "The build"), and `spec_released` closes when that release is published; nothing on the asset note records the build itself.
-
-**Downward reconciliation.** A gate already true goes stale when its governing document reappears at a stage other than `approved`. The coordinator flips the gate back with `flip-gate --off` and re-runs its upward checks in the same pass. A re-approved document never lowers the stage of a document that depends on it (`lazy-spec.coordination-playbook.md` Chapter 4); contradictions between documents are caught by the coherence check after approval (`lazy-spec.coordination-playbook.md` Chapter 19).
+The data is written inside the product's release build, which the release implementer leads for the product as a whole (`lazy-spec.release-type.md`, "The build"); nothing on the asset note records the build itself.
 
 ## The checkboxes
 

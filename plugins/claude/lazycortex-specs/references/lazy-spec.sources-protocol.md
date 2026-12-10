@@ -160,7 +160,7 @@ A product's code lives in the same repository as the spec catalog, so a spec doc
 - The `<path>` is relative to the repository root, not relative to the product's `source.paths`
 - A link always points at the file in the current tree; nothing pins it to a branch, and nothing rewrites it after a branch merges. A spec mirror in another repository (`spec.upstream`) carries the link as written, and there it does not resolve
 
-**Where source links belong** — see [file-roles](./lazy-spec.file-roles-protocol.md). Source links are permitted in `tech` files (product-level `tech.md`), `code-plan` / `test-plan` files, and the `## Related code / logs` section of a `bug` file. They are FORBIDDEN in any `design` file, and — mirroring `design`'s own rule — FORBIDDEN in `architecture.md` too. Behavior/design docs describe WHAT, and the architecture doc describes the code's SHAPE (module boundaries, dependency direction) without pinning it to specific lines of already-written code; source references belong with the code-level `tech` / plan docs.
+**Where source links belong** — the "May contain source links?" column of [file-roles](./lazy-spec.file-roles-protocol.md) § Roles decides it for every role. A link placed outside that column's permission is a role violation, because a document that describes WHAT the system does or the SHAPE of its code must not tie its text to lines of code already written.
 
 ## Part 3 — Dependencies & prerequisites
 

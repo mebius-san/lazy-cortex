@@ -1,7 +1,7 @@
 ---
 chapter_type: troubleshooting
 summary: Common failure modes across lazycortex-core skills — symptoms, likely causes, and fixes.
-last_regen: 2026-12-09
+last_regen: 2026-12-10
 diagram_spec:
   anchor: "Diagnostic flowchart"
   request: "Top-level router for the lazycortex-core troubleshooting entries: one root decision node asking which symptom group the reader is in, branching to ten group nodes and stopping there — no per-entry leaves. The groups are: install-or-setup (Python floor, plugin cache, settings writes, daemon supervisor and run_here map, scaffold registry, generic iteration loops, audit and doctor findings), agent-models (tier routing, scope flags, floor env, duplicate keys, seed data gaps), mcp-or-security (allow-mcp server resolution, mark-public gates, pre-commit hook), git-coordination (staging lock, pathspec discipline), expert-runtime (dispatch payloads, collect and cancel status, preflight validation, spawn timeouts, stream-idle watchdog re-spawns, unpinned models, plugin-path resolution, stale source paths at claim time), routines (register and unregister, name format, protocol offers), daemon-or-runtime (stale daemon, halts and recovery, remote-sync backoff, post-push hook), memory (persona marking, note frontmatter, index and reflect sources, worker import errors), log-clean (log dir resolution, commit recording), and migration (moving off the retired lazycortex-log plugin). Each group node names the section of this page the reader should jump to; the individual entry headings on the page are the leaves and are not repeated in the diagram."
@@ -42,8 +42,8 @@ source_skills:
   - lazy-runtime.preflight
   - lazy-runtime.recover
   - lazy-runtime.tick
-source_sha: 275a8792bb606368f9fd907844a60292a53ceba3
-surface_sha: 845e6f3dc5f213eba292f3005ffa1aaa4d26561b931d52d214a7802c122b29d4
+source_sha: cbeef39e3822a2b60e132e0d2774f80be41353dc
+surface_sha: e04c114da17c0543732e41086c9ba6934a27a6e53de93cd839cb9ca4eab74775
 ---
 # Troubleshooting
 
@@ -162,6 +162,22 @@ Restart Claude Code, then re-run `/lazy-core.install`. For a cache problem, run 
 **Fix (macOS launchctl)**: Run `launchctl print gui/$UID/com.lazycortex.runtime.<repo-id>` to read the error launchd names, correct it, then re-run `/lazy-core.daemon-setup`. A successful re-run that loads the unit closes the open `daemon-unit:<repo-id>` incident on its own; nothing needs clearing by hand.
 
 **Fix (Linux systemd)**: Run `systemctl --user status lazy-core-runtime-<repo-id>.service` to read the error it names, correct that, then re-run `/lazy-core.daemon-setup`.
+
+---
+
+## Plugin auto-update is not locked in the daemon checkout: `autoupdate-failed`, a preflight FAIL, or `FORCE_AUTOUPDATE_PLUGINS`
+
+**Symptom**: Step 5 of `/lazy-core.daemon-setup` ends with `autoupdate-failed` or with a state ending in `-force-in-tracked`. Or `/lazy-runtime.preflight` reports a repo-level FAIL on plugin auto-update in the daemon checkout, naming the missing keys. Or `/lazy-core.doctor` reports "the tracked settings force plugin auto-update in the daemon checkout".
+
+**Likely cause**: Every expert job is a Claude Code session that updates plugins when it starts, so a daemon checkout must turn plugin auto-update off and receive new plugin versions only through a rollout. The lock lives in the gitignored `.claude/settings.local.json` of the checkout that `daemon.run_here` names for this host. Three things can stop it from landing.
+
+- The local file is not valid JSON, or not a JSON object (`autoupdate-failed`). The skill leaves it exactly as it was.
+- The tracked `.claude/settings.json` sets `env.FORCE_AUTOUPDATE_PLUGINS`, which turns updates back on (`-force-in-tracked`). The lock cannot override a tracked setting.
+- The lock was never written on this checkout, for example because it was set up before the lock existed. Preflight then reports the missing keys.
+
+On a checkout that is not the one `daemon.run_here` names, the step reports `autoupdate-skipped-not-run-here` and writes nothing. That is expected, not a failure.
+
+**Fix**: For `autoupdate-failed`, repair the JSON in `.claude/settings.local.json` and re-run `/lazy-core.daemon-setup`. For `-force-in-tracked`, remove `env.FORCE_AUTOUPDATE_PLUGINS` from the tracked `.claude/settings.json` yourself; no skill removes it for you. After that, re-run `/lazy-core.daemon-setup`. For a preflight FAIL on a missing lock, accept the lock fix when `/lazy-runtime.preflight` offers it, or run `/lazy-core.doctor`, which applies the same lock on its own. A re-run of `/lazy-core.daemon-setup` also reports `autoupdate-already-locked` once the lock is in place. The settings file is gitignored, so there is nothing to commit.
 
 ---
 

@@ -505,6 +505,22 @@ class CurationBrief:
     # Only a current See-also target that the catalog lists is returned, repo-relative and sorted: the brief shows
     # exactly these to the judge, and the apply lets exactly these stand beyond the shortlist and the pins.
 
+    # a target the catalog no longer lists has no current entry to be judged by
+    return [ target for target in CurationBrief.find_all_targets(node_path, catalog)
+             if catalog.find_line(target) is not None ]
+
+  @staticmethod
+  def find_all_targets(node_path: Path, catalog: CatalogLines) -> list[str]:
+    """
+    Return every current See-also target of the node, whether or not the catalog lists it.
+
+    Args:
+      node_path: Absolute path of the node.
+      catalog: The scope's catalog, which names the repository the targets are made relative to.
+
+    Returns:
+      The repo-relative targets of the node's See-also section, sorted; empty for a file of no node type.
+    """
     node = _nodes.node_for(node_path)
 
     # guard: a file of no node type carries no See-also section
@@ -513,11 +529,8 @@ class CurationBrief:
 
     # the section's raw link targets, as either node type stores them
     inner = node.see_also_inner if isinstance(node, _nodes.MarkdownNode) else _NL.join(node.see_also)
-    targets = { CurationBrief.to_target_rel(catalog.repo, node_path, raw)
-                for raw in CurationBrief.find_raw_targets(inner or "") }
-
-    # a target the catalog no longer lists has no current entry to be judged by
-    return sorted(target for target in targets if catalog.find_line(target) is not None)
+    return sorted({ CurationBrief.to_target_rel(catalog.repo, node_path, raw)
+                    for raw in CurationBrief.find_raw_targets(inner or "") })
 
   @staticmethod
   def find_raw_targets(text: str) -> list[str]:

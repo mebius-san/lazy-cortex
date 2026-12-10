@@ -164,10 +164,17 @@ _COMMON_PROTOCOLS: tuple[str, ...] = ( ReviewProtocol.COORDINATION_PLAYBOOK, Rev
 # The protocols a coordinator job is handed by name; every other protocol of the job is handed over as text.
 _NAMED_PROTOCOLS: frozenset[str] = frozenset({ ReviewProtocol.DISPATCHER_CALLOUTS })
 
-# The keys of a bundle entry the dispatcher marks so the runtime hands it to the expert as text: a protocol named as
-# an object carries its reference and the mark, and a source path entry carries the mark beside its path.
+# The keys of a protocol the dispatcher names as an object so the runtime hands it to the expert as text: its
+# reference and the mark.
 _LINK_REF = "ref"
 _LINK_EMBED = "embed"
+# The key of a computed bundle entry: the command whose output the runtime writes to the entry's path at claim and
+# hands to the expert as text.
+_LINK_COMMAND = "command"
+# The job-dir path the note's structural report is written to at claim.
+_PARSE_NOTE_INPUT = "context/parse-note.json"
+# The command vector of the note's structural report: this plugin's CLI and its read-only report verb.
+_PARSE_NOTE_COMMAND: tuple[str, ...] = ( "lazycortex-review", "parse-note" )
 
 # The payload key naming the wake trigger a coordinator job was queued for.
 PAYLOAD_TRIGGER = "trigger"
@@ -924,8 +931,9 @@ def _dispatch(repo: Path,
   The queued job carries the common coordinator playbook, the playbook slice the wake's trigger needs when it has
   one, and the landing playbook when the wake carries a `landing`.
 
-  The runtime hands the expert as text those playbooks and the note itself; the dispatcher-callouts protocol is
-  handed over by name.
+  The job names the note by path only and adds the note's `parse-note` structural report, which the runtime computes
+  when it claims the job. The runtime hands the expert as text those playbooks and that report; the
+  dispatcher-callouts protocol is handed over by name.
 
   Notes:
     - Stamps the `coordinator_job` marker with the queued job; for a `job-done` trigger the same write consumes the
@@ -953,6 +961,7 @@ def _dispatch(repo: Path,
       answer cannot be read; a pending `job-done` wake is then left raised.
   """
   # assemble and queue the coordinator job's wire bundle
+  note_rel = _to_repo_rel(asset_note, repo).as_posix()
   bundle = {
       JobKey.EXPERT: _COORDINATOR_EXPERT,
       JobKey.PAYLOAD: {
@@ -960,8 +969,10 @@ def _dispatch(repo: Path,
           **({ RETRY_OF: retry_of } if retry_of else {}),
           **({ JobKey.LANDING: landing } if landing is not None else {}),
       },
-      # the note is named, never copied: the pump checks it at claim and the doctor sees it vanish
-      JobKey.SOURCE: [ { JobKey.PATH: _to_repo_rel(asset_note, repo).as_posix(), _LINK_EMBED: True } ],
+      # the note is named, never copied or embedded: the pump checks it at claim and the doctor sees it vanish
+      JobKey.SOURCE: [ { JobKey.PATH: note_rel } ],
+      # the note's structural report, computed at claim and handed over as text in the first message
+      JobKey.CONTEXT: [ { JobKey.PATH: _PARSE_NOTE_INPUT, _LINK_COMMAND: [ *_PARSE_NOTE_COMMAND, note_rel ] } ],
       JobKey.DEDUP_KEY: dedup_key,
 
       # Domain(review.coordinator):
@@ -978,9 +989,11 @@ def _dispatch(repo: Path,
       # The report slice and the dispatch reference are never handed over up front, and neither is the landing
       # slice on a wake that carries no landing; the coordinator reads them on demand when a condition the common
       # playbook names calls for them.
-      # The common playbook, the trigger's slice, the landing slice when it applies and the document under review
-      # are handed to the coordinator as text in its first message. The markdown shapes of the operator's channel
-      # are handed by name: the coordinator reads them before it writes its first block.
+      # The common playbook, the trigger's slice, the landing slice when it applies and the structural report of
+      # the document under review, taken when the job starts, are handed to the coordinator as text in its first
+      # message. The document itself is handed by name only: the coordinator reads its body when a decision turns on
+      # what it says. The markdown shapes of the operator's channel are handed by name: the coordinator reads them
+      # before it writes its first block.
 
       # the common playbook, the channel's markdown part and the trigger's own slice, plus the landing playbook
       # when the wake carries a landing, folded into the job's config.json on top of whatever the daemon already

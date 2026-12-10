@@ -1,5 +1,5 @@
 ---
-description: Architecture reference for the per-repo runtime daemon — lifecycle, routine registration, plugin-cache resolution, and the flat `daemon` / `routines` sections of `lazy.settings.json`.
+description: Architecture reference for the per-repo runtime daemon — lifecycle, routine registration, plugin-cache resolution and the plugin auto-update lock of the daemon checkout, and the flat `daemon` / `routines` sections of `lazy.settings.json`.
 ---
 # lazy-core.runtime
 
@@ -215,6 +215,18 @@ The first element of `command` is a plugin name. The daemon (`resolve_routine_co
 3. Assert `<root>/bin/<plugin>` exists; otherwise the routine fails with `FileNotFoundError`.
 
 **Always-installed semantics**: no pin syntax. The daemon always runs the version the install registry records for the plugin.
+
+### No plugin update inside a daemon checkout
+
+The runtime never updates a plugin itself, and the daemon checkout gets a new plugin version only through rollout. Claude Code updates plugins on its own when a session starts, and every expert job is such a session, so the daemon checkout turns that pass off in its gitignored `.claude/settings.local.json` — the `local` scope every job loads:
+
+- `env.DISABLE_AUTOUPDATER` is `"1"`: Claude Code skips the whole update pass.
+- `env.FORCE_AUTOUPDATE_PLUGINS` is absent: it would turn the pass back on for plugins.
+- Every marketplace the tracked `.claude/settings.json` declares under `extraKnownMarketplaces`, and every one the local file already declares, has `autoUpdate: false` there. A marketplace the local file lacks is copied from the tracked entry, so its `source` stays; an entry already there keeps its other keys.
+
+`"${LAZYCORTEX_PYTHON:-python3}" <core-cli> autoupdate-lock --repo-root <repo>` (`<core-cli>` is the core plugin's `bin/lazycortex-core` file, run through the interpreter) writes these keys and keeps every other key of the file and its order. It writes only in the daemon checkout — the checkout `daemon.run_here` names for this host — and changes nothing anywhere else, so an interactive working copy keeps updating as before. It prints one JSON line `{"status", "path", "changed", "unfixable"}`, `status` one of `locked` (it wrote `changed`), `unchanged`, `not-daemon-checkout`. A local file that is not a JSON object is refused with `{"status": "error", "path", "error"}` and exit 1, and nothing is written. `--check` writes nothing and prints `{"status", "path", "missing", "unfixable"}`, `status` `locked`, `unlocked` (exit 1) or `not-daemon-checkout`. `unfixable` names `env.FORCE_AUTOUPDATE_PLUGINS` when the tracked `.claude/settings.json` sets it: the verb never writes a tracked file, so the operator removes it there.
+
+The expert pump runs the verb's write before every job, beside the sandbox rebuild; a failure leaves the job queued. `/lazy-runtime.preflight` reports a daemon checkout without the lock as `fail`, and `/lazy-core.doctor` and `/lazy-core.daemon-setup` write it.
 
 ---
 

@@ -90,7 +90,7 @@ The review phase judges the rules that depend on meaning. It is not part of `chk
 1. Run `chk-html review <file> ...` with the files of Step 2. Exit 0 with nothing to dispatch means the scope is empty or was already reviewed unchanged: emit `review-clean` or the outcome the printed findings give.
 2. Exit 2 means a review is pending: the command printed the path of the manifest it wrote, the path the findings are expected at, and the agent to dispatch. Dispatch `lazy-html.code-reviewer` through the `Agent` tool with the manifest path as its input. The agent reads the manifest, judges each file and writes the findings JSON; it never edits the files.
 3. Render the findings: `chk-html review --render <findings.json>`. Each line carries the severity (`FAIL`, `WARN`, `INFO`), the path, the line, the check and the message; the command exits 1 when a `FAIL` is among them.
-4. Every `FAIL` is carried to Step 6 with its file and line. `WARN` and `INFO` findings are not fixed here: count them per file for the Report, where the operator decides on them.
+4. Every finding the rule of the session or the job calls to fix is carried to Step 6 with its file and line; the others are counted per file for the Report.
 5. The agent cannot be dispatched in this context: ask the operator what to do with the scope; a pending review is never passed over.
 
 ```
@@ -123,7 +123,7 @@ Confirm the fixes landed cleanly:
 - **Per file / per dir**: re-run `chk-html all <file> -q` for each fixed file, or `chk-html all <dir>/ -q` for a multi-file change.
 - **Whole project**: re-run `chk-html all -q`.
 
-When Step 6 fixed a `FAIL` of the review, run Step 5 once more on the same files: the rounds repeat only while a `FAIL` is open. Findings that remain are listed in the Report with their file and line; the fix loop is not re-entered silently.
+When Step 6 fixed findings of the review, run Step 5 again on the same files: the review runs as many rounds as the rule of the session or the job calls for. Findings that remain are listed in the Report with their file and line; the fix loop is not re-entered silently.
 
 Outcome: `verified-clean` or `<N>-issues-remain`.
 

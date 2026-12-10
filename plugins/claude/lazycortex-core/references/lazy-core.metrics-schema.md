@@ -91,6 +91,8 @@ lazycortex_runtime_build_info{version,daemon_name,repo}
 
 `routine_runs_total` counts only non-idle ticks: a tick whose routine type reports an explicit `dispatched_count` of 0 (an inbox / md-scan / git poll that matched nothing) increments `ticks_total` but not `runs_total`. Ticks from types that report no dispatch count always count as runs. `ticks_total` is the scheduler heartbeat; `runs_total` is the real-work rate.
 
+A `routine` value that starts with `_` (`_daemon_pause`, `_git_pre`, `_daemon_token`) names a record the daemon writes about itself, never a routine. A clean service record produces no routine series at all. A failed one still counts in `ticks_total`, `runs_total`, `routine_errors_total` and the duration histogram, so its error reason and the error rate stay visible. No service record ever sets `routine_last_tick_timestamp`: nothing schedules it, so its silence is not staleness. The daemon's pause is visible in `daemon_paused` instead.
+
 The `reason` label is metric-specific:
 
 - On `routine_errors_total` (routine tick failures): `{timeout, resolve, subprocess_error, unexpected, git_pre_failed, git_post_failed, external_dir_broken, routine_config_invalid}`. `routine_config_invalid` is the one value that marks a permanently broken entry rather than a failed run — it never clears on its own and needs a settings edit.

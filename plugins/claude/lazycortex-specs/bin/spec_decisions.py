@@ -274,12 +274,11 @@ _WRITING_OUTCOMES = frozenset({ _Result.ADDED, _Result.SUPERSEDED, _Result.OBSOL
 # The subject every `--commit` commit carries: the operation and its record id or document stem.
 _COMMIT_SUBJECT = "docs(spec-decisions): {op} {target}"
 
-# `spec_role` values a `promote` call is willing to read blocks from — the living docs. A CLOSED,
-# named set: any OTHER role defaults to candidates-only (lazy-spec.set-stage's own trigger prose states
-# this as a rule). Plans are a decomposition of already-accepted decisions and die with their
-# feature; reports carry only candidates, never decisions themselves (spec-decisions-design.md
-# § on how a decision enters the registry file).
-_LIVING_ROLES = frozenset({"vision", "design", "bug", "tech", "architecture"})
+# `spec_role` values a `promote` call is willing to read blocks from — the living docs, and the one copy of the set
+# the plugin keeps: `set-stage` reads it to decide which approval transfers `[!decision]` blocks. A CLOSED, named
+# set: any OTHER role defaults to candidates-only. Plans are a decomposition of already-accepted decisions and die
+# with their feature; reports carry only candidates, never decisions themselves.
+LIVING_ROLES = frozenset({ "vision", "design", "bug", "tech", "architecture" })
 
 # The three asset-terminal flags `promote` refuses on, checked against the owning asset's own
 # status folder-note — unconditionally, regardless of caller (spec-decisions-design.md
@@ -1305,15 +1304,15 @@ def promote_refusal(doc_path: Path) -> str | None:
   # candidate decisions still under discussion, never ones that were actually made, so it is
   # never a source either.
 
-  # only a living doc (the closed `_LIVING_ROLES` set) is a legal source for a promote call
+  # only a living doc (the closed `LIVING_ROLES` set) is a legal source for a promote call
   fm_values, _fm_end = flip_gate.parse_frontmatter(spec_paths.read_text(doc_path))
   role = fm_values.get(_K.SPEC_ROLE, "")
 
   # guard: only living docs are a source for promoted decisions — plans decompose already-accepted
   # decisions and reports carry only candidates (spec-decisions-design.md § on candidates sourced
   # from reports)
-  if role not in _LIVING_ROLES:
-    return f"spec_role '{role}' is not a living doc ({'/'.join(sorted(_LIVING_ROLES))})"
+  if role not in LIVING_ROLES:
+    return f"spec_role '{role}' is not a living doc ({'/'.join(sorted(LIVING_ROLES))})"
 
   # Domain(spec.decisions):
   # # No new decisions on a closed asset

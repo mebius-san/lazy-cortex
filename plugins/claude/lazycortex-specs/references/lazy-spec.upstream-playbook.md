@@ -14,7 +14,7 @@ Extracted chapter 13 of `lazy-spec.coordination-playbook.md`, loaded on demand: 
 > - [ ] `<fold option>`
 > - [ ] `<spawn option>`
 >
-> — spec.coordinator
+> — spec.catalog-coordinator
 
 **Orphaned unit with descendant assets already implemented.** The unit's directory vanished from the source, yet its `# History` shows real assets it produced, possibly already `spec_released`. Upstream's own doc is explicit that an `orphaned` unit produces nothing and leaves the call to the operator — the coordinator makes NO automatic move against a produced asset on an orphan alone: no cancel, no halt, no gate flip. A design source disappearing upstream says nothing about whether the capability already shipped should be removed; those are independent decisions with independent costs, and conflating them would delete working code because a designer's folder got renamed. The coordinator's job on an orphaned unit with descendants is VISIBILITY ONLY: name every produced asset from `# History` plainly in `# Status brief` on the unit's own next wake, and raise a `[!question]` proposing removal of a specific named asset ONLY when the operator's own words, or an explicit rule layer, ask for that judgment — never unprompted. Absent that ask, an orphaned unit with shipped descendants stays exactly as it is: the source went away, the product built from it did not.
 

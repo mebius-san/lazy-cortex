@@ -1,14 +1,14 @@
 ---
 name: lazy-spec.feature-type
-description: Type playbook for feature assets — the design-only definition flow, the opt-in vision, use-cases, ui-design and test cases, and what closes the two gates a feature carries; implementation belongs to the product's release.
+description: Type playbook for feature assets — the design-only definition flow, the opt-in vision, use-cases, ui-design and test cases, and the three gates a feature carries; implementation belongs to the product's release.
 ---
 # Feature type playbook — definition, then the release
 
-This document is the coordinator's law for any asset whose status folder-note carries `spec_asset_type: feature`. It covers the whole of a feature's own life: its definition documents and the two gates a feature carries. Everything that turns the approved design into working product — plan, code, data, documentation, tests, deploy — happens in the product's release and belongs to `lazy-spec.release-type.md`; this playbook neither hangs those rows nor knows their conditions.
+This document is the coordinator's law for any asset whose status folder-note carries `spec_asset_type: feature`. It covers the whole of a feature's own life: its definition documents and the three gates a feature carries. Everything that turns the approved design into working product — plan, code, data, documentation, tests, deploy — happens in the product's release and belongs to `lazy-spec.release-type.md`; this playbook neither hangs those rows nor knows their conditions.
 
 ## What this type is
 
-`spec_asset_type: feature` is a design-only asset: its ladder is `spec_design_done`, then `spec_released`, with the `spec_cancelled` overlay. Its status folder-note carries no `spec_plan_done`, `spec_develop_done`, `spec_tests_passing` or `spec_built` key — the keys do not exist on the note, and `flip-gate` refuses to put one there. The result of a feature is a working part of the product, delivered by the release that carries it, not by the feature's own folder.
+`spec_asset_type: feature` is a design-only asset: its ladder is `spec_design_done`, then `spec_released`, with `spec_cancelled`, the gate that freezes it. Its status folder-note carries no `spec_plan_done`, `spec_develop_done`, `spec_tests_passing` or `spec_built` key — the keys do not exist on the note, and `flip-gate` refuses to put one there. The result of a feature is a working part of the product, delivered by the release that carries it, not by the feature's own folder.
 
 The primary document is declared by the type record as `start_doc: "design.md:design"` — a feature begins with `design.md`, of doc type `design`. Nothing seeds it at spawn: the scaffold primitive creates only the asset folder and its status folder-note (with its `## Source requests` section), and `design.md`, like every other definition document, is launched later through its own checkbox on that note.
 
@@ -36,10 +36,9 @@ The primary document is declared by the type record as `start_doc: "design.md:de
 
 ## The gates
 
-- **`spec_design_done`** closes once `design.md` has reached stage `approved` (the gate formally accepts `cancelled` too, but the design document reaches that stage only together with its asset, through `spec_cancelled`, and the cancelled asset's gates are frozen). This gate is derived: the coordinator flips it itself the moment the precondition holds, with no operator signal. Its crossing — on, off, and the `spec_cancelled` flag changing — and a re-approval of `design.md`, which crosses nothing, reach the level note of the product that owns releases as the `asset-approved` hop, where the product coordinator re-hangs `Start release` and rewrites its brief; the hop launches nothing.
-- **`spec_released`** is closed by the release that ships the asset, never by this coordinator: the `Publish` tick on the release note sets it, stamps its moment and adds the version tag `release/<major>-<minor>-<patch>` to the note's tags, so a feature carries the tags of exactly the releases it changed in. Between the design's approval and that publish the asset reads `awaiting-release`, or `in-release` while an open release lists it in `spec_includes`.
+A feature carries `spec_design_done`, `spec_released` and `spec_cancelled`; what closes and reopens each is `lazy-spec.gate-rules.md` § 3. On a feature the start document is `design.md`, so its approval closes `spec_design_done`, and the release that ships the feature closes `spec_released`. Between the two the asset reads `awaiting-release`, or `in-release` while an open release lists it in `spec_includes`.
 
-**Downward reconciliation.** `spec_design_done` goes stale when `design.md` reappears at a stage other than `approved` — a rejected re-approval; turn it back off with `flip-gate --off` in the same pass. A reopened review is not that: `design.md` stays `approved` while it runs, and the re-approval that ends it is a restamp of `spec_approved_at`, not a crossing. A re-approved `design.md` of an already released feature turns `spec_released` off (`lazy-spec.coordination-playbook.md` Chapter 4), and the feature waits for the next release again with its new design — the released one keeps the tag of the version it shipped in. A `test-plan.md` or `ui-design.md` stays `approved` when its `design.md` is re-approved; contradictions between documents are caught by the coherence check after approval (`lazy-spec.coordination-playbook.md` Chapter 19).
+A crossing of `spec_design_done` or `spec_cancelled`, and a re-approval of `design.md`, which crosses nothing, reach the level note of the product that owns releases as the `asset-approved` hop. There the product coordinator re-hangs `Start release` and rewrites its brief; the hop launches nothing. A reopened review of `design.md` is no crossing: the document stays `approved` while it runs, and the re-approval that ends it only restamps `spec_approved_at`.
 
 ## The checkboxes
 

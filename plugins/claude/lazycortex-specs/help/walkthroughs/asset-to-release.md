@@ -1,21 +1,21 @@
 ---
 chapter_type: walkthrough
 summary: Take one spec asset from a blank slate through its approved design to its publication in a product release.
-last_regen: 2026-12-09
+last_regen: 2026-12-10
 diagram_spec:
   anchor: "How the journey flows"
-  request: "Sequence diagram showing the lifecycle of one asset: lazy-spec.create-asset scaffolds and authors the asset, lazy-spec.set-stage marks the design approved, lazy-spec.flip-gate closes spec_design_done, the operator ticks Start release and a release builds and tests the product, lazy-spec.sync-with-code reconciles code reality and proposes the release's spec_develop_done, and the operator's Publish tick sets the asset's spec_released."
+  request: "Sequence diagram showing the lifecycle of one asset: lazy-spec.create-asset scaffolds and authors the asset, lazy-spec.set-stage marks the design approved, lazy-spec.flip-gate closes spec_design_done, the operator ticks Start release and a release builds and tests the product, lazy-spec.sync-with-code reconciles code reality while the release's coordinator derives its spec_develop_done, and the operator's Publish tick sets the asset's spec_released."
 source_skills:
   - lazy-spec.create-asset
   - lazy-spec.set-stage
   - lazy-spec.flip-gate
   - lazy-spec.sync-with-code
-source_sha: ac03c4bacb199efd6c4709a12a2ac6fc5c990a3b
-surface_sha: d24a4529fc0423539a11872a2ab207db00ce0c2067031f98b16e3f8ca9fb54a3
+source_sha: d7166ec8856175262fd57a236aef2a75dba43358
+surface_sha: a14f472cd324722f2d039897ef0250538d7488e2c9158a80fbbc939696d4116d
 ---
 # How do I take an asset from creation all the way to release?
 
-This walkthrough is for anyone who has a product registered in the spec system and wants to carry a single asset — a feature, change, or bug — through its complete lifecycle: from a blank scaffold to its publication in a product release. Four skills divide the work: `lazy-spec.create-asset` builds the scaffold and authors the docs; `lazy-spec.set-stage` records when a doc moves from draft to approved; `lazy-spec.flip-gate` advances the flat readiness gates; and `lazy-spec.sync-with-code` keeps the spec current with code commits and proposes gates grounded in what actually landed. The implementation itself happens in a release of the product, which you start and publish with two ticks on the folder-notes.
+This walkthrough is for anyone who has a product registered in the spec system and wants to carry a single asset — a feature, change, or bug — through its complete lifecycle: from a blank scaffold to its publication in a product release. Four skills divide the work: `lazy-spec.create-asset` builds the scaffold and authors the docs; `lazy-spec.set-stage` records when a doc moves from draft to approved; `lazy-spec.flip-gate` advances the flat readiness gates; and `lazy-spec.sync-with-code` keeps the spec current with code commits and proposes stage corrections grounded in what actually landed. The implementation itself happens in a release of the product, which you start and publish with two ticks on the folder-notes.
 
 ## Outcome
 
@@ -121,13 +121,11 @@ Once the release's build has landed on the default branch, run:
 
 Beyond rewrites, the same run creates an asset for a feature-sized code unit no asset covers (every document it creates is born at `spec_stage: draft`, and because its code already exists the run then marks the new asset done), deletes an asset whose code is gone, and marks a recorded decision obsolete when the code abandoned it. Before touching an asset that holds an approved document, it asks once for the whole asset: `update` applies every finding and keeps each document's stage, `leave` skips the asset until a later `--full` run asks again. An asset whose documents state a reviewed target design that the code has not reached yet is asked the same way, once per asset and whatever its stages read: `update` brings the asset in line with the code and marks its design records obsolete, `keep` leaves it untouched and listed in the report as ahead of the code, to be asked again on the next run that finds it. Sync never rewrites a reviewed target design without your `update`. A folder that has authored documents but no status folder-note gets one scaffolded with its gates `false` (asking you for the asset type when the folder does not settle it), and the sync never sets a gate during that scaffold.
 
-Nothing is committed until you have read the whole diff and said yes; you approve the run as a whole, never edit by edit. The sync also inspects every folder-note and, when commits on the default branch objectively implement an open release's included assets AND the release's `spec_plan_done` already reads `true`, proposes flipping the release's `spec_develop_done` via one confirmation question (`confirm` or `skip`). On confirm, it invokes `lazy-spec.flip-gate` for you. If a document's `spec_stage` is plainly wrong against the code (for example a design still `draft` for a feature that has fully shipped), it proposes the correction the same way and applies it through `lazy-spec.set-stage` only on your yes. After the run it executes `/lazy-spec.audit` and reports its findings next to the diff without fixing them. The checkpoint `.state/lazy-spec.sync-<product>.json` is rewritten as part of the same uncommitted change set, so it rides in the commit you approve. A first sync with no checkpoint, or a run with `--full`, compares every document with the current code instead of only what the commit window touched.
+Nothing is committed until you have read the whole diff and said yes; you approve the run as a whole, never edit by edit. The sync proposes no release gate: every release gate except `spec_released` is derived, and the release's coordinator closes it on its own, so the sync never asks you to flip `spec_develop_done` and never invokes `lazy-spec.flip-gate` for a release. If a document's `spec_stage` is plainly wrong against the code (for example a design still `draft` for a feature that has fully shipped), it proposes the correction the same way and applies it through `lazy-spec.set-stage` only on your yes. After the run it executes `/lazy-spec.audit` and reports its findings next to the diff without fixing them. The checkpoint `.state/lazy-spec.sync-<product>.json` is rewritten as part of the same uncommitted change set, so it rides in the commit you approve. A first sync with no checkpoint, or a run with `--full`, compares every document with the current code instead of only what the commit window touched.
 
 Statuses follow the code the same way the text does. After the documents are rewritten and the new assets created, the sync marks done every design-only, not yet released asset whose described behaviour the code implements in full: its documents reach `approved` (a document parked at `deferred` first goes back to `draft`; a `cancelled` one is left alone), `spec_design_done` and `spec_released` close with their `_at` stamps, a line in the folder-note's `# History` records that the code implements the asset, and `spec_state` reads `done`. This creates no release, opens none and sets no version tag — it only records that the code exists. An asset that is only partly implemented (reported as partial, with what is missing) keeps every status it has, and so do a cancelled asset, an asset you answered `leave` for, and an asset that has no status folder-note yet (the sync scaffolds the note and the next run marks it). All of this stays in the same uncommitted change set you approve with the diff. The normal route for an asset you plan to ship stays the release in Steps 4 and 6, which also gives it a version tag.
 
-That `spec_plan_done` check is `sync-with-code`'s own readiness gate, not something the underlying `flip-gate` primitive enforces on its own. While the release's plan gate is still open, sync doesn't propose the flip at all — it reports the release as held at its plan gate instead.
-
-**Verification gate:** the release note reads `spec_develop_done: true`, and `spec_tests_passing: true` once its test report is accepted.
+**Verification gate:** the release note reads `spec_develop_done: true` — closed by the release's coordinator, not by the sync — and `spec_tests_passing: true` once its test report is accepted.
 
 To sync just this one asset, run `/lazy-spec.sync-with-code <asset>` (a status folder-note path, an asset directory, or `<product> <product-relative-path>`) instead of the bare product key. Asset mode always runs full on that one asset against its owning product's code, reconciles the documents the asset carries and its folder-note précis the same way, and writes no checkpoint. A bug asset is accepted too. Other scopes are the whole tree (no argument, every code-bound product) or a product together with the products nested under it.
 
@@ -154,21 +152,24 @@ Run `/lazy-spec.audit <product>` periodically to catch drift: missing stage mirr
 ```mermaid
 %%{init: {'themeVariables':{'background':'transparent','primaryColor':'#1e3a5f','primaryBorderColor':'#4a90e2','primaryTextColor':'#fff','lineColor':'#4ae290','actorBkg':'#1e3a5f','actorBorder':'#4a90e2','actorTextColor':'#fff','actorLineColor':'#4a90e2','signalColor':'#4ae290','signalTextColor':'#000','noteBkgColor':'#5f4a1e','noteBorderColor':'#e2a14a','noteTextColor':'#fff','labelBoxBkgColor':'#5f4a1e','labelBoxBorderColor':'#e2a14a','labelTextColor':'#fff','loopTextColor':'#e2a14a'},'sequence':{'diagramPadding':5,'useMaxWidth':true}}}%%
 sequenceDiagram
-  participant creator as lazy-spec.create-asset
-  participant stager as lazy-spec.set-stage
-  participant gater as lazy-spec.flip-gate
-  participant release as Release
-  participant syncer as lazy-spec.sync-with-code
-  participant asset as Asset
+  participant operator as Operator
+  participant createAsset as lazy-spec.create-asset
+  participant setStage as lazy-spec.set-stage
+  participant flipGate as lazy-spec.flip-gate
+  participant releaseCoordinator as Release coordinator
+  participant syncWithCode as lazy-spec.sync-with-code
 
-  creator->>asset: scaffold asset
-  creator->>asset: author asset content
-  stager->>asset: mark design approved
-  gater->>asset: set spec_design_done
-  release->>asset: include on Start release
-  loop each build
-    release->>release: revise architecture, build, test
-  end
-  syncer->>release: propose spec_develop_done
-  release->>asset: set spec_released on Publish
+  operator->>createAsset: create the asset
+  createAsset-->>operator: asset scaffolded and authored
+  operator->>setStage: mark the design approved
+  setStage-->>operator: design approved
+  operator->>flipGate: close spec_design_done
+  flipGate-->>operator: spec_design_done closed
+  operator->>releaseCoordinator: tick Start release
+  Note over releaseCoordinator: release builds and tests the product
+  operator->>syncWithCode: reconcile code reality
+  syncWithCode-->>operator: spec matches the code
+  releaseCoordinator->>releaseCoordinator: derive spec_develop_done
+  operator->>releaseCoordinator: tick Publish
+  releaseCoordinator-->>operator: asset spec_released set
 ```

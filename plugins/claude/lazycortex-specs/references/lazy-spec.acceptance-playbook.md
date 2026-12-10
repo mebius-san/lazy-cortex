@@ -18,7 +18,7 @@ A report entering review — opened by the `submit` call on its writing job's `D
 
 ## The test report's continuation
 
-- A release's `test-report.md` keeps the earlier cycle. The operator leaves comments on it through the ordinary review checkbox conveyor, or rejects it — via the review loop itself or via a `# Coordinator commands` entry: dispatch a continuation job to the SAME tester through the ordinary `dispatch-job`, with the bundle of `job-input <release-note> --label Test --continuation` (`lazy-spec.release-type.md`, "The input comes from one command"), with no `branch` and no `--allow-no-commit` (the tester commits nothing). The comments and the existing report ride in `context`; the tester re-runs the checks the remark touches and extends the report.
+- A release's `test-report.md` keeps the earlier cycle. The operator leaves comments on it through the ordinary review checkbox conveyor, or rejects it — via the review loop itself or via a `# Coordinator commands` entry: dispatch a continuation job to the SAME tester through the ordinary `dispatch-job`, with the bundle of `job-input <release-note> --label Test --continuation` (`lazy-spec.release-type.md`, "The input comes from one command"), with no `branch` and no `--allow-no-commit` (the tester runs on no branch and commits only its scenarios folder). The comments and the existing report ride in `context`; the tester re-runs the checks the remark touches and extends the report.
 - A new `DONE` re-submits the report; the cycle repeats until acceptance.
 
 ## Every continuation's bookkeeping
@@ -36,7 +36,7 @@ A report entering review — opened by the `submit` call on its writing job's `D
 ## Approve = end of work on the branch
 
 - Approving the report — for a `code-report.md`, the operator's accept decision, whose finalize removes the discussion block — is the terminal act.
-- Flip the gate that report answers for with `flip-gate --auto` once its condition holds (Chapter 4): the accepted `code-report.md` entry of the last implementation build together with its merged branch closes `spec_develop_done`; the accepted green `test-report.md` entry of the current build closes `spec_tests_passing`. A test run has no branch: approving `test-report.md` merges nothing.
+- Flip the gate that report answers for with `flip-gate --auto` once its condition in `lazy-spec.gate-rules.md` § 3, holds: `code-report.md` answers for `spec_develop_done`, `test-report.md` for `spec_tests_passing`. A test run has no branch: approving `test-report.md` merges nothing.
 - For a `code-report.md`, also merge the branch — for a release's build the `branch` of `build-registry get`, recorded as accepted with `build-registry close --outcome accepted`, and followed by `build-registry prune` once the merge succeeded — IF merging is permitted.
 - Merging is permitted when the expert's own `merge: auto` operational setting (`lazy-core.expert-runtime-schema.md` § Workspace) holds AND no rule layer in scope — vault doc, product rules, asset rules — overrides it to `ask`.
 - Permitted: run the merge yourself via `Bash(git merge <branch>)` against the daemon's base branch, ff or no-ff by what the merge actually resolves to, never forced.
@@ -46,11 +46,11 @@ A report entering review — opened by the `submit` call on its writing job's `D
 
 ## Branch as workspace
 
-- The report's implementation work lives on a job-scoped branch, enforced by the runtime whenever the dispatched expert carries `workspace: branch` (`lazy-core.expert-runtime-schema.md` § Workspace). The developer class is seeded with it (`lazy-spec.install` / `lazy-experts.install`); the tester is not — it commits nothing.
+- The report's implementation work lives on a job-scoped branch, enforced by the runtime whenever the dispatched expert carries `workspace: branch` (`lazy-core.expert-runtime-schema.md` § Workspace). The developer class is seeded with it (`lazy-spec.install` / `lazy-experts.install`); the tester is not — it runs on no branch and commits only its scenarios folder `trials/<product key>/`.
 - An ordinary asset: compute the branch name `spec/<product>/<folder>/<slug>` — slash-separated, the product's compound key as its own segment — from the asset's own token at the FIRST launch-checkbox dispatch, and pass it as the payload's `branch` field. Every continuation dispatch for the same asset passes that identical value back; the runtime's create-or-reuse check makes this idempotent, so never track whether the branch already exists.
 - The ordinary asset's name is RECOMPUTED, never persisted: renaming an in-flight asset (moving its folder, changing its slug) silently orphans the branch computed under the old name; no reconciliation exists for this.
 - A release: each build has its own branch, recorded by the build registry. Read the name with `build-registry open` for a new build and `build-registry get` for a continuation; never recompute it (`lazy-spec.release-type.md`, "Each build runs on its own branch").
-- A build's test run has no branch: the tester commits nothing.
+- A build's test run has no branch: the tester commits only its scenarios folder, on the tree it is given.
 - What happens to the branch after approve — merge, or something else — is the coordinator's call under the merge rules above, not a fixed script outcome.
 
 ## `branch` is a capability; only the coordinator activates it

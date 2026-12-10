@@ -12,9 +12,9 @@ source_skills:
   - lazy-html.guidelines-index
   - lazy-html.markup-guidelines
   - lazy-html.style
-last_regen: 2026-12-09
-source_sha: 51d4d1302a74d0183f454d89d5e37048c949c131
-surface_sha: 1c85e85729e61261cf06965a0534484ab46c9e4b6ae0d7d00f9ae2f9c380834f
+last_regen: 2026-12-10
+source_sha: 792caa2ac9d2cbfb2f2538660f237811a479bfaa
+surface_sha: b1a3aa2c17f0384895a67362997c2e42f4cb88f6f3fed9ac3714e51b459465af
 ---
 # Markup discipline: one canon for pages, templates and CSS
 
@@ -92,7 +92,7 @@ The style rule fixes when each check runs, so that scope matches the moment of t
 1. **After every task or fix:** `bash ./cli/chk-html all <file> -q`, both phases on the files just edited. When more than three files in one directory changed, point it at the directory instead. Every finding is fixed before moving on, including ones that were there before the edit.
 2. **When the implementation is complete, after each cycle of review and fixes, and before any commit:** `bash ./cli/chk-html all -q` from the project root, with no path.
 3. **The guideline review:** `bash ./cli/chk-html review`, covered below.
-4. **The final gate:** once, when all work is finished and nothing is left open, the whole-project run again. Claude reads its full output rather than a filtered view. Green means exit 0 and a `Success` summary line from every phase, because the `hcf` phase reports its findings in the summary line, not in its exit status.
+4. **The final gate:** once, when all work is finished and nothing is left open (the implementation is complete, the review has run as many rounds as the rule of the session or the job calls for, and every fix is done), the whole-project run again. It never follows a single task, a single fix or one review round. Claude reads its full output rather than a filtered view. Green means exit 0 and a `Success` summary line from every phase, because the `hcf` phase reports its findings in the summary line, not in its exit status.
 
 A project that ships its own check aggregator can declare it through the `html.check_cmd` setting. That command then replaces `chk-html` at every step above, the review included; the order stays the same.
 
@@ -105,7 +105,7 @@ The checkers prove form. They cannot tell whether a purpose comment states a pur
 - One review carries the whole canon, so it runs per unit of work, not per edit. It is recommended at the end of a logical piece of work and after a subagent cycle that produced substantial markup. It is mandatory at the end of a full cycle of planned work: a plan whose last step skipped the review is not finished.
 - By default the review looks at the working tree against `HEAD`. For work with intermediate commits Claude passes `--base <ref>` naming the commit the work started from, so the whole unit is reviewed together.
 - A pending review is never left undecided. Either the agent is dispatched, or, when it cannot be dispatched in the current context, Claude asks you what to do with that scope. Mentioning the pending review in a summary does not count.
-- While the review reports even one finding, in old code or new, only you close it. Claude reports the findings and waits; it does not declare them pre-existing or acceptable on its own.
+- The review runs as many rounds as the rule of the session or the job calls for. Claude does not stop after one round on its own judgment, and it does not declare findings pre-existing or acceptable to get out of one.
 
 ### Rules that bind Claude's behaviour
 

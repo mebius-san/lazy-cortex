@@ -19,13 +19,13 @@ Seven system documents live loose beside the level note, and nowhere else — fi
 - **`ui-design.md`** (`system-ui-design`) — optional, **product roots only**. The product's shared look: its design system, the screen patterns that recur across assets, the navigation skeleton the assets' screens attach to — the document each asset's own `ui-design.md` refines, the way an asset design refines the product design. The catalog root never carries one: no `Write ui-design` row hangs there and its gate reads closed on absence like any optional document. No level gate takes part in the level note's paint either way: a level note keeps the icon and colour it was given when it was created, and the iconize registry reads none of the five gates (`lazy-spec.config-protocol.md` § Icon and colour).
 - **`tech.md`** (`system-tech`) — optional. A narrow document of the level's technical requirements and infrastructure decisions: stack, platforms, runtime floors, external dependencies, constraints, boundaries, the unit-test framework with the command that runs it, and at a product root only what differs from the content-root document. It is not a mirror of the code, not a description of how the code is arranged, and never a list of functions, verbs or files; `/lazy-spec.sync-with-code` rewrites every statement in it the code contradicts and adds a stack-level fact the code introduces.
 - **`architecture.md`** (`system-architecture`) — optional, **product roots that own releases only** (the outermost product in its chain whose record declares a `source`). The standing document of how the product's code is arranged — module boundaries, dependency direction, the contracts between parts — the one document every release build starts from. It is kept current with the approved designs on this note, by the `Revise architecture` row, and a release starts only once it is approved later than every design the release carries (`lazy-spec.release-owner-playbook.md` § 2 and § 4); no build revises it. No asset carries an `architecture.md` of its own. It feeds no level gate.
-- **`test-plan.md`** (`system-test-plan`) — optional, **product roots that own releases only**. How the product is tested at all: how its environment is brought up, which regression runs on every release, what counts as a smoke test. It covers the deployed product only: unit tests are the implementer's work inside a build, their framework and command are named in `tech.md`, and their place in the code in `architecture.md`. The release's tester composes each release's own test plan from it, from the included assets' test cases and from the regression. It feeds no level gate.
+- **`test-plan.md`** (`system-test-plan`) — optional, **product roots that own releases only**. How the product is tested at all: how its environment is brought up, what counts as a smoke test, and the menu of product parts the regression is chosen from — each release runs only the parts it changes and what directly depends on them. It covers the deployed product only: unit tests are the implementer's work inside a build, their framework and command are named in `tech.md`, and their place in the code in `architecture.md`. The release's tester composes each release's own test plan from it, from the included assets' test cases and from the regression of the parts the release changes. It feeds no level gate.
 
 A product's `releases/` folder sits beside these documents and outside the container tallies: a release is the product's unit of implementation, never one of its unfinished assets. The folder's own group note counts the releases instead — their total, then the released, open and cancelled ones.
 
 ## 1. Stage promotion runs before any gate is evaluated
 
-On every wake, before evaluating a single gate or checkbox: each system document whose `review_result` reads `approved` or `approved-with-concerns` while its `spec_stage` still reads `draft` is promoted by one `"${LAZYCORTEX_PYTHON:-python3}" <specs-cli> promote-approved <level_note>` call, its `touched_paths` folded into the wake commit. No history line lands.
+On every wake, before evaluating a single gate or checkbox: each system document whose `review_result` reads `approved` or `approved-with-concerns` while its `spec_stage` still reads `draft` or `empty` is promoted by one `"${LAZYCORTEX_PYTHON:-python3}" <specs-cli> promote-approved <level_note>` call, its `touched_paths` folded into the wake commit. No history line lands.
 
 This ordering is not a preference. Gates below are derived from stage, so a gate evaluated before the promotion reads the stale value and stays shut on a document the review already accepted — the exact way a level document sits approved-but-unstaged forever when nothing promotes it.
 
@@ -35,21 +35,7 @@ A document already `approved` whose review reopens keeps its stage: nothing move
 
 ## 2. The gates are derived, all five of them
 
-| Gate | Closes when |
-|---|---|
-| `spec_vision_done` | `vision.md` exists and its stage is `approved` |
-| `spec_use_cases_done` | `use-cases.md` is ABSENT, or exists at stage `approved` |
-| `spec_design_done` | `design.md` is ABSENT, or exists at stage `approved` |
-| `spec_ui_design_done` | `ui-design.md` is ABSENT, or exists at stage `approved` |
-| `spec_tech_done` | `tech.md` is ABSENT, or exists at stage `approved` |
-
-**A parked document holds its gate open.** `deferred` is neither absent nor approved, so a `use-cases.md` / `design.md` / `ui-design.md` / `tech.md` sitting parked leaves its gate false exactly as a draft does — the level owes the document, the operator has simply set it aside. A parked `vision.md` leaves `spec_vision_done` false the same way.
-
-**Only `vision.md` is owed.** The other four gated documents are optional, and an optional document a level never wrote is not an open obligation — it is a level that does not need one. So an absent `use-cases.md` / `design.md` / `ui-design.md` / `tech.md` closes its gate exactly as an approved one does, and only the middle state — the document exists and its stage is anything other than `approved` — holds the gate open. A level with nothing but an approved vision therefore reads all five gates closed, which is the honest reading of it: nothing is owed. `vision.md` is the one exception, mandatory at both levels, so its absence never closes anything.
-
-Every one of them is derived: the coordinator flips it itself with `flip-gate --auto` the instant the condition holds, and there is no operator signal for any of them. `architecture.md` and `test-plan.md` have no gate: their stage is promoted by § 1 and their `Review` rows hang by § 3, and nothing in the ladder waits on them. `spec_design_done` shares its name with the asset-level gate of the same name; they are different objects on different notes, and nothing that reads asset gates ever reads a level note.
-
-**Downward reconciliation.** A gate already closed goes stale the moment its document appears at a stage other than `approved` — a freshly seeded document, a parked one. Turn it back off with `flip-gate --off --auto` and re-run the upward checks against the fresh state in the same pass, so a dependent checkbox disappears that same cycle rather than a tick later. Seeding one of the four optional documents therefore OPENS its gate, and the gate closes again when the review approves it — the gate tracks the document's own state, never the fact that work once started.
+What closes each level gate, when it goes back off and why an absent optional document closes its gate are `${CLAUDE_PLUGIN_ROOT}/references/lazy-spec.gate-rules.md` § 5's. Evaluate the five gates — `spec_vision_done`, `spec_use_cases_done`, `spec_design_done`, `spec_ui_design_done`, `spec_tech_done` — against it on every wake after § 1, because the launch rows of § 3 read them. Flip each with `flip-gate --auto` and `--off --auto`; there is no operator signal for any of them. `architecture.md` and `test-plan.md` have no gate: their stage is promoted by § 1 and their `Review` rows hang by § 3, and nothing in the ladder waits on them.
 
 **Halt.** `spec_halted: true` takes every checkbox row down and silences every enactment, but never the five gate booleans themselves and never a `# Coordinator commands` block.
 
@@ -84,7 +70,7 @@ The same verb lays the whole `# Gates` section out, your `Write` rows included: 
 
 **Seed-then-start.** The single mechanic for every `Write` row: a tick is never a writer job. Seed the one document with `"${LAZYCORTEX_PYTHON:-python3}" <specs-cli> seed-doc <product> <level-note-path> --doc <name>:<type>` — or `"${LAZYCORTEX_PYTHON:-python3}" <specs-cli> seed-doc --root <level-note-path> --doc <name>:<type>` on the catalog root, which belongs to no product — from the type's template chain at stage `empty`, move it to `draft` with `"${LAZYCORTEX_PYTHON:-python3}" <specs-cli> set-stage <doc> draft`, because a writer is about to work on it and `empty` means nobody has, and then open its review at the writer round with `Skill(lazycortex-review:lazy-review.start, "<doc>")` at once, whether or not the level note carries source requests, so the class's main writer works round 1 from the requests when there are any and from the approved level documents above it — the level's `vision.md`, and the content root's and enclosing products' system documents its research aspect reads every time. The coordinator never waits for the operator to write a first draft; an operator who edits the document does so during the review, as an ordinary operator edit.
 
-No row of this ladder dispatches an expert job — `Revise architecture` included, which opens a review at the writer round (`lazy-spec.release-owner-playbook.md` § 4). `dispatch-job` and `cancel-job` are not in this coordinator's verb set, and a row that seems to need one has been misread.
+No row of this ladder dispatches an expert job — `Revise architecture` included, which opens a review at the writer round (`lazy-spec.release-owner-playbook.md` § 4). The common verb set leaves `dispatch-job` and `cancel-job` to the asset coordinator (`lazy-spec.coordination-playbook.md`, "The closed verb set"), so a row here that seems to need one has been misread.
 
 ## 4. Where the level's documents come from and what they may not do
 
@@ -114,7 +100,7 @@ A re-approved `vision.md` or `design.md` of this level changes no asset, wakes n
 
 Rewrite `# Status brief` on every wake — two to four sentences of plain product-language narration: what state this level is in, why it is stalled if it is, what happens next. State, never a synopsis of a document, never wake mechanics, never engine vocabulary. A level whose `vision.md` is still empty says so: the operator writes the vision and then ticks `Review vision.md`. Keep the HTML-comment explainer line under each section's protected tag in place and write below it.
 
-On a product that owns releases the brief also shows the current release: its version, its rung and its last build, the `staging` address when there is one, what waits for the operator (`Start release` with the delta's members, or the release's `Build` / `Test` / `Publish` / `Rebuild`), and what waits outside the release — the approvals that would come in on `Rebuild`, the assets held back from the delta and why.
+On a product that owns releases the brief also shows the current release: its version, its rung and its last build, the `staging` address when there is one, what waits for the operator (`Start release` with the delta's members, or the release's `Build` / `Test` / `Publish` / `Rebuild`), and what waits outside the release — the approvals that would come in on `Rebuild`, the assets held back from the delta and why. These facts lift the two-to-four sentence bound above, and the brief stays a summary of them: one line each, never a copy of the release's reports.
 
 ## 8. Questions and commands
 
@@ -124,7 +110,7 @@ When a decision does not follow unambiguously from this playbook and the rule la
 
 ## 9. Rule layers
 
-From the most general to the closest, on WORKFLOW the closest wins; on PROCEDURE and INVARIANTS (the verb set, the pen surfaces, the trigger list, halt, the reconciliation discipline) this playbook wins:
+From the most general to the closest, on WORKFLOW the closest wins. The verb set is the common playbook's (`lazy-spec.coordination-playbook.md`, "The closed verb set"), catalog-only list included. On the other PROCEDURE and INVARIANTS (the pen surfaces, the trigger list, halt, the reconciliation discipline) this playbook wins:
 
 1. This playbook.
 2. The vault-wide operator doc at `spec.coordination_rules`.

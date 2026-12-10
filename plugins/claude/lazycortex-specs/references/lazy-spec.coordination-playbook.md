@@ -18,9 +18,9 @@ Slices beside this file name their origin in their opening line. The coordinator
 - Every gesture in the trigger list reaches the coordinator only as a commit the operator already pushed and this checkout's daemon already pulled on a prior iteration. No dirty-tree signal exists here: an uncommitted edit in the operator's checkout is invisible.
 - The coordinator's answers travel back the same way: a commit under its own bot identity, pushed by the daemon, pulled by the operator (or their vault's sync) before they see it.
 
-**Triggers — the closed set of things that wake the coordinator:**
+**Triggers of the asset coordinator.** The closed set of wake tokens is `spec_keys.CoordinatorTrigger` in `bin/spec_keys.py`; `bin/coordinator_dispatch.py` resolves which one a wake carries. The slots below are the asset note's. `asset-approved`, `release-published` and `doc-landed` wake a level note only, and `lazy-spec.catalog-playbook.md` § 5 says what they do there:
 
-1. A commit by a non-`@bot.` author that reached this checkout and touches the asset's folder outside an active review: the status note itself, or — on a grouped tick naming several changed members — a sibling doc that does NOT carry `review_active: true` (operator decision 2026-08-15: a sibling under active review is the review loop's business until its review ends — the moment trigger 6 covers). A commit deleting a sibling doc counts: the `lazy-spec.coordinator-deletes` routine wakes the asset's status note as an operator edit. A deleted whole asset folder wakes the owning product's level note instead. § Self-suppression below says why a bot-authored commit never re-triggers.
+1. A commit by a non-`@bot.` author that reached this checkout and touches the asset's folder outside an active review: the status note itself, a markdown attachment carrying `spec_doc_type` (whoever put it there), or — on a grouped tick naming several changed members — a sibling doc that does NOT carry `review_active: true` (operator decision 2026-08-15: a sibling under active review is the review loop's business until its review ends — the moment trigger 6 covers). A commit deleting a sibling doc counts: the `lazy-spec.coordinator-deletes` routine wakes the asset's status note as an operator edit. A deleted whole asset folder wakes the owning product's level note instead. § Self-suppression below says why a bot-authored commit never re-triggers.
 2. *(No longer this coordinator's.)* Request routing reaching the terminal review group is `spec.catalog-coordinator`'s wake, on the catalog root's level note — Chapter 9. The number is kept so the others keep their names.
 3. A non-empty `# Coordinator commands` section on an asset folder-note.
 4. A ticked answer to one of the coordinator's own `[!question]` callouts.
@@ -36,7 +36,7 @@ Slices beside this file name their origin in their opening line. The coordinator
    - It wakes REGARDLESS of the sibling commit's author (the same per-transition exemption as trigger 5): a commit that never touches `review_result` carries no transition, so no author check is needed.
    - An operator's prose edit of a sibling reaches THIS coordinator via trigger 1 only once the sibling is no longer `review_active: true`; while the review is active neither trigger fires, and trigger 6 is the moment the wake resumes.
 7. `lazy-spec.drive` invoking it directly in the no-daemon session mode.
-8. A wake hop from another note (`lazy-spec.launch-checkbox-protocol.md` § Wake hops between notes). Both hops still enact every ticked row on the note, as every wake does (Chapter 5).
+8. A wake hop from another note (`lazy-spec.launch-checkbox-protocol.md` § Wake hops between notes). Each of the three hops below still enacts every ticked row on the note, as every wake does (Chapter 5).
    - `release-start` on a release's own note. Raised by the product coordinator after `Start release`; when the product's `architecture.md` turns `approved` while the release is open; on an `asset-approved` wake naming an approved asset that is not a member while `release-delta` reports `architecture.behind` empty (no `architecture.md` file, or the rules waive it and the call carries `--no-architecture`); and by the dispatcher when a `review_result` turns approved on a stage-bearing document of a member of the open release, and when a member's `spec_cancelled` changes value. Action: reconcile the release's rows — with the plan rollbacks and the pre-build intake of new delta members the release playbook runs on the wake that sees them — rewrite `# Status brief`, write `spec_state`, dispatch nothing.
    - `state-recheck` on an asset's status note, a release's included, raised by the `recheck-state` verb, which the spec doctor runs when the audit finds the asset's `spec_state` contradicting its documents or gates. Action: re-read the asset's state, rewrite `# Status brief` and `spec_state` by the value table, dispatch nothing.
    - `release-member` on the note of an asset a release carries, raised after the release's scaffold, refresh, publish, cancel or un-cancel commit repainted it. Action: re-read the asset's state, rewrite `# Status brief` and `spec_state`, dispatch nothing.
@@ -47,7 +47,7 @@ Slices beside this file name their origin in their opening line. The coordinator
 
 Not a wake: a no-op tick (nothing changed the coordinator cares about), and automation on a halted asset — halt silences automation, not the trigger check; a halted asset's own automation stays dormant per § Halt below.
 
-**Self-suppression.** The commit-author check that gates trigger 1 compares the folder-note's changed-file author against the `@bot.` substring — the convention every bot identity of this plugin uses (`lazy-spec.flip-gate@bot.invalid`, `lazy-spec.gate-tick@bot.invalid`, the coordinator's own `spec.coordinator@bot.invalid`). An author whose email contains `@bot.` never re-triggers the coordinator on its own write.
+**Self-suppression.** Trigger 1 fires only for a commit by an author whose email lacks the `@bot.` substring. Every bot identity of this plugin carries it, the coordinators' own included, so no write of the coordinator re-wakes it. The check is code: `coordinator_dispatch._has_operator_authored_recently` in `bin/coordinator_dispatch.py`, which also finds an operator commit buried under later bot commits and skips commits marked `Lazy-Watch: skip`.
 
 **Where the two job markers live.** Neither is frontmatter.
 
@@ -55,19 +55,20 @@ Not a wake: a no-op tick (nothing changed the coordinator cares about), and auto
 - An operator hand-editing a folder-note cannot break the mutex or lose a live job's record; setting or clearing a marker costs no commit, so only content — payload, `# History` lines, gates — lands in git.
 - Read them back with `note-check`, whose result carries the note's `job_markers` entry.
 
-**One active job per asset.** The coordinator runs at most one job per asset at a time, as the launch-checkbox ladder runs one active expert job per asset (`active_job`). A second trigger while a coordinator job is active on that asset waits for it to finish; never dispatch a concurrent one.
+**One coordinator job per note.** The coordinator runs at most one job per note at a time; `coordinator_dispatch` in `bin/coordinator_dispatch.py` enforces it. A wake that arrives while a coordinator job runs is not queued: the note keeps one `pending_wake` flag, and when the job ends the dispatcher resolves the wake again from the note's current state. A change the running job already read raises nothing more.
 
 **Hard invariants — unchanged by the coordinator's arrival:**
 
 - The in-asset ladder (gates, checkboxes, dispatch, polling, halt) stays governed by the primitive verbs; the coordinator drives it through them, never bypasses them.
-- One active expert job per asset (`active_job`): never queue a second job while one is outstanding. Every `dispatch-job` against an asset — a release's `Build` and `Test`, the build a `Rebuild` tick owes, a continuation of the acceptance cycle, a cascade fold — is followed at once by `mark-job <note> active {checkbox: <label>, expert, job_id}`; while `active_job` is set no second job is dispatched, and the due one waits for the `job-done` wake. The coherence check is the one job tracked elsewhere, in `coherence_jobs` (Chapter 19), dispatched by `coherence-dispatch`, never by `dispatch-job`.
-- Halt (`spec_halted: true`) stops every automation layer on top of the gates — checkbox dispatch, cascade dispatch, coordinator-driven automation — never the five gate booleans themselves, and never `# Coordinator commands` (an operator gesture always runs, halted or not — Chapter 7).
-- Gates do not gate themselves. `flip-gate` flips whichever gate it is called on, unconditionally; its one refusal is a cancelled asset (`spec_cancelled: true`), which accepts only the un-cancel `spec_cancelled --off`. No precondition table survives inside the primitive (`lazy-spec.lifecycle-protocol.md` → "The single mutation channel"). The ORDER of the ladder is the coordinator's own responsibility, held by its reading of the type playbook and enforced by nothing else: an out-of-order forward flip lands silently with its `spec_<gate>_at` stamp, and nothing journals it.
+- One active expert job per asset (`active_job`), and `mark-job` right after every `dispatch-job` — `lazy-spec.launch-checkbox-protocol.md` § Dispatch, "Guards". No code refuses a second job, so this guard holds only if every dispatch follows it.
+- Halt (`spec_halted: true`) stops every automation layer on top of the gates — checkbox dispatch, cascade dispatch, coordinator-driven automation — never the gate booleans themselves, and never `# Coordinator commands` (an operator gesture always runs, halted or not — Chapter 7).
+- Gates do not gate themselves. `flip-gate` checks no readiness condition and no ladder order; both are the coordinator's, per `lazy-spec.gate-rules.md`, because an out-of-order forward flip lands silently with its `spec_<gate>_at` stamp and nothing journals it.
 - "One active feature — one active change" is NOT an invariant. A new change may cancel or modify an older one in flight; which is the coordinator's call (the `change` type playbook's conflicting-changes rule).
 
-**The closed verb set.** The coordinator acts ONLY through these primitives, every call auditable through its own commit:
+**The closed verb set.** The coordinator acts ONLY through these primitives, every call auditable through its own commit. This set is the one source for both coordinators; a catalog or type playbook names a verb only to say when it runs.
 
-- `flip-gate` (including `--off` / `--halt`), `dispatch-job`, `cancel-job`, `submit` / `stop` (lazy-review);
+- Both coordinators: `flip-gate` (including `--off` / `--halt`), `submit` / `stop` (lazy-review);
+- The asset coordinator only: `dispatch-job` and `cancel-job`. The catalog coordinator dispatches no expert job: a row that seems to need one has been misread;
 - `note-history` — the one door into `# History`: the coordinator supplies the text, the verb picks the day group and the bullet; no persona and no code composes a history line by hand;
 - the note-owning verbs that write frontmatter and sections under validation (`set-stage`, `promote-approved`, `note-set-key`, `note-check`), the pen's own commit (`commit-note`), and the three coherence verbs (`coherence-dispatch`, `coherence-resolve`, `coherence-dismiss` — Chapter 19).
 - Never hand-edit a folder-note's YAML or body with a text editor: every mutation is a verb call, validated, logged and auditable.
@@ -87,14 +88,14 @@ None of the five lands through a primitive verb or commits itself: land them wit
 **What the coordinator never touches, ever:**
 
 - Launch checkboxes — it never ticks one. Ticking is exclusively an operator gesture (or, in `lazy-spec.drive`'s no-daemon mode, the operator's spoken word translated into a tick by the orchestrator on their behalf — still their decision).
-- A frontmatter field or body section it does not own per the layout protocol's canonical-writer table.
+- A frontmatter field or body section it does not own — the folder-note sections and their writers are `lazy-spec.status-note-protocol.md` Part 4 (asset note) and Part 4b (level note).
 - Another asset's or another expert's document body, outside the verbs above (a cascade fold, a proposal materialization and a few other named exceptions are still verb calls, never freehand edits).
 
 **Automation "by rule" is still verb calls, not new state.**
 
 - Local rules say a step runs automatically: call `dispatch-job` directly; never tick a checkbox on the operator's behalf.
 - A launch checkbox left hanging by a rule-driven dispatch: reconciled away by the ordinary reconciliation pass like any stale checkbox (an active-job guard removes it; nothing journals the removal).
-- An operator's tick racing a rule-driven dispatch of the same work is safe: dispatch is deduplicated by key (one dedup key → one job, whichever caller fired first).
+- An operator's tick racing a rule-driven dispatch of the same work is safe: the dispatch carries a dedup key (`lazy-spec.launch-checkbox-protocol.md` § Dispatch, "Dedup key").
 - No suppression flag is ever materialized in frontmatter for this; the checkbox flickering visible-then-gone for one tick is accepted.
 
 ### The architectural turn — the coordinator owns the folder note
@@ -162,39 +163,10 @@ Make no decision without having read the rules layers bearing on it.
 
 ## 4. Gates as a mechanism
 
-This chapter is the gate MACHINERY only — the booleans, their order, what a flip costs, how one goes back off. WHAT closes a gate on a given asset is the type playbook's to say; this chapter never repeats it.
+This chapter is the gate MACHINERY only — how a flip runs, how a gate goes back off, what halts it. Which gates a note carries, their ladder order, what closes each and which are derived, and every `flip-gate` refusal are `${CLAUDE_PLUGIN_ROOT}/references/lazy-spec.gate-rules.md`, which your input carries; every flip you make is judged against it, and `flip-gate` checks none of it but the refusals.
 
-**The six gates, in order:** `spec_design_done` → `spec_plan_done` → `spec_develop_done` → `spec_tests_passing` → `spec_built` → `spec_released`, plus the `spec_cancelled` overlay, which freezes every gate in both directions while `true` (only the un-cancel `spec_cancelled --off` passes).
-
-- Only a `release` note carries all six. Every other asset type is design-only: its note carries `spec_design_done`, `spec_released` and `spec_cancelled`; the four middle keys are absent (`flip-gate` refuses to turn one on there).
-- A design-only asset's `spec_released` is set by the release that ships it (`lazy-spec.release-type.md`), never by this coordinator — except on a `research` asset, where the approval of `research.md` closes it, and in a spec-only product, where the operator's word does (Chapter 17).
-- A forward flip needs its predecessor true — a rule the coordinator holds, never the primitive: `flip-gate` checks no predecessor and lands an out-of-order flip silently (Chapter 1's invariants).
-- A flip back OFF (`--off`) needs no precondition. Both directions are refused while the asset is cancelled, the un-cancel `spec_cancelled --off` alone excepted.
-- Section keys and gate names are the ones the frontmatter carries; they never change with the decision layer, and no type invents a seventh.
-
-**Who closes which gate.**
-
-- `spec_design_done` — the TYPE playbook, which names the document and stage its gate turns on. On a release note it is true from creation.
-- `spec_plan_done`, `spec_develop_done`, `spec_tests_passing` exist on a release note only and are the release playbook's:
-  - the plan gate: the settled plan — `code-plan.md` `approved` or `cancelled`, or the code plan waived in the owner's `# Coordinator rules`;
-  - the development gate: `code-report.md` accepted — `review_result` `approved` or `approved-with-concerns`, `review_active` not `true` — while it holds the `#### build <spec_impl_build>` entry, and the branch `build-<spec_impl_build>` merged;
-  - the tests gate: `test-report.md` accepted the same way while it holds the current build's entry, that entry green.
-  - A report journal carries no stage, so its verdict is never compared with a build key: `lazy-review.submit` clears an older verdict, and a verdict present after the build's report was submitted belongs to that build.
-  - Every release is tested by default. A product that waives testing with a line in its `# Coordinator rules` gets no `Write test-plan` or `Test` row and no tester job, and the release's `spec_tests_passing` closes together with `spec_develop_done`.
-  - What a build does and how the implementer orders material from the product's specialists: the release playbook's (`lazy-spec.release-type.md`, "The build"); what a test run does: the testing stage's (`lazy-spec.test-job.md`).
-- `spec_built` exists on a release note only and closes once `spec_tests_passing` is closed and the branch `build-<spec_impl_build>` is merged.
-  - The four close in ladder order only: `spec_develop_done` only while `spec_plan_done` is closed, `spec_tests_passing` only while `spec_develop_done` is, `spec_built` only while `spec_tests_passing` is. A `code-plan.md` returned to `draft` keeps every later gate down, even while an earlier build's report and branch would satisfy them.
-  - `release-publish` refuses a release whose `spec_plan_done` is not `true`, beside its other refusals (`lazy-spec.release-type.md`, "Release and Publish").
-- `spec_released` — on a release, and on each member of its `spec_includes` that `release-publish` releases — is set by that release's `Publish` tick, together with the version tag.
-  - A cancelled member is skipped.
-  - A member whose start document is not `approved`, or whose start document or `ui-design.md` was approved after `spec_impl_build_at`, gets the tag and stays unreleased: a re-approved member whose note reads `spec_design_done: true` is painted `awaiting-release`; every other one keeps the `spec_state` its own coordinator painted (`lazy-spec.release-type.md`, "Release and Publish").
-  - It is the readiness flag: `true` means published and ready for a downstream consumer; absent or `false` means not ready.
-
-**Derived versus human-signal.**
-
-- Every gate but `spec_released` is DERIVED, computable from state the coordinator reads: sibling doc stages and the owner's `# Coordinator rules` for the design and plan gates; a report's review verdict, its journal entry for the build the keys name and a merged branch for `spec_develop_done`, `spec_tests_passing` and `spec_built`.
-- A derived gate: flip it with `flip-gate --auto` the instant its condition holds, and with `flip-gate --off --auto` the instant it stops holding; no operator input.
-- `spec_released` is the one human-signal gate: the `Publish` tick's write through `release-publish`, the one operator gesture of the whole ladder.
+- A refused flip carries its `reason` (`lazy-spec.gate-rules.md` § 6); act on it as that section says.
+- Section keys and gate names are the ones the frontmatter carries; they never change with the decision layer, and no type invents another.
 
 **Stage promotion runs before any gate is evaluated.**
 
@@ -208,26 +180,14 @@ This chapter is the gate MACHINERY only — the booleans, their order, what a fl
 - A commit touching it DOES wake you, as an ordinary operator edit on the status note: put the gates, the `# Status brief` and the launch rows in order around it.
 - It never raises a doc-transition off its own verdict, and you never edit the parked document itself.
 
-**Downward reconciliation.**
+**Downward reconciliation.** Watch on every wake for a closed gate whose condition stopped holding, and for a re-approved start document of a released asset; `lazy-spec.gate-rules.md` § 3 names both. A downward flip commits atomically; then re-run the upward checks against the fresh state at once, so a dependent checkbox disappears the same cycle. Inside an open release, a re-approval of an included asset's document reaches the build through `Rebuild` (`lazy-spec.release-type.md`), whose tick rolls back what the change touched; contradictions between documents are caught by the coherence check after approval (Chapter 19).
 
-- A gate already true goes stale when the thing that closed it stops holding — a governing document reappears at a stage other than `approved`, or a release's build is reopened. WHICH conditions count as a regression for a gate is the playbook that closed it.
-- Watch for that on every wake; flip the gate back off (`--off`, auto) the moment it fires.
-- A downward flip commits atomically; then re-run the upward checks against the fresh state at once, so a dependent checkbox disappears the same cycle.
+**Halt.** `spec_halted: true` silences every automation layer built on the gates — checkbox dispatch, cascade dispatch, rule-driven dispatch — never the gate booleans themselves and never `# Coordinator commands`. A halted asset still reads its gates truthfully and stops acting on them.
 
-**A re-approved start document of a released asset.** The start document of a released asset of any type but `research` is re-approved — its `design.md`, or a bug's `bug.md` — so that its `spec_approved_at` (restamped on every re-approval, the stage staying `approved`) sits above the note's `spec_released_at`: turn that asset's `spec_released` off with `flip-gate --off --auto`. The asset re-enters the delta and waits for the next release with its new document; the released version keeps the tag it shipped with.
+**A cancel the verb did not make.** `spec_cancelled` is written only through `flip-gate`, whose cancel and un-cancel carry the documents, the reviews, the job and the release members with the flag. A wake on a crossing of `spec_cancelled` the verb did not make is repaired by one `flip-gate` call in the direction of the hand edit, which finishes the crossing in place and leaves the flag as the operator wrote it (`lazy-spec.gate-rules.md` § 6). Name the repair in `# Status brief`.
 
-**A re-approval lowers nothing else.**
-
-- A re-approved document never moves the stage of another document and never turns off a gate another document closed: a `ui-design.md` or a `test-plan.md` stays `approved` when its asset's `design.md` is re-approved; a `design.md` stays `approved` when its asset's `vision.md` is; an approved `research.md` stays `approved` when its research design is.
-- Contradictions between documents are caught by the coherence check after approval (Chapter 19).
-- Inside an open release, a re-approval of an included asset's document reaches the build through `Rebuild` (`lazy-spec.release-type.md`), whose tick rolls back what the change touched.
-
-**Halt.** `spec_halted: true` silences every automation layer built on the gates — checkbox dispatch, cascade dispatch, rule-driven dispatch — never the five booleans themselves and never `# Coordinator commands`. A halted asset still reads its gates truthfully and stops acting on them.
-
-**A cancel the verb did not make.** `spec_cancelled` is written only through `flip-gate`, whose cancel and un-cancel carry the documents, the reviews, the job and the release members with the flag. A wake on a crossing of `spec_cancelled` the verb did not make: repair it by running the verb, and name the repair in `# Status brief`.
-
-- **A cancel by hand** — `spec_cancelled: true`, yet a staged document of the asset is not at `cancelled`, or a review in the asset folder is still active. `flip-gate` refuses a second cancel on a cancelled asset, so lower the flag first and let the verb raise it: `"${LAZYCORTEX_PYTHON:-python3}" <specs-cli> note-set-key <asset_dir> spec_cancelled false`, then `"${LAZYCORTEX_PYTHON:-python3}" <specs-cli> flip-gate <asset_dir> spec_cancelled --auto --reason "<why>"`.
-- **An un-cancel by hand** — `spec_cancelled: false`, yet documents still carry `spec_cancelled_with_asset` or `spec_review_stopped_with_asset` marks, or the asset is a release beside another open release of the same owner. Raise the flag back with `note-set-key <asset_dir> spec_cancelled true`, then run `flip-gate <asset_dir> spec_cancelled --off --auto --reason "<why>"`. A refused un-cancel leaves the asset cancelled; `# Status brief` names the refusal's `reason`.
+- **A cancel by hand** — `spec_cancelled: true`, yet the cancel's work is left behind: `"${LAZYCORTEX_PYTHON:-python3}" <specs-cli> flip-gate <asset_dir> spec_cancelled --auto --reason "<why>"`.
+- **An un-cancel by hand** — `spec_cancelled: false`, yet documents still carry `spec_cancelled_with_asset` or `spec_review_stopped_with_asset` marks: `"${LAZYCORTEX_PYTHON:-python3}" <specs-cli> flip-gate <asset_dir> spec_cancelled --off --auto --reason "<why>"`. A refused un-cancel writes nothing; `# Status brief` names the refusal's `reason`.
 
 ## 5. Launch checkboxes as a mechanism
 
@@ -285,7 +245,7 @@ Rows that only queue one after another are not a contradiction: a tick waiting f
 
 **Ticking is an operator gesture, always.** The coordinator never ticks a box, on anyone's behalf, for any reason; a rule saying "run this automatically" is satisfied by calling `dispatch-job` directly (Chapter 1).
 
-**Dedup by key.** Dispatching a ticked box is a plain `dispatch-job` call deduplicated by the key `<note-path>:<label>` — the status note's repo-relative path plus the checkbox's own label, the shape `coordinator-dispatch` gives the coordinator's own job (`<note-path>:coordinator`). One key → one job, whichever caller fired first.
+**Dedup by key.** Dispatching a ticked box is a plain `dispatch-job` call with the bundle's `dedup_key` set as `lazy-spec.launch-checkbox-protocol.md` § Dispatch, "Dedup key" says; a repeat tick of the same box then queues no second job.
 
 **Where the implementation goes.**
 
@@ -406,6 +366,7 @@ An asset whose every stage-bearing document is parked this way reads as `spec_st
 - Never narrate the coordinator's own mechanics — which commit woke it, what that commit's subject said, which trigger fired.
 - Name documents and operator controls by their visible labels (`design.md`, the `Review design.md` checkbox); stay off engine vocabulary — gate keys, `spec_*` frontmatter names, `review_active`.
 - Nothing changed since the last wake: one sentence saying so is the whole brief.
+- A type playbook may name the facts its brief always carries. Those facts lift the two-to-four sentence bound and the one-sentence rule for that type, and the brief is still a summary of them: never a copy of a report, a journal entry or a document.
 
 A sound brief reads like: "`design.md` is an operator draft awaiting review — tick `Review design.md` to start the cycle; until the design is approved, the later stages stand still." The failure to avoid opens with the commit that woke the coordinator, retells the design section by section, confirms each recorded decision against it, and closes by observing that no gate moved.
 
@@ -415,10 +376,10 @@ A sound brief reads like: "`design.md` is an operator draft awaiting review — 
 
 **Operator communication.**
 
-- Only `[!question]` callouts with `- [ ]` options, dropped into the folder-note body, ending with the coordinator's own attribution as the callout's LAST quoted line: `> — spec.coordinator`, separated from the last option by a blank quoted line (`>`) — the block shape `lazy-core.markdown-dispatcher-callouts` § Where a question callout stands draws.
+- Only `[!question]` callouts with `- [ ]` options, dropped into the folder-note body, ending with the writing coordinator's own attribution as the callout's LAST quoted line — `> — spec.coordinator` or `> — spec.catalog-coordinator`, the set `note_ops.QUESTION_SIGNATURES` in `bin/note_ops.py` — separated from the last option by a blank quoted line (`>`). The block shape is `lazy-core.markdown-dispatcher-callouts` § Where a question callout stands.
 - A tick on one of those options is trigger 4 (Chapter 1): it wakes the coordinator with the answer.
-- The attribution line is structural: `lazy-spec.coordinator-watch`'s ANSWER trigger reacts only to a ticked block ending in that exact line. A ticked `[!question]` an expert dropped in its own report, or one an operator authored by hand, never wakes the coordinator (4a debt — before this line, ANY ticked `[!question]` in the body fired ANSWER).
-- A `[!question]` on the note ending in `> — spec.coordinator` is the coordinator's own, whichever chapter or slice wrote it.
+- The attribution line is structural: `lazy-spec.coordinator-watch`'s ANSWER trigger reacts only to a ticked block ending in one of those lines. A ticked `[!question]` an expert dropped in its own report, or one an operator authored by hand, never wakes a coordinator.
+- Each coordinator signs with its own line, whichever chapter or slice wrote the question.
 - A question and its options are written in the note's language: a rule gives each option's meaning, never its wording, and a later wake recognises the ticked option by its meaning. An option line code reads stays verbatim — the routing question's `attach …` / `spawn change … targets=…` lines, which `apply` runs; only the consequence beside it is in the note's language.
 
 **Contradicting ticks answer nothing.**
@@ -462,7 +423,7 @@ A sound brief reads like: "`design.md` is an operator draft awaiting review — 
 
 ## 14. Decision sources
 
-**Conditional chapter — read `${CLAUDE_PLUGIN_ROOT}/references/lazy-spec.decision-sources-playbook.md` on a `DONE` whose `response.json` carries a `blocked` field, when a produced document carries `[!decision-candidate]` markers, or when a decision-source question is open on the asset.** Decisions live only in living docs — an asset's defining documents, an asset's or a level's `vision.md`, and the product's `tech.md` and `architecture.md`; plans and reports are mortal and never a decision's source of truth. The extracted chapter carries the `[!decision-candidate]` handling and the planner's three-rung missing-decision ladder.
+**Conditional chapter — read `${CLAUDE_PLUGIN_ROOT}/references/lazy-spec.decision-sources-playbook.md` on a `DONE` whose `response.json` carries a `blocked` field, when a produced document carries `[!decision-candidate]` markers, or when a decision-source question is open on the asset.** Decisions live only in living docs, the documents `decide promote` accepts by `spec_role`; plans and reports are mortal and never a decision's source of truth. The extracted chapter carries the `[!decision-candidate]` handling and the planner's three-rung missing-decision ladder.
 
 ## 15. Expert → coordinator signal protocol (pointer)
 
@@ -514,7 +475,7 @@ The daemon's patch-id loop detector stays the backstop beneath you: if your own 
 
 **One path for every contradiction.** A contradiction between two documents of the catalog has one route: after every approval and every re-approval of a document, the coherence check compares it with its nearest neighbours. Nothing else looks for contradictions.
 
-- A re-approval never returns a dependent document to work, never lowers a stage and never turns a gate off on the grounds that something it was written from has changed (Chapter 4). The one gate a re-approval does turn off is the re-approved start document's own asset's `spec_released` (Chapter 4, "A re-approved start document of a released asset").
+- A re-approval never returns a dependent document to work, never lowers a stage and never turns a gate off on the grounds that something it was written from has changed. The one gate a re-approval does turn off is the re-approved start document's own asset's `spec_released` (`lazy-spec.gate-rules.md` § 3).
 - A build does not look for contradictions either (`lazy-spec.release-type.md`, "The build").
 
 **Slice — the coordinator dispatch attaches `${CLAUDE_PLUGIN_ROOT}/references/lazy-spec.coherence-playbook.md` to every `doc-transition` job, asset and level note alike.** It carries who runs the check and on which trigger, `promote-approved` before `coherence-dispatch`, the verb's answers, the `over-budget` `# History` line, the `coherence_jobs` sidecar and the apply by `lazy-spec.gate-tick`, what is compared and who the neighbours are.
@@ -550,3 +511,16 @@ Both verbs refuse with `nothing-ticked` when no callout of `<doc>` carries the t
 - Beyond that the `## Conflicts` group never holds a gate shut, never takes another row down and never stands in the way of `Rebuild` or `Publish`; `spec_state` ignores it.
 - Its one visible effect is the colour: a folder with an open conflict is painted fuchsia (`#f0abfc`), which outranks every work-state colour, the operator's waiting one included, and yields only to a halted asset's red.
 - `# Status brief` names an open conflict in one sentence — which documents disagree — and never retells its essence.
+
+## Characteristic lines
+
+A file other than this one that holds two or more of these lines retells a coordinator-only rule this playbook is the source of — the verb set, the pen, the status brief, or the operator questions:
+
+- `The catalog coordinator dispatches no expert job`
+- `Five surfaces, and nothing else`
+- `Two to four sentences: what state`
+- `one sentence saying so is the whole brief`
+- `one tick per asset is one answer`
+- `none of the ticked ones is applied`
+- `never leave it in place ticked`
+- `is no substitute for clearing it`

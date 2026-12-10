@@ -197,7 +197,7 @@ AskUserQuestion: header "Type playbook", question "Which playbook should spec.co
 
 - `## What this type is` — what an asset of this type covers, and what it is not.
 - `## The definition documents` — which documents define the asset beyond the `start_doc`, and what each is for.
-- `## The gates of the definition half` — what closes `spec_design_done` for this type (every type except `release` is design-only: it carries `spec_design_done` / `spec_released` / `spec_cancelled`, and its plan and implementation live on a release).
+- `## The gates of the definition half` — the type's start document, whose approval closes `spec_design_done`, and a link to `lazy-spec.gate-rules.md` § 3, for the rest (every type except `release` is design-only: it carries `spec_design_done` / `spec_released` / `spec_cancelled`, and its plan and implementation live on a release).
 - `## The checkboxes of the definition half` — which launch checkboxes hang on the folder-note before work starts, and what each dispatches.
 - `## Typical judgments` — the calls the coordinator makes on this type without asking, and the ones it must ask about.
 

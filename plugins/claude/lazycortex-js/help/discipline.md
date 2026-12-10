@@ -15,9 +15,9 @@ source_skills:
   - lazy-js.style
   - lazy-js.testing-guidelines
   - lazy-js.tests
-last_regen: 2026-12-09
-source_sha: e3c3f8b111167fe1629603806e07d68a60a6b796
-surface_sha: d04c559cf2e7754e01e06602d16ad4fd39dfbca1e653c0a3219e2676bad8ef2e
+last_regen: 2026-12-10
+source_sha: 792caa2ac9d2cbfb2f2538660f237811a479bfaa
+surface_sha: d67ca1441af196d38107d162af37699b0156e9fadab71e24396336df174ffdbe
 ---
 # Discipline: how Claude writes JavaScript in your project
 
@@ -54,8 +54,8 @@ The rules are short on purpose. They load on every matching file, so they carry 
 1. After every task or fix, `chk-js all <file>.js -q` on the edited files (or the module directory when more than three files in one directory changed). Fix every violation before moving on, including ones that predate your edit. `jscf` findings are `note:` lines that leave the exit code at 0, so the output has to be read.
 2. When the implementation is complete, after each cycle of review and fixes, and before any commit, `chk-js all -q` over the whole project.
 3. `tst-js <module> -q` for the affected module, only after the check before it is clean. The module is a bare name, never a path or a file.
-4. `chk-js review`, the guideline review. It prints a manifest and exits 2 while the review is pending; Claude dispatches the `lazy-js.code-reviewer` agent and renders its findings with `chk-js review --render <findings.json>`. A `FAIL` finding blocks the commit. It is not part of `chk-js all`, and it is mandatory at the end of a full cycle of planned work. Only you close a review that has findings.
-5. The final gate, once, when everything is finished and nothing is left open: `chk-js all -q` and `tst-js -q` with no path and no module, with the full output read. It is never run after a single task or fix, or as a pre-commit step.
+4. `chk-js review`, the guideline review. It prints a manifest and exits 2 while the review is pending; Claude dispatches the `lazy-js.code-reviewer` agent and renders its findings with `chk-js review --render <findings.json>`. A `FAIL` finding blocks the commit. It is not part of `chk-js all`, and it is mandatory at the end of a full cycle of planned work. The review runs as many rounds as the rule of the session or the job calls for.
+5. The final gate, once, when everything is finished and nothing is left open: the implementation is complete, the review has run as many rounds as the session or job rule calls for, and every fix is done. Then `chk-js all -q` and `tst-js -q` with no path and no module, with the full output read. It is never run after a single task, a single fix or one review round, or as a pre-commit step.
 
 If your repo declares `js.check_cmd` or `js.test_cmd` in `.claude/lazy.settings.json`, that command replaces `chk-js` / `tst-js` at every step; only the command differs, never the order. The `-q` flag is accepted and changes nothing.
 

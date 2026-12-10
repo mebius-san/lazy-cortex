@@ -61,6 +61,9 @@ import explainers as _explainers  # noqa: E402  # pylint: disable=import-error,w
 import index as _index  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
+import link_fingerprints as _link_fingerprints  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
 import mirror as _mirror  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
@@ -1063,6 +1066,8 @@ class Cli:
   _PAYLOAD_TOPICS_PATH       = "topics_path"
   _PAYLOAD_CANDIDATES        = "candidates"
   _PAYLOAD_NODES             = "nodes"
+  _PAYLOAD_LINK_FINGERPRINT  = "link_fingerprint"
+  _PAYLOAD_FULL_PASS         = "full_pass"
   # Pin keys a batch decision is checked against, and the fewest `/`-parts of a `wiki/<axis>/<value>` topic.
   _PIN_TOPICS      = "pinned_topics"
   _PIN_LINKS       = "pinned_links"
@@ -1086,8 +1091,18 @@ class Cli:
   _ARG_NO_BACK_LINKS_DEST = "no_back_links"
   _ARG_NO_BACK_LINKS_HELP = "Queue only the node's own link job; send no attracted neighbour back to be relinked."
 
+  # argparse strings for the dispatch-link flag that queues every entry, its input unchanged or not.
+  _ARG_RELINK_UNCHANGED      = "--relink-unchanged"
+  _ARG_RELINK_UNCHANGED_DEST = "relink_unchanged"
+  _ARG_RELINK_UNCHANGED_HELP = (
+    "Queue every entry even when its input matches the node's last landed link job (the weekly full pass)."
+  )
+
   # What dispatch-link reports in place of the back-link count when the fan-out was not asked for.
   _MSG_BACK_LINKS_SKIPPED = "back-links=skipped (classification unchanged)"
+
+  # What dispatch-link reports when every entry's input matches its last landed link job and nothing is queued.
+  _MSG_SKIP_INPUT_UNCHANGED = "skip (link input unchanged, nothing queued)"
 
   # argparse strings for the domain subcommands.
   _ARG_DOMAIN_TICK_PATH_HELP = (
@@ -1634,6 +1649,12 @@ class Cli:
           dest = self._ARG_NO_BACK_LINKS_DEST,
           action = self._ACTION_STORE_TRUE,
           help = self._ARG_NO_BACK_LINKS_HELP,
+        )
+        sub_parser.add_argument(
+          self._ARG_RELINK_UNCHANGED,
+          dest = self._ARG_RELINK_UNCHANGED_DEST,
+          action = self._ACTION_STORE_TRUE,
+          help = self._ARG_RELINK_UNCHANGED_HELP,
         )
       elif name == self._CMD_BUILD_INDEX:
         # build-index takes the scope id, the repo, and the ledger the rebuilt index is recorded in
@@ -2196,7 +2217,13 @@ class Cli:
       - Each applied node is committed alone under `wiki(<kind>): <node file name>` and then marked applied in the
         job directory, so a rerun of the job leaves it alone.
       - A classify node's owed neighbour fan-out is recorded per node, before its commit, and cleared once its own
-        link dispatch has succeeded.
+        link dispatch has succeeded, so a retried run still sends the neighbours back for a node whose earlier
+        dispatch failed, and never twice for one that succeeded.
+      - A classify node's chained link dispatch queues every entry, input unchanged or not, when the request
+        carries `full_pass: true`.
+      - A link node that lands has its request entry's `link_fingerprint` recorded in its scope's fingerprint store,
+        or its record removed when the entry carries none; a refused node leaves the store as it was, and a failed
+        store write never refuses the node.
       - When any node's refusal is transient, the job answers `error` with category transient, so the runtime
         retries it and the retry applies only the nodes not yet applied; otherwise the job answers `curated` with
         the outcome of every node.
@@ -2238,6 +2265,15 @@ class Cli:
     # A classify node's owed neighbour fan-out is recorded per node before the node's commit and cleared only
     # once the node's own link dispatch has succeeded, so a retried run still sends the neighbours back for a
     # node whose earlier dispatch failed, and never twice for one that succeeded.
+
+    # Contract:
+    # Only a link node that lands writes its scope's fingerprint store: its entry's `link_fingerprint` is recorded,
+    # or its record removed when the entry carries none. A refused node NEVER touches the store, so a failed job
+    # never holds back a retry, and a store that cannot be written NEVER refuses a node that has landed.
+
+    # Contract:
+    # A classify node's chained link dispatch queues every entry, its input unchanged or not, when the request
+    # carries `full_pass: true` — the weekly full pass never consults the fingerprint store.
 
     # Contract:
     # A decision naming a node outside the request is refused on its own: it appears in the answer as a refused
@@ -2356,16 +2392,53 @@ class Cli:
       _RunLanding.validate_no_links(repo, self._find_all_apply_paths(repo, node_path, batch.kind))
       entry_before = self._read_catalog_entry(node_path) if batch.kind == self._PHASE_CLASSIFY else None
       self._apply_curation(node_path, fields)
-      self._apply_node_tail(repo, node_path, batch.kind, owed_path = owed_path, entry_before = entry_before)
+      self._apply_node_tail(
+        repo, node_path, batch.kind, owed_path = owed_path, entry_before = entry_before,
+        relink_unchanged = batch.request.get(self._PAYLOAD_FULL_PASS) is True,
+      )
     except ( _job_response.JobRefusedError, *self._UNEXPECTED_FAILURES ) as caught:
       refusal = self._as_refusal(caught)
       print(f"{self._CMD_APPLY_BATCH}: {rel}: {refusal.reason}", file = sys.stderr)
       return self._create_node_outcome(rel, self._STATUS_REFUSED, refusal)
 
+    # a landed link node records the input it was decided from, so an unchanged input is not queued again
+    if batch.kind == self._PHASE_LINK:
+      self._record_link_fingerprint(repo, batch.request, item, rel, verb = self._CMD_APPLY_BATCH)
+
     # the node is committed: a rerun of the job leaves it alone
     applied.parent.mkdir(parents = True, exist_ok = True)
     applied.write_text(rel, encoding = self._ENCODING)
     return self._create_node_outcome(rel, self._OUTCOME_CURATED)
+
+
+  def _record_link_fingerprint(self, repo: Path, request: dict, item: dict, rel: str, *, verb: str) -> None:
+    """
+    Record the input fingerprint of a link node that has just landed.
+
+    Notes:
+      - A node whose entry carries no fingerprint has its record removed, since its input is unknown.
+      - A failed write is named on stderr and never fails the node: the node has landed already.
+
+    Args:
+      repo: Repository root.
+      request: The job's request, which names the scope.
+      item: The node's request entry.
+      rel: Repo-relative path of the node.
+      verb: The verb named on stderr when the write fails.
+    """
+    fingerprint = item.get(self._PAYLOAD_LINK_FINGERPRINT)
+    scope_id = request.get(self._PAYLOAD_SCOPE_ID)
+
+    # guard: a request that names no scope has no store to record in
+    if not isinstance(scope_id, str) or not scope_id:
+      return
+    store = _link_fingerprints.LinkFingerprintStore(repo = repo, scope_id = scope_id)
+
+    # a store that cannot be written only costs a link job that may turn out redundant
+    try:
+      store.record(rel, fingerprint if isinstance(fingerprint, str) else None)
+    except OSError as error:
+      print(f"{verb}: {rel}: link fingerprint not recorded: {error}", file = sys.stderr)
 
 
   def _validate_batch_decision(self,
@@ -2647,15 +2720,17 @@ class Cli:
         verb goes on as after any commit, stopping on a recorded signal as above, otherwise dispatching the
         link of a classify job and answering success.
       - With `--job-dir` for a classify job, the node's own link job is queued once the commit lands, unless a
-        signal recorded during the commit stops the run as stated above. Its neighbours are sent back for their
-        own linking only when the node's catalog entry (summary, topic set and connector set, compared without
-        regard to order) differs from what it was before the curation was applied, or the node had no
-        classification before. An entry that stays as it was sends no neighbour back, unless an earlier run of
-        the same job still owes the fan-out. A fan-out owed by a landed entry change is recorded in the job
-        directory before the commit and stays owed until the chained link dispatch has succeeded: a retried
-        run of the same job, whose own comparison sees the entry unchanged, still sends the neighbours back
-        while the fan-out is owed, so a failed link dispatch never loses it. Once the dispatch has succeeded
-        the fan-out is paid, and a later run of the same job does not pay it again.
+        signal recorded during the commit stops the run as stated above, or unless its link input is unchanged
+        since its last landed link job and the request does not carry `full_pass: true`; a neighbour sent back is
+        left out on the same condition. Its neighbours are sent back for their own linking only when the node's
+        catalog entry (summary, topic set and connector set, compared without regard to order) differs from what
+        it was before the curation was applied, or the node had no classification before. An entry that stays as
+        it was sends no neighbour back, unless an earlier run of the same job still owes the fan-out. A fan-out
+        owed by a landed entry change is recorded in the job directory before the commit and stays owed until
+        the chained link dispatch has succeeded: a retried run of the same job, whose own comparison sees the
+        entry unchanged, still sends the neighbours back while the fan-out is owed, so a failed link dispatch
+        never loses it. Once the dispatch has succeeded the fan-out is paid, and a later run of the same job
+        does not pay it again.
 
     Notes:
       - Without `--job-dir` the caller owns the index rebuild and the commit.
@@ -2714,7 +2789,9 @@ class Cli:
 
     # Contract:
     # With `--job-dir` for a classify job, the node's own link job is queued once the commit lands,
-    # unless a signal recorded during the commit stops the run as stated above. Its neighbours are sent
+    # unless a signal recorded during the commit stops the run as stated above, or unless its link input
+    # is unchanged since its last landed link job and the request does not carry `full_pass: true`; a
+    # neighbour sent back is left out on the same condition. Its neighbours are sent
     # back for their own linking only when the node's catalog entry (summary, topic set and connector
     # set, topics and connectors compared without regard to order) differs from what it was before the
     # curation was applied, or when the node had no classification before; a reclassification that
@@ -2774,8 +2851,10 @@ class Cli:
 
     # with a job dir the daemon tail follows and records its paths; a failure of either still answers the job
     try:
+      request = self._read_json_object(job_dir / self._JOB_REQUEST, what = self._JOB_REQUEST)
       outcome = self._apply_node_tail(
         repo, node_path, phase or applied, owed_path = job_dir / self._JOB_FAN_OUT_OWED, entry_before = entry_before,
+        relink_unchanged = request.get(self._PAYLOAD_FULL_PASS) is True,
       )
       if ledger is not None:
         ledger.record(repo, outcome[self._OUT_TOUCHED])
@@ -2783,6 +2862,15 @@ class Cli:
       refusal = self._as_refusal(caught)
       print(f"{self._CMD_APPLY_NODE}: {refusal.reason}", file = sys.stderr)
       return self._refuse_job(job_dir, refusal, phase = phase)
+
+    # a landed link node records the input its request entry was decided from
+    if phase == self._PHASE_LINK:
+      rel = _curation_brief.to_repo_rel(repo, node_path)
+      entries = [
+        entry for entry in _curation_brief.CurationBrief.find_all_nodes(request)
+        if _curation_brief.to_repo_rel(repo, str(entry.get(self._PAYLOAD_NODE_PATH, ""))) == rel
+      ]
+      self._record_link_fingerprint(repo, request, entries[0] if entries else {}, rel, verb = self._CMD_APPLY_NODE)
 
     # leave the job's answer where the runtime collects it
     _job_response.write_response(
@@ -3043,7 +3131,8 @@ class Cli:
                        phase: str,
                        *,
                        owed_path: Path,
-                       entry_before: _CatalogEntryRecord | None = None) -> dict:
+                       entry_before: _CatalogEntryRecord | None = None,
+                       relink_unchanged: bool = False) -> dict:
     """
     Finish an applied node: refresh the scope index, commit the written paths and chain the link phase.
 
@@ -3053,7 +3142,8 @@ class Cli:
       - A commit that landed although a later git step failed is treated as a commit: the step is named on stderr
         and the tail goes on.
       - After a classify phase the link phase of the same node is dispatched; neighbours the node attracts are sent
-        back for their own link phase only while a fan-out is owed.
+        back for their own link phase only while a fan-out is owed. The dispatch leaves out an entry whose link
+        input is unchanged since its last landed link job, unless `relink_unchanged` is set.
       - A fan-out becomes owed when the node's catalog entry changed or it had none before. It is recorded in the job
         directory before the commit and cleared once the link dispatch has succeeded, so a retried run of the same
         job still pays a fan-out that a failed earlier dispatch owed, although its own comparison sees the entry
@@ -3068,6 +3158,8 @@ class Cli:
         directory. Used only for a classify phase.
       entry_before: The node's catalog entry from before the curation was applied; `None` when it had none. Read
         only after a classify phase.
+      relink_unchanged: Whether the chained link dispatch queues every entry, its input unchanged or not. Read only
+        after a classify phase.
 
     Returns:
       The outcome record: status, phase, touched repo-relative paths, commit status and refusal reason.
@@ -3118,6 +3210,7 @@ class Cli:
     if phase == self._PHASE_CLASSIFY:
       dispatch_args = argparse.Namespace(
         path = str(node_path), repo = str(repo), no_back_links = not owed_path.is_file(),
+        relink_unchanged = relink_unchanged,
       )
       try:
         with contextlib.redirect_stdout(sys.stderr):
@@ -3653,7 +3746,8 @@ class Cli:
       - Exits 1 with a `relink-all: unknown scope '<id>'` message on stderr when a
         scope id is given and is not configured.
       - Queues the changed nodes of a scope as one classify batch, cut into jobs by the batch limits, without
-        waiting for any job to complete.
+        waiting for any job to complete. The batch is marked as the full pass, so the link jobs its nodes chain
+        are queued even when their input is unchanged since the last landed link job.
       - A scope whose pass fails is reported on stderr and the scopes after it are still processed; the run then
         exits 1.
       - Prints `{"scope": "<id>", "dispatched": N, "skipped": K, "unchanged": U}` as one JSON line per
@@ -3822,7 +3916,9 @@ class Cli:
     try:
       outcomes = _dispatch.CoreDispatch(repo = repo).dispatch_curator_batch(
         repo = repo, kind = _dispatch.CoreDispatch.KIND_CLASSIFY, scope_id = scope_id, items = items,
-        shared = { self._CFG_TAG_AXES: tag_axes, self._PAYLOAD_EXISTING_TAGS: existing_tags },
+        shared = {
+          self._CFG_TAG_AXES: tag_axes, self._PAYLOAD_EXISTING_TAGS: existing_tags, self._PAYLOAD_FULL_PASS: True,
+        },
       ) if items else []
     except self._UNEXPECTED_FAILURES as error:
       outcomes = [ _dispatch.CuratorBatchOutcome(
@@ -5936,16 +6032,20 @@ class Cli:
 
     The link job names the scope's `topics.md` by absolute path as the candidate catalog and
     carries the node's own ranked link shortlist. Besides the node itself, every other scope node the node
-    attracts that does not already link to it is queued, all in jobs cut by the batch limits of the link kind;
-    each node carries its own shortlist. With `--no-back-links` only the node itself is queued. Does not wait
-    for any job to complete.
+    attracts that does not already link to it is a candidate, queued in jobs cut by the batch limits of the
+    link kind; each node carries its own shortlist. With `--no-back-links` only the node itself is a candidate.
+    A candidate whose link input is unchanged since its node's last landed link job is left out unless
+    `--relink-unchanged` is given, and when no candidate is left nothing is queued. Does not wait for any job
+    to complete.
 
     A node outside every configured scope, a missing file, and an unrecognised file type are
     skipped with a `dispatch-link: skip (...)` line on stdout and exit 0. A missing
     `topics.md` prints a warning on stderr and dispatches with the path all the same. On success it
-    prints `dispatch-link: dispatched (link) <path> + back-links=<n> (skipped-already-linked=<k>)`,
-    or, with `--no-back-links`,
-    `dispatch-link: dispatched (link) <path> + back-links=skipped (classification unchanged)`.
+    prints `dispatch-link: dispatched (link) <path> + back-links=<n> (skipped-already-linked=<k>,
+    skipped-unchanged=<u>)`, with `unchanged` in place of `dispatched` when only neighbours were queued, or, with
+    `--no-back-links`, `dispatch-link: dispatched (link) <path> + back-links=skipped (classification unchanged)`.
+    When every entry's input is unchanged nothing is queued, a `dispatch-link: skip (link input unchanged, nothing
+    queued) <path>` line with the counts is printed, and the command exits 0.
 
     Guarantees:
       - Every node entry queued carries its own computed shortlist; an empty one is queued as an empty list, and
@@ -5953,12 +6053,19 @@ class Cli:
         compute".
       - A failed shortlist recall never aborts the dispatch: the entry is queued without the field, and the
         shortlist is computed again when the job starts.
-      - With `--no-back-links` exactly one link job is queued, the node's own, and no other scope node is
+      - Every entry with a shortlist carries the fingerprint of its input: its node's text without the See-also
+        section, its shortlist with each candidate's catalog entry, its current See-also targets outside the
+        shortlist each with its catalog entry or none when the catalog no longer lists it, and its pins. An entry
+        whose fingerprint equals the one recorded for its node's last landed link job is not queued unless
+        `--relink-unchanged` is given, and an entry without a fingerprint is always queued.
+      - When no entry is left to queue, nothing is queued and the command exits 0.
+      - With `--no-back-links` at most one link job is queued, the node's own, and no other scope node is
         sent back; without the flag every attracted scope node that does not already link to the node is queued
         as an entry of its own, beside the node's, and entries may share a job when the link batch limits allow.
+        Either way an entry whose input is unchanged since its node's last landed link job stays out.
 
     Args:
-      args: Parsed argument namespace; must carry `.path`, `.repo` and `.no_back_links`.
+      args: Parsed argument namespace; must carry `.path`, `.repo`, `.no_back_links` and `.relink_unchanged`.
 
     Returns:
       Integer exit code: 0 on dispatch or skip, 1 when a job could not be queued (each failure named on stderr).
@@ -5974,10 +6081,19 @@ class Cli:
     # shortlist is computed again when the job starts.
 
     # Contract:
-    # With `--no-back-links` exactly one link job is queued, the node's own, and no other scope
+    # Every entry with a shortlist carries the fingerprint of its input — its node's text without the See-also
+    # section, its shortlist with each candidate's catalog entry as it stands at dispatch, its current See-also
+    # targets outside the shortlist each with its catalog entry or none when the catalog no longer lists it, and
+    # its pins. An entry whose fingerprint equals the one its scope's store records for the node's last landed
+    # link job is NOT queued, unless `--relink-unchanged` is given; an entry without a fingerprint is always
+    # queued. When no entry is left, nothing is queued and the command exits 0.
+
+    # Contract:
+    # With `--no-back-links` at most one link job is queued, the node's own, and no other scope
     # node is sent back. The flag removes only that fan-out: without it every scope node the node
     # attracts that does not already link to it is queued as an entry of its own, beside the node's,
-    # and entries may share a job when the link batch limits allow.
+    # and entries may share a job when the link batch limits allow. Either way an entry whose input is
+    # unchanged since its node's last landed link job stays out, as the fingerprint contract states.
 
     repo = _wiki_locator.query_settings_root(args.repo)
 
@@ -6033,13 +6149,26 @@ class Cli:
         file = sys.stderr,
       )
 
-    # the node's own batch entry, its shortlist attached when the recall ran
+    # the catalog as it stands now gives each candidate's entry for the fingerprints; the store holds the
+    # fingerprint of each node's last landed link job, consulted unless the caller asked to relink regardless
+    catalog = _curation_brief.CatalogLines.read(topics_path, repo)
+    store = None if args.relink_unchanged else _link_fingerprints.LinkFingerprintStore(
+      repo = repo, scope_id = scope_id,
+    )
+
+    # the node's own batch entry, its shortlist and the fingerprint of its input attached when the recall ran
     own = { self._PAYLOAD_NODE_PATH: str(abs_path), self._PAYLOAD_PINS: pins }
     self._attach_candidates(own, repo, cfg, scope_id, abs_path)
+    self._attach_link_fingerprint(own, node_obj, catalog)
+    own_unchanged = self._is_link_input_unchanged(own, store, _curation_brief.to_repo_rel(repo, abs_path))
     shared = { self._PAYLOAD_TOPICS_PATH: str(topics_path) }
 
     # the caller asked for the node's own link job alone, so no neighbour is sent back
     if args.no_back_links:
+      # guard: the node's input is the one its last landed link job decided from, so nothing is queued
+      if own_unchanged:
+        print(f"{self._CMD_DISPATCH_LINK}: {self._MSG_SKIP_INPUT_UNCHANGED} {args.path} (skipped-unchanged=1)")
+        return 0
       # guard: the node's own job could not be queued
       if self._dispatch_link_batch(repo, scope_id, [ own ], shared) is None:
         return 1
@@ -6068,6 +6197,17 @@ class Cli:
     # curation again sends no one back.
     # A node that already names the newcomer among its neighbours is left alone, because the link the
     # ripple would draw is there already.
+    # Whether it is the node itself or a neighbour the ripple reaches, a node is not sent for linking when
+    # everything its linking decision rests on is exactly what its last completed linking decided from: its
+    # own text apart from the See-also section linking writes, the candidates it would be shown together with
+    # their catalog entries as they stand now, its current neighbours outside those candidates with their entries
+    # as they stand now (a neighbour that has left the catalog counts as changed), and the operator's pins. The
+    # same input would only buy the same decision again. Only a linking that was written and recorded counts as
+    # completed; one that failed, was cancelled or never finished leaves nothing behind, so it never holds back
+    # a retry. When the candidates
+    # could not be gathered the input is unknown, and the node is always sent. The weekly full pass, and a
+    # manual relink in a session, never consult this memory and send every node they reach, but the weekly
+    # pass's completed linkings refresh it all the same.
     # The ripple reaches exactly one step: linking a node never reclassifies it, and so never starts a ripple
     # of its own, which is what keeps a single appearance from cascading through the whole scope.
 
@@ -6088,9 +6228,11 @@ class Cli:
     except ValueError:
       target_rel = None
 
-    # every attractor not yet linked to the target joins the batch after the node's own entry
-    items = [ own ]
+    # every attractor not yet linked to the target joins the batch after the node's own entry, and every entry
+    # whose input is the one its last landed link job decided from stays out of it
+    items = [] if own_unchanged else [ own ]
     back_skipped_existing = 0
+    skipped_unchanged = 1 if own_unchanged else 0
     for rel in attracted_rel:
       attractor_path = repo / rel
 
@@ -6118,7 +6260,19 @@ class Cli:
       attractor_item = { self._PAYLOAD_NODE_PATH: str(attractor_path), self._PAYLOAD_PINS: attractor_pins }
       # limit: a second O(N) scoring of the attractor's shortlist; have BackCandidateFinder return each ranking
       self._attach_candidates(attractor_item, repo, cfg, scope_id, attractor_path)
+      self._attach_link_fingerprint(attractor_item, attractor_node, catalog)
+
+      # an attractor whose input is unchanged since its last landed link job would be decided the same way
+      if self._is_link_input_unchanged(attractor_item, store, _curation_brief.to_repo_rel(repo, attractor_path)):
+        skipped_unchanged += 1
+        continue
       items.append(attractor_item)
+    counts = f"(skipped-already-linked={back_skipped_existing}, skipped-unchanged={skipped_unchanged})"
+
+    # guard: no entry has an input its last landed link job has not already decided from, so nothing is queued
+    if not items:
+      print(f"{self._CMD_DISPATCH_LINK}: {self._MSG_SKIP_INPUT_UNCHANGED} {args.path} {counts}")
+      return 0
 
     # the node and its attractors are queued together; a job that could not be queued fails the command
     queued = self._dispatch_link_batch(repo, scope_id, items, shared)
@@ -6127,12 +6281,60 @@ class Cli:
     if queued is None:
       return 1
 
-    # report the node's own job together with the fan-out counts
-    print(
-      f"dispatch-link: dispatched (link) {args.path}"
-      f" + back-links={queued - 1} (skipped-already-linked={back_skipped_existing})"
-    )
+    # report the node's own job, or that its input is unchanged, together with the fan-out counts
+    own_state = "unchanged" if own_unchanged else "dispatched"
+    back_links = queued if own_unchanged else queued - 1
+    print(f"{self._CMD_DISPATCH_LINK}: {own_state} (link) {args.path} + back-links={back_links} {counts}")
     return 0
+
+
+  def _attach_link_fingerprint(self,
+                               item: dict,
+                               node: _nodes.MarkdownNode | _nodes.CodeNode,
+                               catalog: _curation_brief.CatalogLines) -> None:
+    """
+    Add the fingerprint of a link entry's input to the entry, when its shortlist was computed.
+
+    Args:
+      item: The link entry to extend; mutated in place.
+      node: The entry's node.
+      catalog: The scope's catalog as it stands at dispatch.
+    """
+    shortlist = item.get(self._PAYLOAD_CANDIDATES)
+
+    # guard: a shortlist that could not be computed leaves the input unknown, so the entry gets no fingerprint
+    if not isinstance(shortlist, list):
+      return
+
+    # the curator is also shown each current See-also target outside the shortlist, by its entry as it stands now
+    paths = [ str(path) for path in shortlist ]
+    current = [ target for target in _curation_brief.CurationBrief.find_all_targets(node.path, catalog)
+                if target not in paths ]
+    item[self._PAYLOAD_LINK_FINGERPRINT] = _link_fingerprints.LinkFingerprintStore.compute_fingerprint(
+      node_input = node.link_input,
+      candidates = [ ( path, catalog.find_line(path) ) for path in paths ],
+      pins = item.get(self._PAYLOAD_PINS) or {},
+      current = [ ( target, catalog.find_line(target) ) for target in current ],
+    )
+
+
+  def _is_link_input_unchanged(self,
+                               item: dict,
+                               store: _link_fingerprints.LinkFingerprintStore | None,
+                               rel: str) -> bool:
+    """
+    Tell whether a link entry's input is the one its node's last landed link job decided from.
+
+    Args:
+      item: The link entry.
+      store: The scope's fingerprint store; `None` when the caller relinks regardless.
+      rel: Repo-relative path of the entry's node.
+
+    Returns:
+      True only when the entry carries a fingerprint and the store records the same one for the node.
+    """
+    fingerprint = item.get(self._PAYLOAD_LINK_FINGERPRINT)
+    return store is not None and fingerprint is not None and store.find_fingerprint(rel) == fingerprint
 
 
   def _dispatch_link_batch(self, repo: Path, scope_id: str, items: list[dict], shared: dict) -> int | None:
@@ -6142,7 +6344,8 @@ class Cli:
     Args:
       repo: Absolute repository root.
       scope_id: The scope the entries belong to.
-      items: The entries, the dispatching node's own first.
+      items: The entries to queue, at least one: the dispatching node's own first when it is queued at all, then
+        its neighbours.
       shared: The fields every entry shares: the catalog path.
 
     Returns:

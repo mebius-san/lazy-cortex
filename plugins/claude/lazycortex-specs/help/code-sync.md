@@ -1,15 +1,15 @@
 ---
 chapter_type: block
 summary: Keep specs aligned with the product's code — sync the whole spec tree, one product or one asset with the code, and gap-scan for capabilities no asset documents.
-last_regen: 2026-12-09
+last_regen: 2026-12-10
 diagram_spec:
   anchor: "How the two skills relate"
   request: "Decision-tree showing when to reach for lazy-spec.sync-with-code vs lazy-spec.coverage — inputs are 'code changed since last sync' and 'looking for capabilities the spec tree never documented'; outputs are document rewrites, created and deleted assets, gate proposals, and gap-candidate reports with proposed category+slug."
 source_skills:
   - lazy-spec.sync-with-code
   - lazy-spec.coverage
-source_sha: ac03c4bacb199efd6c4709a12a2ac6fc5c990a3b
-surface_sha: 7a9046609303b3040e417f787b9c372bbda89d924931cd4987b3d585aad61b59
+source_sha: d7166ec8856175262fd57a236aef2a75dba43358
+surface_sha: 0fce6c5cb1d81151eb931bf01f137135d5fc28c8eac1386b420fc9b4b96e840c
 ---
 # Keeping specs aligned with source code
 
@@ -32,7 +32,7 @@ Beyond rewriting, a sync run:
 - **Marks abandoned decisions obsolete.** A recorded decision the code no longer follows is marked obsolete through the decisions registry — the record of what was chosen is never edited by hand.
 - **Scaffolds missing folder-notes.** A folder with authored documents but no status folder-note gets one. If the asset type cannot be told from the folder, you are asked once.
 - **Marks implemented assets done.** After the documents are rewritten, diagrams refreshed and uncovered assets created, an asset whose code implements everything its documents describe is marked done: every stage-bearing document reaches `approved` (a parked one leaves `deferred` for `draft` first; a cancelled one is left alone), its design gate and its released gate close, its note gets a History line recording that the code implements it, and its state reads `done`. This creates no release, opens none and sets no version tag — it records only that the code exists. An asset whose code implements only part of what its documents describe keeps every status it has and is listed in the report as partly implemented. A cancelled asset, an asset you answered `leave` for, and an asset with no status folder-note are never marked (a missing folder-note is scaffolded in the same run, so the next sync marks the asset). If a document refuses its stage change, the reason is reported and that asset's gates are not flipped.
-- **Proposes gate and stage corrections.** When an open release's included assets objectively landed on the default branch and the release's plan gate already reads true, it proposes flipping the release's `spec_develop_done` (otherwise the release is reported as held at its plan gate). A design-only asset has no develop gate of its own: its code is recorded by marking it done, as above. A document whose stage is objectively wrong against the code gets a stage-correction proposal. Every change goes through `/lazy-spec.flip-gate` and `/lazy-spec.set-stage` after you confirm; the skill never edits gate frontmatter itself.
+- **Proposes stage corrections, never release gates.** A release's gates are not proposed by sync: every release gate except `spec_released` is derived, and the release's coordinator closes it. A design-only asset's `spec_released` is closed by sync itself when it marks the asset done, as above. A document whose stage is objectively wrong against the code (missing entirely, or `draft` on a feature that has fully shipped) gets a stage-correction proposal. The change goes through `/lazy-spec.set-stage` after you confirm; the skill never edits frontmatter itself.
 - **Leaves protected and cancelled material alone.** Sections other plugins own (the Sources and See also blocks, and every other protected section) stay byte-for-byte, apart from the one History line the sync adds. A cancelled asset is not reported on and not touched.
 - **Asks only where it must.** Beyond the approved-asset questions below, it asks when the scope argument matches several products or none, and when a folder-note has to be scaffolded for a folder whose asset type cannot be told.
 - **Runs the spec audit** at the end and reports its findings next to the diff, without fixing them.
@@ -49,7 +49,7 @@ Nothing a run wrote is committed until you have read the diff — rewrites, crea
 
 The two skills share the same code-bound product record and complement each other along the reactive/proactive line. `sync-with-code` is reactive — it translates commits landing into a spec update. `coverage` is proactive — it doesn't wait for an event; it periodically asks whether the spec tree is missing something the code has had all along, and lets you decide what to do about each gap. (`sync-with-code` also creates assets for uncovered code, without per-candidate questions; reach for `coverage` when you want to see and choose the gaps first.)
 
-The canonical end-of-sprint rhythm is to run sync first, then periodically coverage. Run `/lazy-spec.sync-with-code <product>` to bring the sprint's changes into the documents (approve them by reading the diff before the commit) and advance any gate proposals grounded in the landed code. Run `/lazy-spec.coverage <product>` less often — after a stretch of code growth, or whenever you suspect the spec tree has fallen behind not just in staleness but in completeness.
+The canonical end-of-sprint rhythm is to run sync first, then periodically coverage. Run `/lazy-spec.sync-with-code <product>` to bring the sprint's changes into the documents (approve them by reading the diff before the commit) and confirm any stage corrections it proposes. Run `/lazy-spec.coverage <product>` less often — after a stretch of code growth, or whenever you suspect the spec tree has fallen behind not just in staleness but in completeness.
 
 You can also run either in isolation. Sync is for any moment source code has moved — mid-sprint, after a hotfix, after a revert. Coverage is for any moment you want a gap-scan rather than a truthfulness check — it never touches an existing asset's content, only proposes new ones.
 
@@ -61,7 +61,7 @@ You can also run either in isolation. Sync is for any moment source code has mov
 
 **Nested products.** A product owns its spec subtree minus every nested product's subtree; each nested product is its own unit of work, so no document is reconciled twice.
 
-**An approved asset keeps showing the same drift.** You answered `leave` for it in an earlier run. Re-run with `--full` and answer `update`. Likewise, a release that never gets a develop-gate proposal despite landed code has not settled its plan gate yet; settle that first, then sync again.
+**An approved asset keeps showing the same drift.** You answered `leave` for it in an earlier run. Re-run with `--full` and answer `update`. Sync never proposes release gates; a release's gates other than `spec_released` are closed by its coordinator.
 
 **When no spec exists yet.** Sync reconciles an existing spec tree. For code with no spec at all, start with `/lazy-spec.create-from-code` instead.
 
@@ -77,7 +77,7 @@ You can also run either in isolation. Sync is for any moment source code has mov
 
 ## Where this fits
 
-The gates block provides the `/lazy-spec.flip-gate` and `/lazy-spec.set-stage` primitives that `sync-with-code` calls when they propose gate flips and stage corrections — code-sync surfaces the proposals; gates block skills execute the mutations.
+The gates block provides the `/lazy-spec.flip-gate` and `/lazy-spec.set-stage` primitives that `sync-with-code` calls: `set-stage` for the stage corrections it proposes and for moving documents to `approved`, `flip-gate` for closing the design and released gates of an asset it marks done — gates block skills execute the mutations.
 
 The source-links block provides the root-link primitive `sync-with-code` relies on. Every source link produced during sync goes through `/lazy-spec.source-url` — a root link to a file, never to a folder.
 

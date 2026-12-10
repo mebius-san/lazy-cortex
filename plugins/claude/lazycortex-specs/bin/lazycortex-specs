@@ -41,6 +41,7 @@ _SUB_RECHECK_STATE = "recheck-state"
 _SUB_NOTE_SET_KEY = "note-set-key"
 _SUB_NOTE_DROP_KEY = "note-drop-key"
 _SUB_NOTE_CHECK = "note-check"
+_SUB_RULE_COPIES = "rule-copies"
 _SUB_NOTE_HISTORY = "note-history"
 _SUB_QUESTION_CLEAR_TICKS = "question-clear-ticks"
 _SUB_CATALOG_NOTE = "catalog-note"
@@ -135,6 +136,7 @@ _USAGE = (
     "  note-drop-key <asset_dir> <key>\n"
     "                                  remove an unrecognized spec_* frontmatter key the schema rejects\n"
     "  note-check <asset_note>        structural check: frontmatter schema + required section roster\n"
+    "  rule-copies [--root DIR]       files of the plugin that retell a rule another reference is the source of\n"
     "  note-history <asset_note> --line <text> [--today YYYY-MM-DD]\n"
     "                                  append one line under today's day group of `# History` (no commit)\n"
     "  question-clear-ticks <note>    clear the contradicting ticks of the note's own questions, with a line under\n"
@@ -353,6 +355,7 @@ _ROUTES: dict[str, tuple[str, str]] = {
     _SUB_NOTE_SET_KEY: ( "note_ops", "main_set_key" ),
     _SUB_NOTE_DROP_KEY: ( "note_ops", "main_drop_key" ),
     _SUB_NOTE_CHECK: ( "note_ops", "main_check" ),
+    _SUB_RULE_COPIES: ( "rule_copies", "main" ),
     _SUB_NOTE_HISTORY: ( "note_ops", "main_history" ),
     _SUB_QUESTION_CLEAR_TICKS: ( "note_ops", "main_clear_ticks" ),
     _SUB_CATALOG_NOTE: ( "catalog_note", _MAIN ),

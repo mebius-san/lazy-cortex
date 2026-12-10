@@ -33,7 +33,7 @@ Bash(LAZY_REPO_ROOT="$PWD" "${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT
 Parse the JSON on stdout. Its shape:
 
 - `experts[]` — one entry per validated expert: `name`, `static[]` (`{level, message}`), `dynamic` (or `null` when the probe was skipped), `verdict` (`ok` / `fail`), `fixes[]`.
-- `repo[]` — checkout-level findings (`{level, message}`) that apply to every expert here: an inbox another daemon on this host already drives (`fail`), a sandbox allowlist that does not record a location its rebuild grants (`fail` for write, `warn` for read), a declared `sandbox` settings section with no sandbox file to carry it (`fail`), a declared sandbox key the file records differently (`warn`), a `permissions.additionalDirectories` entry under a macOS TCC-gated location (`~/Downloads`, `~/Desktop`, `~/Documents`, iCloud, `/Volumes`) in the tracked `.claude/settings.json` (`fail` — a headless spawn blocks at startup on a consent prompt nobody can answer) or in `.claude/settings.local.json` (`warn` — the pump strips it before each spawn), and either of those two files not parsing as JSON (`fail`). The same gated-entry check runs per expert against `~/.claude/settings.json` when its `setting_sources` includes `user` (`fail` in `static[]`).
+- `repo[]` — checkout-level findings (`{level, message}`) that apply to every expert here: an inbox another daemon on this host already drives (`fail`), a sandbox allowlist that does not record a location its rebuild grants (`fail` for write, `warn` for read), a declared `sandbox` settings section with no sandbox file to carry it (`fail`), a declared sandbox key the file records differently (`warn`), a daemon checkout whose `.claude/settings.local.json` does not turn plugin auto-update off (`fail`), a `permissions.additionalDirectories` entry under a macOS TCC-gated location (`~/Downloads`, `~/Desktop`, `~/Documents`, iCloud, `/Volumes`) in the tracked `.claude/settings.json` (`fail` — a headless spawn blocks at startup on a consent prompt nobody can answer) or in `.claude/settings.local.json` (`warn` — the pump strips it before each spawn), and either of those two files not parsing as JSON (`fail`). The same gated-entry check runs per expert against `~/.claude/settings.json` when its `setting_sources` includes `user` (`fail` in `static[]`).
 - `summary` — one-line count.
 
 The dynamic block, when present, carries `exit`, `duration_s`, `timed_out`, `spawn_error` (a message naming the binary when the `claude` spawn could not start at all — most often because it is not on PATH — or, for an expert bound to a `provider`, the reason the pump would refuse that job before spawning: the provider entry does not validate or its token variable resolves nowhere; else `null`), `agent_resolved`, `servers[]` (`{name, status, detail}` where status ∈ `connected` / `timed-out` / `auth-required` / `spawn-failed` / `pending-approval` / `unknown`), `best_effort_plugin_dirs`, `missing_plugins` (the plugins the expert needs — its agent's plugin, `lazycortex-core` and its `plugins` list — that the probe session did not load; a non-empty list fails the expert; `null` when the session's plugin list could not be read), `user_instructions_leaked` (`true` when the probe session loaded the operator's user-scope `CLAUDE.md` or Claude Code's per-project `MEMORY.md` although the expert has no `user` in `setting_sources` — this fails the expert; `false` when both were left out; `null` when the expert opts into `user` or the session record could not be read), and `project_instructions_leaked` (`true` when the checkout carries `.claude/EXPERTS.md` and the probe session still loaded its `CLAUDE.md`, `.claude/CLAUDE.md` or `CLAUDE.local.md` — this fails the expert; `false` when none loaded; `null` when the checkout has no `.claude/EXPERTS.md` or the record could not be read). One other shape exists: `{"skipped": "rate_limit"}` — the host's subscription rate-limit flag was raised, so the probe (a real `claude` spawn) was deliberately not run; the expert's verdict is unaffected by it. Render it as "probe skipped — rate limit", never as a failure.
@@ -52,6 +52,7 @@ Render `repo[]` first, above the table — it is not per-expert, and a `fail` th
 - `warn` on sandbox `allowRead` — same cause on the read side; same repair.
 - `fail` on sandbox settings declared with no file — the local overlay's `sandbox` declaration (the network allowlist above all) reaches a spawn only through the sandbox file, and none exists, so every spawn runs without it. Same repair: `sandbox-sync` creates the file with the declaration laid over it.
 - `warn` on a declared sandbox key recorded differently — the expert pump re-derives the file from the declaration before the next spawn, so this is drift between an edit and the next job; the same `sandbox-sync` records it now.
+- `fail` on plugin auto-update in the daemon checkout — the checkout `daemon.run_here` names for this host does not turn Claude Code's plugin auto-update off in `.claude/settings.local.json` (`env.DISABLE_AUTOUPDATER` `"1"`, no `env.FORCE_AUTOUPDATE_PLUGINS`, `autoUpdate: false` on every declared marketplace), so a job session can update the plugins under the running daemon. The finding names the missing keys and carries the repair: `"${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-core" autoupdate-lock --repo-root <repo>`. Offer it as a Step 3 fix. The expert pump writes the same lock before every job. A finding naming `env.FORCE_AUTOUPDATE_PLUGINS` in the tracked `.claude/settings.json` has no repair here: print it and state that the operator removes the key from the tracked file.
 
 When `repo[]` is empty, print nothing for it.
 
@@ -72,7 +73,7 @@ Outcome: `table-shown`, `table-shown-repo-blocked` (any `fail` in `repo[]`), or 
 
 ## Step 3 — Confirm + apply fixes
 
-Offer the repo-level `sandbox` fix first when `repo[]` carries one, then, for each expert with `verdict == "fail"`, walk its `fixes[]` in order. **One `AskUserQuestion` per fix — never batch.** With no sandbox finding and no failing expert, mark this step `skipped` with outcome `all-ok`.
+Offer the repo-level `sandbox` fix first when `repo[]` carries one, then the repo-level plugin auto-update fix, then, for each expert with `verdict == "fail"`, walk its `fixes[]` in order. **One `AskUserQuestion` per fix — never batch.** With no sandbox or auto-update finding and no failing expert, mark this step `skipped` with outcome `all-ok`.
 
 Branch on each fix's `kind`:
 
@@ -168,11 +169,29 @@ AskUserQuestion: header "Sandbox allowlist", question "Rebuild the expert-spawn 
 
 On **record**: `Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-core" sandbox-sync --repo-root "$PWD")`. The file is gitignored daemon state, so there is nothing to commit. Outcome `sandbox-synced`. On **leave**: outcome `kept-per-user-choice`.
 
+### repo-level plugin auto-update finding — the daemon checkout does not turn it off
+
+Not an entry in any expert's `fixes[]` — it comes from `repo[]` and is offered once, after the sandbox fix. Only the finding that names `autoupdate-lock` is offered; one naming `env.FORCE_AUTOUPDATE_PLUGINS` in the tracked file was printed in Step 2 and has no fix here.
+
+```
+Context (print before asking):
+- Where: /lazy-runtime.preflight · Step 3 — Confirm + apply fixes; target <repo-root>/.claude/settings.local.json (gitignored)
+- Found: repo-level `fail` — this is the daemon checkout and its local settings miss <the keys the finding names>, so a job session can update the plugins under the running daemon
+- Why asking: the lock writes into the operator's local settings file of this checkout
+- Answers: `lock` — `"${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-core" autoupdate-lock --repo-root "$PWD"` writes the missing keys now and keeps every other key, never re-asked once locked; `leave` — no change until the expert pump writes the same lock before the next job
+AskUserQuestion: header "Plugin auto-update", question "Turn plugin auto-update off in the daemon checkout <repo-root>?", options with descriptions.
+```
+
+- **lock** (Recommended) — run the `autoupdate-lock` verb; it writes only the lock keys.
+- **leave** — no change; the expert pump writes the lock before the next job anyway.
+
+On **lock**: `Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-core" autoupdate-lock --repo-root "$PWD")`. It prints `{status, path, changed, unfixable}`; exit 1 prints `{status: "error", error}` — print the error verbatim, the file was left as it was. The file is gitignored, so there is nothing to commit. Outcome `autoupdate-locked`. On **leave**: outcome `kept-per-user-choice`.
+
 **Settings writes.** Every mutation goes through a verb — `settings-set` with `--key` for one nested value, `mcp-config-drop` for one server in an MCP-config file — never a blind overwrite. NEVER mutate any settings file without a confirmed `yes` from the fix's `AskUserQuestion`.
 
 Because a settings edit dirties a tracked file, commit it in the same execution: `git commit -m "fix(runtime): preflight drop/repair <expert> mcp_config" -- .claude/lazy.settings.json` (plus any edited MCP-config file in the same pathspec) — see `lazy-core.skill-writing § 6`. If the tree cannot be committed cleanly (transactional git state), do not write — report the finding and let the operator apply the fix.
 
-Outcome: `dropped`, `path-fixed`, `login-instructed`, `model-pinned`, `sandbox-synced`, `kept-per-user-choice`, or `all-ok`.
+Outcome: `dropped`, `path-fixed`, `login-instructed`, `model-pinned`, `sandbox-synced`, `autoupdate-locked`, `kept-per-user-choice`, or `all-ok`.
 
 ## Step 4 — Report
 

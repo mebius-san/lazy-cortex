@@ -23,16 +23,7 @@ Accordingly, no block with that label ever appears in a bug's `# Gates`.
 
 ## The gates
 
-| Gate | What closes it on a bug |
-|---|---|
-| `spec_design_done` | `bug.md.spec_stage == approved` — the reproduction is accepted by review. |
-| `spec_released` | the release that carries the bug in its `spec_includes` is published: the operator's `Publish` tick on the release note sets `spec_released: true` and `spec_released_at`, and adds the version tag `release/<major>-<minor>-<patch>` to the note. A re-approved `bug.md` turns it off again (`lazy-spec.coordination-playbook.md` Chapter 4), and the bug waits for the next release. |
-
-The gates are a strict ladder — `spec_released` requires `spec_design_done`. The `lazy-spec.flip-gate` primitive flips whichever gate it is called on, unconditionally (it refuses every flip on a cancelled asset but the un-cancel `spec_cancelled --off`, and it refuses to turn `spec_plan_done`, `spec_develop_done`, `spec_tests_passing` or `spec_built` on, because those keys exist on a release note only), so the ORDER is held by the coordinator's reasoning, not by a script.
-
-`spec_released` is never this coordinator's to close: the product coordinator writes it when the release is published. Between the approval of `bug.md` and that publication the bug reads `spec_state: awaiting-release`, and `in-release` once an open release's `spec_includes` carries it.
-
-**Downward reconciliation.** A gate already true goes stale when its governing document reappears at a stage other than `approved`. The coordinator flips the gate back with `flip-gate --off` and re-runs its upward checks in the same pass. A re-approved document never lowers the stage of a document that depends on it (`lazy-spec.coordination-playbook.md` Chapter 4); contradictions between documents are caught by the coherence check after approval (`lazy-spec.coordination-playbook.md` Chapter 19).
+The bug carries `spec_design_done`, `spec_released` and `spec_cancelled`; what closes and reopens each is `lazy-spec.gate-rules.md` § 3. Here the start document is `bug.md`, so its approval closes `spec_design_done`. `spec_released` is never this coordinator's to close: the release that carries the bug in its `spec_includes` closes it when it is published. Between the two the bug reads `awaiting-release`, and `in-release` once an open release's `spec_includes` carries it.
 
 ## The checkboxes
 

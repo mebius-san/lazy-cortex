@@ -58,7 +58,7 @@ Requires these plugins from the same marketplace:
 Step-by-step walkthroughs, troubleshooting decision-tree, and FAQ for the scenarios above:
 
 - [troubleshooting](https://github.com/mebius-san/lazy-cortex/blob/main/plugins/claude/lazycortex-experts/help/troubleshooting.md) — Common failure modes during lazycortex-experts setup — symptoms, likely causes, and fixes.
-- [faq](https://github.com/mebius-san/lazy-cortex/blob/main/plugins/claude/lazycortex-experts/help/faq.md) — Common questions about installing lazycortex-experts, the class map and role-based aspects, composing specialists, auditing the composition, and the sixteen generic agents' lane boundaries.
+- [faq](https://github.com/mebius-san/lazy-cortex/blob/main/plugins/claude/lazycortex-experts/help/faq.md) — Common questions about installing lazycortex-experts, role-based aspects, composing specialists, auditing, and the sixteen agents' lanes.
 
 ## Agents
 

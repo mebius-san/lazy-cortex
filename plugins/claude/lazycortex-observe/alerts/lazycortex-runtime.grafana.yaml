@@ -18,7 +18,7 @@ groups:
     folder: LazyCortex
     interval: 1m
     rules:
-      # a routine that has not ticked for an hour
+      # a routine that has not ticked for an hour; a name starting with `_` is a daemon service record, never a routine
       - uid: lazycortex-routine-stale-no-tick
         title: LazyCortexRoutineStaleNoTick
         condition: C
@@ -33,7 +33,7 @@ groups:
               to: 0
             model:
               refId: A
-              expr: time() - lazycortex_runtime_routine_last_tick_timestamp > 3600
+              expr: time() - lazycortex_runtime_routine_last_tick_timestamp{routine!~"_.*"} > 3600
               instant: true
           - refId: B
             datasourceUid: __expr__

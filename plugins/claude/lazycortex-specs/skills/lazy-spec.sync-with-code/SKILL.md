@@ -8,7 +8,7 @@ dirty-tree-waiver: "spec rewrites and the sync checkpoints stay uncommitted unti
 
 Bring the spec tree in line with the code. The code is the truth: whatever an authored document says that the code no longer does is rewritten, whatever the code does that no document says is written down, a code unit no asset covers gets an asset, and an asset whose code is gone is deleted. The run edits freely and commits nothing until the operator has read the whole diff and allowed the commit.
 
-Product config, the five flat gates, per-file stages, source links and the decisions registry are owned by `${CLAUDE_PLUGIN_ROOT}/references/` — this skill calls the named primitives and references the reference docs, never inlines their mechanics.
+Product config, the flat gates, per-file stages, source links and the decisions registry are owned by `${CLAUDE_PLUGIN_ROOT}/references/` — this skill calls the named primitives and references the reference docs, never inlines their mechanics.
 
 ## Execution discipline (MANDATORY — read before any action)
 
@@ -104,7 +104,6 @@ Each agent reads every status folder-note (`spec_role: status`) and every author
 - [DECISION] <decisions.md> <D-id> — <the choice it records> ≠ <what the code does now> | origin: <as-built | design>
 - [TARGET] <asset-dir> — <D-ids and document sections stating a reviewed target design the code does not implement yet>
 - [APPROVED] <asset-dir> — <doc names whose spec_stage is approved>
-- [GATE] <release-dir> — spec_develop_done <v>, spec_plan_done <v>, spec_cancelled <v>; commits <hashes> implement its spec_includes
 - [DONE] <asset-dir> — the code implements every behaviour its documents describe; commits <hashes> implement it   (a design-only asset not yet released)
 - [PARTIAL] <asset-dir> — the code implements only part of what its documents describe; <what is missing>
 
@@ -225,7 +224,7 @@ Outcome: `marked:<N>, partial:<M>` or `nothing-to-mark`.
 
 ## Step 12 — Propose gate and stage corrections
 
-The flat-gate model is owned by `${CLAUDE_PLUGIN_ROOT}/references/lazy-spec.lifecycle-protocol.md`; the only gate channel is `/lazy-spec.flip-gate`, the only stage channel `/lazy-spec.set-stage`. A cancelled asset gets no proposal.
+The gate rules are `${CLAUDE_PLUGIN_ROOT}/references/lazy-spec.gate-rules.md`'s; the only stage channel is `/lazy-spec.set-stage`. A cancelled asset gets no proposal.
 
 **Missing folder-note.** A folder Step 3 found with authored documents but no status folder-note is scaffolded from the template the layout chain resolves for its type (`${CLAUDE_PLUGIN_ROOT}/references/lazy-spec.layout-protocol.md` Part 1 § Template storage; the type-agnostic base is `${CLAUDE_PLUGIN_ROOT}/templates/spec.asset/asset-note.md`): substitute `{{product_tag}}` (`product/<spec_path>`), `{{product}}` and `{{category}}` (the type name), write `spec_asset_type: <type>`, splice the type's `iconize_icon` / `iconize_color`, and record the line `lazy-spec.sync-with-code · status folder-note scaffolded` with `"${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-specs" note-history <note> --line "<text>"`. The type comes from the one asset type whose `default_path` matches the enclosing folder; on none or several, ask:
 
@@ -238,18 +237,7 @@ Context (print before asking):
 AskUserQuestion: header "Asset type", question "Which asset type of <product> is the asset at <asset-folder>?", one option per visible type with a description.
 ```
 
-**Develop gate.** Only a `release` note carries `spec_develop_done`; a design-only asset whose code already works is marked done by Step 11, so no gate of its own is proposed here. For an open release note with `spec_develop_done: false`, `spec_plan_done: true`, and commits on the default branch implementing its `spec_includes`, propose the flip:
-
-```
-Context (print before asking):
-- Where: /lazy-spec.sync-with-code · Step 12 — Propose gate and stage corrections; target <release-dir>/<NNN>.md
-- Found: spec_develop_done false, spec_plan_done true; commits <short-hash list> on <default-branch> implement the release's included assets <tokens>
-- Why asking: a gate flip is the recorded progression signal and this skill never writes one silently
-- Answers: `confirm` — runs `/lazy-spec.flip-gate <asset> spec_develop_done` now, never re-proposed; `skip` — gate untouched, proposed again on the next sync that sees the evidence
-AskUserQuestion: header "Develop done", question "Code for release <product>/releases/<NNN> landed on <default-branch> in <commits> — flip spec_develop_done to true?", options `confirm` / `skip` with descriptions.
-```
-
-On confirm: `Skill(skill: "lazycortex-specs:lazy-spec.flip-gate", args: "<release-dir> spec_develop_done")`. With `spec_plan_done` still `false`, report the release as held at its plan gate instead. Never propose `spec_tests_passing`, `spec_built` or `spec_released` here.
+**No gate is proposed.** Every release gate but `spec_released` is derived, and its coordinator closes it (`${CLAUDE_PLUGIN_ROOT}/references/lazy-spec.gate-rules.md` § 3); a design-only asset's `spec_released` is Step 11's.
 
 **Stage correction.** A document whose `spec_stage` is objectively wrong against the code (missing entirely, or `draft` on a feature that has fully shipped) is proposed the same way — context block naming the doc, the stage it reads, and the code evidence; `AskUserQuestion` header "Stage correction", question "Set spec_stage of <doc-path> from <current> to <stage>?", options `confirm` / `skip`. On confirm: `Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-specs" set-stage <doc-path> <stage>)`. The stage is corrected only when the JSON answer reads `status` `set` or `noop`, and its `touched_paths` ride in this run's commit; a `refused` answer — a stage outside the closed set among them — has its `reason` reported as it stands.
 
@@ -282,7 +270,7 @@ Outcome: `verified` or `failed:<check>`.
 
 ## Report
 
-One line per task in the canonical list, with its outcome word, dynamic `Step 7` children included; then the assets marked done, the assets left partly implemented, the approved assets left untouched, the releases held at their plan gate, and the audit's findings.
+One line per task in the canonical list, with its outcome word, dynamic `Step 7` children included; then the assets marked done, the assets left partly implemented, the approved assets left untouched, and the audit's findings.
 
 ## Failure modes
 
@@ -290,7 +278,6 @@ One line per task in the canonical list, with its outcome word, dynamic `Step 7`
 - **`sync-state` reports `reason: design-only`** — the product has no `source` block, so the run no-ops on it → add its source paths via `/lazy-spec.product-config` (edit mode), then re-invoke.
 - **`sync-state` reports `reason: no-head`** — the repository's HEAD is unreadable (no commit yet, or not a git checkout) → make the first commit, then re-invoke.
 - **An approved asset keeps its drift run after run** — it was answered `leave` in Step 4 → re-run with `--full` and answer `update`.
-- **A release never gets a `spec_develop_done` proposal despite landed code** — the release's `spec_plan_done` does not read `true` yet → settle the release's plan gate first (an approved or absent `code-plan.md` in the release folder), then re-run. A design-only asset never gets the proposal at all: its code lands through a release.
 
 ## Key Rules
 

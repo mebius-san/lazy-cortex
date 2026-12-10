@@ -9,9 +9,9 @@ source_skills:
   - chk
   - lazy-html.check-style
   - lazy-html.check-style.sh
-last_regen: 2026-12-06
-source_sha: 65e76988b6d2d4ce0ccfe201b82eaef5ac30f2e6
-surface_sha: de0b142806cc80fa4111c2145283fe67792b1d8ad8c5302644d954706354da03
+last_regen: 2026-12-10
+source_sha: 792caa2ac9d2cbfb2f2538660f237811a479bfaa
+surface_sha: 599eb5b8505e95796323656d41e5372906cb7117fe7cd79b394785745c7f2267
 ---
 # Install the markup checker and run your first check
 
@@ -88,13 +88,13 @@ Run `/lazy-html.check-style` with the path of that file. With no path, it takes 
 4. Runs `bash ./cli/chk-html all <file> -q`, then the whole project.
 5. Runs the guideline review. It collects the scope, dispatches the `lazy-html.code-reviewer` agent, and renders the findings it wrote. The agent only reports; it never edits your files.
 6. Fixes what remains, one targeted edit per issue.
-7. Re-verifies on the fixed files and then on the whole project. If a review `FAIL` was fixed, the review runs once more on the same files.
+7. Re-verifies on the fixed files and then on the whole project. When review findings were fixed, the review runs again on the same files, for as many rounds as the rule of your session or job calls for.
 
 Three things to expect along the way:
 
 - Findings are fixed in the markup. A `waiver: <reason>` comment is written only when the markup is right as written, and the reason says why. No check is switched off and no setting is changed to make a finding go away.
 - If the reviewer agent cannot be dispatched in your session, the pass asks you what to do. You can leave the review pending for a session that can dispatch it, or skip it for this run. It is never passed over silently.
-- The review's `WARN` and `INFO` findings are not fixed on their own. The report counts them per file and asks whether you want those fixed too. Nothing happens to them until you answer.
+- Which review findings get fixed is decided by the rule of your session or job. The findings it does not call for are not fixed on their own: the report counts the remaining `WARN` and `INFO` findings per file and asks whether you want those fixed too. Nothing happens to them until you answer.
 
 If a missing `Domain(...)` or `Contract:` block is the finding, the pass asks the matching writer agent to write it instead of editing it in by hand.
 

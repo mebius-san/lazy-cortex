@@ -15,7 +15,8 @@ host, a sandbox whose unsandboxed-retry switch is not recorded closed (fail),
 and a sandbox allowlist that does not record a location its rebuild would grant
 (fail for write, warn for read) — the checkout, the daemon write root, the local
 overlay's paths, or a location one of them reaches through a symlink, which a
-confined spawn is checked against. It also reports a
+confined spawn is checked against. It fails a daemon checkout whose local settings do not turn
+Claude Code's plugin auto-update off. It also reports a
 `permissions.additionalDirectories` entry under a macOS TCC-gated location in the tracked
 `.claude/settings.json` (fail) or in the local overlay `.claude/settings.local.json` (warn),
 either of those files failing to parse (fail), and, per expert whose `setting_sources` includes
@@ -69,6 +70,10 @@ from expert_pump import (  # noqa: E402
   USER_SETTING_SOURCE,
   VALID_SETTING_SOURCES,
 )
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
+# pylint: disable-next=import-error,wrong-import-position
+from autoupdate_lock import AutoUpdateLock, LockReportKey  # noqa: E402
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
 # pylint: disable-next=import-error,wrong-import-position
@@ -657,7 +662,8 @@ def _repo_checks(repo: Path) -> list[dict]:
     sandbox file to carry them, one `warn` per sandbox key on which the file and the declaration
     disagree, one `fail` when the sandbox's unsandboxed-retry switch is not recorded closed,
     one `fail` per uncovered sandbox write location, plus one `warn` per uncovered sandbox read
-    location, one `fail` per gated `permissions.additionalDirectories` entry in the tracked
+    location, one `fail` when the daemon checkout does not turn plugin auto-update off and one per tracked key
+    that forces it on, one `fail` per gated `permissions.additionalDirectories` entry in the tracked
     `.claude/settings.json`, one `warn` per gated entry in `.claude/settings.local.json`, and one
     `fail` per settings file that does not parse, one `fail` for a malformed `models` block, and one `warn`
     for a `providers` entry under the reserved name `claude`; empty when the checkout owns every inbox it
@@ -673,8 +679,8 @@ def _repo_checks(repo: Path) -> list[dict]:
   return [
     _build_finding(Level.FAIL, f"inbox ownership: {finding[InboxGuardKey.DETAIL]}")
     for finding in check_inbox_collision(repo)
-  ] + _sandbox_checks(repo) + _settings_scope_checks(repo) + _checkout_limit_checks(repo) \
-    + _experts_file_checks(repo)
+  ] + _sandbox_checks(repo) + _autoupdate_checks(repo) + _settings_scope_checks(repo) \
+    + _checkout_limit_checks(repo) + _experts_file_checks(repo)
 
 
 def _read_settings_doc(path: Path) -> tuple[object, str | None]:
@@ -856,6 +862,75 @@ def _sandbox_checks(repo: Path) -> list[dict]:
                                f"confined spawn cannot read there; {remedy}")
     for location in result[SandboxSyncKey.MISSING_READ]
   ]
+
+
+def _autoupdate_checks(repo: Path) -> list[dict]:
+  """
+  Validate that the daemon checkout turns Claude Code's plugin auto-update off.
+
+  Args:
+    repo: Repository root whose Claude settings files are read.
+
+  Returns:
+    One `fail` finding when the daemon checkout's local settings miss a lock key or cannot be read as a JSON
+    object, and one `fail` per key of the tracked project settings that forces plugin updates back on; empty
+    outside the daemon checkout and when the lock is in place.
+
+  Raises:
+    json.JSONDecodeError: If the tracked `lazy.settings.json` is not valid JSON.
+  """
+
+  # Domain(runtime.preflight):
+  # # A daemon checkout that would update its own plugins fails
+  # The daemon checkout takes new plugin versions only through rollout, yet every job is a session that updates
+  # plugins on its own when it starts unless the checkout's local settings turn that off. A daemon checkout whose
+  # local settings leave updating on, or cannot be read to tell, fails. The remedy writes the missing settings and
+  # nothing else; the runtime writes the same settings before every job, so the finding marks the gap until the
+  # next job. A switch in the shared project settings that forces plugin updates back on fails on its own: only the
+  # operator may remove it there. Any checkout the daemon does not run in is never judged.
+
+  lock = AutoUpdateLock(repo = repo)
+
+  # guard: outside the daemon checkout the lock is not owed
+  if not lock.is_daemon_checkout():
+    return []
+
+  # every finding the lock can repair ends with the same remedy
+  remedy = f"run `lazycortex-core autoupdate-lock --repo-root {repo}` to write it"
+
+  # guard: a settings file that cannot be read as a JSON object leaves the lock unknown
+  try:
+    result = lock.check()
+  except (ValueError, OSError) as error:
+    return [ _build_finding(Level.FAIL, f"plugin auto-update lock cannot be checked ({error}); fix the file, then "
+                                        f"{remedy}") ]
+
+  # one finding for the keys the lock can write, one per tracked key only the operator can remove
+  missing = [ str(key) for key in _as_list(result[LockReportKey.MISSING]) ]
+  return ([] if not missing else [
+    _build_finding(Level.FAIL, f"plugin auto-update is not turned off in the daemon checkout — "
+                               f"{lock.local_path} misses {', '.join(missing)}, so a job session can update "
+                               f"plugins under the running daemon; {remedy}")
+  ]) + [
+    _build_finding(Level.FAIL, f"the tracked {ClaudeSettingsFile.PROJECT} sets {key}, which forces plugin "
+                               f"auto-update on in the daemon checkout — remove it there; the local settings "
+                               f"cannot override it")
+    for key in _as_list(result[LockReportKey.UNFIXABLE])
+  ]
+
+
+# waiver: `object` is the honest type — the value is a field of a JSON-shaped report, narrowed with isinstance inside
+def _as_list(value: object) -> list[object]:
+  """
+  Read one list field of a JSON-shaped report.
+
+  Args:
+    value: The field as the report holds it.
+
+  Returns:
+    The list, or an empty list when the field holds anything else.
+  """
+  return value if isinstance(value, list) else []
 
 
 def _build_finding(level: str, message: str) -> dict:

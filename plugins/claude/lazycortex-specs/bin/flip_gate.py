@@ -92,6 +92,7 @@ from spec_keys import (  # noqa: E402  # pylint: disable=import-error,wrong-impo
     Section,
     SpecHaltKey,
     SpecKey,
+    SiblingDoc,
     SpecMomentKey,
     SpecValue,
 )
@@ -1078,10 +1079,12 @@ def _commit_flip(
     role: str = SpecValue.ROLE_STATUS, extra_paths: list[Path] | None = None, commit: bool = True,
 ) -> list[str]:
   """
-  Bring the notes of a folder-note flip up to date and, unless the caller commits, commit them under the
+  Bring the notes of a flip up to date and, unless the caller commits, commit them under the
   `lazy-spec.flip-gate` bot identity.
 
-  Refreshes the stats line of every container note that counted this asset — the enclosing group
+  The flip's folder-note is always part of the commit set, whether the flip rewrote it or only
+  other files changed (a release's `test-report.md` passed through `extra_paths`). Refreshes the
+  stats line of every container note that counted this asset — the enclosing group
   note, every shelf above it, and the product note that reads through them — when the flip changed
   a count and the note is an asset's own, and repaints the icons of the folder-note, of those
   container notes and of the caller's `extra_paths` that exist on disk. With `commit` true it then
@@ -1093,7 +1096,7 @@ def _commit_flip(
   asset does not live inside a git repository (the unit-test fixture path, where the worker is
   exercised against a bare tmp dir). The daemon always runs the routine inside the operator's
   repo, so production is never skipped; with `commit` false it refreshes and repaints, makes no
-  commit, and returns the rewritten notes. Any subprocess error inside the
+  commit, and returns the paths to commit. Any subprocess error inside the
   commit branch propagates — the flip is a state mutation the caller promised was atomic, and
   silently swallowing a commit failure would leave the daemon's dirty-tree guard tripping every
   subsequent iteration with no visible cause. Before it propagates, the container notes this call
@@ -1102,7 +1105,7 @@ def _commit_flip(
 
   Args:
     asset_dir: The asset folder; used to resolve the enclosing repo root for the `git` cwd.
-    note: The folder-note path that was just rewritten.
+    note: The flip's folder-note, rewritten or not; it is always part of the commit set.
     gate: The gate key that was flipped.
     value: The boolean value the gate was set to.
     role: The folder-note's own role. A level role skips the container climb entirely: a
@@ -1118,9 +1121,10 @@ def _commit_flip(
       defaults to True.
 
   Returns:
-    With `commit` false, the absolute paths of every note this call rewrote: the folder-note, the refreshed
-    container notes and the repainted notes. An empty list when the flip was committed or the asset does not
-    live inside a git repository.
+    With `commit` false, the absolute paths to commit: always the folder-note, even when the caller did not
+    rewrite it, then the refreshed container notes and the repainted notes; the caller drops the folder-note
+    when it did not rewrite it. An empty list when the flip was committed or the asset does not live inside
+    a git repository.
 
   Raises:
     subprocess.CalledProcessError: If a git command in the commit branch fails, the commit included.
@@ -1185,6 +1189,46 @@ def _commit_flip(
   return []
 
 
+def _run_outcome_text(asset_dir: Path, gate: str, value: bool) -> tuple[Path, str] | None:
+  """
+  Compose the test report of a release with the tests-passing gate's value written into its run outcome.
+
+  Args:
+    asset_dir: The release folder whose gate is being flipped.
+    gate: The gate key being flipped.
+    value: The boolean the gate is being set to.
+
+  Returns:
+    The report's path and its text with the run outcome set to `value`, or None when the gate is not the
+    tests-passing gate, the folder holds no test report, or the report carries no frontmatter.
+  """
+
+  # Domain(spec.lifecycle):
+  # # A failed test run shows on its report
+  # A release's test report states whether its last run passed. The tester states it when it records the run, so a
+  # red run shows before anyone reviews the report. Whenever the tests-passing checkpoint is moved, forward or back,
+  # the report is made to say what the checkpoint says, over the tester's word: the colour of the report then agrees
+  # with the checkpoint that decides whether the release may be published.
+
+  # guard: only the tests-passing gate speaks for a test run
+  if gate != Gate.TESTS_PASSING:
+    return None
+
+  # guard: a release that was never tested has no report to mark
+  report = asset_dir / SiblingDoc.TEST_REPORT
+  if not report.is_file():
+    return None
+
+  # guard: a report without frontmatter has no place for the key
+  text = spec_paths.read_text(report)
+  _values, fm_end = parse_frontmatter(text)
+  if fm_end == 0:
+    return None
+
+  # the outcome replaces the tester's, the body stays as it was
+  return report, set_bool(text[:fm_end], ReleaseKey.RUN_PASSING, value) + text[fm_end:]
+
+
 def flip_gate(
     asset_dir: Path,
     gate: str,
@@ -1197,7 +1241,8 @@ def flip_gate(
     commit: bool = True,
 ) -> dict:
   """
-  Flip one boolean gate on an asset's status folder-note or on a level note.
+  Flip one boolean gate on an asset's status folder-note or on a level note, the tests-passing gate
+  carrying over to the release's test report.
 
   The flip is unconditional on call, `off` or forward alike, except for refusals of a gate the
   note may not carry or may not move in its current state. Each refuses before anything is
@@ -1209,20 +1254,29 @@ def flip_gate(
   operator reads the journal for. Halting an asset (`main`'s `--halt`) is a separate primitive,
   `halt_asset` — it never calls this function.
 
+  Flipping the tests-passing gate of a release whose folder holds a `test-report.md` with frontmatter also writes
+  the gate's new value into that report's `spec_run_passing` key, on every call and also when the note already
+  holds the value. The report rides the same flip commit. No report, or a report without frontmatter, creates
+  nothing, and no other gate touches the report.
+
   Guarantees:
     - A refusal leaves the folder-note file byte-identical; nothing is written until every
       refusal check has passed.
     - A cancelled asset accepts exactly one flip, `spec_cancelled` turned off; every other flip, on or off, is
       refused.
     - A committing flip whose commit does not land leaves the working tree as it found it: when anything raises
-      after the note is written and before its commit lands, the folder-note, every container note whose stats the
-      flip refreshed and every note the icon repaint rewrote get back the bytes they held before the flip, a file
-      the flip created is removed again, and the exception propagates unchanged, so a retry finds the gate
-      unflipped and redoes the whole flip.
+      after the note is written and before its commit lands, the folder-note, the test report, every container note
+      whose stats the flip refreshed and every note the icon repaint rewrote get back the bytes they held before
+      the flip, a file the flip created is removed again, and the exception propagates unchanged, so a retry finds
+      the gate unflipped and redoes the whole flip.
     - A flip asked not to commit writes everything a committed flip writes and no commit is made; the writes are
       left in the working tree for the caller to commit. It returns the same answer a committed flip returns plus
-      `touched_paths`, the absolute paths of every note the flip rewrote and nothing else. Refusals are
-      unaffected.
+      `touched_paths`, the absolute paths of every note the flip rewrote, the test report included, and nothing
+      else. Refusals are unaffected.
+    - Flipping the tests-passing gate of a release whose folder holds a test report with frontmatter writes the
+      gate's new value into that report's `spec_run_passing` key on every call, also when the note already holds
+      the value; then only the report changes, and it is still written and committed. The report rides the same
+      flip commit, and a folder with no such report gets none created. Every other gate leaves the report alone.
 
   Args:
     asset_dir: The asset or level folder holding `<asset_dir.name>.md` and siblings.
@@ -1239,21 +1293,22 @@ def flip_gate(
   Returns:
     `{"status": "flipped", "gate": gate, "value": <bool>}` on success, or
     `{"status": "refused", "gate": gate, "reason": <message>}` when refused. A flip asked not to commit adds the
-    `touched_paths` key to the flipped answer, the absolute paths of every note the flip rewrote.
+    `touched_paths` key to the flipped answer, the absolute paths of every note the flip rewrote, the test report
+    included.
 
   Raises:
-    subprocess.CalledProcessError: If the commit or a git query it makes fails; the folder-note, every container
-      note the flip refreshed and every note the icon repaint rewrote are first put back to the bytes they held
-      before the flip (a file the flip created is removed again), so the tree is as it was found and the gate
-      stays unflipped.
-    OSError: If git cannot be run; the folder-note, the refreshed container notes and the repainted notes are first
-      put back the same way.
+    subprocess.CalledProcessError: If the commit or a git query it makes fails; the folder-note, the test report,
+      every container note the flip refreshed and every note the icon repaint rewrote are first put back to the
+      bytes they held before the flip (a file the flip created is removed again), so the tree is as it was found
+      and the gate stays unflipped.
+    OSError: If git cannot be run; the folder-note, the test report, the refreshed container notes and the
+      repainted notes are first put back the same way.
   """
 
   # Contract:
-  # A refusal — an unknown gate name, a gate outside the note's own role ladder, or a flip
-  # refused on a cancelled asset — leaves the folder-note file byte-identical; nothing is
-  # written until every refusal check has passed.
+  # A refusal — an unknown gate name, a gate outside the note's own role ladder, a middle gate turned on on a
+  # design-only note, or a flip refused on a cancelled asset — leaves the folder-note file byte-identical; nothing
+  # is written until every refusal check has passed.
 
   # Contract:
   # A cancelled asset accepts exactly one flip, `spec_cancelled` turned off;
@@ -1262,7 +1317,7 @@ def flip_gate(
   # Contract:
   # A committing flip whose commit does not land leaves the working tree as it found it. When anything raises
   # between the note's write and its commit landing — a git failure, a failed repository
-  # lookup, any other error, an interrupt — the folder-note, every container note whose stats
+  # lookup, any other error, an interrupt — the folder-note, the test report, every container note whose stats
   # the flip refreshed and every note the icon repaint rewrote get back the bytes they held
   # before the flip, a file the flip created is removed again, and the exception is re-raised
   # unchanged, so a retry finds the gate unflipped and redoes the whole flip instead of
@@ -1272,7 +1327,15 @@ def flip_gate(
   # A flip asked not to commit writes everything a committed flip writes — the folder-note, the refreshed container
   # notes, the run log — and no commit is made; the writes are left in the working tree for the caller to commit.
   # It returns the same answer a committed flip returns plus `touched_paths`, the absolute paths of every note
-  # the flip rewrote, the folder-note and each refreshed container note, and nothing else. Refusals are unaffected.
+  # the flip rewrote, the folder-note, each refreshed container note and the test report, and nothing else.
+  # Refusals are unaffected.
+
+  # Contract:
+  # Flipping the tests-passing gate of a release whose folder holds a test report with frontmatter writes the gate's
+  # new value into that report's `spec_run_passing` key on every call, also when the note already holds the value;
+  # then only the report changes, and it is still written and committed. The report rides the same flip commit, and
+  # a flip asked not to commit lists its absolute path in `touched_paths`. A folder with no such report gets none
+  # created, and every other gate leaves the report alone.
 
   # Domain(spec.lifecycle):
   # # Two gate ladders, one shared checkpoint
@@ -1333,32 +1396,54 @@ def flip_gate(
   body = text[fm_end:]
   new_text = fm_text + note_explainers.ensure_explainers(body, note_explainers.lang_for_note(note))
 
-  # write, and commit unless the caller commits itself, only when the note actually changed — a gate already at
-  # this value leaves it byte-identical, there is no history line to add, and a commit of nothing would fail
-  touched: list[str] = []
-  if new_text != text:
-    before = note.read_bytes()
-    spec_paths.write_text_atomic(note, new_text)
+  # the release's test report takes the tests-passing gate's value as its run outcome, even when the note already
+  # holds that value
+  report = _run_outcome_text(asset_dir, gate, value)
+  if report is not None and report[1] == spec_paths.read_text(report[0]):
+    report = None
+  report_path = report[0] if report is not None else None
 
-    # atomic commit of the folder-note edit under the flip-gate bot identity; without it the daemon's next iteration
-    # trips its dirty-tree guard and skips every routine until someone commits. A caller that commits the flip itself
-    # gets the rewritten notes back instead. A flip whose commit does not land takes its write back, so a retry
-    # finds the gate unflipped and redoes the whole flip
+  # write, and commit unless the caller commits itself, only when the note or the report actually changed — a gate
+  # already at this value leaves the note byte-identical, there is no history line to add, and a commit of nothing
+  # would fail
+  changed = [ *([ note ] if new_text != text else []), *([ report_path ] if report_path is not None else []) ]
+  touched: list[str] = []
+  if changed:
+    held = { path: path.read_bytes() for path in changed }
+
+    # write the changed files, then commit them under the flip-gate bot identity; without the commit the daemon's
+    # next iteration trips its dirty-tree guard and skips every routine until someone commits. A caller that commits
+    # the flip itself gets the rewritten notes back instead. A flip whose writes or commit do not land takes every
+    # write back, so a retry finds the gate unflipped and redoes the whole flip
     try:
-      touched = _commit_flip(asset_dir, note, gate, value, role = role, extra_paths = extra_paths, commit = commit)
+      if new_text != text:
+        spec_paths.write_text_atomic(note, new_text)
+      if report is not None:
+        spec_paths.write_text_atomic(*report)
+      touched = _commit_flip(asset_dir, note, gate, value, role = role, commit = commit,
+                             extra_paths = [ *(extra_paths or []), *([ report_path ] if report_path else []) ])
     # waiver: the rollback boundary catches every exception on purpose, an interrupt included — the
     # flipped note must never outlive a commit that did not land, and the exception is re-raised unchanged
     except BaseException:
-      _restore_bytes(note, before)
+      for held_path, data in held.items():
+        _restore_bytes(held_path, data)
       raise
 
   # the run log records the flip and its reason, then the caller gets the outcome
   _write_log(asset_dir, gate, value, note_text)
   result: dict = {FlipResult.STATUS: FlipResult.FLIPPED, "gate": gate, "value": value}
 
-  # a caller that commits the flip itself is told every note the flip rewrote
+  # a caller that commits the flip itself is told every note the flip rewrote, the test report included
   if not commit:
-    result[TOUCHED_PATHS] = touched or ([ str(note) ] if new_text != text else [])
+    # a folder-note the flip left as it was is not named, even though the flip's commit set always carries it
+    result[TOUCHED_PATHS] = [ path for path in touched
+                              if new_text != text or Path(path).resolve() != note.resolve() ] \
+        or [ str(path) for path in changed ]
+
+    # the report is named even when its icon needed no repaint, once and in the spelling the repaint uses
+    if touched and report_path is not None \
+        and all(Path(path).resolve() != report_path.resolve() for path in result[TOUCHED_PATHS]):
+      result[TOUCHED_PATHS].append(str(report_path.resolve()))
   return result
 
 

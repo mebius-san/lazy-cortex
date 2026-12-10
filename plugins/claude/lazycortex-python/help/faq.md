@@ -1,7 +1,7 @@
 ---
 chapter_type: faq
 summary: Answers to common questions about installing, running, and customising lazycortex-python across style, docstrings, knowledge markers, tests, and the checker stack.
-last_regen: 2026-12-09
+last_regen: 2026-12-10
 no_diagram: true
 source_skills:
   - lazy-python.install
@@ -21,8 +21,8 @@ source_skills:
   - review.py
   - lazy-python.coding-guidelines
   - lazy-python.checking-guidelines
-source_sha: c656988fc23f45f5b14cf24d7d3f06fd84c3b9b8
-surface_sha: 4e47a0a966abb8c43b26331080eb7ed66d2cee670f27fbea27771e27a68fb75d
+source_sha: 792caa2ac9d2cbfb2f2538660f237811a479bfaa
+surface_sha: d7307589b904ea6859c6a7421f388bff7285b7545165428eedc8407cd005abc9
 ---
 # Frequently asked questions
 
@@ -84,7 +84,7 @@ The PostToolUse hook runs `pcf.py` automatically on every `.py` edit and surface
 
 ## Which checks and tests should run when? The whole suite takes too long after every edit.
 
-The always-loaded style rule's Verification Order scopes each run by the moment of the work. After every task or fix, run the local check (`chk-py all <file>.py -q`) and then the local tests (`tst-py <module> -q`), and only once the check is clean. The whole-project check (`chk-py all -q`) runs when the implementation is complete, after each cycle of review and fixes, and before any commit — not after a single task. The guideline review (`chk-py review`) runs on its own cadence, batched over the whole change. The whole test suite (`tst-py -q` with no module) runs once, at the final gate, together with the whole-project check, and only when nothing is left open: implementation complete, last review without an open finding, every fix done. It is never a per-task, per-fix or pre-commit step, because a fix that follows an open finding invalidates the run. Read the full output of both final-gate commands; a filtered view hides failures in code the change reaches indirectly. If your project declares its own runner through `python.check_cmd` / `python.test_cmd`, that command replaces `chk-py` / `tst-py`, and the order stays the same.
+The always-loaded style rule's Verification Order scopes each run by the moment of the work. After every task or fix, run the local check (`chk-py all <file>.py -q`) and then the local tests (`tst-py <module> -q`), and only once the check is clean. The whole-project check (`chk-py all -q`) runs when the implementation is complete, after each cycle of review and fixes, and before any commit — not after a single task. The guideline review (`chk-py review`) runs on its own cadence, batched over the whole change. The whole test suite (`tst-py -q` with no module) runs once, at the final gate, together with the whole-project check, and only when nothing is left open: implementation complete, the review has run as many rounds as the rule of your session or job calls for, every fix done. It is never a per-task, per-fix, per-review-round or pre-commit step, because a fix that follows an open finding invalidates the run. Read the full output of both final-gate commands; a filtered view hides failures in code the change reaches indirectly. If your project declares its own runner through `python.check_cmd` / `python.test_cmd`, that command replaces `chk-py` / `tst-py`, and the order stays the same.
 
 ---
 

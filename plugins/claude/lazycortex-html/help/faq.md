@@ -10,9 +10,9 @@ source_skills:
   - lazy-html.domain-writer
   - lazy-html.help
   - lazy-html.install
-last_regen: 2026-12-09
-source_sha: 049665b3ccca8b2341992c10d2edc450c894a5dd
-surface_sha: 343a4a85c6f7131c09bf9ad6a938c5d9501e1a36b352e65e77e4fde79b23aad5
+last_regen: 2026-12-10
+source_sha: 792caa2ac9d2cbfb2f2538660f237811a479bfaa
+surface_sha: 893aab335de8b1b5748334f12f1a2b7ee4915ef498313f3873aa96695c921d12
 ---
 # Frequently asked questions
 
@@ -78,13 +78,13 @@ Add the group to the project's domain-groups dictionary, then dispatch `lazy-htm
 
 ## What does the code-reviewer agent do, and can it change my files?
 
-`lazy-html.code-reviewer` judges the files in scope against the canon and your project overlay and reports findings as `FAIL`, `WARN` or `INFO`, each with a file, a line and the rule it violates. It never edits the files it reviews; its only write is the findings document. Anything a `chk-html` phase already reports is left out of its findings. The review rounds repeat only while a `FAIL` is open.
+`lazy-html.code-reviewer` judges the files in scope against the canon and your project overlay and reports findings as `FAIL`, `WARN` or `INFO`, each with a file, a line and the rule it violates. It never edits the files it reviews; its only write is the findings document. Anything a `chk-html` phase already reports is left out of its findings. How many review rounds run follows the rule of the session or the job that drives the check.
 
 ---
 
 ## Does `/lazy-html.check-style` fix the `WARN` and `INFO` findings too?
 
-No. It fixes the `FAIL` findings of the review, the issues from its manual pass and the checker findings. For `WARN` and `INFO` review findings it reports a count per file and asks you whether they should be fixed too. Nothing is fixed before you answer.
+Not on its own. It fixes the issues from its manual pass, the checker findings and the review findings that the rule of the session or the job calls to fix. The review findings left over are reported as a `WARN` and `INFO` count per file, and it asks you whether they should be fixed too. Nothing of those is fixed before you answer.
 
 ---
 

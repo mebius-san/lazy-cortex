@@ -221,6 +221,17 @@
     },
     {
       "when": {
+        "frontmatter.spec_role": "test-report",
+        "frontmatter.spec_run_passing": false
+      },
+      "resolve": {
+        "iconName": "{{frontmatter.iconize_icon}}",
+        "iconColor": "#fca5a5"
+      },
+      "priority": 235
+    },
+    {
+      "when": {
         "frontmatter.spec_upstream_status": "postponed"
       },
       "resolve": {

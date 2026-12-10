@@ -1,7 +1,7 @@
 ---
 chapter_type: block
 summary: Curate wiki nodes via /lazy-wiki.relink or daemon routines — curator classifies/links; tag-curator consolidates axis vocabulary via tag-apply.
-last_regen: 2026-12-09
+last_regen: 2026-12-10
 diagram_spec:
   anchor: "How the pieces fit together"
   request: "Flow diagram showing /lazy-wiki.relink driving the curation block: (1) relink-plan produces classify[], link[], drop[] lists; (2) curator agent runs classify per node via apply-node; (3) normalize-tags consolidates the tag vocabulary via tag-apply (retag plus dictionary rewrite) — dispatched to the tag-curator agent, once per configured surface; (4) build-index rebuilds topics.md; (5) curator agent runs link per node via apply-node; (6) prune-node drops dangling See-also lines for each path in drop[]; (7) relink-commit commits exactly the paths every writer recorded in a touch ledger (including the tag-values dictionary) plus the scope's index, records the wiki_synced_sha anchor, and leaves unledgered changes out. Show that the curator agent is dispatched twice (classify phase, link phase) and is distinct from the tag-curator agent dispatched for normalize-tags, that prune-node is a deterministic primitive with no agent dispatch, and that the skill owns the single commit."
@@ -9,8 +9,8 @@ source_skills:
   - lazy-wiki.relink
   - lazy-wiki.curator
   - lazy-wiki.tag-curator
-source_sha: aa96212485bffe01ae03cc4aaec932b17cf6c509
-surface_sha: 1a32cb2e922dd22e5f55c031e761bb21705818c6200dc17b4f623114d78c2615
+source_sha: 0b87ad73fdbd763975da7d809423a6817a62ae98
+surface_sha: 5bd5600f0e14427c932db0327318d3f51a0ac4ce7adc104d8fddf9d56fc88dd4
 ---
 # Curation
 

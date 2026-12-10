@@ -59,6 +59,8 @@ _LEDGER_TS_FMT = "%Y-%m-%dT%H:%M:%SZ"
 _LEDGER_TS = "ts"
 # Why a label value is refused; the stable tail of every rejection message.
 LABEL_REJECT_REASON = "closed-vocabulary guard rejects values outside [A-Za-z0-9._-]"
+# The leading character of a record name the daemon writes about itself rather than about a routine.
+SERVICE_RECORD_PREFIX = "_"
 # Rejection message for a label value outside the allowed set, filled with the label name and its value.
 LABEL_REJECT_TEMPLATE = "label {label!r} got value {value!r} — " + LABEL_REJECT_REASON
 
@@ -654,8 +656,16 @@ def record_tick(
   """
   Record one completed routine tick across the relevant counters, histogram, and gauge.
 
+  Notes:
+    - A name starting with `SERVICE_RECORD_PREFIX` is a daemon service record, not a routine.
+    - A clean service record (its exit code maps to status `ok`) records nothing at all.
+    - A failed service record records ticks, runs, errors, and duration like a routine tick,
+      but never the last-tick gauge.
+    - Records for real routines are unaffected.
+
   Args:
-    routine: Routine name; must satisfy the closed-vocabulary label check.
+    routine: Routine name, or a daemon service record name; must satisfy the closed-vocabulary
+      label check.
     exit_code: Exit code reported by the routine subprocess.
     duration_sec: Wall-clock duration of the tick in seconds.
     error: Optional error tag from the runtime daemon, in the format described
@@ -672,6 +682,21 @@ def record_tick(
   _validate_label_value(MetricLabel.ROUTINE, routine)
   repo = _state[MetricStateKey.REPO]
   status, reason = _resolve_status(exit_code, error)
+
+  # Domain(runtime.metrics):
+  # # Daemon service records are not routine ticks
+  # A name that starts with an underscore marks a record the daemon writes about itself — a pause,
+  # a git sync step, a token refresh — never a routine. A clean service record leaves no routine
+  # series at all. A failed one still counts as a tick with its error, so the error reasons and the
+  # error rate keep reporting it. No service record ever sets the last-tick time, because nothing
+  # schedules it and its silence means nothing.
+
+  # a record about the daemon itself is told apart from a routine by its name alone
+  service = routine.startswith(SERVICE_RECORD_PREFIX)
+
+  # guard: a clean service record is no routine tick
+  if service and reason is None:
+    return
 
   # every series touched by one tick moves under a single lock hold
   with _state[MetricStateKey.LOCK]:
@@ -696,8 +721,9 @@ def record_tick(
         { MetricLabel.REPO: repo, MetricLabel.ROUTINE: routine, MetricLabel.REASON: reason })
     _state[MetricStateKey.DURATION].observe(
       { MetricLabel.REPO: repo, MetricLabel.ROUTINE: routine }, float(duration_sec))
-    _state[MetricStateKey.LAST_TICK].set(
-      { MetricLabel.REPO: repo, MetricLabel.ROUTINE: routine }, time.time())
+    if not service:
+      _state[MetricStateKey.LAST_TICK].set(
+        { MetricLabel.REPO: repo, MetricLabel.ROUTINE: routine }, time.time())
 
 
 def record_daemon_halt(reason: str, triggered_by: str) -> None:

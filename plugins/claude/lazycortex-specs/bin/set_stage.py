@@ -59,7 +59,8 @@ _DEFERRED_EXITS = frozenset({ Stage.DRAFT, Stage.CANCELLED })
 _RESTORED_AS_RECORDED = frozenset({ Stage.EMPTY, Stage.DEFERRED, Stage.REJECTED })
 
 # The document types mandatory for their asset's category, cancelled only together with their asset.
-_CANCELLED_ONLY_WITH_ASSET_TYPES = frozenset({ "design", "system-design", "bug", "system-architecture" })
+_CANCELLED_ONLY_WITH_ASSET_TYPES = frozenset({ "design", "content-design", "research-design", "system-design", "bug",
+                                               "system-architecture" })
 
 # The replacement each removed stage value points its caller at.
 _REMOVED_STAGE_HINTS = {
@@ -76,9 +77,6 @@ _STAMP_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
 # The markdown suffix an attachment carries, and the frontmatter spelling of a true flag.
 _MD = ".md"
 _TRUE = "true"
-
-# The living-doc roles whose approval transfers `[!decision]` blocks into the registry.
-_LIVING_ROLES = frozenset({ "vision", "design", "bug", "tech", "architecture" })
 
 # The `decide promote` result keys this module reads.
 _PROMOTE_STATUS = "status"
@@ -624,7 +622,7 @@ def apply_stage(doc: Path, stage: str, *,
   # is written and the decisions are moved into the registry.
 
   # an approved living doc hands its decisions to the registry, so the registry is asked before any write
-  promotes = stage == Stage.APPROVED and validated.role in _LIVING_ROLES
+  promotes = stage == Stage.APPROVED and validated.role in spec_decisions.LIVING_ROLES
   refusal = spec_decisions.promote_refusal(doc) if promotes else None
 
   # guard: a registry refusal of a real promotion leaves every file as it was

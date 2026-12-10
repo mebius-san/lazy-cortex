@@ -1,7 +1,7 @@
 ---
 chapter_type: faq
 summary: Non-obvious answers on install, daemon setup, LLM providers, the runtime daemon and experts, routines, scaffolding, git staging, and MCP permissions.
-last_regen: 2026-12-09
+last_regen: 2026-12-10
 no_diagram: true
 source_skills:
   - lazy-core.install
@@ -45,8 +45,8 @@ source_skills:
   - lazy-log.recall
   - lazy-log.summary
   - lazy-log.timeline
-source_sha: 275a8792bb606368f9fd907844a60292a53ceba3
-surface_sha: 725fad0886aac798c505866f7c4d8bf602af4ffbea795a18251ebe9466cad3d0
+source_sha: cbeef39e3822a2b60e132e0d2774f80be41353dc
+surface_sha: a2814f8a5e3b44124d33e7d6173b47cb680cf85ded4dd6d6f90be588dca17d43
 ---
 # FAQ
 
@@ -214,6 +214,16 @@ It never sets one up for a project, but it can keep an existing one current. Ins
 
 ---
 
+## Why did `/lazy-core.daemon-setup` switch off plugin auto-update in my daemon checkout, and what is the lock?
+ 
+Every expert job is a Claude Code session, and a session updates plugins on its own when it starts. Left alone, that would change the plugins under a running daemon at any moment, whereas the daemon checkout is meant to get a new plugin version only through a deliberate rollout. So once the supervisor step has run on the checkout, `/lazy-core.daemon-setup` (Step 5d) locks plugin auto-update there without asking. It writes only into the gitignored `.claude/settings.local.json` of that checkout, so there is nothing to commit: `env.DISABLE_AUTOUPDATER` is set to `"1"`, `env.FORCE_AUTOUPDATE_PLUGINS` is absent, and every declared marketplace carries `autoUpdate: false`. Every other key in the file stays as it was.
+ 
+The step reports one of four states. `autoupdate-locked` means it wrote the keys and lists what changed. `autoupdate-already-locked` means they were already in place. `autoupdate-skipped-not-run-here` means this checkout is not the one `daemon.run_here` names for this host, so nothing was written. `autoupdate-failed` means the local settings file is not a JSON object; the skill prints the error and leaves the file as it was, so fix the file and re-run `/lazy-core.daemon-setup`. If the tracked `.claude/settings.json` sets `env.FORCE_AUTOUPDATE_PLUGINS`, that setting turns updates back on and the lock cannot override it; the state carries a `-force-in-tracked` suffix, and you remove the setting from the tracked file yourself.
+ 
+You rarely need to run anything for this. `/lazy-runtime.preflight` reports a daemon checkout without the lock as a repo-level `fail` naming the missing keys and offers to lock it, `/lazy-core.doctor` applies the same lock once per run without a question, and `lazy-core.autocheckup` applies it as one of its mechanical fixes. The expert pump also writes the lock before the next job if you answered `leave` in preflight.
+ 
+---
+ 
 ## Why does the runtime daemon refuse to start without `daemon.token_env` set?
 
 A daemon is a standing background process, and every LLM call it makes has to spend under some account — with no name for that account, it would silently run on whatever account the machine happens to be logged into at that moment. `daemon.token_env` closes that gap: set it, in the gitignored local overlay `<repo-root>/.claude/lazy.settings.local.json[daemon]` of the checkout the daemon runs from, to the name of an environment variable holding this daemon's own OAuth token (a plain string, e.g. `"CLAUDE_TOKEN_MYPROJECT"`). At startup the daemon resolves that variable — the real environment first, then a matching line in `~/.claude/.env` — and exports the result as `CLAUDE_CODE_OAUTH_TOKEN` to every job and routine it spawns afterward. Left absent, blank, or naming a variable that resolves nowhere in either source, the daemon exits immediately with an error naming what's missing, rather than starting anyway on the ambient login.

@@ -16,9 +16,9 @@ groups:
             / on (routine, repo) group_left
           sum by (routine, repo) (rate(lazycortex_runtime_routine_ticks_total[5m]))
 
-      # a routine that has not ticked for an hour
+      # a routine that has not ticked for an hour; a name starting with `_` is a daemon service record, never a routine
       - alert: LazyCortexRoutineStaleNoTick
-        expr: time() - lazycortex_runtime_routine_last_tick_timestamp > 3600
+        expr: time() - lazycortex_runtime_routine_last_tick_timestamp{routine!~"_.*"} > 3600
         for: 5m
         labels:
           severity: warning

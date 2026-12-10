@@ -1,7 +1,7 @@
 ---
 chapter_type: troubleshooting
 summary: Common failure modes during lazycortex-experts setup — symptoms, likely causes, and fixes.
-last_regen: 2026-12-09
+last_regen: 2026-12-10
 no_diagram: true
 source_skills:
   - lazy-experts.install
@@ -22,8 +22,8 @@ source_skills:
   - lazy-experts.editor
   - lazy-experts.fiction-writer
   - lazy-experts.fiction-editor
-source_sha: 1063fa671a7f685eb838aef30f3c32a755108965
-surface_sha: 241cb842979dc4abb11dab36c86d9ca92baa180c85f0b305f05bdc510bdf46f9
+source_sha: 0ffe9c9d4f8e31546bc5b978cf064b2b53663c18
+surface_sha: c356b27430893dce6aa5bb462967452e8c11ec840d3e6228e524c3730447298f
 ---
 # Troubleshooting
 
@@ -131,9 +131,9 @@ surface_sha: 241cb842979dc4abb11dab36c86d9ca92baa180c85f0b305f05bdc510bdf46f9
 
 **Symptom**: The report includes a line like `experts.claude-plugin.planner (completed: can_commit_in_repo)` for an expert entry that was already in `lazy.settings.json` before this run — nothing you asked to be added. For a `developer` entry the line can also carry `max_budget_usd: added` or `timeout_sec: added`.
 
-**Likely cause**: `/lazy-experts.install` never touches a field an operator owns on an existing entry — `agent`, `git_author`, `workspace`, and `aspects` stay exactly as they are, and an aspect the role's row in the role table composes but the entry lacks is never re-appended. One thing is treated as mandatory rather than as an operator choice: the `can_commit_in_repo` flag on every writing-role entry (`designer`, `system-designer`, `architect`, `planner`, `use-case-writer`, `ui-designer`, `developer`, `data-writer`, `docs-writer`, `debugger`, `researcher`). An entry seeded before the flag shipped (or hand-authored without it) is incomplete, so every re-run seeds `can_commit_in_repo: true` on a writing-role entry that carries no such key at all, without touching anything else on the entry. On every run the `developer` entries also get the session limits `max_budget_usd` and `timeout_sec`; a number you already set is kept (`kept-local`), and only an untouched seed is refreshed.
+**Likely cause**: `/lazy-experts.install` never touches a field an operator owns on an existing entry — `agent`, `git_author`, `workspace`, and `aspects` stay exactly as they are, and an aspect the role's row in the role table composes but the entry lacks is never re-appended. One thing is treated as mandatory rather than as an operator choice: the `can_commit_in_repo` flag on every writing-role entry (`designer`, `system-designer`, `architect`, `planner`, `use-case-writer`, `ui-designer`, `developer`, `data-writer`, `docs-writer`, `debugger`, `researcher`) and on the `tester`. An entry seeded before the flag shipped (or hand-authored without it) is incomplete, so every re-run seeds `can_commit_in_repo: true` on a writing-role entry that carries no such key at all, without touching anything else on the entry. On every run the `developer` entries also get the session limits `max_budget_usd` and `timeout_sec`; a number you already set is kept (`kept-local`), and only an untouched seed is refreshed.
 
-**Fix**: Nothing to fix — this is `/lazy-experts.install` keeping an older or hand-authored entry current, not an error. `can_commit_in_repo` is different from a seeded default: an explicit `false` you set yourself is an operator choice the skill leaves untouched, exactly like a customized `workspace` — only a *missing* key gets completed to `true`. The two editing roles, the interpreter, the reviewer, and the tester never carry the flag at all, so its absence on them is correct rather than incomplete. Aspects work the other way round: the install never re-adds one you removed, so there is nothing to opt out of.
+**Fix**: Nothing to fix — this is `/lazy-experts.install` keeping an older or hand-authored entry current, not an error. `can_commit_in_repo` is different from a seeded default: an explicit `false` you set yourself is an operator choice the skill leaves untouched, exactly like a customized `workspace` — only a *missing* key gets completed to `true`. The two editing roles, the interpreter, the reviewer, and the fiction-writer never carry the flag at all, so its absence on them is correct rather than incomplete. The `tester` does carry it: it is how the tester commits its run scenarios. Aspects work the other way round: the install never re-adds one you removed, so there is nothing to opt out of.
 
 ---
 
@@ -141,7 +141,7 @@ surface_sha: 241cb842979dc4abb11dab36c86d9ca92baa180c85f0b305f05bdc510bdf46f9
 
 **Symptom**: The report includes a line like `experts.game.developer (refreshed: workspace)` or `experts.claude-plugin.debugger (refreshed: workspace)` for an expert entry that already existed in `lazy.settings.json` before this run — you didn't touch that entry's `workspace` field. For a `researcher` or `tester` entry the direction can run the other way: a `refreshed: workspace` line appears and the `"workspace": "branch"` key that used to be on the entry is gone afterward.
 
-**Likely cause**: `workspace: "branch"` is seeded on every entry for the `developer`, `data-writer`, `docs-writer`, and `debugger` roles — the roles whose job changes code or data in the repository and commits it itself, on a job-scoped branch, so their work never lands directly on `main`. A missing `workspace` key on one of these four roles is indistinguishable from a deliberate `"main"` choice, so `/lazy-experts.install` treats the absent key as an incomplete entry (predating this backfill, or hand-authored without it) rather than an operator preference, and writes `workspace: "branch"` in. `researcher` and `tester` are deliberately NOT among these four: the researcher's only product is a catalog document and the tester's only product is its report, and both travel back through the job's own `result/`, so an isolated branch they would never commit to fails the runtime's branch rule on every run — a `researcher` or `tester` entry still carrying `"workspace": "branch"` from an earlier install is a stale install-managed value, not an operator choice, and `/lazy-experts.install` removes the key on the next run.
+**Likely cause**: `workspace: "branch"` is seeded on every entry for the `developer`, `data-writer`, `docs-writer`, and `debugger` roles — the roles whose job changes code or data in the repository and commits it itself, on a job-scoped branch, so their work never lands directly on `main`. A missing `workspace` key on one of these four roles is indistinguishable from a deliberate `"main"` choice, so `/lazy-experts.install` treats the absent key as an incomplete entry (predating this backfill, or hand-authored without it) rather than an operator preference, and writes `workspace: "branch"` in. `researcher` and `tester` are deliberately NOT among these four: the researcher's only product is a catalog document and the tester's only product is its report, and both travel back through the job's own `result/`, so an isolated branch they would never commit to fails the runtime's branch rule on every run — a `researcher` or `tester` entry still carrying `"workspace": "branch"` from an earlier install is a stale install-managed value, not an operator choice, and `/lazy-experts.install` removes the key on the next run. (`can_commit_in_repo` is a separate matter on the tester; see the tester entry below.)
 
 **Fix**: Nothing to fix — this brings an older or hand-authored entry in line with the current role split: `developer`/`data-writer`/`docs-writer`/`debugger` run isolated by default, `researcher` and `tester` never do. If you deliberately want one of the four branch roles to keep working directly on `main`, set `"workspace": "main"` explicitly on that entry — an explicit value, in either direction, is an operator choice the skill leaves untouched on every future run. There's no equivalent opt-in for `researcher` or `tester` — the class map never seeds `workspace` on them, so hand-adding `"branch"` back gets removed again on the next `/lazy-experts.install`.
 
@@ -177,13 +177,13 @@ surface_sha: 241cb842979dc4abb11dab36c86d9ca92baa180c85f0b305f05bdc510bdf46f9
 
 ---
 
-## A `tester` job fails the branch rule, or the tester entry still carries `workspace` or `can_commit_in_repo`
+## A `tester` job fails the branch rule, or its scenarios never get committed
 
-**Symptom**: A tester job on an entry such as `game.tester` fails the runtime's branch rule: the job is given a job-scoped branch and never commits to it. Looking at the entry, it still carries `"workspace": "branch"` and `"can_commit_in_repo": true`.
+**Symptom**: Either a tester job on an entry such as `game.tester` fails the runtime's branch rule because the entry still carries `"workspace": "branch"` (the job is given a job-scoped branch and never commits to it), or the tester finishes a release run but its scenarios under `trials/<product key>/` are never committed, and every run writes them from scratch.
 
-**Likely cause**: The tester now checks the deployed product and returns only its report through the job's `result/`; it writes nothing into the repository and commits nothing, so it needs neither a branch nor commit rights. An older install seeded both keys on the tester entry, and the entry kept them.
+**Likely cause**: The tester returns its report through the job's `result/` and commits exactly one thing: its reusable run scenarios in the product's `trials/<product key>/` folder, in the tree it runs on, with no branch. That needs `can_commit_in_repo: true` on its entry and no `workspace`. An older install seeded `workspace: "branch"` on the tester, which the runtime's branch rule rejects. An earlier release then removed `can_commit_in_repo` from the tester, so an entry migrated by that release has no commit rights and the runtime keeps the tester from committing.
 
-**Fix**: Run `/lazy-core.setup`. Its migration step removes `workspace` and `can_commit_in_repo` from every expert whose `agent` is the tester agent, in the tracked settings and in the local overlay; an expert you pointed at a different agent, and every other key, stay as they are. A re-run of `/lazy-experts.install` also removes a stale `workspace` from a tester entry (reported as `refreshed: workspace`) and never seeds either key on it.
+**Fix**: Run `/lazy-core.setup`. One migration step removes `workspace` from every expert whose `agent` is the tester agent, and the newest step grants `can_commit_in_repo: true` to every tester entry that carries no such key, in the tracked settings and in the local overlay. An explicit `false` you set yourself stays as it is, and an expert you pointed at a different agent is left alone. A re-run of `/lazy-experts.install` does the same completion (reported as `completed: can_commit_in_repo`) and removes a stale `workspace` (reported as `refreshed: workspace`).
 
 ---
 

@@ -1074,7 +1074,7 @@ def main(argv: list[str]) -> int:
 
   Invoked as `mark-job <note> coordinator|active <json-object>` to set a marker, or with
   `--clear` in place of the value to drop it. Clearing a marker that was never set is a no-op
-  success. `--wake` raises or clears the pending wake instead of touching a job field.
+  success. The kind `wake` raises or clears the pending wake instead of touching a job field.
 
   Args:
     argv: Command-line arguments, excluding the program name; `--repo` names a directory inside the repository

@@ -47,7 +47,7 @@ repeat up to 20 times (ponytail: fixed ceiling — a real ladder settles in a ha
      pass to reconcile.
 ```
 
-Every commit either loop step produces lands under a `@bot.` identity already (gate-tick as `lazy-spec.gate-tick@bot.invalid`, coordinator-dispatch's own job-queued commit as `lazy-spec.coordinator-watch@bot.invalid`, the coordinator's own pen as `spec.coordinator@bot.invalid`) — none of this needs the operator's git identity; only the GESTURE that kicks the loop off (Phase 3) does.
+Every commit either loop step produces lands under a `@bot.` identity already (gate-tick as `lazy-spec.gate-tick@bot.invalid`, coordinator-dispatch's own rewrites of a note — a dead job's line, a stage lag — as `lazy-spec.coordinator-watch@bot.invalid`, the coordinator's own pen as `spec.coordinator@bot.invalid`) — none of this needs the operator's git identity; only the GESTURE that kicks the loop off (Phase 3) does.
 
 ## Phase 1 — Resolve asset + preflight
 

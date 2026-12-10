@@ -76,7 +76,7 @@ For each domain entry, take its role from its key, then:
 
 An aspect the role composes and the entry lacks is the operator's choice and is never a finding.
 
-**C4 — the install-managed keys are present on the roles that need them.** A writing-role entry with no `can_commit_in_repo` key at all, or one of the four isolated roles with no `workspace` key at all, is an entry from before those keys shipped — the role lists are in `/lazy-experts.install` Step 5. An explicit `false` or an explicit `"main"` is the operator's choice and is never a finding; only total absence is.
+**C4 — the install-managed keys are present on the roles that need them.** An entry of a writing role or of the `tester` with no `can_commit_in_repo` key at all, or one of the four isolated roles with no `workspace` key at all, is an entry from before those keys shipped — the role lists are in `/lazy-experts.install` Step 5. `can_commit_in_repo: true` on the `tester` is the seeded value, never a deviation. An explicit `false` or an explicit `"main"` is the operator's choice and is never a finding; only total absence is.
 
 - Absent → `WARN key-absent: <expert-key> (<key>) — fix: /lazy-experts.install, which backfills the absent install-managed key`.
 - Present in either direction → `PASS`.

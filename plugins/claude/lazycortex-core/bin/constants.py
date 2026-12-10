@@ -1209,6 +1209,9 @@ class ClaudeSettingsKey:
     CLAUDE_MD_EXCLUDES: The list of instruction-file paths a session leaves unloaded.
     ENABLED_PLUGINS: The map of `<plugin>@<marketplace>` keys to whether the session loads that plugin.
     AUTO_MEMORY_ENABLED: Whether the session loads and writes Claude Code's own per-project memory.
+    ENV: The map of environment variables the session runs with.
+    EXTRA_KNOWN_MARKETPLACES: The map of marketplace names to the marketplaces the settings declare.
+    AUTO_UPDATE: Whether Claude Code updates a declared marketplace and its plugins on its own.
   """
 
   # The top-level permissions block.
@@ -1221,6 +1224,12 @@ class ClaudeSettingsKey:
   ENABLED_PLUGINS = "enabledPlugins"
   # Whether the session loads and writes Claude Code's own per-project memory.
   AUTO_MEMORY_ENABLED = "autoMemoryEnabled"
+  # The map of environment variables the session runs with.
+  ENV = "env"
+  # The map of marketplace names to the marketplaces the settings declare.
+  EXTRA_KNOWN_MARKETPLACES = "extraKnownMarketplaces"
+  # Whether Claude Code updates a declared marketplace and its plugins on its own.
+  AUTO_UPDATE = "autoUpdate"
 
 
 # ----------------------------------------------------------------------------------------

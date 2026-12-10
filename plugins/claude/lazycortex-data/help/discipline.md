@@ -13,9 +13,9 @@ source_skills:
   - lazy-data.comment-guidelines
   - lazy-data.checking-guidelines
   - lazy-data.guidelines-index
-last_regen: 2026-12-09
-source_sha: 8ad72feda85dd0966b9e7067577a6281904f9dcd
-surface_sha: 34a472a229a79fd42d443bdce931307c79052025639cbaf77bae2b35a668fceb
+last_regen: 2026-12-10
+source_sha: 792caa2ac9d2cbfb2f2538660f237811a479bfaa
+surface_sha: d5422c93fc6064ee1caa5aa33da6fcb20626d858e05ddcde44ebf30645deb413
 ---
 
 # Data-file discipline
@@ -55,11 +55,11 @@ The verification order in `lazy-data.style` ties it together:
 1. After every task or fix, run `bash ./cli/chk-data all <file> -q` on the files edited, and bring each one fully clean, old findings included.
 2. When the implementation is complete, after each cycle of review and fixes, and before any commit, run `bash ./cli/chk-data all -q` over the whole project.
 3. At the end of a logical piece of work, and always at the end of a planned cycle, run `bash ./cli/chk-data review`, dispatch the named agent, and render its findings with `--render`. The command exits 2 while the review is pending, and a pending review is never left undecided.
-4. Once, when everything is finished, run the whole-project check again as the final gate.
+4. Once, when the whole work is finished, run the whole-project check again as the final gate, with no path, from the project root. It starts only when nothing is left open: the implementation is complete, the review has run as many rounds as the rule of the session or the job calls for, and every fix is done. It is never run after a single task, a single fix or one review round, and never as a pre-commit step. Claude reads the full output, because a filtered view hides findings. Green means exit 0 and a `Success` summary line from every phase; anything red keeps the work open and is reported with the failing names, never presented as passing or dismissed as pre-existing.
 
 A project that keeps its own check aggregator declares it once, and that command replaces `chk-data` at every step.
 
-A few prohibitions are worth knowing as a user. Claude never runs yamllint directly, because the plugin applies its own rule set and waiver mechanism. It never disables or relaxes a check (an `exclude` entry, an extra allowed language, a higher line limit) without your explicit approval for that exact change; when the data is right and the check is wrong, it proposes a narrow waiver and asks. It never removes, rewords or moves a marker comment that is already in a file without your approval. It never writes a `Domain(…):` or `Contract:` block by hand: those go through the `lazy-data.domain-writer` and `lazy-data.contract-writer` agents. And only you close a review that has findings.
+A few prohibitions are worth knowing as a user. Claude never runs yamllint directly, because the plugin applies its own rule set and waiver mechanism. It never disables or relaxes a check (an `exclude` entry, an extra allowed language, a higher line limit) without your explicit approval for that exact change; when the data is right and the check is wrong, it proposes a narrow waiver and asks. It never removes, rewords or moves a marker comment that is already in a file without your approval. It never writes a `Domain(…):` or `Contract:` block by hand: those go through the `lazy-data.domain-writer` and `lazy-data.contract-writer` agents. And it never leaves a pending review undecided: when `chk-data review` exits 2, Claude either dispatches the reviewer agent and renders its findings, or, when it cannot dispatch the agent in its current context, asks you what to do with that scope. How many review rounds run is set by the rule of the session or the job, not by the check.
 
 ## Where this fits
 
