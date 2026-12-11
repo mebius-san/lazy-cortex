@@ -1,8 +1,9 @@
 """
 Logic behind the `lazycortex-specs known-defects <release-note> [--cwd DIR]` verb.
 
-Report which failures of a release's current test run are marked as known defects, and whether every mark names
-bugs the release already left for a later release. The module only reads and writes nothing.
+Report which failures of a release's current test run are marked as known defects or name the defects they failed
+on, and whether every such line names only bugs the release left for a later release. The module only reads and
+writes nothing.
 """
 from __future__ import annotations
 
@@ -41,11 +42,14 @@ from spec_keys import ReleaseKey, SiblingDoc  # noqa: E402
 
 _EXIT_NO_NOTE = 2
 
-# The lines of a report: a run entry's heading, a heading above it, and the known-defect mark with its links
+# The lines of a report: a run entry's heading, a heading above it, the known-defect mark with its links, and the
+# token naming a defect proposed in the entry by its slug, backticks allowed and never ending in `.` or `-`, so
+# sentence punctuation stays out; `defect:` inside `known defect:` is no such token
 _ENTRY_RE = re.compile(r"^#### build\s+(\d+)\s*$")
 _ANY_ENTRY_RE = re.compile(r"^#### build\b")
 _UPPER_HEADING_RE = re.compile(r"^#{1,3} ")
 _MARK_RE = re.compile(r"known defect:", re.IGNORECASE)
+_DEFECT_RE = re.compile(r"(?<!known )\bdefect:\s*`?([A-Za-z0-9](?:[\w.-]*\w)?)`?", re.IGNORECASE)
 _LINK_RE = re.compile(r"\[\[([^\]|]+)(?:\|[^\]]*)?\]\]")
 _MD_SUFFIX = ".md"
 
@@ -56,6 +60,7 @@ MARKS = "marks"
 ALL_KNOWN = "all_known"
 LINE = "line"
 BUGS = "bugs"
+DEFECTS = "defects"
 UNKNOWN = "unknown"
 KNOWN = "known"
 
@@ -126,39 +131,50 @@ def _normalize_link(target: str) -> str:
   return f"[[{path}]]"
 
 
-def _read_mark(line: str, start: int, accepted: set[str]) -> dict:
+def _read_mark(line: str, accepted: set[str], by_slug: dict[str, list[str]]) -> dict:
   """
-  Read one known-defect mark from a report line.
+  Read the known-defect mark and the defect tokens of one report line.
 
   Args:
-    line: Report line that carries the `known defect:` token.
-    start: Index in the line right after the token.
+    line: Report line that carries the `known defect:` token, a `defect:` token, or both.
     accepted: Normalized links of the bugs that count as known.
+    by_slug: Links of the accepted bugs, grouped by the slug of each bug's folder.
 
   Returns:
-    The stripped line, the bugs it links after the token, those of them not accepted, and whether the mark counts
-    as known: it names at least one bug and every named bug is accepted.
+    The stripped line; the bugs it names, those the mark links followed by those its defect slugs resolve to; the
+    slugs its defect tokens name; the links and slugs not counted; and whether the line counts as known: it names
+    at least one bug or defect and every one of them counts.
   """
 
-  # the links after the token, each normalized, and those not counted
-  bugs = [ _normalize_link(m.group(1)) for m in _LINK_RE.finditer(line, start) ]
-  unknown = [ link for link in bugs if link not in accepted ]
-  return { LINE: line.strip(), BUGS: bugs, UNKNOWN: unknown, KNOWN: bool(bugs) and not unknown }
+  # the links after the known-defect token, each normalized, and those not counted
+  mark = _MARK_RE.search(line)
+  linked = [ _normalize_link(m.group(1)) for m in _LINK_RE.finditer(line, mark.end()) ] if mark else []
+  unknown = [ link for link in linked if link not in accepted ]
+
+  # each defect slug counts when exactly one accepted bug has it
+  slugs = [ m.group(1) for m in _DEFECT_RE.finditer(line) ]
+  resolved = [ by_slug[slug][0] for slug in slugs if len(by_slug.get(slug, [])) == 1 ]
+  unknown += [ slug for slug in slugs if len(by_slug.get(slug, [])) != 1 ]
+  return { LINE: line.strip(), BUGS: linked + resolved, DEFECTS: slugs, UNKNOWN: unknown,
+           KNOWN: bool(linked or slugs) and not unknown }
 
 
 def find_known_defects(repo: Path, release_note: Path) -> dict:
   """
-  Find the known-defect marks in a release's current test run.
+  Find the known-defect marks and the defect tokens in a release's current test run.
 
-  Tell which failures of the run the report marks with `known defect:` outside code fences, and whether each
-  mark names only bugs that exist in the catalog and that the release left for a later release. Nothing is
-  written.
+  Tell which failures of the run the report marks with `known defect:` or names by `defect: <slug>` outside code
+  fences, and whether each such line names only bugs that exist in the catalog and that the release left for a
+  later release. Nothing is written.
 
   Guarantees:
     - Only the report entry of the release's current build is read; other builds' entries never contribute marks,
       and lines inside code fences never count as marks.
-    - A mark is known only when it links at least one bug and every linked bug is both an existing bug asset of the
-      catalog (by type or alias) and listed among the bugs the release leaves for a later release.
+    - A line carrying `known defect:` or a `defect:` token is a mark; the `defect:` inside `known defect:` is no
+      token.
+    - A mark is known only when it names at least one bug or defect, every linked bug is both an existing bug asset
+      of the catalog (by type or alias) and listed among the bugs the release leaves for a later release, and every
+      defect slug is the folder slug of exactly one such bug.
     - `all_known` is true only when every mark is known.
     - A release with no recorded build, no test report, or no report entry for the current build yields no marks.
     - Nothing is written to the repository, the release note or the test report.
@@ -169,7 +185,8 @@ def find_known_defects(repo: Path, release_note: Path) -> dict:
 
   Returns:
     A mapping with the current build number (`None` when the release records none), whether the report has an
-    entry for that build, the marks found in it, and whether every mark is known. A release with no build or
+    entry for that build, the marks found in it with the bugs and defect slugs each names, and whether every mark
+    is known. A release with no build or
     no entry has no marks and counts as all known.
 
   Raises:
@@ -178,20 +195,28 @@ def find_known_defects(repo: Path, release_note: Path) -> dict:
 
   # Domain(spec.lifecycle):
   # # A known defect does not hold the tests-passing gate
-  # A test of the release's current test run that failed only on a defect the release already left to a bug for a
-  # later release does not count as red, and so does not hold the tests-passing gate. It counts so only while every
-  # bug the mark names exists and the release still lists it among the bugs left for later; the operator made that
-  # choice under the defect in an earlier run, once that run's report was accepted. A mark naming no bug, or a bug
-  # that is missing or not left for later, leaves the test red. A test that failed on such a defect and on anything
-  # else is red.
+  # A test of the release's current test run does not count as red, and so does not hold the tests-passing gate,
+  # when its line in the report names every defect it failed on and each of them is left to a bug. A line names a
+  # defect in one of two ways: the mark `known defect:` with a link to a bug that the release had already left for
+  # later when the run began, or the token `defect:` with the slug of a defect proposed in that very report entry.
+  # A named bug counts only while it exists as a bug asset and the release lists it among the bugs left for later;
+  # a named slug counts only while it is the folder name of exactly one such bug. A line that names nothing, or
+  # names a bug or a slug that does not count, leaves the test red.
+  # The operator's choice under a proposed defect settles the rest. Choosing to leave it to the bug puts that bug
+  # among the bugs left for later once the report is accepted, and that choice alone makes the tests of the current
+  # run that failed on the defect not red, with no further run and no rebuild. Choosing to fix the defect in this
+  # release leaves those tests red. A test that failed on such a defect and also on anything not left to a bug is
+  # red.
 
   # Contract:
   # Only the report entry of the release's current build is read; the entries of other builds never contribute
   # marks, and lines inside code fences never count as marks.
 
   # Contract:
-  # A mark is known only when it links at least one bug and every linked bug is both an existing bug asset of the
-  # catalog (by type or alias) and listed among the bugs the release leaves for a later release.
+  # A line carrying `known defect:` or a `defect: <slug>` token is a mark; the `defect:` inside `known defect:` is no
+  # token. A mark is known only when it names at least one bug or defect, every linked bug is both an existing bug
+  # asset of the catalog (by type or alias) and listed among the bugs the release leaves for a later release, and
+  # every defect slug is the folder slug of exactly one such bug.
 
   # Contract:
   # `all_known` is true only when every mark is known.
@@ -219,8 +244,14 @@ def find_known_defects(repo: Path, release_note: Path) -> dict:
   # a bug counts when the release leaves it for later and it exists as a bug of the catalog
   deferred = { _normalize_link(m.group(1)) for link in spec_frontmatter.read_list(
       spec_paths.read_text(release_note), ReleaseKey.DEFERRED) if (m := _LINK_RE.search(link)) }
-  existing = { bug[bug_candidates.LINK] for bug in bug_candidates.find_all_bugs(repo) }
-  marks = [ _read_mark(line, m.end(), deferred & existing) for line in entry if (m := _MARK_RE.search(line)) ]
+  accepted: set[str] = set()
+  by_slug: dict[str, list[str]] = {}
+  for bug in bug_candidates.find_all_bugs(repo):
+    if bug[bug_candidates.LINK] in deferred:
+      accepted.add(bug[bug_candidates.LINK])
+      by_slug.setdefault(bug[bug_candidates.SLUG], []).append(bug[bug_candidates.LINK])
+  marks = [ _read_mark(line, accepted, by_slug) for line in entry
+            if _MARK_RE.search(line) or _DEFECT_RE.search(line) ]
   return { BUILD: build, ENTRY: True, MARKS: marks, ALL_KNOWN: all(mark[KNOWN] for mark in marks) }
 
 

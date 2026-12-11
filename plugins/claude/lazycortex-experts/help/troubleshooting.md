@@ -22,8 +22,8 @@ source_skills:
   - lazy-experts.editor
   - lazy-experts.fiction-writer
   - lazy-experts.fiction-editor
-source_sha: ee0c286b27b98fe2f9bcc93c33346cd0d2dba7fe
-surface_sha: 2cd28d413569aaf615f992f81aa876c900cef20c24ca9b4be86605b60df3db47
+source_sha: 1764b75a7040b602f70d65c5f733571f9dced953
+surface_sha: 07e3ff3fffcab03aa1117396db9b726f70fa979dbc0564b229c84042294be4e9
 ---
 # Troubleshooting
 
@@ -129,9 +129,9 @@ surface_sha: 2cd28d413569aaf615f992f81aa876c900cef20c24ca9b4be86605b60df3db47
 
 ## Report lists `experts.<key> (completed: can_commit_in_repo)` for entries that already existed
 
-**Symptom**: The report includes a line like `experts.claude-plugin.planner (completed: can_commit_in_repo)` for an expert entry that was already in `lazy.settings.json` before this run — nothing you asked to be added. For a `developer` entry the line can also carry `max_budget_usd: added` or `timeout_sec: added`; for a `tester` entry the completed list can also name `commit_after_run`.
+**Symptom**: The report includes a line like `experts.claude-plugin.planner (completed: can_commit_in_repo)` for an expert entry that was already in `lazy.settings.json` before this run — nothing you asked to be added. For a `developer` entry the line can also carry `max_budget_usd: added` or `timeout_sec: added`; for a `tester` entry the completed list can also name `commit_after_run`, and the line can carry `timeout_sec: added`.
 
-**Likely cause**: `/lazy-experts.install` never touches a field an operator owns on an existing entry — `agent`, `git_author`, `workspace`, and `aspects` stay exactly as they are, and an aspect the role's row in the role table composes but the entry lacks is never re-appended. One thing is treated as mandatory rather than as an operator choice: the `can_commit_in_repo` flag on every writing-role entry (`designer`, `system-designer`, `architect`, `planner`, `use-case-writer`, `ui-designer`, `developer`, `data-writer`, `docs-writer`, `debugger`, `researcher`) and on the `tester`. An entry seeded before the flag shipped (or hand-authored without it) is incomplete, so every re-run seeds `can_commit_in_repo: true` on a writing-role entry that carries no such key at all, without touching anything else on the entry. On every run the `developer` entries also get the session limits `max_budget_usd` and `timeout_sec`; a number you already set is kept (`kept-local`), and only an untouched seed is refreshed.
+**Likely cause**: `/lazy-experts.install` never touches a field an operator owns on an existing entry — `agent`, `git_author`, `workspace`, and `aspects` stay exactly as they are, and an aspect the role's row in the role table composes but the entry lacks is never re-appended. One thing is treated as mandatory rather than as an operator choice: the `can_commit_in_repo` flag on every writing-role entry (`designer`, `system-designer`, `architect`, `planner`, `use-case-writer`, `ui-designer`, `developer`, `data-writer`, `docs-writer`, `debugger`, `researcher`) and on the `tester`. An entry seeded before the flag shipped (or hand-authored without it) is incomplete, so every re-run seeds `can_commit_in_repo: true` on a writing-role entry that carries no such key at all, without touching anything else on the entry. On every run the `developer` entries also get the session limits `max_budget_usd` and `timeout_sec`, and the `tester` entries get a `timeout_sec` of 3600 seconds (a tester entry takes no `max_budget_usd`); a number you already set is kept (`kept-local`), and only an untouched seed is refreshed.
 
 **Fix**: Nothing to fix — this is `/lazy-experts.install` keeping an older or hand-authored entry current, not an error. `can_commit_in_repo` is different from a seeded default: an explicit `false` you set yourself is an operator choice the skill leaves untouched, exactly like a customized `workspace` — only a *missing* key gets completed to `true`. The two editing roles, the interpreter, the reviewer, and the fiction-writer never carry the flag at all, so its absence on them is correct rather than incomplete. The `tester` does carry it: it is how the tester commits its run scenarios. Aspects work the other way round: the install never re-adds one you removed, so there is nothing to opt out of.
 

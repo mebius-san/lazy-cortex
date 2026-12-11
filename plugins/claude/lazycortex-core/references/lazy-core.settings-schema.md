@@ -142,7 +142,7 @@ The list is `LOCAL_ONLY_KEYS` in `bin/lazy_settings.py`. A value of one of them 
 - Session still running at its limit: the pump kills it and keeps its transcript; a job on a job branch keeps the session's uncommitted work as `worktree-leftover-<n>.patch` in its bundle. The job stays queued with a transient error while `daemon.time_limit_max_retries` lasts (absent: 1), then fails as a logical error; these stops never spend `daemon.transient_max_retries`.
 - Pump routine run: the daemon waits for the longest limit plus 60 s; the pump routine's own `timeout_sec` counts as one of those limits.
 - Valid value: a positive integer; a string, `0`, a negative number, a bool, a fraction and `null` are refused.
-- Install seed: `{"value": N, "seeded_from": N}` counts as `value`; `value` and `seeded_from` are each checked like a bare integer; `/lazy-experts.install` seeds 7200 on every expert whose role is `developer`.
+- Install seed: `{"value": N, "seeded_from": N}` counts as `value`; `value` and `seeded_from` are each checked like a bare integer; `/lazy-experts.install` seeds 7200 on every expert whose role is `developer` and 3600 on every expert whose role is `tester`.
 - Refusal at dispatch: `dispatch_job` raises `SessionTimeoutConfigError` naming the expert before any job bundle is written.
 - Refusal at claim: the pump closes the job as a logical error before anything is spawned.
 - Malformed value in the daemon's wait for the pump routine: left out of the longest limit and named in one stderr line.

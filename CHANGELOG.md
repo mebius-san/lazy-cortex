@@ -980,6 +980,10 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 
 ## lazycortex-specs
 
+### 19.0.1 — 2026-12-11 UTC
+
+- When the operator leaves a defect to a bug, the current run's red tests that failed on that defect now count as cleared, so the tests-passing gate closes without a Rebuild or a new run.
+
 ### 19.0.0 — 2026-12-11 UTC
 
 - **Breaking:** Test-report defect proposals that are still waiting for you are rewritten on disk by the update. A proposal still in the old shape offered a new bug for a defect another product already tracks. It is now turned into a link to the open bug, or a reopen of a released or cancelled one. It names that bug's product and carries the current choice lines, in the report's language. `/lazy-core.setup` applies this. Ticked choices and reports no longer under review stay as they are.
@@ -2594,6 +2598,10 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 - Initial scaffold. Ship lazycortex-core runtime metrics to a Prometheus-compatible observer (Grafana Alloy or OpenTelemetry Collector) — vendor-neutral, observer-server-blind, headless-portable.
 
 ## lazycortex-experts
+
+### 6.1.0 — 2026-12-11 UTC
+
+- `/lazy-experts.install` now seeds a 3600-second session limit for the tester role, so long test runs are no longer cut off by the shorter default.
 
 ### 6.0.1 — 2026-12-11 UTC
 

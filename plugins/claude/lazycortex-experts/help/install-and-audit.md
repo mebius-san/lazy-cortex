@@ -1,13 +1,13 @@
 ---
 chapter_type: block
 summary: "Bootstrap lazycortex-experts via a synced rule, seeded tiers and composed experts, then verify with the plugin's own read-only audit skill."
-last_regen: 2026-12-10
+last_regen: 2026-12-11
 no_diagram: true
 source_skills:
   - lazy-experts.install
   - lazy-experts.audit
-source_sha: 4d257b89b9e6c2dffbadedee2aedecb6291c1219
-surface_sha: 46dfce43c50ae9da29e99d3bda66478daff5cc4c4f7bb2695958e742bfe69d6a
+source_sha: 1764b75a7040b602f70d65c5f733571f9dced953
+surface_sha: b2b19eda06012655ec328f082a848a5d1a243389b945f2ed2dc8d9a154de4f0b
 ---
 # Installing and auditing lazycortex-experts
 
@@ -77,9 +77,14 @@ An entry has this shape (the aspect list comes from the role table):
 - **A missing `can_commit_in_repo` key on a writing-role or `tester` entry is set to `true`.** An explicit `false` is your choice and is left alone.
 - **A missing `commit_after_run` key on a `tester` entry is set to `["trials/"]`.** An entry you barred from committing with an explicit `can_commit_in_repo: false` keeps no run files either, so it gets nothing. Any value already there, an empty list included, is left alone.
 - **A missing `workspace` key on a `developer`, `data-writer`, `docs-writer`, or `debugger` entry is backfilled to `"branch"`** and reported `refreshed`. An explicit `"main"` is a deliberate opt-out and is never touched. A `researcher` or `tester` entry left over from before this split, still carrying `workspace: "branch"`, is handled in reverse: the key is removed and the entry reported `refreshed`.
-- **The session limits on every `developer` entry are seeded on every run** (described next).
+- **The session limits on every `developer` and `tester` entry are seeded on every run** (described next).
 
-**Session limits on every `developer` entry.** After the entry pass, every run seeds two limits on each `developer` expert, whether the entry was just created or already existed: `max_budget_usd: 57` and `timeout_sec: 7200` (two hours). Each limit is reported on the entry's outcome line as `added` (the key was absent), `refreshed` (it still held an earlier seeded value and was brought current), or `kept-local` (you set your own number, which stays); a limit that already matches produces no note. So a `developer` entry you never touched converges on the current seed after a re-run, while a number you chose is never overwritten. No other role gets these limits. To pick different limits, set them on the entry yourself; the next install run keeps them. If seeding one limit fails, the entry's line names the error and the run carries on with the rest.
+**Session limits on every `developer` and `tester` entry.** After the entry pass, every run seeds session limits on each `developer` and `tester` expert, whether the entry was just created or already existed:
+
+- A `developer` gets two limits: `max_budget_usd: 57` and `timeout_sec: 7200` (two hours).
+- A `tester` gets one: `timeout_sec: 3600` (one hour). It gets no budget limit.
+
+Each limit is reported on the entry's outcome line as `added` (the key was absent), `refreshed` (it still held an earlier seeded value and was brought current), or `kept-local` (you set your own number, which stays); a limit that already matches produces no note. So an entry you never touched converges on the current seed after a re-run, while a number you chose is never overwritten. No other role gets these limits. To pick different limits, set them on the entry yourself; the next install run keeps them. If seeding one limit fails, the entry's line names the error and the run carries on with the rest.
 
 **A common role waits for its migration.** Older installs seeded a role of kind `common` once per class. When your `experts` section still holds such an entry under a product domain, install does not seed the shared one beside it; it reports `pending-migration: <common-domain>.<role>`, because the plugin's migration step builds the shared entry from the per-class one so your edits to it survive.
 
@@ -122,7 +127,7 @@ Each finding comes back as `PASS`, `WARN`, `FAIL`, or `INFO`, grouped by severit
 
 **Changing a tier after install.** If you want a different Claude tier for one of the agents than the default provides, run `/lazy-core.agent-models`, the skill that owns the `agent_models` section of `lazy.settings.json`. `/lazy-experts.install` will then report `kept-local` on subsequent runs so your customisation is visible.
 
-**Customising a composed expert.** Install never overwrites a hand-authored or hand-modified entry on re-run, and never edits an existing entry's `aspects`. The only things it completes are a missing `can_commit_in_repo` key (on a writing role or the tester), a missing `commit_after_run` key on the tester, and a missing `workspace` value on one of the four isolated roles (see above); the two `developer` session limits (`max_budget_usd`, `timeout_sec`) follow their own rule: an untouched seeded value is refreshed on every run, while a number you set yourself is kept. Aspects of your own project or of another plugin that you add to an entry are never flagged by the audit.
+**Customising a composed expert.** Install never overwrites a hand-authored or hand-modified entry on re-run, and never edits an existing entry's `aspects`. The only things it completes are a missing `can_commit_in_repo` key (on a writing role or the tester), a missing `commit_after_run` key on the tester, and a missing `workspace` value on one of the four isolated roles (see above); the session limits (`max_budget_usd` and `timeout_sec` on a `developer`, `timeout_sec` on a `tester`) follow their own rule: an untouched seeded value is refreshed on every run, while a number you set yourself is kept. Aspects of your own project or of another plugin that you add to an entry are never flagged by the audit.
 
 **Removing the memory side-effect.** An expert whose role the table gives `lazycortex-core:lazy-memory.persona-aspect` accumulates private memory across runs under `.memory/<expert-key>/`. Dropping that aspect from a seeded expert is supported: the expert just stops growing memory, and install never re-adds it on re-run. The audit's `aspect-not-for-role` check only fires in the other direction, when an entry carries the persona aspect on a role the table leaves without it.
 

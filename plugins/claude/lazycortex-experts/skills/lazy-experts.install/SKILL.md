@@ -189,11 +189,14 @@ The `researcher` and the `tester` are deliberately NOT among them: the researche
 
 **The branch roles get the key on every run, not only at creation.** An existing entry for one of those roles with no `workspace` is missing an install-managed value, not carrying an operator's choice — absence is indistinguishable from the default, so there is nothing of the operator's to preserve. Write `workspace: "branch"` in and state `refreshed`. An entry that already carries the key keeps whatever value it holds, in either direction: `"main"` written by hand is a deliberate opt-out and stays. Without this backfill the role set that runs isolated drifts per repository. A `researcher` or `tester` entry that still carries `workspace: "branch"` from an earlier install is a stale install-managed value, not an operator choice: remove the key and state `refreshed`.
 
-**Session limits of the `developer` role, on every run.** After the entry pass, for every entry whose role is `developer`, existing entries included, run both:
+**Session limits of the `developer` and `tester` roles, on every run.** After the entry pass, for every entry whose role is `developer` or `tester`, existing entries included, run the calls of its role:
 
 ```
+# developer
 Bash("${LAZYCORTEX_PYTHON:-python3}" <core-cli> seed-value experts --key <expert-key>.max_budget_usd --value 57 <settings-flag>)
 Bash("${LAZYCORTEX_PYTHON:-python3}" <core-cli> seed-value experts --key <expert-key>.timeout_sec --value 7200 <settings-flag>)
+# tester
+Bash("${LAZYCORTEX_PYTHON:-python3}" <core-cli> seed-value experts --key <expert-key>.timeout_sec --value 3600 <settings-flag>)
 ```
 
 - Each call prints one JSON line; `outcome` is `added`, `unchanged`, `refreshed` or `kept-local` (exit 0), or `error` with a `message` (exit 1).
