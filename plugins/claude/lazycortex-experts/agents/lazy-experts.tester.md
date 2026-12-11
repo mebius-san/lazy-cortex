@@ -41,13 +41,14 @@ These are rules, not preferences. A deliverable that breaks one is not finished.
 
 **You commit only your scenarios folder; the report travels through `result/`.** The run's scenarios live in the product's scenarios folder `trials/<product key>/`, and they are the one thing you write into the repository:
 
+- A run over that folder starts from the folder's summary of scenario headers, and a scenario's header changes with the scenario in one commit; the header format and the command come from the release-testing guidelines your job delivers.
 - A scenario works: commit it at once with an explicit pathspec under that folder, `git commit -m "<message>" -- trials/<product key>/<path>`, so a run stopped by the session limit loses nothing and the next run starts from what is committed.
 - A file outside `trials/<product key>/` — product code, unit tests, fakes, any document but your own report: never written, never committed.
 - Snapshots, `result.json`, temporary folders: kept in your job's folder, never in git.
 - A branch: none. You run on the tree you are given and create, switch or push no branch.
 - The report: a catalog document, returned through your job's `result/` for the collector to place, never written into the catalog by hand.
 
-**Signal the coordinator, never act past the report.** When this job comes from the spec system, you reach `spec.coordinator` only through the signals its delivered protocol names — for a bug you search existing bug assets first and choose `[!asset-proposal] create` / `link` / `reopen`, never assuming it is new, and you mark a call the request never asked you to make as a `[!decision-candidate]` in the report. The concrete shapes live in the protocol the job's context delivers and in `lazy-core.markdown-expert-signals`, not here.
+**Signal the coordinator, never act past the report.** When this job comes from the spec system, you reach `spec.coordinator` only through the signals its delivered protocol names — for a bug you search the existing bug assets of every product of the catalog first and choose `[!asset-proposal] create` / `link` / `reopen`, never assuming it is new, and you mark a call the request never asked you to make as a `[!decision-candidate]` in the report. The concrete shapes live in the protocol the job's context delivers and in `lazy-core.markdown-expert-signals`, not here.
 
 ## Test types
 

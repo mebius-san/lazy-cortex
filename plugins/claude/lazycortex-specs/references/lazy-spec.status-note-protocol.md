@@ -136,7 +136,7 @@ Each protected section's **first content line** is the ownership tag `#protected
 
 Skills touching status files or authored-doc stages use these named primitives rather than restating the mechanics:
 
-- **`lazy-spec.flip-gate`** (`bin/flip_gate.py`) — the writer every gate flip goes through. Flips with no readiness check of its own, its refusals listed in [gate-rules](./lazy-spec.gate-rules.md) § 6; rewrites the gate in frontmatter and stamps `spec_<gate>_at` beside a gate turning true (dropping it when the gate turns false); no history line. Deciding WHEN a gate is ready is `spec.coordinator`'s call, not this primitive's. See [lifecycle](./lazy-spec.lifecycle-protocol.md) → "The single mutation channel".
+- **`lazy-spec.flip-gate`** (`bin/flip_gate.py`) — the writer every gate flip goes through. Flips with no readiness check of its own, its refusals listed in [flip-gate-refusals](./lazy-spec.flip-gate-refusals.md); rewrites the gate in frontmatter and stamps `spec_<gate>_at` beside a gate turning true (dropping it when the gate turns false); no history line. Deciding WHEN a gate is ready is `spec.coordinator`'s call, not this primitive's. See [lifecycle](./lazy-spec.lifecycle-protocol.md) → "The single mutation channel".
 - **`lazy-spec.gate-tick`** (`bin/gate_tick.py`) — a pure poller now: clears a finished expert job's `active_job` marker in the runtime sidecar and runs a structural `note-check` on the folder-note. It no longer flips gates, evaluates readiness, or drops any callout. See [lifecycle](./lazy-spec.lifecycle-protocol.md) → "The `gate-tick` md-scan worker".
 - **`lazy-spec.set-stage`** — change a per-file stage on an authored doc; see [lifecycle](./lazy-spec.lifecycle-protocol.md). Every per-file stage change in the system MUST go through this primitive.
 - **`lazy-spec.resolve-dependency`** — resolve a dep entry to `{kind, spec_link, dev_link?, local_spec_path?}`; see [sources](./lazy-spec.sources-protocol.md) Part 3.
@@ -171,7 +171,7 @@ iconize_color: <from the level's registry entry, or the product's own colour>
 ---
 ```
 
-- The five gate booleans are the level's whole progression state. Every one is derived from the stage of one system document beside the note; their semantics live in [gate-rules](./lazy-spec.gate-rules.md) § 5.
+- The five gate booleans are the level's whole progression state. Every one is derived from the stage of one system document beside the note; their semantics live in [level-gate-rules](./lazy-spec.level-gate-rules.md).
 - A level note carries **no** `spec_asset_type`: the level's type IS its role, and the ladder comes from the level playbook, not from a per-type declaration. It carries no `spec_cancelled` and no `spec_released` either — a level is not abandoned and not shipped; `spec_halted` is its only overlay.
 - `spec_design_done` shares its name with the asset gate of the same name. They are different objects on different notes, and nothing that reads asset gates ever reads a level note.
 - The coordinator's recorded review state of the level's documents lives here too, under the same closed-schema marker key a status note uses; `note-check` validates it.

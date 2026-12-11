@@ -1,7 +1,7 @@
 ---
 chapter_type: block
 summary: Bootstrap lazycortex-python with a 12-step install (incl. env_source, job-worktree venv link and venv refresh) and verify with the 20-check read-only audit.
-last_regen: 2026-12-09
+last_regen: 2026-12-11
 diagram_spec:
   - anchor: "Install steps"
     request: "Show the /lazy-python.install half of the two-skill lifecycle: from the user invoking /lazy-python.install through its install steps in order (mirror rules → deploy wrappers → detect PyCharm → bootstrap pyproject (pch auto when PyCharm present) → scaffold overlays → sync scaffold templates, python-template.py for regular files and init-template.py for __init__.py → record python.env_source, disambiguating if multiple candidate bootstrap scripts exist → record the in-checkout venv for isolated job worktrees, the last step: when the project venv lies inside the checkout, core's worktree-links-add verb adds its repo-relative path to daemon.git.worktree_links so every job worktree carries it as a link; a venv at an absolute path outside the checkout needs no link) to the verified installed-state artifacts it produces."
@@ -90,7 +90,11 @@ The connection between install and audit is intentionally simple for most of the
 
 **Skipping the `python.env_source` choice.** When several bootstrap scripts exist, one of the answers to the prompt is `skip`: nothing is written and the question returns on the next run while several candidates remain.
 
-**Plugin not found.** If install aborts with a "plugin source not found" message, `${CLAUDE_PLUGIN_ROOT}` is unset or points at an incomplete tree. Confirm the plugin is enabled in `~/.claude/settings.json` and restart Claude Code, then re-run.
+**Plugin not found.** If install aborts at Step 1 with an error saying the plugin carries no rule file, `${CLAUDE_PLUGIN_ROOT}` is unset or points at an incomplete tree, and nothing was written. Confirm the plugin is enabled in `~/.claude/settings.json`, run `/plugin update lazycortex-python@lazycortex`, restart Claude Code, then re-run. A missing wrapper template at Step 2 has the same repair.
+
+**A step refuses the repository path.** Every install phase takes the repository root as an absolute path. A path that is relative, does not exist, is a subdirectory of a checkout rather than its root, or sits outside git without the outside-git flag is refused and nothing is written. Re-run from the repository root and install resolves it again.
+
+**`pyproject-failed` at Step 4.** The `pyproject.toml` write did not land, typically because the file or its directory is read-only. Make it writable and re-run; the file was left as it was.
 
 ## How install and audit relate
 

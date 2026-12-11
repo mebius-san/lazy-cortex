@@ -110,7 +110,7 @@ A `- [ ]` row is an ask addressed to the operator, and the vault indexes every c
 
 - inside a question callout (§ Question callouts with discrete answers);
 - inside a decision-candidate callout, as its accept / reject pair (`lazy-core.markdown-expert-signals`);
-- inside the `[!asset-proposal]` of a red test run's defect, as its two task lines (`lazy-core.markdown-expert-signals`);
+- inside the `[!asset-proposal]` of a red test run's defect, as its choice lines, three under `create` and two under `link` / `reopen` (`lazy-core.markdown-expert-signals`);
 - in the rows of a `[!gate]` launch-checkbox callout (`lazy-core.markdown-registry` § Specs);
 - in the gestures of a review banner (`lazy-core.markdown-registry` § Review — dispatcher banners);
 - inside a conflict callout `[!warning] Conflict with …` of a catalog note's `# Gates` (`lazy-core.markdown-registry` § Specs);

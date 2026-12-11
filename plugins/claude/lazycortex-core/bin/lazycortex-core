@@ -74,7 +74,8 @@ USAGE = ("usage: lazycortex-core <subcommand> [args...]\n"
          "routine-ensure-filter, permission-allow, add-protocols, detect-scope, daemon-pause, daemon-resume, "
          "daemon-list, metrics-alloc-port, metrics-scrape-file, sandbox-sync, sandbox-audit, autoupdate-lock, "
          "index-guard, "
-         "history-append, reconcile-routine, plugin-root, resolve-ref, guidelines-resolve, external-dirs, "
+         "history-append, reconcile-routine, plugin-root, job-process, resolve-ref, guidelines-resolve, "
+         "external-dirs, "
          "language-providers, inbox-check, "
          "protocol-audit, error-ledger-audit, provider-validate, provider-token, routine-validate, "
          "routine-register, "
@@ -110,6 +111,7 @@ class _Verb:
     ERROR_LIST: List error-ledger incidents.
     DETECT_SCOPE: Print a plugin's install scope.
     PLUGIN_ROOT: Print a plugin's source root.
+    JOB_PROCESS: Start or stop a background process of an expert job.
     MIGRATE_PLAN: Print a repository's migration plan, or check one migration step file.
     MIGRATE_STAMP: Record the version a plugin's migrations are complete for.
     MIGRATE_RELEASE: Set the release version on a plugin's unreleased migration steps.
@@ -159,6 +161,8 @@ class _Verb:
   DETECT_SCOPE = "detect-scope"
   # Print a plugin's source root.
   PLUGIN_ROOT = "plugin-root"
+  # Start or stop a background process of an expert job.
+  JOB_PROCESS = "job-process"
   # Print a repository's migration plan, or check one migration step file.
   MIGRATE_PLAN = "migrate-plan"
   # Record the version a plugin's migrations are complete for.
@@ -1815,6 +1819,21 @@ def _cmd_plugin_root(argv: list[str]) -> int:
   return 0
 
 
+def _cmd_job_process(argv: list[str]) -> int:
+  """
+  Start a background process of an expert job under a watcher, or stop such processes and wait until they are gone.
+
+  Args:
+    argv: Argument tail: `start` or `stop` and their flags.
+
+  Returns:
+    Process exit code: 0 on success, 1 when a process could not be started or stopped as asked.
+  """
+  # waiver: lazy sibling import -- one broken subcommand module must not take the whole CLI down
+  from job_process import main as job_process_main
+  return job_process_main(argv)
+
+
 def _cmd_daemon_pause(argv: list[str]) -> int:
   """
   Create the local pause semaphore so the daemon skips work until resumed.
@@ -2190,6 +2209,7 @@ _LOCAL = {
   _Verb.ERROR_LIST:          _cmd_error_list,
   _Verb.DETECT_SCOPE:        _cmd_detect_scope,
   _Verb.PLUGIN_ROOT:         _cmd_plugin_root,
+  _Verb.JOB_PROCESS:         _cmd_job_process,
   _Verb.DAEMON_PAUSE:        _cmd_daemon_pause,
   _Verb.DAEMON_RESUME:       _cmd_daemon_resume,
   _Verb.DAEMON_LIST:         _cmd_daemon_list,

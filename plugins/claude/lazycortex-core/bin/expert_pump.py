@@ -120,6 +120,8 @@ _FORBIDDEN_COMMIT_FAILURE = (
 _LEGACY_BUNDLE_FAILURE = (
   "job was queued before its inputs were listed in request.json and never runs; it must be dispatched again"
 )
+# The core plugin's command-line file, beside this module; a job reaches it through `EnvVar.CORE_CLI`.
+_CORE_CLI_FILE = "lazycortex-core"
 # The phrase a path line carries when a link marked for embedding is delivered by name instead; the reason follows.
 _NOT_EMBEDDED_NOTE = "not embedded"
 # The character an embedded block is fenced with.
@@ -182,12 +184,14 @@ _BUDGET_RETRIES_DEFAULT = 0
 _TIME_LIMIT_RETRIES_DEFAULT = 1
 # The transient-error budget of a job bundle when the daemon settings name none.
 _TRANSIENT_BUDGET_DEFAULT = 5
-# Sentence added to a continuation's isolation paragraph when its dispatcher allowed a commitless finish, so the
-# expert neither forces an empty commit nor reads an unchanged tree as a failure.
+# Sentence added to an isolation paragraph when a commitless finish is open to the run, so the expert neither forces
+# an empty commit nor reads an unchanged tree as a failure.
 _COMMITLESS_CONTINUATION_NOTE = (
   "If this round needs no change to any file, commit nothing and still report success in "
   "response.json — never make an empty commit just to move the branch."
 )
+# Sentence ending a fresh branch's isolation paragraph when no commitless finish is open to the run.
+_EMPTY_RESULT_FAILS_NOTE = "An uncommitted or empty result fails the job."
 # Warnings for a payload branch and a workspace setting that disagree: a main-workspace expert handed a branch, and a
 # branch-workspace expert handed none. Either way the job runs on the current checkout.
 _PAYLOAD_BRANCH_IGNORED = ("workspace: {expert!r} is workspace:{workspace!r} — ignoring payload branch {branch!r}, "
@@ -1836,6 +1840,38 @@ def _has_own_commits_since(worktree: Path, since: str | None, base_ref: str | No
   return listing.stdout.strip() not in ( "", "0" )
 
 
+def _start_carries_work(worktree: Path, start_tip: str | None, base_ref: str) -> bool:
+  """
+  Decide whether the commit a job branch started from carries work that base does not have.
+
+  Args:
+    worktree: Path to the job's worktree directory.
+    start_tip: The commit the job's branch stood at when the job was first claimed, or None when it is unknown.
+    base_ref: The ref base is merged from, whose commits are never the start point's own work.
+
+  Returns:
+    True when a commit that is no merge commit is reachable from `start_tip` but not from `base_ref`; False
+    otherwise, an unknown `start_tip` and a git failure included.
+  """
+  # guard: without the start tip there is nothing to count — the strict side
+  if start_tip is None:
+    return False
+
+  # the start point's own work: not merges, not brought in from base
+  listing = subprocess.run(
+    # waiver: git CLI vocabulary, not a domain constant
+    [ "git", "rev-list", "--no-merges", "--count", start_tip, f"^{base_ref}", "--" ],
+    cwd = str(worktree), capture_output = True, text = True, check = False, encoding = "utf-8",
+    # waiver: stdlib decode-error mode, not a domain constant
+    errors = "replace",
+  )
+
+  # guard: a listing git could not make proves nothing — the strict side, the job keeps its commit obligation
+  if listing.returncode != 0:
+    return False
+  return listing.stdout.strip() not in ( "", "0" )
+
+
 def _keep_transient_response(jdir: Path) -> None:
   """
   Move a transient-error response an earlier attempt left aside, so a new claim starts without a response.
@@ -1954,6 +1990,8 @@ def prepare_job_env(repo: Path, job_id: str, env: dict[str, str]) -> Path:
   Guarantees:
     - The subagent spawn depth is pinned and the plugins' tools run in protected mode, whatever the given
       environment held.
+    - `LAZYCORTEX_CORE_CLI` names the absolute path of the core CLI file beside this module, whatever the given
+      environment held.
     - Temporary files and tool caches are pointed at the checkout's write root exactly as `redirect_job_writes` does.
 
   Notes:
@@ -1994,6 +2032,9 @@ def prepare_job_env(repo: Path, job_id: str, env: dict[str, str]) -> Path:
 
   # every spawn runs the plugins' tools in protected mode, whatever the daemon's own environment says
   env[EnvVar.PROTECTED] = EnvVar.PROTECTED_ON
+
+  # the job reaches the core CLI by this path, the copy that ships beside this module
+  env[EnvVar.CORE_CLI] = str(Path(__file__).resolve().parent / _CORE_CLI_FILE)
 
   # the job's temporary files and tool caches go to the one directory its confinement grants outside the checkout
   return redirect_job_writes(repo, job_id, env)
@@ -2200,12 +2241,20 @@ def _verify_isolated_job(worktree: Path, pre_spawn_tip: str | None, *, unmoved_o
   # same job already committed counts: the branch is judged against where it stood when the job
   # was first claimed, commits brought in from base and merge commits not counting as the job's
   # own, so a retry that finds its work already committed may finish without a commit of its
-  # own. One exception is granted by whoever queued
-  # the run, never assumed: a continuation whose durable output already sits on the branch, and
-  # whose only remaining work may produce nothing to commit (re-running a check that did not run),
-  # may finish with the branch unmoved, provided it reports its work as done. A first run on a
-  # fresh branch keeps its obligation even when so marked, a run reporting deferred work still
-  # fails, and a dirty tree breaks the obligation as before. A run whose agent lists
+  # own. Two exceptions let a run finish with a clean tree and the branch unmoved, and both
+  # require that the run reports its work as done. The first is granted by whoever queued the
+  # run, never assumed: a continuation whose durable output already sits on the branch, and
+  # whose only remaining work may produce nothing to commit (re-running a check that did not
+  # run). A first run on a fresh branch keeps its obligation even when so marked, since nothing
+  # durable exists yet. The second is granted by nobody: it follows from where the branch
+  # started. A branch freshly forked from a named start point that already carries work of its
+  # own beyond base, carried over from an earlier build, has durable output before the run
+  # begins, so the run may add nothing to it. This holds on the first run and on its retries,
+  # and is judged before the run from where the branch started; when that cannot be
+  # established, the obligation stands. A branch forked from base, or from a start point
+  # carrying nothing beyond base, has no such output, so an empty run there still fails. A run
+  # reporting deferred work still fails under either exception, and a dirty tree breaks the
+  # obligation as before. A run whose agent lists
   # exclusively known read-only tools is not held to the obligation at all, since it cannot commit;
   # an absent, empty or unparsable tools list, or any write-capable tool, keeps the obligation.
 
@@ -2258,8 +2307,8 @@ def _verify_isolated_job(worktree: Path, pre_spawn_tip: str | None, *, unmoved_o
     )
     return f"{_DIRTY_TREE_FAILURE}: {listing}"
 
-  # a clean tree with the tip exactly where the spawn found it means nothing durable landed, unless the
-  # dispatcher allowed a commitless finish for this run and the run reported success
+  # a clean tree with the tip exactly where the spawn found it means nothing durable landed, unless a commitless
+  # finish is open to this run and the run reported success
   if (not unmoved_ok and pre_spawn_tip is not None and _worktree_head(worktree) == pre_spawn_tip
       and not _has_own_commits_since(worktree, first_claim_tip, base_ref)):
     return _NO_NEW_COMMITS_FAILURE
@@ -2274,22 +2323,26 @@ def _format_isolation_prompt(branch: str, *, is_fresh: bool, commitless_ok: bool
     branch: The job's branch, named so the agent knows where its work lands.
     is_fresh: Whether this attempt created the branch. When false, the branch already exists at this attempt,
       whatever its origin, and the paragraph tells the expert to build on its commits and never rewrite them.
-    commitless_ok: Whether a round needing no file change may finish without a commit. It adds to the
-      continuation paragraph only the note that such a round commits nothing and still reports success, never
-      making an empty commit to move the branch; it has no effect when `is_fresh` is true.
+    commitless_ok: Whether a round needing no file change may finish without a commit. When true, the paragraph
+      carries the note that such a round commits nothing and still reports success, never making an empty commit
+      to move the branch, on a fresh branch and on a continuation alike. When false, a fresh branch's paragraph
+      instead says an uncommitted or empty result fails the job, and a continuation's paragraph carries neither
+      note.
 
   Returns:
     The paragraph to append to the user prompt.
   """
+  # a fresh branch: an empty result fails the job unless a commitless finish is open, which is then said outright
   if is_fresh:
-    return (
+    fresh = (
       f"You are working in an isolated git worktree on branch `{branch}`. Commit after each finished piece of "
       "work: a stopped session keeps only committed work. Commit ALL your work "
       "to this branch before writing response.json — the worktree is removed after the job, and "
-      "only committed work survives. An uncommitted or empty result fails the job."
+      "only committed work survives."
     )
+    return f"{fresh} {_COMMITLESS_CONTINUATION_NOTE}" if commitless_ok else f"{fresh} {_EMPTY_RESULT_FAILS_NOTE}"
 
-  # a continuation builds on the branch's earlier rounds; a dispatcher-allowed commitless finish is said outright
+  # a continuation builds on the branch's earlier rounds; an open commitless finish is said outright
   continuation = (
     f"You are working in an isolated git worktree on branch `{branch}`, which already carries "
     "commits from an earlier round of this job — this is a continuation. Build on them, never "
@@ -2323,17 +2376,22 @@ def pump(repo: Path) -> dict:
     - A run is exempt from the post-run dirty-tree check only when its agent's `tools:` field lists exclusively
       known read-only tools; an absent, empty or unparsable field, or any write-capable tool, keeps the check.
     - An isolated job whose run leaves its worktree clean and its branch tip where the spawn found it is closed as
-      a logical failure, unless one of two exceptions holds. First: its branch existed before the job's first
+      a logical failure, unless one of three exceptions holds. First: its branch existed before the job's first
       attempt, its `config.json` carries `allow_no_commit: true`, and its `response.json` carries an outcome none
       of whose tokens is `error` or `deferred`; such a job reaches `DONE` with its response intact. Second: its
       `response.json` carries an outcome with the `error` token and an `error` mapping, the job's own account of
       the cause; such a job is not replaced by the pump's logical failure, its response is kept as written, it
       reaches `DONE`, and a `job_error` incident with the job's own category as its cause is opened in the error
       ledger. The second exception holds on a first run on a freshly created branch too and needs no
-      `allow_no_commit`. A dirty worktree whatever the config or the response says, an `error` outcome without an
-      `error` mapping, and a `deferred` outcome are all held to the commit obligation; a first run on a freshly
-      created branch (its retries included), a job that ran before its first attempt's answer was kept, and a
-      config without the key are held to it too, unless the second exception applies.
+      `allow_no_commit`. Third: the job created its branch from a non-null `branch_from` of its request, the tip
+      the job's first attempt found there carries non-merge commits the base ref does not have, and its
+      `response.json` carries an outcome none of whose tokens is `error` or `deferred`; such a job reaches `DONE`
+      with its response intact on its first run and on its retries, and needs no `allow_no_commit`. An unknown
+      start tip or a failed git read keeps the commit obligation. A dirty worktree whatever the config or the
+      response says, an `error` outcome without an `error` mapping, and a `deferred` outcome are all held to the
+      commit obligation; a first run on a freshly created branch (its retries included) whose start point carries
+      no such commits, a job that ran before its first attempt's answer was kept, and a config without the key
+      are held to it too, unless the second exception applies.
     - A job's declared `source` and `context` inputs only ever name paths inside the work tree, and are checked as
       the tree stands at claim, not at dispatch. A required input that is missing, or that resolves outside the
       tree, fails the job logically before any spawn. An input the request marks `optional` that is missing is
@@ -2447,17 +2505,23 @@ def pump(repo: Path) -> dict:
 
   # Contract:
   # An isolated job whose run leaves its worktree clean and its branch tip where the spawn found it MUST
-  # be closed as a logical failure, unless one of two exceptions holds. First: its branch existed before the
+  # be closed as a logical failure, unless one of three exceptions holds. First: its branch existed before the
   # job's first attempt, its `config.json` carries `allow_no_commit: true`, and its `response.json` carries an
   # outcome none of whose tokens is `error` or `deferred`; such a job reaches `DONE` with its response intact.
   # Second: its `response.json` carries an outcome with the `error` token and an `error` mapping, the job's own
   # account of the cause; such a job is NOT replaced by the pump's logical failure, its response is kept as
   # written, it reaches `DONE`, and a `job_error` incident with the job's own category as its cause is opened
   # in the error ledger. The second exception holds on a first run on a freshly created branch too and needs no
-  # `allow_no_commit`. A dirty worktree whatever the config or the response says, an `error` outcome without an
-  # `error` mapping, and a `deferred` outcome MUST all be held to the commit obligation; a first run on a freshly
-  # created branch (its retries included), a job that ran before its first attempt's answer was kept, and a
-  # config without the key MUST be held to it too, unless the second exception applies.
+  # `allow_no_commit`. Third: its branch was freshly created by this job from a non-null request `branch_from`,
+  # and the start point the job's first attempt found carries non-merge commits that the base ref does not have;
+  # such a job may finish with its branch unmoved and a clean tree when its `response.json` outcome has no
+  # `error` or `deferred` token, and it reaches `DONE` with its response intact, on the first run and on its
+  # retries. That start point is judged before the spawn, and an unknown start tip or a git failure MUST keep
+  # the commit obligation. A dirty worktree whatever the config or the response says, an `error` outcome without
+  # an `error` mapping, and a `deferred` outcome MUST all be held to the commit obligation; a first run on a
+  # freshly created branch from the base ref or from a `branch_from` carrying nothing beyond the base ref (its
+  # retries included), a job that ran before its first attempt's answer was kept, and a config without the key
+  # MUST be held to it too, unless the second or the third exception applies.
 
   # Contract:
   # A job's declared `source` and `context` inputs MUST only ever name paths inside the work tree, and are checked
@@ -4109,8 +4173,9 @@ def build_work_dir_settings(settings: dict, work_dir: Path, *, repo: Path) -> di
 
   Guarantees:
     - When `<work_dir>/.claude/EXPERTS.md` is a file, the result's `claudeMdExcludes` holds every entry the given
-      settings carried plus `CLAUDE.md`, `.claude/CLAUDE.md` and `CLAUDE.local.md` of `work_dir` and of `repo`, by
-      absolute path, each once: a job in a worktree inside the checkout also loads the checkout's files.
+      settings carried plus `CLAUDE.md`, `.claude/CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md` and `.claude/AGENTS.md`
+      of `work_dir` and of `repo`, by absolute path, each once: a job in a worktree inside the checkout also loads
+      the checkout's files.
     - Without that file the result equals the given settings.
     - The given settings are never changed.
 
@@ -4125,9 +4190,9 @@ def build_work_dir_settings(settings: dict, work_dir: Path, *, repo: Path) -> di
 
   # Contract:
   # With `<work_dir>/.claude/EXPERTS.md` present, `claudeMdExcludes` gains `CLAUDE.md`,
-  # `.claude/CLAUDE.md` and `CLAUDE.local.md` of `work_dir` and of `repo` by absolute path, each
-  # once, keeping every entry it had; without the file the result equals the input. The input
-  # document is never changed.
+  # `.claude/CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md` and `.claude/AGENTS.md` of `work_dir` and of
+  # `repo` by absolute path, each once, keeping every entry it had; without the file the result
+  # equals the input. The input document is never changed.
 
   # Domain(runtime.job-execution):
   # # A project's expert instructions replace its operator instructions
@@ -4140,13 +4205,12 @@ def build_work_dir_settings(settings: dict, work_dir: Path, *, repo: Path) -> di
   if not (work_dir / ProjectInstructionFile.EXPERTS).is_file():
     return settings
 
-  # the three places the operator's project instructions load from, in the working directory and in the checkout
-  # above a worktree, since a session also loads the instruction files of every directory above it
+  # every place the operator's project instructions load from, `AGENTS.md` included since Claude Code reads it
+  # once the `CLAUDE.md` files are excluded, in the working directory and in the checkout above a worktree, since a
+  # session also loads the instruction files of every directory above it
   excludes = list(settings.get(ClaudeSettingsKey.CLAUDE_MD_EXCLUDES) or [])
   for root in dict.fromkeys([ work_dir, repo ]):
-    excludes.extend(str(root / rel) for rel in (
-      ProjectInstructionFile.ROOT, ProjectInstructionFile.DOT_CLAUDE, ProjectInstructionFile.LOCAL,
-    ))
+    excludes.extend(str(root / rel) for rel in ProjectInstructionFile.OPERATOR)
   return { **settings, ClaudeSettingsKey.CLAUDE_MD_EXCLUDES: excludes }
 
 
@@ -4809,6 +4873,7 @@ def _process_one(repo: Path, expert_name: str, jdir: Path) -> None:
   # any other combination leaves worktree_dir None and the job runs on the current checkout
   branch_created = False
   branch_preexisted = False
+  carried_over = False
   mgr: WorktreeTaskManager | None = None
   pre_spawn_tip: str | None = None
   first_claim_tip: str | None = None
@@ -4863,9 +4928,16 @@ def _process_one(repo: Path, expert_name: str, jdir: Path) -> None:
     branch_created, branch_preexisted = started.branch_created, started.branch_preexisted
     pre_spawn_tip, first_claim_tip = started.pre_spawn_tip, started.first_claim_tip
 
-  # a commitless finish is open only to a continuation of a branch that existed before the job's first attempt,
-  # in a bundle its dispatcher marked — a first run keeps its commit obligation, retried or not
-  commitless_ok = branch_preexisted and bool(cfg.get(JobConfigKey.ALLOW_NO_COMMIT, False))
+    # a branch this job forked from a named start point that already carries work beyond base continues that work;
+    # it is read before the spawn, from the tip the job's first attempt found
+    carried_over = (branch_from is not None and not branch_preexisted
+                    and _start_carries_work(worktree_dir, first_claim_tip, base_ref))
+
+  # a commitless finish is open to a continuation of a branch that existed before the job's first attempt, in a
+  # bundle its dispatcher marked, and to a branch forked from carried-over work; any other first run keeps its
+  # commit obligation, retried or not
+  commitless_ok = ((branch_preexisted and bool(cfg.get(JobConfigKey.ALLOW_NO_COMMIT, False)))
+                   or carried_over)
 
   # Decision: remove the job's worktree unconditionally, not keep a dirty one for inspection — the
   # branch survives as the only durable product; an agent's uncommitted dirt disappears with the
@@ -5219,8 +5291,8 @@ def _process_one(repo: Path, expert_name: str, jdir: Path) -> None:
 
       # post-spawn verification splits by isolation: an isolated job is judged inside its own
       # worktree (dirty tree OR an unmoved branch = job failure, never a daemon halt — the
-      # primary checkout was untouched throughout; an unmoved branch is accepted only when the
-      # dispatcher allowed a commitless finish and the run reports success, and a run that reported
+      # primary checkout was untouched throughout; an unmoved branch is accepted only when a
+      # commitless finish is open and the run reports success, and a run that reported
       # its own error with its cause keeps that error); a non-isolated job keeps the daemon-wide
       # dirty-tree halt, whose rationale is exactly that it shares the operator's tree. A
       # read-only agent never writes or commits, so it is exempt on both arms — an isolated

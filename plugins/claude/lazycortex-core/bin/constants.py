@@ -792,6 +792,8 @@ class EnvVar:
       checkout's job cache directory.
     JOB_CACHE_DIR: The variable naming the job cache directory of the checkout to the plugins' tool wrappers,
       set on every expert job spawn and absent everywhere else.
+    CORE_CLI: The variable naming the core plugin's command-line file to an expert job, set on every expert job
+      spawn.
   """
 
   # The comma-separated allow-list of hook short names that may run. Its presence (even empty) puts every lazycortex
@@ -832,6 +834,8 @@ class EnvVar:
   # The variable naming the job cache directory of the checkout to the plugins' tool wrappers, set on every expert
   # job spawn and absent everywhere else.
   JOB_CACHE_DIR = "LAZYCORTEX_JOB_CACHE_DIR"
+  # The variable naming the core plugin's command-line file to an expert job, set on every expert job spawn.
+  CORE_CLI = "LAZYCORTEX_CORE_CLI"
 
 
 # ----------------------------------------------------------------------------------------
@@ -1247,6 +1251,9 @@ class ProjectInstructionFile:
     ROOT: The project's instructions for the operator's sessions at the project root.
     DOT_CLAUDE: The project's instructions for the operator's sessions under `.claude/`.
     LOCAL: The operator's own untracked project instructions.
+    AGENTS: The project's instructions for any coding agent at the project root, which Claude Code reads too.
+    DOT_CLAUDE_AGENTS: The project's instructions for any coding agent under `.claude/`, which Claude Code reads too.
+    OPERATOR: Every file a session loads the project's operator instructions from, in Claude Code's reading order.
   """
 
   # The project's instructions written for expert jobs.
@@ -1257,6 +1264,12 @@ class ProjectInstructionFile:
   DOT_CLAUDE = ".claude/CLAUDE.md"
   # The operator's own untracked project instructions.
   LOCAL = "CLAUDE.local.md"
+  # The project's instructions for any coding agent at the project root, which Claude Code reads too.
+  AGENTS = "AGENTS.md"
+  # The project's instructions for any coding agent under `.claude/`, which Claude Code reads too.
+  DOT_CLAUDE_AGENTS = ".claude/AGENTS.md"
+  # Every file a session loads the project's operator instructions from, in Claude Code's reading order.
+  OPERATOR = ( ROOT, DOT_CLAUDE, LOCAL, AGENTS, DOT_CLAUDE_AGENTS )
 
 
 # ----------------------------------------------------------------------------------------

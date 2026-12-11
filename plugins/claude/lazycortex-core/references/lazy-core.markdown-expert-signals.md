@@ -54,21 +54,24 @@ Fields:
 - `category` — names the target product's asset TYPE (any `products[<key>].asset_types` key, or a built-in `feature` / `change` / `bug`); the field keeps its historical name, the value is a type. Open set, not closed to bugs.
 - `slug` — only on `create`. A proposed slug.
 - `path` — optional, only on `create`. The folder under the product root the asset lands in, the same hint `path=` carries on a spawn line; absent, the type's own `default_path` decides. `lazy-spec.asset-creation-playbook.md` passes it to `lazy-spec.create-asset` as `--path` at materialization.
-- `target` — only on `link` / `reopen`. The existing asset's product-relative path token — a bare slug at the product root.
+- `product` — optional, the key of the product the asset belongs to; absent, the product of the document the callout stands in. On a defect of a red test run it is always written: the product whose code carries the defect on `create`, the existing bug's product on `link` / `reopen`.
+- `target` — only on `link` / `reopen`. The existing asset's path token relative to the root of its product (`product`) — a bare slug at the product root.
 - `description` — a short seed draft in every form. On `create`, this becomes the materialized asset's initial draft content.
 
 Rules:
 
 - **`link` and `reopen`**: bug-only; every other category uses `create`.
-- **A defect of a red test run**: the callout in a red run's entry of `test-report.md` ends with exactly two `- [ ]` task lines, after the fields, in a fixed order, written in the report's language and left unticked by their author. Their order and meaning are fixed and their wording is not; what each line means is the owners' (`lazy-spec.test-job.md`, `lazy-spec.asset-creation-playbook.md`). Both ticked: neither fires.
+- **A defect of a red test run**: the callout in a red run's entry of `test-report.md` carries `product` and ends, after the fields, with `- [ ]` task lines in a fixed order, written in the report's language and left unticked by their author: three under `create`, two under `link` / `reopen`. Their order and meaning are fixed and their wording is not; what each line means is the owners' (`lazy-spec.test-job.md`, `lazy-spec.asset-creation-playbook.md`). More than one ticked: none fires.
 
   ```
   > [!asset-proposal] create
   > category: bug
+  > product: billing
   > slug: csv-export-crash
   > description: Exporting more than 10k rows crashes with a stack trace in the CSV writer.
   > - [ ] <first line, in the report's language>
   > - [ ] <second line, in the report's language>
+  > - [ ] <third line, in the report's language>
   ```
 
 - **After materialization**: the coordinator replaces the callout in place with a `[[<path>|<display>]]` wikilink to the resulting (or linked, or reopened) asset.

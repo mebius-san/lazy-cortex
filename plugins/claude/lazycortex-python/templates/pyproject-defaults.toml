@@ -41,6 +41,7 @@ python_version = "3.12"
 exclude = [
   "~archive",
   "~sandbox",
+  "trials/",
   ".venv",
   ".claude",
 ]
@@ -80,6 +81,7 @@ exempt_paths = [ "**/tests/**/*.py" ]
 jobs = 0
 init-hook = "import sys; sys.path.insert(0, '.')"
 ignore = [
+  "trials",
   ".venv",
   ".claude"
 ]
@@ -139,6 +141,7 @@ indent-width = 2
 exclude = [
   "~archive",
   "~sandbox",
+  "trials",
   ".venv",
   ".claude",
 ]
@@ -234,6 +237,7 @@ max-positional-args = 15
 exclude = [
   "~archive",
   "~sandbox",
+  "trials/",
   "tests",
   ".venv",
   ".claude",
@@ -244,6 +248,7 @@ exclude = [
 exclude = [
   "~archive",
   "~sandbox",
+  "trials/",
   "tests",
   ".venv",
   ".claude",
@@ -326,6 +331,7 @@ banned_docstring_phrases = [
 exclude = [
   "~archive",
   "~sandbox",
+  "trials/",
   "tests",
   ".venv",
   ".claude",

@@ -3,8 +3,7 @@ Migrations for the `spec` section of `lazy.settings.json`.
 
 v1 -> v2 (`MIGRATIONS[1]`) strips the retired `imports` array — the split-repo pull-side channel
 (`spec.imports[]`, consumed by the now-removed `import_specs.py` primitive and the
-`spec.import-pull` routine) was replaced by `spec.upstream`
-(`docs/tasks/lazycortex-specs.upstream.md` § import-pull removal). Idempotent: a section already carrying no
+`spec.import-pull` routine) was replaced by `spec.upstream`. Idempotent: a section already carrying no
 `imports` key is passed through unchanged.
 """
 from __future__ import annotations

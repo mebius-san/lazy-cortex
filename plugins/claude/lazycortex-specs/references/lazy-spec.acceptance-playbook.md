@@ -36,7 +36,7 @@ A report entering review — opened by the `submit` call on its writing job's `D
 ## Approve = end of work on the branch
 
 - Approving the report — for a `code-report.md`, the operator's accept decision, whose finalize removes the discussion block — is the terminal act.
-- Flip the gate that report answers for with `flip-gate --auto` once its condition in `lazy-spec.gate-rules.md` § 3, holds: `code-report.md` answers for `spec_develop_done`, `test-report.md` for `spec_tests_passing`. A test run has no branch: approving `test-report.md` merges nothing.
+- Flip the gate that report answers for with `flip-gate --auto` once its condition in `lazy-spec.release-gate-rules.md` holds: `code-report.md` answers for `spec_develop_done`, `test-report.md` for `spec_tests_passing`. A test run has no branch: approving `test-report.md` merges nothing.
 - For a `code-report.md`, also merge the branch — for a release's build the `branch` of `build-registry get`, recorded as accepted with `build-registry close --outcome accepted`, and followed by `build-registry prune` once the merge succeeded — IF merging is permitted.
 - Merging is permitted when the expert's own `merge: auto` operational setting (`lazy-core.expert-runtime-schema.md` § Workspace) holds AND no rule layer in scope — vault doc, product rules, asset rules — overrides it to `ask`.
 - Permitted: run the merge yourself via `Bash(git merge <branch>)` against the daemon's base branch, ff or no-ff by what the merge actually resolves to, never forced.

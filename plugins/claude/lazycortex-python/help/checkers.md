@@ -1,7 +1,7 @@
 ---
 chapter_type: block
 summary: chk-py runs pcf, toi, cmp, mypy, ruff, pylint plus guideline review; tst-py runs pytest; cfg-py builds the project venv they share.
-last_regen: 2026-12-09
+last_regen: 2026-12-11
 diagram_spec:
   - anchor: "The chk-py gate"
     request: "Flow diagram: chk-py as the entry point; chk-py all runs the six-step gate pcf → toi → cmp → mypy → ruff → pylint in order; chk-py also has two standalone subcommands outside the gate, pch (PyCharm inspection) and review (guideline review), each run only on request."
@@ -34,8 +34,8 @@ source_skills:
   - venv_spec.py
   - mypy_protected_access.py
   - mypy-protected-access-shim.py
-source_sha: 995f3ba7612a527a78b6fd021a2898e66d94d406
-surface_sha: c939cd76f3bef2e8498ce7a39de2876122f2e074a36cd1f3d1dfd699a8216f70
+source_sha: d52ebfedaf27334a133239ce414f01232e9542ee
+surface_sha: 743f36c051852cd7c774d586baed86f03ec5ff5c8512bbdfb96813b41092a49e
 ---
 # Python checkers
 
@@ -98,7 +98,7 @@ Two environment variables change how `tst-py` runs; with neither set it behaves 
 
 **`mypy-protected-access-shim.py`** is the small consumer-side wrapper that makes the plugin reachable. `/lazy-python.install` copies it verbatim to `cli/mypy/protected_access.py` and merges `plugins = ["cli/mypy/protected_access.py"]` into `[tool.mypy]` in `pyproject.toml`. At mypy start-up the shim asks the same locator file the wrappers use (`cli/cortex/lazy_python_locator.py`, in the `cortex/` directory beside the `mypy/` directory that holds the shim) for the live lazycortex-python install — the exported plugin directories (the operator's explicit request to run from development sources), then the source tree beside the asking code when that code itself runs from one, last the install Claude Code's registry records for this repository or for the whole user, never another project's install. A checkout that merely carries plugin sources under `plugins/claude/` does not win over the install — and delegates to the plugin there, so the entry survives plugin version bumps without a frozen path. If the locator file is missing, no install is found, or the found plugin carries no plugin file, it fails at import with an error naming every place it searched; re-run `/lazy-python.install`.
 
-**The `knowledge-blocks` verb** is how this plugin acts as the Python language provider for the wiki plugin. It is a verb of the plugin's own CLI (alongside `adopt-overlays` and `overlay-refs`), not a `chk-py` subcommand, and you do not call it by hand. For each Python file it is asked about, it reports the knowledge blocks the file carries for the marker patterns the caller supplies (such as `Domain(…):` or `Contract:`) — each with its marker, header line, comment text, the symbol that owns it and a digest of the owning code — plus any marker header a lossy read found. A file that does not parse as Python is owned as a whole. The sweep that backfills these markers across a codebase which adopted the discipline late, and the dictionary check, are no longer part of this plugin: run `/lazy-wiki.knowledge-sweep`, which reads Python through this verb.
+**The `knowledge-blocks` verb** is how this plugin acts as the Python language provider for the wiki plugin. It is a verb of the plugin's own CLI (alongside `adopt-overlays`, `exclude-trials` and `overlay-refs`), not a `chk-py` subcommand, and you do not call it by hand. For each Python file it is asked about, it reports the knowledge blocks the file carries for the marker patterns the caller supplies (such as `Domain(…):` or `Contract:`) — each with its marker, header line, comment text, the symbol that owns it and a digest of the owning code — plus any marker header a lossy read found. A file that does not parse as Python is owned as a whole. The sweep that backfills these markers across a codebase which adopted the discipline late, and the dictionary check, are no longer part of this plugin: run `/lazy-wiki.knowledge-sweep`, which reads Python through this verb.
 
 ## How they work together
 
@@ -127,7 +127,9 @@ The `install-and-audit` block is what puts `cfg-py`, `chk-py` and `tst-py` in yo
 
 ## Common adjustments
 
-**Excluding directories from pcf or toi.** Add paths to the `exclude` list under `[tool.pcf]` or `[tool.toi]` in `pyproject.toml`. The install wizard seeds these sections with defaults (`.venv`, `.claude`, `tests`, `~archive`, `~sandbox`); extend them for project-specific generated directories. When you explicitly target a directory that is normally excluded — `chk-py pcf tests/` — `pcf.py` drops that directory's exclusion entry so the scan runs as requested.
+**Excluding directories from pcf or toi.** Add paths to the `exclude` list under `[tool.pcf]` or `[tool.toi]` in `pyproject.toml`. The install wizard seeds these sections with defaults (`.venv`, `.claude`, `tests`, `~archive`, `~sandbox`, and `trials/`); extend them for project-specific generated directories. When you explicitly target a directory that is normally excluded — `chk-py pcf tests/` — `pcf.py` drops that directory's exclusion entry so the scan runs as requested.
+
+**The `trials/` directory is left out of every Python check.** The tester's release scenarios live in a project's `trials/` directory; they are not the project's code, and checked they would turn `chk-py all` red and stop a release build whose own code is clean. The shipped checker sections therefore exclude it: the `exclude` lists of `[tool.mypy]`, `[tool.ruff]`, `[tool.toi]`, `[tool.pcf]` and `[tool.pch]`, and the `ignore` list of `[tool.pylint]`. A tool that matches an entry as a substring or a pattern gets `trials/` with the trailing slash, so a file such as `trials_index.py` stays checked; a tool that matches whole names gets the bare `trials`. A project installed before that change keeps its old lists, and the `exclude-trials` verb of the plugin's own CLI completes them: it appends the entry only to a list that lacks it, at the end, leaves every other byte of `pyproject.toml` as it was, and leaves a section or list the project does not have for `/lazy-python.install` to add whole. A list it cannot extend safely (a value that is not an array, or an edit it cannot prove changes nothing else) is reported in the verb's `manual_edits` note naming the entry to add by hand. The plugin's migration step runs it for you when you run `/lazy-core.setup`, so you do not call it yourself.
 
 **Per-path pcf overrides.** Add entries to `[tool.pcf.overrides]` for paths that need relaxed rules, for example `"tools" = { check_magic_literal = false }` or `"tests/**/*.py" = { check_assert = false, check_magic_literal = false }`. A key is a repo-relative glob (`**` spans directories, `*` and `?` stay within one segment) or a plain path prefix naming a directory or file and everything below it. The last matching key wins, and your entries merge after the shipped `"**/tests/**/test_*.py"` default — redefine that key to change what it does.
 

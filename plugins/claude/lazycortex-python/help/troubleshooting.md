@@ -1,7 +1,7 @@
 ---
 chapter_type: troubleshooting
 summary: Symptoms, causes, and fixes for lazycortex-python install, audit, style checks, the guideline-review gate, and writer agents.
-last_regen: 2026-12-09
+last_regen: 2026-12-11
 diagram_spec:
   - anchor: "Audit check failures"
     request: "Decision-tree routing /lazy-python.audit failures: branch splits on check number (check-crash, check1 drift, check2 broken-pointer, check3 artifact-missing, check4 placeholder, check10 invalid-json, check11 venv-degraded, domain-groups-dictionary-missing routed to lazy-wiki.audit and lazy-wiki.knowledge-sweep); each leaf names the fix action"
@@ -208,6 +208,26 @@ Re-run `chk-py all -q` after saving; the newly-declared config keys restore the 
 
 ---
 
+## `chk-py all` is red on files under the project's `trials/` directory
+
+**Symptom**: After updating the plugin, `chk-py all -q` still reports findings on files under a `trials/` directory at the repo root (the tester's release scenarios), and a release build whose own code is clean stops on them.
+
+**Likely cause**: The checker sections the plugin ships now leave `trials/` out of every Python check — the `exclude` lists of `[tool.mypy]`, `[tool.ruff]`, `[tool.toi]`, `[tool.pcf]` and `[tool.pch]`, and the `ignore` list of `[tool.pylint]`. `/lazy-python.install` merges a checker section only when it is absent and completes only the sub-keys a section lacks, so a project installed before this change keeps its lists without the new entry.
+
+**Fix**: Run `/lazy-core.migrate` (or `/lazy-core.setup`, which runs migrations after the install chain). The `005-exclude-trials` step appends the entry to each list that lacks it and leaves every other entry, comment and line of `pyproject.toml` as it was. A list the step cannot extend safely is named in its report as a manual edit; make that change in `pyproject.toml` as the report says. A section the project does not have yet is left alone, because the next `/lazy-python.install` adds it with the entry already in place.
+
+---
+
+## `chk-py pcf` import-spacing findings changed for a multi-line import
+
+**Symptom**: After an upgrade, a file whose last import is a parenthesised multi-line import (or which ends its import section with a `TYPE_CHECKING` block) gets a different spacing finding from `pcf` than before, or a finding that used to fire no longer does.
+
+**Likely cause**: `pcf` now measures the import section's end from the last line of the final import statement (the closing `)` of a multi-line import, or the last line of a trailing `TYPE_CHECKING` block), where it used to measure from the line the statement started on. The blank-line rules around the end of the imports follow that boundary.
+
+**Fix**: This is a correction, not a regression. Put the blank line the finding asks for after the closing line of the last import, and re-run `chk-py pcf <file>.py -q` to confirm it cleared.
+
+---
+
 ## `chk-py pch` always skips: PyCharm `inspect.sh` not found
 
 **Symptom**: Running `chk-py pch <file>.py` exits immediately with a message that `inspect.sh` was not found. `/lazy-python.audit` reports `check6 WARN`.
@@ -222,7 +242,7 @@ Re-run `chk-py all -q` after saving; the newly-declared config keys restore the 
 
 **Symptom**: After install, `cli/chk-py` and the rules are in place, but new `*.py` files are not being matched to the Python scaffold template by `lazy-core.scaffold`. The audit's `check8` reports `WARN`: the scaffold registry has no `python-template.py` entry, lists it under a path other than the consumer-local `.claude/templates/python/python-template.py`, cannot be read as a registry, or `lazycortex-core` could not answer at all.
 
-**Likely cause**: Audit check 8 reads the scaffold registry file `.claude/scaffold.registry.json` through the `scaffold list` verb that `lazycortex-core` ships, so it needs core installed and enabled. Step 6 runs the `scaffold sync-plugin` verb from the same plugin, and that verb asks nothing. If `lazycortex-core` is not installed or cannot be reached, the registry entry is never written and the check cannot read the registry either. The verb prints one JSON line: a `status` of `collision` or `error`, or exit code 3 with a `failed` list naming a template whose write did not verify, means the copy or the registration did not land. The install step succeeds only when the verb's `status` came back, so a missing reply is a failed step, not a silent skip.
+**Likely cause**: Audit check 8 reads the scaffold registry file `.claude/scaffold.registry.json` through the `scaffold list` verb that `lazycortex-core` ships, so it needs core installed and enabled. Step 6 runs the `scaffold sync-plugin` verb from the same plugin, and that verb asks nothing. If `lazycortex-core` is not installed or cannot be reached, the registry entry is never written and the check cannot read the registry either. The verb prints one JSON line: a `status` of `collision` or `error`, or exit code 3 with a `failed` list naming a template whose write did not verify, means the copy or the registration did not land. The install step succeeds only when the verb's `status` came back, so a missing reply is a failed step, not a silent skip. The audit's own call to that verb is bounded to 30 seconds: a verb that does not answer in time is reported the same way as one that could not be started, instead of hanging the audit.
 
 **Fix**: Verify `lazycortex-core` is installed and enabled, then re-run `/lazy-python.install`. Step 6 runs the verb again, copies the Python templates into `.claude/templates/python/`, and upserts the `python-template.py` entry. If the reply names a failed template, fix the write problem it points at (for example a read-only target) before re-running. If check 8 says the registry file cannot be read as a registry, the file itself is damaged and has to be repaired by hand, since it also holds your own entries beside the plugins'.
 
@@ -492,7 +512,7 @@ Re-run `chk-py all -q` after saving; the newly-declared config keys restore the 
 
 **Symptom**: Check 16 says the `python.code-reviewer` expert is not registered in `.claude/lazy.settings.json`, or that its managed fields hold another value. Check 17 says an agent of this plugin has no model tier.
 
-**Likely cause**: Install Step 7.6 registers the expert and Step 7.5 seeds the agent model tiers. Either install has not run since the plugin gained them, or the entry was changed away from what the plugin ships. For check 17, a message about the core verb means `lazycortex-core` could not be reached.
+**Likely cause**: Install Step 7.6 registers the expert and Step 7.5 seeds the agent model tiers. Either install has not run since the plugin gained them, or the entry was changed away from what the plugin ships. For check 17, a message about the core verb means `lazycortex-core` could not be reached, or its verb did not answer within 30 seconds.
 
 **Fix**: Run `/lazy-python.install`. If check 17 names the core verb, install or enable `lazycortex-core` first, then run `/lazy-python.install`. A settings file that cannot be read has to be repaired by hand.
 

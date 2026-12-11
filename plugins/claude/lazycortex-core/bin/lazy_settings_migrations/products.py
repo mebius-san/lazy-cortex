@@ -3,9 +3,8 @@ Migrations for the `products` section of `lazy.settings.json`.
 
 v1 -> v2 (`MIGRATIONS[1]`) strips the retired `handoff` block from every product record — the
 split-repo cross-repo handoff mechanism (`products[<key>].handoff` stop-gate, consumed by the
-now-removed `import_specs.py` primitive) was replaced by `spec.upstream`
-(`docs/tasks/lazycortex-specs.upstream.md` § import-pull removal). Idempotent: a record already carrying no
-`handoff` key is passed through unchanged.
+now-removed `import_specs.py` primitive) was replaced by `spec.upstream`. Idempotent: a record already
+carrying no `handoff` key is passed through unchanged.
 
 v2 -> v3 (`MIGRATIONS[2]`) drops the cross-repo bindings: a product's code always lives in the
 repository that holds its spec catalog, so the `repo` key leaves every record's `source`, and every

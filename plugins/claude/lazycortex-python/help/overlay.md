@@ -1,7 +1,7 @@
 ---
 chapter_type: block
-summary: Project-specific guideline files in docs/guidelines/python/ plus [tool.pcf] declarations in pyproject.toml let you extend the project-neutral canon per repo.
-last_regen: 2026-12-10
+summary: "Project-specific guideline files in docs/guidelines/python/ plus [tool.pcf] declarations in pyproject.toml let you extend the project-neutral canon per repo."
+last_regen: 2026-12-11
 no_diagram: true
 source_skills:
   - lazy-python.install
@@ -112,7 +112,17 @@ This follows the same File-sync policy `/lazy-python.install` applies to every a
 
 Earlier versions scaffolded the overlays directly under `docs/guidelines/` (`docs/guidelines/coding_guidelines.md` and so on). The overlays now live in `docs/guidelines/python/`, so a second language plugin can scaffold its own files without sharing a name with Python. The writer agents, the rules, `/lazy-python.audit` and the `chk-py review` overlay layer read only the new folder, so an overlay left at the old path is invisible to them, and the next `/lazy-python.install` would scaffold empty stubs beside it.
 
-The plugin ships a migration step for this (run by `/lazy-core.setup` after the install chain). For each of the four topics it moves the old file into `docs/guidelines/python/` when nothing is there yet. When both the old and the new file exist, it leaves both in place and reports `kept-both` with the pair, because it cannot tell which one you mean to keep; you merge them yourself and delete the one you do not need. A topic whose old file is absent is reported as `absent` and changes nothing. `docs/guidelines/domain-groups.md` and other language-neutral guides stay where they are.
+The plugin ships migration steps for this (run by `/lazy-core.setup` after the install chain). Because the install chain has already scaffolded a stub at every new path by the time the migration runs, the step settles each of the four topics by what the two files hold:
+
+- the new path is absent: the old overlay moves there (`moved`);
+- the old overlay is only the stub and the new path exists: the old file is removed and the new one stays as it is (`removed-stub`);
+- the new path holds only the stub and the old overlay carries real content: the old overlay replaces the stub (`replaced-stub`);
+- real content at both paths: both stay in place and the topic reports `kept-both` with the pair, because it cannot tell which one you mean to keep. You merge them yourself and delete the one you do not need; `/lazy-python.audit` keeps reporting the pair until you do;
+- the old file is absent: `absent`, nothing changes.
+
+A file with real content is never overwritten. `docs/guidelines/domain-groups.md` and other language-neutral guides stay where they are.
+
+A second step only reports. The moves change files, not text, so a reference to an old overlay path elsewhere in your project (in `.claude/CLAUDE.md`, rules, specs, `pyproject.toml`, code comments, or a guidelines index inside `docs/guidelines/`) keeps pointing at the old location. The step lists every tracked file that still names an old path, with line numbers and the old and new path of each reference, and edits nothing, because that text is yours. You update the references yourself.
 
 ## Where this fits
 

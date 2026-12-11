@@ -71,12 +71,13 @@ The implementer writes every automated test that lives in the project for the co
 
 **A build after a red test run starts from its failures.** When the `context` names `test-report.md`, the red run is its first `#### build <k>` entry, right under the title.
 
-- Its defects to fix are the `[!asset-proposal]` callouts of that entry whose first task line is ticked — the operator's choice to fix the defect in this build (`lazy-spec.test-job.md`, "A defect of a red run"). A defect whose second line is ticked is a bug asset and is not this build's work.
+- Its defects to fix are the `[!asset-proposal]` callouts of that entry still standing with the first line of a `create` ticked — the operator's choice to fix the defect in this build with no bug asset (`lazy-spec.test-job.md`, "A defect of a red run"). A defect the operator chose to fix through a bug asset reaches the build as that bug, a member of the release's `spec_includes` named in the change list, and its callout is a link to the bug by then. A defect left to a bug for a later release is not this build's work.
+- A defect may lie in another product's code; the build fixes it there all the same.
 - The build fixes those defects before any other task, on top of the change list.
 - The `#### build <k>` entry of `code-report.md` reports on each of them by its name in the test report: the cause found, what the build changed, and how the fix was verified.
 - A defect the build did not fix is an open problem of the entry with its box to send it back, and says why it stays open.
 
-**Each build runs on its own branch**, the `branch` the dispatch names — the coordinator takes it from the build registry and never composes it; the branch forks from the `branch_from` the dispatch carries, the previous build's unmerged branch or, when it is null, the base branch. Every continuation of the same build runs on the same branch.
+**Each build runs on its own branch**, the `branch` the dispatch names — the coordinator takes it from the build registry and never composes it; the branch forks from the `branch_from` the dispatch carries, the start point the registry chose (`lazy-spec.release-type.md`, "Each build runs on its own branch"). A branch that already holds the work the plan asks for is verified, not rewritten: run the checks, write this build's journal entry, and finish without a new commit when nothing needs to change. Every continuation of the same build runs on the same branch.
 
 **The build starts on top of base.** At every claim of the build's job, first run and continuation alike, the runtime merges the base branch into the build's branch before the implementer starts, resolving every conflict in favour of base: base is already accepted, the build is not. `context/base-merge.json` records that merge — `conflicts` lists each path where base's version replaced the build's, with its kind and the `pre_merge_tip` the build had before the merge that lost it (`lazy-core.expert-runtime-schema.md` § Workspace). The implementer reads it first. For each listed path it reads what the build had there with `git show <pre_merge_tip>:<path>`, the entry's own `pre_merge_tip`, and re-applies the build's intent on top of base's version — a change base removed is made again where it still belongs, a file base deleted is restored only when the build still needs it — and then runs the usual checks. A path where base already does what the build did is left as base has it, and the build's journal entry says so. An empty `conflicts` list leaves nothing to redo.
 
@@ -88,7 +89,7 @@ The implementer writes every automated test that lives in the project for the co
 
 ## What "done" means
 
-What closes the release's `spec_develop_done` is `lazy-spec.gate-rules.md` § 3; the coordinator flips it, never the job. Not "the job returned DONE", not "the code is committed": a job's terminal marker only opens review on the fresh report, and it is the accepted report that closes the gate.
+What closes the release's `spec_develop_done` is `lazy-spec.release-gate-rules.md`; the coordinator flips it, never the job. Not "the job returned DONE", not "the code is committed": a job's terminal marker only opens review on the fresh report, and it is the accepted report that closes the gate.
 
 That one report covers the whole build, every specialist's material included, so there is no second report for the gate to wait on.
 

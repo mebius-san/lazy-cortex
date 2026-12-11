@@ -1481,7 +1481,9 @@ class ImportFormatAnalyzer(ast.NodeVisitor):
     type_checking_import_line: Line of the `from typing import TYPE_CHECKING` import.
     has_type_checking_block: Whether the file contains a `TYPE_CHECKING` block.
     type_checking_block_line: Line of the `if TYPE_CHECKING:` header.
-    last_import_line: Line of the last import in the file.
+    last_import_line: Last line of the module's import section: the closing line of the last import statement, a
+      parenthesised multi-line import ending on its `)` line, or the last line of a trailing `TYPE_CHECKING`
+      block.
     first_import_line: Line of the first import in the file.
     first_code_line: Line of the first code statement after the imports.
     scope_depth: Current nesting depth of function and class scopes during the walk.
@@ -1700,7 +1702,7 @@ class ImportFormatAnalyzer(ast.NodeVisitor):
       # the header and trailing spacing rules are measured from these bounds
       if self.first_import_line is None:
         self.first_import_line = node.lineno
-      self.last_import_line = max(self.last_import_line, node.lineno)
+      self.last_import_line = max(self.last_import_line, node.end_lineno or node.lineno)
     self.generic_visit(node)
 
 
@@ -1731,7 +1733,7 @@ class ImportFormatAnalyzer(ast.NodeVisitor):
       # the header and trailing spacing rules are measured from these bounds
       if self.first_import_line is None:
         self.first_import_line = node.lineno
-      self.last_import_line = max(self.last_import_line, node.lineno)
+      self.last_import_line = max(self.last_import_line, node.end_lineno or node.lineno)
 
       # the adjacency rule needs the exact line of the lone TYPE_CHECKING import
       if (node.module == 'typing' and

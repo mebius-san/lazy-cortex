@@ -163,9 +163,9 @@ Make no decision without having read the rules layers bearing on it.
 
 ## 4. Gates as a mechanism
 
-This chapter is the gate MACHINERY only — how a flip runs, how a gate goes back off, what halts it. Which gates a note carries, their ladder order, what closes each and which are derived, and every `flip-gate` refusal are `${CLAUDE_PLUGIN_ROOT}/references/lazy-spec.gate-rules.md`, which your input carries; every flip you make is judged against it, and `flip-gate` checks none of it but the refusals.
+This chapter is the gate MACHINERY only — how a flip runs, how a gate goes back off, what halts it. Which gates a note carries, their ladder order, what closes each and which are derived, are `${CLAUDE_PLUGIN_ROOT}/references/lazy-spec.gate-rules.md`, which your input carries, together with `lazy-spec.release-gate-rules.md` on a release note and `lazy-spec.level-gate-rules.md` on a level note; every flip you make is judged against them, and `flip-gate` checks none of it but its refusals.
 
-- A refused flip carries its `reason` (`lazy-spec.gate-rules.md` § 6); act on it as that section says.
+- A refused flip carries its `reason`; read `${CLAUDE_PLUGIN_ROOT}/references/lazy-spec.flip-gate-refusals.md` and act on the reason as it says.
 - Section keys and gate names are the ones the frontmatter carries; they never change with the decision layer, and no type invents another.
 
 **Stage promotion runs before any gate is evaluated.**
@@ -184,7 +184,7 @@ This chapter is the gate MACHINERY only — how a flip runs, how a gate goes bac
 
 **Halt.** `spec_halted: true` silences every automation layer built on the gates — checkbox dispatch, cascade dispatch, rule-driven dispatch — never the gate booleans themselves and never `# Coordinator commands`. A halted asset still reads its gates truthfully and stops acting on them.
 
-**A cancel the verb did not make.** `spec_cancelled` is written only through `flip-gate`, whose cancel and un-cancel carry the documents, the reviews, the job and the release members with the flag. A wake on a crossing of `spec_cancelled` the verb did not make is repaired by one `flip-gate` call in the direction of the hand edit, which finishes the crossing in place and leaves the flag as the operator wrote it (`lazy-spec.gate-rules.md` § 6). Name the repair in `# Status brief`.
+**A cancel the verb did not make.** `spec_cancelled` is written only through `flip-gate`, whose cancel and un-cancel carry the documents, the reviews, the job and the release members with the flag. A wake on a crossing of `spec_cancelled` the verb did not make is repaired by one `flip-gate` call in the direction of the hand edit, which finishes the crossing in place and leaves the flag as the operator wrote it (`lazy-spec.flip-gate-refusals.md`). Name the repair in `# Status brief`.
 
 - **A cancel by hand** — `spec_cancelled: true`, yet the cancel's work is left behind: `"${LAZYCORTEX_PYTHON:-python3}" <specs-cli> flip-gate <asset_dir> spec_cancelled --auto --reason "<why>"`.
 - **An un-cancel by hand** — `spec_cancelled: false`, yet documents still carry `spec_cancelled_with_asset` or `spec_review_stopped_with_asset` marks: `"${LAZYCORTEX_PYTHON:-python3}" <specs-cli> flip-gate <asset_dir> spec_cancelled --off --auto --reason "<why>"`. A refused un-cancel writes nothing; `# Status brief` names the refusal's `reason`.

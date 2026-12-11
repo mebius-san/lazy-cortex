@@ -74,7 +74,7 @@ When a checker complains: fix the root cause. If the code is right and the check
 
 ## Checks of the `pcf` phase
 
-`pcf` prints every finding as `<path>:<line>: note: [<check>] <message>` and closes the run with one summary line: `Success: no issues found in <N> source files`, or `Found <M> issues in <K> of <N> source files`; each noun agrees with the number before it (`1 issue`, `1 source file`). The canon files tie a rule to its check by writing the check name (check `indent`). A check marked waivable accepts a `# waiver: <reason>` covering the finding's line; the others never do.
+`pcf` prints every finding as `<path>:<line>: note: [<check>] <message>` and closes the run with one summary line: `Success: no issues found in <N> source files`, or `Found <M> issues in <K> of <N> source files`; each noun agrees with the number before it (`1 issue`, `1 source file`). `pcf` exits 0 whatever it finds: a finding never changes the exit status, which is 1 only when an explicitly targeted single file fails to parse, so a `pcf` finding never turns `chk-py` red. The summary line, not the exit status, says whether `pcf` is clean, and a finding is still work: it is fixed, or waived where its check allows, before the work is done. The canon files tie a rule to its check by writing the check name (check `indent`). A check marked waivable accepts a `# waiver: <reason>` covering the finding's line; the others never do.
 
 | Check | Finding | Waivable |
 |---|---|---|
@@ -131,7 +131,7 @@ The spec-link rule is opt-in. `pcf`'s `spec-link` check reads the `pcf` setting 
 - `chk review` builds a manifest (changed files + every applicable guideline layer) and prints the dispatch directive for the `lazy-python.code-reviewer` agent. It does not call the agent itself; it exits `2` while the review is pending, which fails any CI job that runs it.
 - **A pending review is a decision, not a status line.** Exit `2` means the scope has been manifested and nobody has reviewed it yet. Resolve it by dispatching the named agent and rendering its findings, or — when dispatching is not possible in the current context — by asking the operator what to do with this scope. Neither an agent-dispatch prohibition nor a green checker run is grounds for passing over it silently; report the blocker and ask.
 - Default scope with no arguments: the current diff against `HEAD` plus untracked `*.py`. With arguments: the given paths. `--base <ref>` diffs against that ref instead of `HEAD`, so a unit of work that landed intermediate commits is reviewed whole rather than from its last commit; an unresolvable ref fails the run instead of silently reporting an empty scope.
-- The agent writes its findings back as JSON; `chk review --render <findings.json>` prints them in the same severity format as `pcf` and exits non-zero on the highest severity found. A `FAIL` finding blocks the commit exactly as a `pcf` FAIL does; a `WARN` does not.
+- The agent writes its findings back as JSON; `chk review --render <findings.json>` prints them in the same severity format as `pcf` and exits non-zero on the highest severity found. A `FAIL` finding blocks the commit, as an unfixed `pcf` finding does; a `WARN` does not.
 - `CHK_REVIEW=headless` makes `chk review` invoke the agent itself (`claude -p`) and render in one pass — for CI, opt-in, never the default.
 
 ## Ruff

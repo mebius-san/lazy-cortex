@@ -1,15 +1,15 @@
 ---
 chapter_type: block
 summary: The PostToolUse hook that runs `pcf.py` on every `.py` edit and surfaces style violations inline in the next turn — zero install steps, zero config writes.
-last_regen: 2026-12-09
+last_regen: 2026-12-11
 no_diagram: true
 source_skills:
   - lazy-python.check-style
   - lazy-python.check-style.sh
   - hooks.json
   - pcf.py
-source_sha: 995f3ba7612a527a78b6fd021a2898e66d94d406
-surface_sha: 0a3b4764eee698eb95a2d16444c9ba0310fe650e41cea3523cad90d40a09a34a
+source_sha: d52ebfedaf27334a133239ce414f01232e9542ee
+surface_sha: 4344d11aae1259d88ec05abcaf25b92a8d51aea24e2d67cec22968c0fe4ba7c7
 ---
 # Inline style feedback on every Python edit
 
@@ -39,8 +39,8 @@ The violation format the hook surfaces is the same `file:line: note: [check] mes
 **`/lazy-python.check-style`** is the on-demand counterpart to the hook. The hook sees one file at a time, right after you save it, and only reports what `pcf.py` can detect. Run the skill after a batch of edits and before committing ("check my style", "is this ready to commit"): it reviews every Python file in your change set (the plugin's own changed-files listing: changed, staged and untracked Python files that git does not ignore, or the paths you pass) in six steps — read the guidelines, identify the modified files, review them manually, run the automated checks, fix what remains, and re-verify.
 
 - **Guidelines are re-read on every run.** It loads the three canonical guidelines shipped with the plugin (coding, documenting, comments), then your project overlay in `docs/guidelines/python/` (`coding_guidelines.md` and `documenting_guidelines.md`) and the `## Style` section of your `CLAUDE.md`, if present. The overlay wins on conflict.
-- **A manual pass covers what the checkers cannot see.** Docstring quality, contract consistency between signatures and docstrings, guard-clause comments, method organization, naming, structural rules, the substance of `opt:` / `limit:` / `Decision:` marker clauses, and preservation of the special comment markers. A clean hook or a clean `chk-py` run does not replace this pass.
-- **Then the full gate.** It runs `chk-py all -q` per file (or per directory when more than three modified files share one), then across the whole project, applies minimal targeted fixes, and re-runs `chk-py all -q` plus `tst-py <module> -q` for each module the edits touched.
+- **A manual pass covers what the checkers cannot see.** Docstring quality, contract consistency between signatures and docstrings, guard-clause comments, method organization, naming, structural rules, the substance of `opt:` / `limit:` / `Decision:` marker clauses, and preservation of the special comment markers. A parked `Domain(unfiled):` block is not a violation; the skill routes it to `/lazy-wiki.knowledge-sweep`. A clean hook or a clean `chk-py` run does not replace this pass.
+- **Then the full gate.** It runs `chk-py all -q` per file (or per directory when more than three modified files share one), then across the whole project, applies minimal targeted fixes, and re-runs `chk-py all -q` plus `tst-py <module> -q` for each module the edits touched. The skill never runs `chk-py pch` (JetBrains IDE inspections); that check is only for you to run by hand.
 - **Tests are never edited silently.** If a fix would change a file under `tests/`, the skill stops and asks you, naming that file, whether to edit the test or keep it and fix the code instead.
 - **Persistent violations are escalated.** If checks still fail after the fixes, the skill reports the remaining issues and asks how to proceed rather than looping.
 

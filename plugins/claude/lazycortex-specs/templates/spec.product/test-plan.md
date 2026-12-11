@@ -25,7 +25,7 @@ spec_source_docs: []
 <!-- The checks that prove the product is up at all after a deploy, before any deeper test runs. One bullet per check with its expected outcome. A check that exercises one asset's behaviour lives in that asset's test-plan. -->
 
 ## Regression
-<!-- The menu of the product's parts a release's regression is chosen from: each release runs only the parts it changes and what directly depends on them. One bullet per part with the scenario or route that checks it and the parts that directly depend on it. The tests of the delta itself live in the release's test-plan, and the parts a release leaves untouched are held by the build's unit tests. -->
+<!-- The menu of the product's parts a release's regression is chosen from: each release runs only the parts it changes and what directly depends on them. One bullet per part naming the part's asset folder by path, with the scenario or route that checks it and the parts that directly depend on it. The tests of the delta itself live in the release's test-plan, and the parts a release leaves untouched are held by the build's unit tests. -->
 
 ## Exit criteria
 <!-- The conditions under which any release's test run counts as complete. One bullet per condition, checkable from the release's test-report. A condition specific to one release lives in that release's test-plan. -->

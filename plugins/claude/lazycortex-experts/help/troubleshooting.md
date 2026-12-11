@@ -1,7 +1,7 @@
 ---
 chapter_type: troubleshooting
 summary: "Common failure modes during lazycortex-experts setup — symptoms, likely causes, and fixes."
-last_regen: 2026-12-10
+last_regen: 2026-12-11
 no_diagram: true
 source_skills:
   - lazy-experts.install
@@ -22,8 +22,8 @@ source_skills:
   - lazy-experts.editor
   - lazy-experts.fiction-writer
   - lazy-experts.fiction-editor
-source_sha: 4d257b89b9e6c2dffbadedee2aedecb6291c1219
-surface_sha: 7358b711c7c896253e5c19d5764c93dacd71e6c6f684c4156e83dfbf96e423a1
+source_sha: ee0c286b27b98fe2f9bcc93c33346cd0d2dba7fe
+surface_sha: 2cd28d413569aaf615f992f81aa876c900cef20c24ca9b4be86605b60df3db47
 ---
 # Troubleshooting
 

@@ -1386,6 +1386,8 @@ class CoordinatorPlaybook:
   Attributes:
     COORDINATION_PLAYBOOK: The coordinators' common playbook, carried by every coordinator job.
     GATE_RULES: The one source of the gate rules, carried by every coordinator job beside the common playbook.
+    RELEASE_GATE_RULES: The gate rules only a release note reads, carried by a job woken on a release note.
+    LEVEL_GATE_RULES: The level gate rules, carried by a job woken on a level note.
     JOB_RESULT_PLAYBOOK: The playbook slice for a `job-done` wake, carried beside the common playbook.
     COHERENCE_PLAYBOOK: The playbook slice for a `doc-transition` wake, carried beside the common playbook.
     DISPATCHER_CALLOUTS: The core markdown part of the operator <-> dispatcher channel, carried by every coordinator
@@ -1396,6 +1398,10 @@ class CoordinatorPlaybook:
   COORDINATION_PLAYBOOK = "lazycortex-specs:lazy-spec.coordination-playbook"
   # The one source of the gate rules, carried by every coordinator job beside the common playbook.
   GATE_RULES = "lazycortex-specs:lazy-spec.gate-rules"
+  # The gate rules only a release note reads, carried beside the gate rules by a job woken on a release note.
+  RELEASE_GATE_RULES = "lazycortex-specs:lazy-spec.release-gate-rules"
+  # The level gate rules, carried beside the gate rules by a job woken on a level note.
+  LEVEL_GATE_RULES = "lazycortex-specs:lazy-spec.level-gate-rules"
   # The playbook slice for a `job-done` wake, carried beside the common playbook.
   JOB_RESULT_PLAYBOOK = "lazycortex-specs:lazy-spec.job-result-playbook"
   # The playbook slice for a `doc-transition` wake, carried beside the common playbook.
@@ -1587,6 +1593,8 @@ class ReleaseKey:
   Attributes:
     VERSION: The `spec_version` frontmatter key on a release note, a bare SemVer string.
     INCLUDES: The `spec_includes` frontmatter key — wikilinks to the status notes of the assets the release carries.
+    DEFERRED: The `spec_deferred` frontmatter key — wikilinks to the status notes of the bugs a defect's choice
+      left for a later release, which no refresh of this release takes in.
     BUILD: The `spec_build` frontmatter key — the number of the release's last dispatched build, absent or 0 before
       the first.
     BUILD_AT: The `spec_build_at` frontmatter key — the ISO 8601 UTC moment of the last `Build` or `Rebuild`
@@ -1618,6 +1626,9 @@ class ReleaseKey:
   VERSION = "spec_version"
   # The `spec_includes` frontmatter key — wikilinks to the status notes of the assets the release carries.
   INCLUDES = "spec_includes"
+  # The `spec_deferred` frontmatter key — wikilinks to the status notes of the bugs a defect's choice left for a
+  # later release, which no refresh of this release takes in.
+  DEFERRED = "spec_deferred"
   # The `spec_build` frontmatter key — the number of the release's last dispatched build, absent or 0 before any.
   BUILD = "spec_build"
   # The `spec_build_at` frontmatter key — the ISO 8601 UTC moment of the last `Build` or `Rebuild` dispatch.
@@ -1726,6 +1737,7 @@ class BuildRegistryKey:
     OUTCOME: A record's outcome, one of `BuildOutcomeKind`.
     DELETED: A record's flag that its branch is gone from git.
     MERGED: A record's flag that `prune` deleted its branch because the branch was merged into the base branch.
+    DISCARDED: A record's flag that the operator threw the build's work away; an absent flag reads as false.
   """
 
   # The file name pattern under `.state/`, the product key and the release folder name as its placeholders.
@@ -1751,6 +1763,8 @@ class BuildRegistryKey:
   DELETED = "deleted"
   # A record's flag that `prune` deleted its branch because the branch was merged into the base branch.
   MERGED = "merged"
+  # A record's flag that the operator threw the build's work away; an absent flag reads as false.
+  DISCARDED = "discarded"
 
 
 # ----------------------------------------------------------------------------------------
@@ -1762,7 +1776,7 @@ class BuildOutcomeKind(StrEnum):
     OPEN: The build has started and no outcome has been recorded for it.
     ACCEPTED: The build's result was accepted.
     REJECTED: The build's result was rejected and a later build replaces it.
-    FAILED: The build failed and its branch is abandoned.
+    FAILED: The build failed; its branch is kept and continued by the next build unless its work is discarded.
   """
 
   OPEN = "open"

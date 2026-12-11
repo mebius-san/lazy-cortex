@@ -1,7 +1,7 @@
 ---
 chapter_type: block
 summary: Bootstrap the plugin, register products, audit a product's spec health, and look up its full skill surface.
-last_regen: 2026-12-10
+last_regen: 2026-12-11
 diagram_spec:
   anchor: "How the pieces fit together"
   request: "Flow diagram showing the install-and-audit lifecycle: lazy-spec.install as the first step (creates consumer template dirs, registers lazy-spec.gate-tick routine, wires the request-handler runtime plus the asset coordinator, the level coordinator and the coherence checker), leading to lazy-spec.product-config (product creation wizard: writes product record to lazy.settings.json[products], scaffolds folder tree with # Summary protected sections and précis+stats markers, leaves the shared behaviour-keyed review classes to cover the product and clones a product-scoped override only where a role expert diverges), lazy-spec.audit as a recurring health-check loop that dispatches four parallel agents (A: link health, B: code-sync, C: role/header/stage, D: status gates/folders/intake) plus inline Check 8 cross-reference, Check 9 upstream-sources, Check 10 wiki-companion, Check 11 vault-spec and Check 12 rule-copies checks, and lazy-spec.help as an always-available discovery entry point at the side. Show lazy-spec.install feeding into lazy-spec.product-config, lazy-spec.product-config completing to a registered product, and lazy-spec.audit pointing back at the registered product as a recurring validation pass. Keep lazy-spec.help separate."
@@ -10,8 +10,8 @@ source_skills:
   - lazy-spec.product-config
   - lazy-spec.audit
   - lazy-spec.help
-source_sha: 0ffe9c9d4f8e31546bc5b978cf064b2b53663c18
-surface_sha: 93c3be74acee94cab3182eb11e4fad22e8c08484d64ba2cfef0b2840fc4e3d2b
+source_sha: 5a2ea297b6bab51775fbbedab0cece3d8fd183c4
+surface_sha: f7dca5807d48836e578c01dcbb5ea573818a0df021ae52e450cb58e6ce1e7165
 ---
 # Bootstrapping, configuring products, and auditing spec health
 

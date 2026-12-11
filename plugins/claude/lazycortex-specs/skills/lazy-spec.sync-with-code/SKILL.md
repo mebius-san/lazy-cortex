@@ -237,7 +237,7 @@ Context (print before asking):
 AskUserQuestion: header "Asset type", question "Which asset type of <product> is the asset at <asset-folder>?", one option per visible type with a description.
 ```
 
-**No gate is proposed.** Every release gate but `spec_released` is derived, and its coordinator closes it (`${CLAUDE_PLUGIN_ROOT}/references/lazy-spec.gate-rules.md` § 3); a design-only asset's `spec_released` is Step 11's.
+**No gate is proposed.** Every release gate but `spec_released` is derived, and its coordinator closes it (`${CLAUDE_PLUGIN_ROOT}/references/lazy-spec.release-gate-rules.md`); a design-only asset's `spec_released` is Step 11's.
 
 **Stage correction.** A document whose `spec_stage` is objectively wrong against the code (missing entirely, or `draft` on a feature that has fully shipped) is proposed the same way — context block naming the doc, the stage it reads, and the code evidence; `AskUserQuestion` header "Stage correction", question "Set spec_stage of <doc-path> from <current> to <stage>?", options `confirm` / `skip`. On confirm: `Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-specs" set-stage <doc-path> <stage>)`. The stage is corrected only when the JSON answer reads `status` `set` or `noop`, and its `touched_paths` ride in this run's commit; a `refused` answer — a stage outside the closed set among them — has its `reason` reported as it stands.
 

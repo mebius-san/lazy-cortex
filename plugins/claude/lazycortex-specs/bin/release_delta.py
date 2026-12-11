@@ -69,6 +69,7 @@ _CHANGE_ASSET_TYPE = "change"
 # Exclusion reasons
 REASON_CASCADE = "cascade-pending"
 REASON_NO_START_DOC = "no-start-doc"
+REASON_IN_OTHER_RELEASE = "in-other-release"
 
 # Summary keys
 _OWNER = "owner"
@@ -272,6 +273,9 @@ def find_all_delta_entries(repo: Path, key: str, *,
   """
   Name the assets the next release of a product carries, and the ones held back.
 
+  An asset that the open release of another release owner already lists is held back too, so one asset never ships
+  in two releases at once.
+
   Args:
     repo: Repository root.
     key: A product key; the release owner is resolved from it.
@@ -279,7 +283,8 @@ def find_all_delta_entries(repo: Path, key: str, *,
       local overlay merged on.
 
   Returns:
-    The included entries and the excluded entries, each sorted by token. An excluded entry carries its reason.
+    The included entries and the excluded entries, each sorted by token. An excluded entry carries its reason: a
+    pending cascade, no start document, or `in-other-release` for an asset another owner's open release lists.
 
   Raises:
     ValueError: If no product in the key's chain owns releases, or if `products` is None and the merged settings
@@ -312,9 +317,67 @@ def find_all_delta_entries(repo: Path, key: str, *,
     if held is not None:
       excluded.append(held)
 
+  # an asset another owner's open release already carries ships there, never here too
+  elsewhere = find_all_other_release_members(repo, owner_key, products = registry)
+  carried = [ entry for entry in included if _render_link(content_root, entry.note) in elsewhere ]
+  included = [ entry for entry in included if entry not in carried ]
+  excluded.extend(DeltaEntry(entry.note, entry.token, entry.asset_type, REASON_IN_OTHER_RELEASE)
+                  for entry in carried)
+
   # both lists come back in token order, so the summary reads the same on every run
   by_token = attrgetter(_TOKEN)
   return sorted(included, key = by_token), sorted(excluded, key = by_token)
+
+
+def _render_link(content_root: Path, note: Path) -> str:
+  """
+  Render the wikilink a release's includes carry for one asset note.
+
+  Args:
+    content_root: The spec content root the link is relative to.
+    note: The asset's status note.
+
+  Returns:
+    The content-root-relative path of the note without its suffix, in wikilink brackets.
+  """
+  rel = note.resolve().relative_to(content_root.resolve()).as_posix()
+  return f"{WIKILINK_OPEN}{rel[: -len(_MD_SUFFIX)]}{WIKILINK_CLOSE}"
+
+
+def find_all_other_release_members(repo: Path, owner_key: str, *, products: dict | None = None) -> dict[str, Path]:
+  """
+  Collect the members the open releases of every other release owner carry.
+
+  Args:
+    repo: Repository root.
+    owner_key: The release owner whose own releases are left out.
+    products: An already-read products registry; None reads the merged one the expert runtime dispatches from.
+
+  Returns:
+    Each include link of an open release of another owner, mapped to that release's status note.
+
+  Raises:
+    ValueError: If `products` is None and the merged settings cannot be read.
+  """
+
+  # Domain(spec.lifecycle):
+  # # An asset ships in one release at a time
+  # A bug of one product may join the open release of another product, whose build fixes it there. While that
+  # release is open and lists the bug, neither the bug's own product nor any third one takes it into a release of
+  # its own, so the same fix is never built twice. A published or cancelled release holds nothing back.
+
+  # every other product that owns its releases
+  registry = products if products is not None else resolve_product.read_runtime_products(repo)
+  owners = { key for key in registry
+             if key != owner_key and resolve_product.find_release_owner_key(repo, key, products = registry) == key }
+  members: dict[str, Path] = {}
+
+  # the members of each such owner's open release, if it has one
+  for key in sorted(owners):
+    if (note := find_open_release(repo, key, products = registry)) is not None:
+      for link in spec_frontmatter.read_list(note.read_text(encoding = _ENCODING), ReleaseKey.INCLUDES):
+        members.setdefault(link, note)
+  return members
 
 
 def find_architecture_lag(repo: Path,

@@ -1,7 +1,7 @@
 ---
 chapter_type: faq
 summary: FAQ on products, assets, vision/design docs, gates, release specialists and build/test rules, requests, decisions, and lookups.
-last_regen: 2026-12-10
+last_regen: 2026-12-11
 no_diagram: true
 source_skills:
   - lazy-spec.install
@@ -31,8 +31,8 @@ source_skills:
   - lazy-spec.request-classify
   - lazy-spec.request-find-candidates
   - lazy-spec.resolve-dependency
-source_sha: 0ffe9c9d4f8e31546bc5b978cf064b2b53663c18
-surface_sha: e1dc882d38aec8434d0a6501e855c9b8930ff9e6962d4686b90ea6e84c32055a
+source_sha: e1f4d4823cf67f439266a704651606a72a95beca
+surface_sha: 0e3abba0e229faf407299dae430c91fdbd786853adf409fc7e342fc9c1f63d5f
 ---
 # Frequently asked questions
 
@@ -410,6 +410,22 @@ Write the rules down as operator text, in one of two places. The first is the pr
 Every time the coordinator dispatches a release's `Build` or `Test` job, or continues one, it collects the layers that hold text, outermost first: the vault-wide document, then the notes of the enclosing products and the owning product, the container notes down to the release, and the release note itself. A note whose section is empty contributes nothing. The job reads them as rules for how the work goes, never as rules for the material: what the code or data must look like stays with the guidelines, and the tester's criteria stay with the test plan. A deeper layer wins over a shallower one, and every layer wins over the job's own defaults.
 
 A releases group note written before this version has neither section. Run `/lazy-core.setup` after updating the plugin: its migration step 019 adds each missing section, with its tag, right after `# Coordinator rules`, keeps any section already there, and commits nothing. If the migration stops, the message names the releases note it could not read or write, or one with a code fence left open above the place the sections go; settle that note and run it again. `/lazy-spec.audit` warns with "Rule document not found" when `spec.coordination_rules`, `spec.build_rules` or `spec.test_rules` names a path that is not a file; the build or the test run then gets no vault-wide rules from it until the setting is corrected or the document is created.
+
+---
+
+## A test run came back red on a defect. Who decides whether it is fixed in this release, and does it hold the release?
+
+You decide, by ticking one task line under the bug proposal in the red run's entry of `test-report.md` once the report is accepted. For a defect with no bug yet the lines are, in order: fix it in this release right away with no bug asset; make the bug asset and fix it in this release; make the bug asset for a later release. For a defect that matches an existing bug (the coordinator searches every product's bugs, not only the release's own) there are two: fix the existing bug in this release, or leave the defect to the existing bug. The lines are written in the report's language, so the coordinator tells them by order and meaning. A bug of another product may be listed in this release too; while it is, that product's own release does not take it.
+
+Ticking more than one line fires none of them, and ticking none leaves `# Status brief` naming the defect while the next `Rebuild` waits for your choice. A bug the open release of another owner already lists is refused for this release; the note's history names the release that carries it, and you choose again.
+
+Choosing to leave the defect to a bug lets the release ship with a known defect. A test that failed only on such a defect, with the bug listed as deferred in the release, carries a `known defect` mark and no longer holds `spec_tests_passing`. A test that failed on that defect and on anything else stays red.
+
+---
+
+## A release build failed. Is the work lost, and what does the next build start from?
+
+No. A failed build is still a build: its `code-report.md` carries the failed run's entry, and its branch stays. The next build continues from that branch rather than starting afresh, and the branch is kept until a later build continues it or you discard it. Throwing the work away is your decision, written as a line in the release note's `# Coordinator commands`; the coordinator then marks the last build's work discarded.
 
 ---
 

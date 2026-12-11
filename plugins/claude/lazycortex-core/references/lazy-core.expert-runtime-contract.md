@@ -152,6 +152,23 @@ Write artifact files into the `result/` directory inside your job dir. The dispa
 
 **Stop every process you started before you write `response.json`.** A background command, a server, a watcher — anything you launched that is still running — is stopped first, and you check that it is gone. A process left running keeps your session alive after your answer, and the runtime ends such a session itself, with everything still running in it.
 
+The sandbox lets a command signal and see only processes started by the same Bash call: a `kill`, `ps` or `pgrep` in a later call is refused with `Operation not permitted`, whatever PID you saved. So stop a process in one of two ways:
+
+- A process you start, use and stop within one Bash call needs nothing more: `kill $!` in that same call works.
+- A process that must outlive the call is started through the core CLI, whose path every job gets in `$LAZYCORTEX_CORE_CLI`. It runs under a watcher that stops it, and every child it started, on request:
+
+  ```
+  "${LAZYCORTEX_PYTHON:-python3}" "$LAZYCORTEX_CORE_CLI" job-process start --dir <job-dir> --name <name> -- <command> <arg>...
+  ```
+
+  It prints the process's `pid` and the `log` file its output goes to. Before `response.json`, stop every such process and wait until they are gone:
+
+  ```
+  "${LAZYCORTEX_PYTHON:-python3}" "$LAZYCORTEX_CORE_CLI" job-process stop --dir <job-dir>
+  ```
+
+  It prints `{"stopped": [...], "running": [...]}` and exits 0 only when nothing is left running; that exit is your check.
+
 ## What you must not touch
 
 - The `DONE` marker inside your job dir — the daemon writes this after you exit cleanly.

@@ -1,15 +1,15 @@
 ---
 chapter_type: block
 summary: Keep specs aligned with the product's code — sync the whole spec tree, one product or one asset with the code, and gap-scan for capabilities no asset documents.
-last_regen: 2026-12-10
+last_regen: 2026-12-11
 diagram_spec:
   anchor: "How the two skills relate"
   request: "Decision-tree showing when to reach for lazy-spec.sync-with-code vs lazy-spec.coverage — inputs are 'code changed since last sync' and 'looking for capabilities the spec tree never documented'; outputs are document rewrites, created and deleted assets, gate proposals, and gap-candidate reports with proposed category+slug."
 source_skills:
   - lazy-spec.sync-with-code
   - lazy-spec.coverage
-source_sha: d7166ec8856175262fd57a236aef2a75dba43358
-surface_sha: 0fce6c5cb1d81151eb931bf01f137135d5fc28c8eac1386b420fc9b4b96e840c
+source_sha: 5a2ea297b6bab51775fbbedab0cece3d8fd183c4
+surface_sha: 182364000a31732df6bd50e1f16c0c7684d3554f5d76abf76d171e2878c22688
 ---
 # Keeping specs aligned with source code
 

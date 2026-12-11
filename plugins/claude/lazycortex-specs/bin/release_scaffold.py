@@ -1,12 +1,16 @@
 """
 Logic behind the `lazycortex-specs release-scaffold (<product-key> --bump <part> | --refresh <release-note>
-[--no-architecture])` verb.
+[--no-architecture] | --include <release-note> <asset-note>... | --defer <release-note> <asset-note>...)` verb.
 
 The verb creates a product's next release from its delta — the release folder under `releases/`, its status note
 with the delta's wikilinks in `spec_includes` and its version, and the refreshed stats of the `releases` group
 note — and moves the closed releases into the archive. On a rebuild, it pulls the new approvals the owner's
 architecture covers into an open release's `spec_includes` without dropping anyone already carried; a product with
-no architecture document, or a refresh with `--no-architecture`, holds no approval back.
+no architecture document, or a refresh with `--no-architecture`, holds no approval back, and an asset the release's
+`spec_deferred` list keeps out is never pulled in.
+
+The `--include` form lists the named assets, of any product, in an open release and takes them off its deferred list.
+The `--defer` form leaves the named assets for a later release: they join the deferred list and leave the members.
 """
 from __future__ import annotations
 
@@ -59,7 +63,7 @@ import summary_render  # noqa: E402  # pylint: disable=import-error,wrong-import
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime
 # via sys.path
 # pylint: disable-next=import-error,wrong-import-position
-from spec_keys import AssetState, Gate, ReleaseKey, SpecStateKey  # noqa: E402
+from spec_keys import AssetState, Gate, ReleaseKey, SpecKey, SpecStateKey, SpecValue  # noqa: E402
 
 
 _ENCODING = "utf-8"
@@ -73,8 +77,12 @@ _SPEC_PATH_KEY = "spec_path"
 # Refusal and usage messages
 _MSG_EMPTY_DELTA = "the delta is empty: no approved, unreleased asset to carry"
 _MSG_PUBLISHED = "release is published; its members are frozen"
+_MSG_CANCELLED = "release is cancelled; it takes no member"
 _MSG_SLOT_TAKEN = "an archive slot is already taken, or two releases would move into the same one"
-_MSG_USAGE = "usage: release-scaffold <product-key> --bump <part> | --refresh <release-note> [--no-architecture]\n"
+_MSG_USAGE = (
+    "usage: release-scaffold <product-key> --bump <part> | --refresh <release-note> [--no-architecture]\n"
+    "       | --include <release-note> <asset-note>... | --defer <release-note> <asset-note>...\n"
+)
 
 # Result keys
 _STATUS = "status"
@@ -88,6 +96,8 @@ _INCLUDED = "included"
 _ADDED = "added"
 _KEPT = "kept"
 _BEHIND = "behind"
+_DEFERRED = "deferred"
+_DROPPED = "dropped"
 
 
 def read_next_slug(releases_dir: Path) -> str:
@@ -486,8 +496,8 @@ def refresh_includes(repo: Path, release_note: Path, *, waived: bool = False) ->
   """
   Pull the delta's new members into an open release's `spec_includes`.
 
-  A new delta asset the owner's architecture does not cover yet stays out. Each newly listed member is woken once
-  the commit that lists it has landed.
+  A new delta asset the owner's architecture does not cover yet stays out, and so does one the release's deferred
+  list names. Each newly listed member is woken once the commit that lists it has landed.
 
   Guarantees:
     - Every file the verb writes lands in its single commit: the release note, the members repainted as in-release
@@ -503,9 +513,10 @@ def refresh_includes(repo: Path, release_note: Path, *, waived: bool = False) ->
     waived: When True, the architecture holds no new asset out of the release.
 
   Returns:
-    `{"added": [tokens], "kept": [tokens], "behind": [tokens]}` — the members newly listed, the delta members
-    already listed, and the new delta assets held out while the owner's architecture document exists, is not waived
-    and is not approved after them; a member listed earlier and no longer in the delta stays listed.
+    `{"added": [tokens], "kept": [tokens], "behind": [tokens], "deferred": [tokens]}` — the members newly listed,
+    the delta members already listed, the new delta assets held out while the owner's architecture document exists,
+    is not waived and is not approved after them, and the delta assets the release's deferred list keeps out, never
+    added; a member listed earlier and no longer in the delta stays listed.
     `{"status": "refused", "reason"}` when the release is published or no product in the note's chain owns releases.
 
   Raises:
@@ -554,7 +565,10 @@ def refresh_includes(repo: Path, release_note: Path, *, waived: bool = False) ->
   # cover yet is held out
   included, _excluded = release_delta.find_all_delta_entries(repo, key, products = registry)
   existing = spec_frontmatter.read_list(text, ReleaseKey.INCLUDES)
-  fresh = [ entry for entry in included if _render_include_link(repo, entry.note) not in existing ]
+  deferred_links = spec_frontmatter.read_list(text, ReleaseKey.DEFERRED)
+  deferred = [ entry.token for entry in included if _render_include_link(repo, entry.note) in deferred_links ]
+  fresh = [ entry for entry in included
+            if _render_include_link(repo, entry.note) not in existing + deferred_links ]
   _doc, _approved_at, behind = release_delta.find_architecture_lag(repo, owner, fresh, waived = waived,
                                                                    products = registry)
   added = [ entry for entry in fresh if entry.token not in behind ]
@@ -574,31 +588,260 @@ def refresh_includes(repo: Path, release_note: Path, *, waived: bool = False) ->
     # only the newly listed members changed state, so only they are told
     _wake_members(spec_locator.query_repo_root(repo), [ entry.note for entry in added ])
 
-  # the members newly listed and the delta members already there
-  return { _ADDED: [ entry.token for entry in added ], _KEPT: kept, _BEHIND: behind }
+  # the members newly listed, the delta members already there, and the ones a defect's choice left for later
+  return { _ADDED: [ entry.token for entry in added ], _KEPT: kept, _BEHIND: behind, _DEFERRED: deferred }
+
+
+def _find_closed_release_reason(fm_values: dict) -> str | None:
+  """
+  Name why a release takes no member, if it does not.
+
+  Args:
+    fm_values: The release note's parsed frontmatter.
+
+  Returns:
+    The refusal reason for a published or cancelled release; None for an open one.
+  """
+  # a published release is frozen, a cancelled one is abandoned
+  if flip_gate.is_true(fm_values, Gate.RELEASED):
+    return _MSG_PUBLISHED
+  if flip_gate.is_true(fm_values, Gate.SPEC_CANCELLED):
+    return _MSG_CANCELLED
+  return None
+
+
+def _find_member_refusal_reason(note: Path) -> str | None:
+  """
+  Name why an asset cannot join a release, if it cannot.
+
+  Args:
+    note: The asset's status note.
+
+  Returns:
+    The refusal reason for a missing note, a note that is not a status note, or a released or cancelled asset; None
+    for an asset that may join.
+  """
+
+  # guard: a missing note names no asset
+  if not note.is_file():
+    return f"no such asset note: {note.name!r}"
+
+  # the asset's own frontmatter decides
+  fm_values, _end = spec_frontmatter.parse(note.read_text(encoding = _ENCODING))
+  if fm_values.get(SpecKey.ROLE, "").strip() != SpecValue.ROLE_STATUS:
+    return f"not a status note: {note.name!r}"
+  if flip_gate.is_true(fm_values, Gate.RELEASED) or flip_gate.is_true(fm_values, Gate.SPEC_CANCELLED):
+    return f"asset is released or cancelled: {note.name!r}"
+  return None
+
+
+def _find_carried_elsewhere_reason(repo: Path, release_note: Path, links: list[str]) -> str | None:
+  """
+  Name the open release of another owner that already carries one of the given assets, if any does.
+
+  Args:
+    repo: The settings root of the catalog.
+    release_note: The release the assets would join.
+    links: The include links of the assets.
+
+  Returns:
+    The refusal reason naming the asset and the other release's folder; None when no other open release lists any.
+
+  Raises:
+    ValueError: If the merged settings cannot be read.
+  """
+  # the owner of this release, whose own releases never count as another
+  registry = resolve_product.read_runtime_products(repo)
+  key, _record = resolve_product.effective_record_by_path(repo, release_note.relative_to(repo).as_posix(),
+                                                          products = registry, catalog_guidelines = {})
+  owner = resolve_product.find_release_owner_key(repo, key, products = registry) if key is not None else None
+  elsewhere = release_delta.find_all_other_release_members(repo, owner or "", products = registry)
+
+  # the first asset another open release lists names the refusal
+  for link in links:
+    if (other := elsewhere.get(link)) is not None:
+      return f"{link} is already in the open release {other.parent.name!r} of another product"
+  return None
+
+
+def include_assets(repo: Path, release_note: Path, notes: list[Path]) -> dict:
+  """
+  List the named assets in an open release, whatever product they belong to.
+
+  Guarantees:
+    - Every named open asset ends up listed once in the release's includes, of the release's own product or of any
+      other, in or out of the delta, and leaves the release's deferred list.
+    - Everything the call writes lands in one commit; a call that lists nothing new writes nothing and commits
+      nothing.
+    - A published or cancelled release, or a named asset that is missing, not a status note, released or cancelled,
+      is refused with nothing written.
+    - A named asset the open release of another release owner already lists is refused with nothing written, the
+      reason naming that release's folder.
+
+  Args:
+    repo: The settings root of the catalog; the root of its checkout carries the commit and the wake reports.
+    release_note: The release's status note.
+    notes: The status notes of the assets to list.
+
+  Returns:
+    `{"added": [links], "kept": [links]}` — the links newly listed and the ones the release already listed;
+    `{"status": "refused", "reason"}` when the release is published or cancelled, or a named note is missing, is not
+    a status note, is released or cancelled, or is already listed by the open release of another owner.
+
+  Raises:
+    OSError: If the release note or a member's note cannot be read or written.
+    ValueError: If a named note does not lie under the spec content root, or if the merged settings cannot be read.
+    subprocess.CalledProcessError: If the commit fails.
+  """
+
+  # Contract:
+  # Every named open asset MUST end up listed once in the release's includes, of the release's own product or of
+  # any other, in or out of the delta, and MUST leave the release's deferred list. Everything the call writes MUST
+  # land in one commit; a call that lists nothing new MUST write nothing and commit nothing. A published or
+  # cancelled release, or a named asset that is missing, not a status note, released or cancelled, MUST be refused
+  # with nothing written. So MUST a named asset the open release of another release owner already lists.
+
+  # Domain(spec.lifecycle):
+  # # A defect's bug joins the release that fixes it
+  # When the operator chooses to fix a red run's defect in the release through a bug, that bug joins the release,
+  # even when it belongs to another product whose code the release fixes, and even before its own description is
+  # approved. The release's publication then closes the bug. A bug once left for a later release and now taken in
+  # is no longer left out.
+
+  text = release_note.read_text(encoding = _ENCODING)
+  fm_values, _end = spec_frontmatter.parse(text)
+
+  # guard: a closed release takes no member
+  if (reason := _find_closed_release_reason(fm_values)) is not None:
+    return _create_refusal(reason)
+
+  # guard: every named asset must be one that can still ship
+  for note in notes:
+    if (reason := _find_member_refusal_reason(note)) is not None:
+      return _create_refusal(reason)
+
+  # the links the release lists and the ones it left for later, against the named ones
+  existing = spec_frontmatter.read_list(text, ReleaseKey.INCLUDES)
+  deferred = spec_frontmatter.read_list(text, ReleaseKey.DEFERRED)
+  named = { _render_include_link(repo, note): note for note in notes }
+  added = { link: note for link, note in named.items() if link not in existing }
+
+  # guard: an asset the open release of another owner carries ships there, never here too
+  if added and (reason := _find_carried_elsewhere_reason(repo, release_note, list(added))) is not None:
+    return _create_refusal(reason)
+  kept = [ link for link in named if link in existing ]
+
+  # guard: nothing new to list writes nothing
+  if not added:
+    return { _ADDED: [], _KEPT: kept }
+
+  # the new members join the list and leave the deferred one, are repainted in-release, all in one commit
+  text = spec_frontmatter.write_list(text, ReleaseKey.INCLUDES, existing + list(added))
+  remaining = [ link for link in deferred if link not in added ]
+  if remaining != deferred:
+    text = spec_frontmatter.write_list(text, ReleaseKey.DEFERRED, remaining)
+  spec_paths.write_text_atomic(release_note, text)
+  recounted = _update_in_release_state(list(added.values()))
+  root = spec_locator.query_repo_root(repo)
+  release_version.commit_paths(root, [ release_note, *added.values(), *recounted ], author = SCAFFOLD_NAME,
+                               subject = f"{SCAFFOLD_NAME}: {len(added)} member(s) included in "
+                                         f"{release_note.parent.name}")
+
+  # only the newly listed members changed state, so only they are told
+  _wake_members(root, list(added.values()))
+  return { _ADDED: list(added), _KEPT: kept }
+
+
+def defer_assets(repo: Path, release_note: Path, notes: list[Path]) -> dict:
+  """
+  Leave the named assets for a later release: no refresh of this release takes them in.
+
+  Guarantees:
+    - Every named asset ends up listed once in the release's deferred list and does not stay among its includes.
+    - The change lands in one commit; a call that changes nothing writes nothing and commits nothing.
+    - A published or cancelled release is refused with nothing written.
+
+  Args:
+    repo: The settings root of the catalog; the root of its checkout carries the commit and the wake reports.
+    release_note: The release's status note.
+    notes: The status notes of the assets to leave out.
+
+  Returns:
+    `{"deferred": [links], "dropped": [links]}` — the links the release now leaves out and those of them it
+    stopped listing as members; `{"status": "refused", "reason"}` when the release is published or cancelled.
+
+  Raises:
+    OSError: If the release note cannot be read or written.
+    ValueError: If a named note does not lie under the spec content root.
+    subprocess.CalledProcessError: If the commit fails.
+  """
+
+  # Contract:
+  # Every named asset MUST end up listed once in the release's deferred list and MUST NOT stay among its includes.
+  # The change MUST land in one commit; a call that changes nothing MUST write nothing and commit nothing. A
+  # published or cancelled release MUST be refused with nothing written.
+
+  # Domain(spec.lifecycle):
+  # # A bug left for later stays out of the release
+  # When the operator chooses to leave a red run's defect to a bug for a later release, the release ships with the
+  # known defect. The bug stays out of this release even once its description is approved and it would otherwise
+  # join with the next rebuild; a release the bug already joined lets it go.
+
+  text = release_note.read_text(encoding = _ENCODING)
+  fm_values, _end = spec_frontmatter.parse(text)
+
+  # guard: a closed release changes no more
+  if (reason := _find_closed_release_reason(fm_values)) is not None:
+    return _create_refusal(reason)
+
+  # the deferred list grows by the named links, and the includes lose them
+  existing = spec_frontmatter.read_list(text, ReleaseKey.INCLUDES)
+  deferred = spec_frontmatter.read_list(text, ReleaseKey.DEFERRED)
+  named = { _render_include_link(repo, note): note for note in notes }
+  grown = deferred + [ link for link in named if link not in deferred ]
+  dropped = [ link for link in named if link in existing ]
+
+  # guard: nothing to change writes nothing
+  if grown == deferred and not dropped:
+    return { _DEFERRED: list(named), _DROPPED: [] }
+
+  # both lists rewritten in one commit
+  text = spec_frontmatter.write_list(text, ReleaseKey.DEFERRED, grown)
+  if dropped:
+    text = spec_frontmatter.write_list(text, ReleaseKey.INCLUDES, [ link for link in existing if link not in named ])
+  spec_paths.write_text_atomic(release_note, text)
+  root = spec_locator.query_repo_root(repo)
+  release_version.commit_paths(root, [ release_note ], author = SCAFFOLD_NAME,
+                               subject = f"{SCAFFOLD_NAME}: {len(named)} asset(s) left for a later release in "
+                                         f"{release_note.parent.name}")
+
+  # a member the release let go wakes, so its own coordinator paints where it stands now
+  _wake_members(root, [ named[link] for link in dropped ])
+  return { _DEFERRED: list(named), _DROPPED: dropped }
 
 
 def main(argv: list[str]) -> int:
   """
-  Create a product's next release, or refresh an open release's members.
+  Create a product's next release, refresh an open release's members, or list or defer named assets in it.
 
   The product's settings come from the nearest `.claude/lazy.settings.json` above the directory named by the
   `LAZY_REPO_ROOT` environment variable, falling back to the process working directory, within the checkout that
-  directory sits in; without one, from the checkout's root. A `--refresh` note is relative to that settings root,
-  and the commit lands in the checkout.
+  directory sits in; without one, from the checkout's root. The notes a `--refresh`, `--include` or `--defer` form
+  names are relative to that settings root, and the commit lands in the checkout.
 
   Notes:
-    - Prints the JSON result of `scaffold_release` or `refresh_includes` on stdout.
+    - Prints the JSON result of `scaffold_release`, `refresh_includes`, `include_assets` or `defer_assets` on stdout.
     - A failed commit or file-system step is reported as one line on stderr, `release-scaffold: <ErrorType>:
       <message>`; whatever the verb already wrote stays in place.
 
   Args:
     argv: Command-line arguments, excluding the program name; `--no-architecture` is meaningful with `--refresh`
-      and holds no new asset out of the release.
+      and holds no new asset out of the release; `--include` and `--defer` each take the release note followed by
+      the asset notes.
 
   Returns:
     Exit code: 0 on success, 1 on a refusal or on a commit or file-system failure, 2 when the arguments name no
-    product or no existing note.
+    product, no existing note, or no asset note after the release note.
   """
   # waiver: argparse CLI signature -- program name shown in --help / usage
   parser = argparse.ArgumentParser(prog = "lazycortex-specs release-scaffold")
@@ -610,14 +853,32 @@ def main(argv: list[str]) -> int:
   parser.add_argument("--refresh", default = "")
   # waiver: argparse CLI signature -- option flag + standard argparse action
   parser.add_argument("--no-architecture", action = "store_true")
+  # waiver: argparse CLI signature -- option name, the release note followed by the asset notes
+  parser.add_argument("--include", nargs = "+", default = [])
+  # waiver: argparse CLI signature -- option name, the release note followed by the asset notes
+  parser.add_argument("--defer", nargs = "+", default = [])
   args = parser.parse_args(argv)
   settings_root = spec_locator.query_settings_root()
 
   # a commit that does not land is the verb's failure, named on stderr; what the verb wrote stays as it is, and
   # the dirty tree it leaves is the alarm
   try:
+    # the include and defer forms name the release note first, then the asset notes
+    named = args.include or args.defer
+    if named:
+      release, *members = [ (settings_root / path).resolve() for path in named ]
+
+      # guard: both forms name an existing release note and at least one asset
+      if not release.is_file() or not members:
+        sys.stderr.write(f"no such note: {release}\n" if not release.is_file() else _MSG_USAGE)
+        return 2
+
+      # the operator's choice under a red run's defect lists the bugs, or leaves them for later
+      action = include_assets if args.include else defer_assets
+      result = action(settings_root, release, members)
+
     # the refresh form names a note; the create form names a product and a bump
-    if args.refresh:
+    elif args.refresh:
       note = (settings_root / args.refresh).resolve()
 
       # guard: the refresh form names a note that must exist

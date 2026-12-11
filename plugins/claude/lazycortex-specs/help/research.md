@@ -1,7 +1,7 @@
 ---
 chapter_type: block
-summary: Answer one question against the spec tree without loading whole documents into your context.
-last_regen: 2026-12-09
+summary: "Answer one question against the spec tree without loading whole documents into your context."
+last_regen: 2026-12-11
 no_diagram: true
 source_skills:
   - lazy-spec.lookup

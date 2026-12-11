@@ -62,6 +62,7 @@ _ACTION_GET = "get"
 _ACTION_CLOSE = "close"
 _ACTION_PRUNE = "prune"
 _ACTION_BACKFILL = "backfill"
+_ACTION_DISCARD = "discard"
 
 # The flag that lets `get` backfill a release with no registry before it reads.
 _FLAG_BACKFILL = "--backfill"
@@ -439,29 +440,53 @@ class BuildRegistry:
 
     # Domain(spec.lifecycle):
     # # A new build starts from the previous build's branch while that branch is unmerged
-    # A build starts on top of the latest earlier build that did not fail, whatever else its outcome,
-    # when that build's work is still only on its own branch: the branch has not reached the base
-    # branch yet. A build that failed does not count as the one before; its branch is abandoned and
-    # the build before it is looked at instead. An unfinished earlier build is not meant to be there
-    # at the moment a new build opens, but the registry does not enforce it; the spec coordinator's
-    # rules do. It dispatches nothing while the asset has a job in flight, and it closes the earlier
-    # build, the build of a failed continuation included through the rejection of its report, before
-    # the next build opens. Were those rules skipped, an unfinished earlier build would be treated
-    # like any other build that did not fail, and the new build would start from its unmerged
-    # branch. In every other case — no earlier build, the earlier branch
-    # already merged, or the branch gone from git — the new build starts from the base branch.
+    # A build starts on top of the latest recorded build, whatever that build ended with: open, accepted,
+    # rejected or failed. Failed covers a build job that errored, died, was cancelled or never landed.
+    # The earlier build's branch is the start point while it holds work the base branch lacks. That
+    # carries work over a chain: a failed build that forked from an unmerged earlier branch and added
+    # nothing of its own still passes that earlier work on. A failure alone never sends the next build
+    # back to the base branch, because the commits the failed build left would be lost to it.
+    # A failed build whose branch never came to exist, because its job was cancelled or died before
+    # creating it, and that was not deleted as merged, holds nothing of its own to carry. The new build
+    # looks through it to the build it started from and takes that earlier branch as the start point
+    # while that branch still holds unmerged work. The look-through repeats along the chain of such
+    # failed builds. An accepted, rejected or open build whose branch is gone from git does not
+    # hand anything on: it leads to the base branch.
+    # The new build starts from the base branch in these cases only: there is no earlier build; the
+    # branch it would start from is already merged or gone from git, which includes a build that left
+    # no commits of its own, since its branch then sits at the base; the earlier build a failed build
+    # started from is not in the registry; or the operator threw the work of the build in question
+    # away, an explicit mark recorded on the build. An unfinished earlier build is not meant to be there at
+    # the moment a new build opens, but the registry does not enforce it; the spec coordinator's rules
+    # do. It dispatches nothing while the asset has a job in flight, and it closes the earlier build
+    # before the next build opens. Were those rules skipped, the new build would start from the
+    # unfinished build's unmerged branch.
 
-    # the latest build that did not fail is the only candidate start point
-    previous = next((record for record in reversed(builds)
-                     if record.get(BuildRegistryKey.OUTCOME) != BuildOutcomeKind.FAILED), None)
+    # the latest recorded build is the only candidate start point
+    previous = max(builds, key = lambda record: record[BuildRegistryKey.BUILD], default = None)
 
-    # guard: with no such build the new one starts from the base branch
-    if previous is None:
+    # guard: with no earlier build, or with its work thrown away by the operator, the new one starts from the base
+    if previous is None or previous.get(BuildRegistryKey.DISCARDED, False):
       return None
 
+    # a failed candidate whose branch git does not have, and that was never deleted as merged, hands on the branch
+    # it started from: that branch may still hold the work the candidate was meant to carry
+    while (previous[BuildRegistryKey.OUTCOME] == BuildOutcomeKind.FAILED
+           and previous.get(BuildRegistryKey.BRANCH_FROM) is not None
+           and not previous.get(BuildRegistryKey.MERGED, False)
+           and self._merged(previous[BuildRegistryKey.BRANCH]) is None):
+      origin = next((record for record in builds
+                     if record[BuildRegistryKey.BRANCH] == previous[BuildRegistryKey.BRANCH_FROM]
+                     and record[BuildRegistryKey.BUILD] < previous[BuildRegistryKey.BUILD]), None)
+
+      # guard: a start point the registry does not hold, or one whose work the operator threw away, leaves the base
+      if origin is None or origin.get(BuildRegistryKey.DISCARDED, False):
+        return None
+      previous = origin
+
     # the candidate's branch is the start point only while it holds work the base branch lacks
-    branch = previous.get(BuildRegistryKey.BRANCH)
-    return branch if isinstance(branch, str) and self._merged(branch) is False else None
+    branch = previous[BuildRegistryKey.BRANCH]
+    return branch if self._merged(branch) is False else None
 
   def open(self, build: int) -> dict:
     """
@@ -621,6 +646,44 @@ class BuildRegistry:
     # the same lookup and the same refusals as the outcome write, with nothing written
     return self._require_record(self._require(), build)
 
+  def discard(self) -> dict:
+    """
+    Record that the work of the release's latest build was thrown away, and return its record.
+
+    Guarantees:
+      - Repeating the call once the latest build is marked changes nothing: the registry file keeps its bytes.
+
+    Notes:
+      - Rewrites the registry file only when the latest build was not marked yet.
+
+    Returns:
+      The record of the latest recorded build, marked as discarded.
+
+    Raises:
+      BuildRegistryRefusedError: If the release has no registry, the registry cannot be read or is malformed, it
+        holds no builds, or it cannot be written.
+    """
+
+    # Contract:
+    # Discarding a build that is already marked never rewrites the registry: the call returns the
+    # record unchanged and the file keeps its bytes.
+
+    builds = self._require()
+
+    # guard: an empty registry has no build whose work could be thrown away
+    if not builds:
+      raise BuildRegistryRefusedError(f"build registry for {self.release} holds no builds")
+    record = max(builds, key = lambda entry: entry[BuildRegistryKey.BUILD])
+
+    # guard: a build already marked keeps its record and the file its bytes
+    if record.get(BuildRegistryKey.DISCARDED, False):
+      return record
+
+    # the mark is written onto the record and the whole file rewritten
+    record[BuildRegistryKey.DISCARDED] = True
+    self._save(builds)
+    return record
+
   def _require_record(self, builds: list[dict], build: int) -> dict:
     record = self._find(builds, build)
 
@@ -652,8 +715,15 @@ class BuildRegistry:
     # Domain(spec.lifecycle):
     # # A build branch is deleted only when it is not the one copy of its code
     # A build's branch may go in three cases: it has been merged into the base branch; the build
-    # was rejected and the build that replaced it is proven merged; or the build failed and a
-    # later build has already been started. A replacement is proven merged when its branch
+    # was rejected and the build that replaced it is proven merged; or the build failed and its
+    # work lives on elsewhere. A failed build's branch does not go merely because a later build
+    # exists: it goes when a later build continued it, that is, started from it and its own branch
+    # either still exists in git or is proven merged, so that the later branch holds its commits; or
+    # when the operator threw its work away and a later build exists. A later build that started from
+    # the failed branch but whose own branch never came to exist, because its job was cancelled or
+    # failed before creating it, does not count as a continuation: the failed branch then stays,
+    # since it still holds the only copy of its work.
+    # A replacement is proven merged when its branch
     # reaches the base branch, or when its branch was deleted for exactly that reason; a
     # replacement whose branch simply vanished from git proves nothing. A branch gone from git
     # is recorded as deleted unless its build is still open, since an open build's branch may
@@ -667,9 +737,14 @@ class BuildRegistry:
     if merged[index] is True or (merged[index] is None and outcome != BuildOutcomeKind.OPEN):
       return True
 
-    # a failed build is abandoned as soon as any later build exists
+    # a failed build's branch goes once a later build continued it, its branch live or proven merged, or once its
+    # work was thrown away and a later build exists
     if outcome == BuildOutcomeKind.FAILED:
-      return bool(self._later(builds, index))
+      later = self._later(builds, index)
+      continued = any(builds[other].get(BuildRegistryKey.BRANCH_FROM) == record[BuildRegistryKey.BRANCH]
+                      and (merged[other] is not None or self._proven_merged(builds, merged, other))
+                      for other in later)
+      return continued or bool(later) and bool(record.get(BuildRegistryKey.DISCARDED, False))
 
     # any other outcome that is not rejected keeps its branch, since only a rejected build is replaced by a successor
     if outcome != BuildOutcomeKind.REJECTED:
@@ -690,10 +765,19 @@ class BuildRegistry:
     Guarantees:
       - Never deletes the branch of an open or accepted build that is not merged into the base branch, nor of a
         rejected build whose replacement is unmerged: such a branch holds the only copy of that build's code.
+      - Never deletes the branch of a failed build that no later build continued and whose work was not discarded,
+        unless that branch is merged into the base branch or gone from git. A later build continues a failed build
+        only when it started from that branch and its own branch is live in git or proven merged, that is, it
+        reaches the base branch or was deleted with the merged mark; a later build whose branch never came to exist
+        does not count. Without a continuation the failed branch holds the only copy of that build's code.
 
     Notes:
       - A rejected build's branch is deleted only once its replacement is proven merged: the replacement's branch is
         live and merged into the base branch, or was already deleted with the merged mark.
+      - A failed build's branch is deleted only once a later build continued it, or once its work was discarded and a
+        later build exists. A later build continues it when it started from that branch and its own branch is live
+        in git or proven merged; a later build whose branch never came to exist does not count. A merged branch, or
+        one already gone from git, is deleted, or its record marked deleted, regardless.
       - Deletes local git branches and rewrites the registry file, which keeps the deletions made so far when git
         fails partway.
       - Removes the registry file once the release is released or cancelled and every build branch is deleted.
@@ -711,6 +795,14 @@ class BuildRegistry:
     # Prune never deletes the branch of an open or accepted build that is not merged into the base
     # branch, nor of a rejected build whose replacement is unmerged: such a branch holds the only
     # copy of that build's code.
+
+    # Contract:
+    # Prune never deletes the branch of a failed build that no later build continued and whose work
+    # was not discarded, unless that branch is merged into the base branch or gone from git. A later
+    # build continues a failed build only when it started from that branch and its own branch is
+    # live in git or proven merged, that is, it reaches the base branch or was deleted with the
+    # merged mark; a later build whose branch never came to exist does not count. Without a
+    # continuation the failed branch holds the only copy of that build's code.
 
     builds = self._require()
 
@@ -869,7 +961,8 @@ def _is_record(record: dict) -> bool:
           and isinstance(record.get(BuildRegistryKey.BRANCH_FROM, False), _BRANCH_FROM_TYPES)
           and record.get(BuildRegistryKey.OUTCOME) in tuple(BuildOutcomeKind)
           and isinstance(record.get(BuildRegistryKey.DELETED), bool)
-          and isinstance(record.get(BuildRegistryKey.MERGED), bool))
+          and isinstance(record.get(BuildRegistryKey.MERGED), bool)
+          and isinstance(record.get(BuildRegistryKey.DISCARDED, False), bool))
 
 
 def _run(args: argparse.Namespace, repo: Path) -> dict:
@@ -887,6 +980,8 @@ def _run(args: argparse.Namespace, repo: Path) -> dict:
     return registry.close(args.build, args.outcome)
   if args.action == _ACTION_PRUNE:
     return registry.prune()
+  if args.action == _ACTION_DISCARD:
+    return registry.discard()
   return { BuildRegistryKey.BUILDS: registry.backfill() }
 
 
@@ -904,6 +999,8 @@ def main(argv: list[str]) -> int:
     - `close <path> --build N --outcome accepted|rejected|failed` prints the closed build's record.
     - `prune <path>` prints `deleted` and `file_removed`.
     - `backfill <path>` prints `builds`.
+    - `discard <path>` marks the latest build's work as thrown away and prints its record; repeating it changes
+      nothing.
     - A refusal prints `error` with the reason; the repository is the root of the checkout `$LAZY_REPO_ROOT`, else
       the current directory, sits in, and the release's product, state corner and base branch come from the nearest
       settings above the release note within that checkout.
@@ -923,7 +1020,7 @@ def main(argv: list[str]) -> int:
   parser = argparse.ArgumentParser(prog = "lazycortex-specs build-registry")
   # waiver: argparse CLI signature -- positional argument names and choices
   parser.add_argument("action", choices = [ _ACTION_OPEN, _ACTION_GET, _ACTION_CLOSE, _ACTION_PRUNE,
-                                            _ACTION_BACKFILL ])
+                                            _ACTION_BACKFILL, _ACTION_DISCARD ])
   # waiver: argparse CLI signature -- positional argument name
   parser.add_argument("path")
   # waiver: argparse CLI signature -- option flag + type

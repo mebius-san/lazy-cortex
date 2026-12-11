@@ -4,6 +4,13 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 
 ## lazycortex-core
 
+### 15.1.0 — 2026-12-11 UTC
+
+- New `job-process` verb lets an expert job stop its own background processes in a way that works inside the sandbox. The expert runtime contract now documents it.
+- An isolated job forked from carried-over work can now finish successfully without making new commits.
+- Expert jobs that carry `.claude/EXPERTS.md` no longer pick up the project's `AGENTS.md`.
+- Expert signals for a red run's defect: the search now covers the bugs of every product. A new bug gets three choices and an existing bug gets two.
+
 ### 15.0.3 — 2026-12-10 UTC
 
 - Expert sessions that have produced a final answer now end at once, and the files an expert declares in `commit_after_run` are committed after every session.
@@ -972,6 +979,15 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 - `lazy-log.audit` verifies the logging rule is installed and coherent.
 
 ## lazycortex-specs
+
+### 19.0.0 — 2026-12-11 UTC
+
+- **Breaking:** Test-report defect proposals that are still waiting for you are rewritten on disk by the update. A proposal still in the old shape offered a new bug for a defect another product already tracks. It is now turned into a link to the open bug, or a reopen of a released or cancelled one. It names that bug's product and carries the current choice lines, in the report's language. `/lazy-core.setup` applies this. Ticked choices and reports no longer under review stay as they are.
+- For a red test run's defect, the tester now searches the bugs of every product in the catalog. It offers three choices for a new bug and two for an existing one.
+- A test that fails only on a defect already left to a bug no longer blocks `spec_tests_passing`.
+- The next build continues from a failed build's branch. The branch stays until it is continued or you discard it.
+- Testers now see what `trials/` already covers, through scenario headers and a trials-index summary.
+- Coordinator wakes load only the gate rules their note needs, which makes them lighter. The gate rules are split by reader.
 
 ### 18.0.1 — 2026-12-10 UTC
 
@@ -2579,6 +2595,11 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 
 ## lazycortex-experts
 
+### 6.0.1 — 2026-12-11 UTC
+
+- The tester expert now starts a run over `trials/<product key>/` from the folder's summary of scenario headers, so it sees what the folder already covers. A scenario's header changes with the scenario in the same commit.
+- When a red run exposes a bug, the tester expert now searches the existing bug assets of every product in the catalog, not just one, before choosing `create`, `link` or `reopen`.
+
 ### 6.0.0 — 2026-12-10 UTC
 
 - **Breaking:** an older install left the tester expert without a `commit_after_run` entry, so scenarios a stopped or cancelled tester run left under `trials/` could halt the runtime as an unclean tree. Updating adds `commit_after_run: ["trials/"]` to every tester expert in `.claude/lazy.settings.json` and in the local overlay `.claude/lazy.settings.local.json`, if the overlay exists. A tester you barred from committing, or one that already has a value set, stays as it is. Run `/lazy-core.setup` to apply it.
@@ -2892,6 +2913,11 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 - `lazy-experts.install` skill and `lazy-experts.help` command are included: `install` registers the plugin's agents and aspects into the active project; `help` surfaces available experts and usage patterns.
 
 ## lazycortex-python
+
+### 9.0.0 — 2026-12-11 UTC
+
+- **Breaking:** Every Python check now skips the `trials/` directory, which holds release test scenarios rather than project code. New installs include it already. For an existing project, `/lazy-core.setup` appends `trials/` to the `exclude` lists of `[tool.mypy]`, `[tool.ruff]`, `[tool.toi]`, `[tool.pcf]` and `[tool.pch]`, and to the `ignore` list of `[tool.pylint]`, in `pyproject.toml`. It only adds to a list that lacks the entry and leaves your other entries, comments and layout alone. A list it cannot extend is reported for you to edit by hand. Before this, `trials/` made `chk-py all` fail and could stop a release build whose own code was clean.
+- `pcf` now measures the import-gap from the end of a multi-line last import, so it no longer reports a wrong gap after one.
 
 ### 8.2.1 — 2026-12-10 UTC
 

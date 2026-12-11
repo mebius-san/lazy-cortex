@@ -1,7 +1,7 @@
 ---
 chapter_type: walkthrough
-summary: Take one spec asset from a blank slate through its approved design to its publication in a product release.
-last_regen: 2026-12-10
+summary: "Take one spec asset from a blank slate through its approved design to its publication in a product release."
+last_regen: 2026-12-11
 diagram_spec:
   anchor: "How the journey flows"
   request: "Sequence diagram showing the lifecycle of one asset: lazy-spec.create-asset scaffolds and authors the asset, lazy-spec.set-stage marks the design approved, lazy-spec.flip-gate closes spec_design_done, the operator ticks Start release and a release builds and tests the product, lazy-spec.sync-with-code reconciles code reality while the release's coordinator derives its spec_develop_done, and the operator's Publish tick sets the asset's spec_released."
@@ -10,8 +10,8 @@ source_skills:
   - lazy-spec.set-stage
   - lazy-spec.flip-gate
   - lazy-spec.sync-with-code
-source_sha: d7166ec8856175262fd57a236aef2a75dba43358
-surface_sha: a14f472cd324722f2d039897ef0250538d7488e2c9158a80fbbc939696d4116d
+source_sha: 5a2ea297b6bab51775fbbedab0cece3d8fd183c4
+surface_sha: 05fe1bacede04a9866d2d4c4082a5f369be4e6e9152d8d0f9ddfb0f11f186333
 ---
 # How do I take an asset from creation all the way to release?
 
@@ -23,7 +23,7 @@ After completing this journey you have:
 
 - A fully authored spec folder for the asset (`vision.md` approved when you opted into one — the shipped `feature` and `change` types offer it as an opt-in `Write vision` row, and a mandatory vision applies only to a type that declares it — plus `design.md` approved, and the asset's test cases in `test-plan.md` when you chose to write them).
 - Both of the asset's gates, `spec_design_done` and `spec_released`, set to `true` in its status folder-note, and the version tag of the release that shipped it.
-- Approval moments on the docs and gates (`spec_approved_at`, `spec_<gate>_at`) stamped in frontmatter, plus one commit per step. None of the four skills in this journey append a `# History` line to the folder-note — that journal is reserved for the coordinator's own commands, expert-job outcomes, and answered questions.
+- Approval moments on the docs and gates (`spec_approved_at`, `spec_<gate>_at`) stamped in frontmatter, plus one commit per step. `lazy-spec.create-asset`, `lazy-spec.set-stage` and `lazy-spec.flip-gate` append no `# History` line to the folder-note — that journal is reserved for the coordinator's own commands, expert-job outcomes, and answered questions. `lazy-spec.sync-with-code` adds one line to each document it edits, and one to the folder-note only when it marks an asset done (Step 5).
 
 ## What you need
 
@@ -139,7 +139,7 @@ Once the release's tests pass and its build is merged, its own `spec_released` c
 
 ## After you're done
 
-The asset is now released. Its folder-note carries its two `true` gates, each stamped with its `_at` moment, and the tag of the version that shipped it. Apart from the history lines sync adds to the documents it edits, no `# History` line on the asset's folder-note accumulated from this journey; the audit trail is those stamps plus the commit each step made along the way.
+The asset is now released. Its folder-note carries its two `true` gates, each stamped with its `_at` moment, and the tag of the version that shipped it. Apart from the history lines sync adds to the documents it edits (and to the folder-note when it marks the asset done), no `# History` line on the asset's folder-note accumulated from this journey; the audit trail is those stamps plus the commit each step made along the way.
 
 To revisit the asset, re-approve its `design.md` after a revision: a re-approved start document of a released asset turns its `spec_released` off, and the asset waits for the next release while the released version keeps its tag. `/lazy-spec.set-stage <doc> draft` re-opens a doc for editing. A doc parked with `/lazy-spec.set-stage <doc> deferred` comes back the same way — `draft` unparks it, and `cancelled` is its only other exit. Each operation updates the matching stamp and lands in its own commit, so the audit trail stays complete.
 

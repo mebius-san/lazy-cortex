@@ -1,5 +1,5 @@
 ---
-description: Guideline for the tester of a release — what the release's test plan covers, what a run starts and checks, the sections of the product's standing test plan, the layout of the scenarios folder `trials/<product key>/`, and how scenarios are reused and committed so a run fits one session.
+description: Guideline for the tester of a release — what the release's test plan covers, what a run starts and checks, the sections of the product's standing test plan, the layout of the scenarios folder `trials/<product key>/` and the header each of its files carries, and how scenarios are reused and committed so a run fits one session.
 ---
 # Release testing
 
@@ -15,6 +15,7 @@ This guideline is read by the tester that writes a release's test plan and by th
 ## 2. The parts list is a menu
 
 - The standing plan's Regression section lists the product's parts and what directly depends on each: a release picks from it, never runs it whole.
+- A part's bullet names the part's asset folder by path: the folder's name is the part's key in a scenario header (§ 6).
 - A release changes a part: its regression and the regression of the parts listed as directly depending on it join the release plan.
 - A release changes no listed part: the plan carries no regression beyond the smoke.
 
@@ -43,20 +44,42 @@ The run's scenarios live in `trials/<product key>/` of the product repository:
 - one script per product part, named after the part;
 - the browser steps, in `trials/<product key>/browser/`.
 
+Every file in the folder opens with a header that says what it is. The header is the source of truth about the folder; no index file repeats it.
+
+- A file with line comments: the first line, after a `#!` line and an encoding line, is the comment `trial: <role>`; the header goes on over the following comment lines of the form `<key>: <value>` and ends at the first other line. The comment marker is the file's own (`#`, `//`, `--`, `;`).
+- A JSON file: the top-level key `trial` of its object holds the same fields, with `role` for the role and `case` as a list.
+- `trial` names the role: `scenario`, `harness`, `launch`, `browser` or `support`.
+- `part` names the product part a scenario checks: an asset folder named by the standing plan's Regression section, or `smoke`. Only a scenario carries it, and it carries exactly one.
+- `run` gives the command that runs the file. A scenario, the launch script and a browser steps file carry it.
+- `case` names one test case of the release plan the file checks, its `###` heading verbatim; one line per case. A scenario and a browser steps file carry at least one.
+
+```
+# trial: scenario
+# part: <part>
+# run: <command>
+# case: <test case heading>
+# case: <test case heading>
+```
+
+`"${LAZYCORTEX_PYTHON:-python3}" <specs-cli> trials-index trials/<product key>/ --standing <standing test-plan.md> --plan <release test-plan.md>` reads the headers, never imports or runs a file, and prints one table of file, role, part, command and cases. Below the table it lists the files without a valid header, the parts the standing plan does not name, the cases the release plan does not hold, and the release plan's cases no header names. `<specs-cli>` is the specs plugin's `bin/lazycortex-specs` file, the installed copy `~/.claude/plugins/installed_plugins.json` records.
+
 ## 7. Artefacts stay out of git
 
 - Snapshots, `result.json`, temporary folders, logs of a run: kept in the job's folder, never written under `trials/<product key>/`, never committed.
 
 ## 8. Reuse first
 
-- A run starts: it runs the existing scenarios first.
-- A behaviour no scenario covers: the tester writes a new scenario for it.
+- A run starts: its first command is `trials-index` of § 6 over the scenarios folder, with the product's standing plan and the release plan.
+- The summary names scenarios for the release plan's cases: the tester runs them by their `run` commands first.
+- A case of the release plan no header names: the tester writes a new scenario for it, or adds the case to the header of the scenario of its part that checks it.
+- A file without a valid header, or a scenario that checks several parts: the tester gives it a header, splitting the script by part first.
 - A scenario an approved design change broke: the tester updates it to the approved behaviour.
 - A scenario of a behaviour the product no longer has: the tester deletes it.
 - A scenario that fails on a product defect: it stays as it is, and the defect goes to the report.
 
 ## 9. Commit at once
 
+- A scenario changes what it checks: its header changes in the same commit.
 - A scenario works, or is updated or deleted: the tester commits it at once, with an explicit pathspec under `trials/<product key>/`, so a run stopped by the session limit loses nothing and the next run starts from what is committed.
 - A file outside `trials/<product key>/`: the tester never commits it.
 - Uncommitted scenario files at the end of a run: none; a file left dirty in a shared working copy stops the daemon.

@@ -10,8 +10,7 @@ skipping the `_version` key and any non-dict value.
 
 v2 → v3 (`MIGRATIONS[2]`) drops the `spec.import-pull` entry, when present — its
 command (`lazycortex-specs import-specs`) resolves to a retired subcommand
-(`docs/tasks/lazycortex-specs.upstream.md` § import-pull removal; `lazy-spec.upstream-tick`
-supersedes it), so every scheduled tick would otherwise fail with an unknown-
+(`lazy-spec.upstream-tick` supersedes it), so every scheduled tick would otherwise fail with an unknown-
 subcommand error forever. Idempotent: a section already carrying no
 `spec.import-pull` key is passed through unchanged.
 

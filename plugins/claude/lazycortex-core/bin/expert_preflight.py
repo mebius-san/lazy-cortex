@@ -1936,7 +1936,8 @@ def _run_probe(repo: Path, entry: dict, *, expert: str | None = None) -> dict:
     `user_instructions_leaked` (whether the session loaded the operator's user-scope `CLAUDE.md` or Claude Code's
     per-project `MEMORY.md` although the expert does not opt into the user scope; `None` when that is unknown),
     and `project_instructions_leaked` (true when the checkout carries `.claude/EXPERTS.md` and the session loaded
-    its `CLAUDE.md`, `.claude/CLAUDE.md` or `CLAUDE.local.md`; `None` when there is no such file or it is unknown).
+    its `CLAUDE.md`, `.claude/CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md` or `.claude/AGENTS.md`; `None` when there is
+    no such file or it is unknown).
 
   Raises:
     json.JSONDecodeError: If the tracked `lazy.settings.json` or its local overlay is not valid JSON.
@@ -2098,9 +2099,9 @@ def _check_project_instructions_leak(stdout: str, env: Mapping[str, str], repo: 
     repo: Repository root the probe ran in.
 
   Returns:
-    True when the project carries `.claude/EXPERTS.md` and the session loaded its `CLAUDE.md`, `.claude/CLAUDE.md`
-    or `CLAUDE.local.md`; False when it loaded none of them; None when the project has no expert instructions or
-    the session record could not be read.
+    True when the project carries `.claude/EXPERTS.md` and the session loaded its `CLAUDE.md`, `.claude/CLAUDE.md`,
+    `CLAUDE.local.md`, `AGENTS.md` or `.claude/AGENTS.md`; False when it loaded none of them; None when the project
+    has no expert instructions or the session record could not be read.
   """
 
   # guard: a project without expert instructions keeps its operator instructions on purpose
@@ -2111,10 +2112,8 @@ def _check_project_instructions_leak(stdout: str, env: Mapping[str, str], repo: 
   if (loaded := _read_probe_instruction_files(stdout, env)) is None:
     return None
 
-  # the leak is any of the three operator instruction files of this checkout among the loaded ones
-  operator_files = { str(repo / rel) for rel in (
-    ProjectInstructionFile.ROOT, ProjectInstructionFile.DOT_CLAUDE, ProjectInstructionFile.LOCAL,
-  ) }
+  # the leak is any operator instruction file of this checkout among the loaded ones
+  operator_files = { str(repo / rel) for rel in ProjectInstructionFile.OPERATOR }
   return any(path in operator_files for path in loaded)
 
 

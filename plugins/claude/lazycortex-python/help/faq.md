@@ -1,7 +1,7 @@
 ---
 chapter_type: faq
 summary: Answers to common questions about installing, running, and customising lazycortex-python across style, docstrings, knowledge markers, tests, and the checker stack.
-last_regen: 2026-12-10
+last_regen: 2026-12-11
 no_diagram: true
 source_skills:
   - lazy-python.install
@@ -21,8 +21,8 @@ source_skills:
   - review.py
   - lazy-python.coding-guidelines
   - lazy-python.checking-guidelines
-source_sha: 792caa2ac9d2cbfb2f2538660f237811a479bfaa
-surface_sha: d7307589b904ea6859c6a7421f388bff7285b7545165428eedc8407cd005abc9
+source_sha: 4a5e802d86d347d0cda0774cfdb8ed821970055b
+surface_sha: 55cdd40ca25844ef1c34fbd2c35da165f2d18fca00c0fd8fd42285c8025bb791
 ---
 # Frequently asked questions
 
@@ -463,3 +463,15 @@ The entry never overwrites a value you configured yourself, but it does complete
 ## `pcf` used to flag `import fcntl` as a third-party import. Why doesn't it anymore?
 
 `fcntl` is a POSIX-only standard-library module and was missing from `pcf`'s stdlib recognition set, so import-classification treated it as third-party and misordered it in the import-grouping check. It is now recognised as stdlib alongside the rest of the standard library, so `import fcntl` groups and orders correctly without any `pyproject.toml` configuration on your part.
+
+---
+
+## `chk-py pcf` printed findings but exited 0. Is the check broken?
+
+No. `pcf` exits 0 whatever it finds: a finding never changes its exit status, which is 1 only when a single file you named explicitly fails to parse. So a `pcf` finding never turns `chk-py` red on its own. The summary line is what tells you whether `pcf` is clean — `Success: no issues found in <N> source files`, or `Found <M> issues in <K> of <N> source files`. A finding is still work: fix it, or waive it with a `# waiver: <reason>` comment where its check allows, before you call the work done.
+
+---
+
+## My `trials/` directory is being checked (or is no longer checked) by `chk-py`. What changed?
+
+The checker sections the plugin ships now leave the project's `trials/` directory out of every Python check: the `exclude` lists of `[tool.mypy]`, `[tool.ruff]`, `[tool.toi]`, `[tool.pcf]` and `[tool.pch]`, and the `ignore` list of `[tool.pylint]`. That directory holds release-test scenarios, which are not the project's code, and checking them would turn `chk-py all` red even when your own code is clean. A new install gets the entries with the rest of the checker sections. A project installed earlier keeps its lists as they were, because install only adds sections that are missing; a migration step that `/lazy-core.setup` runs after the install chain appends the entry to each list that lacks it and leaves everything else in those lists alone. A list the migration cannot extend is reported with its name so you can extend it yourself.

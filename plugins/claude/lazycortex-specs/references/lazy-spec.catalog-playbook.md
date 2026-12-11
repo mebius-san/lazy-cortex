@@ -35,7 +35,7 @@ A document already `approved` whose review reopens keeps its stage: nothing move
 
 ## 2. The gates are derived, all five of them
 
-What closes each level gate, when it goes back off and why an absent optional document closes its gate are `${CLAUDE_PLUGIN_ROOT}/references/lazy-spec.gate-rules.md` § 5's. Evaluate the five gates — `spec_vision_done`, `spec_use_cases_done`, `spec_design_done`, `spec_ui_design_done`, `spec_tech_done` — against it on every wake after § 1, because the launch rows of § 3 read them. Flip each with `flip-gate --auto` and `--off --auto`; there is no operator signal for any of them. `architecture.md` and `test-plan.md` have no gate: their stage is promoted by § 1 and their `Review` rows hang by § 3, and nothing in the ladder waits on them.
+What closes each level gate, when it goes back off and why an absent optional document closes its gate are `${CLAUDE_PLUGIN_ROOT}/references/lazy-spec.level-gate-rules.md`'s. Evaluate the five gates — `spec_vision_done`, `spec_use_cases_done`, `spec_design_done`, `spec_ui_design_done`, `spec_tech_done` — against it on every wake after § 1, because the launch rows of § 3 read them. Flip each with `flip-gate --auto` and `--off --auto`; there is no operator signal for any of them. `architecture.md` and `test-plan.md` have no gate: their stage is promoted by § 1 and their `Review` rows hang by § 3, and nothing in the ladder waits on them.
 
 **Halt.** `spec_halted: true` takes every checkbox row down and silences every enactment, but never the five gate booleans themselves and never a `# Coordinator commands` block.
 

@@ -208,6 +208,27 @@ _TRIGGER_SLICES: dict[str, tuple[str, ...]] = {
     CoordinatorTrigger.STATE_RECHECK: (),
 }
 
+
+def _select_role_gate_rules(is_level: bool, asset_type: str) -> tuple[str, ...]:
+  """
+  Name the gate rules a coordinator job carries beside the common gate rules, by the note it woke on.
+
+  Args:
+    is_level: Whether the job woke on a level note.
+    asset_type: The `spec_asset_type` of the asset note the job woke on, empty on a level note.
+
+  Returns:
+    The level gate rules on a level note, the release gate rules on a release note, nothing on any other note.
+  """
+
+  # the level gate rules belong to the level coordinator alone
+  # guard: a level note reads the level gate rules
+  if is_level:
+    return ( CoordinatorPlaybook.LEVEL_GATE_RULES, )
+
+  # the release gate rules belong to a release's own note alone
+  return ( CoordinatorPlaybook.RELEASE_GATE_RULES, ) if asset_type == ReleaseKey.ASSET_TYPE else ()
+
 # The two keys of the snapshot whose change of value wakes the release owner above the asset
 _APPROVAL_EDGES = ( Gate.DESIGN_DONE, Gate.SPEC_CANCELLED )
 # The `recheck-state` verb's status-note suffix, error key and failure exit code.
@@ -3541,27 +3562,35 @@ def coordinator_dispatch(asset_note: Path,  # pylint: disable=too-many-branches
 
   # Domain(spec.lifecycle):
   # # Playbooks a coordinator job carries
-  # Every coordinator job is handed the common coordinator playbook, the gate rules and the markdown shapes of the
-  # operator's channel, whichever path queued it, and beside them the playbook slice that only its cause of waking
-  # needs. A wake over a finished job gets the slice on judging that job's result and opening review on it; a wake
-  # over a document that changed stage gets the slice on running the coherence check. Every other cause has no slice
-  # and takes the common playbook, the gate rules and the markdown shapes alone. A job woken on a level note also
-  # carries its level playbook, beside the same common playbook, gate rules, markdown shapes and slice. A slice tied
-  # to a condition rather than to a cause of waking is never handed over; the coordinator reads it when the
-  # condition the common playbook names holds.
-  # The links split by how the coordinator gets them. The common playbook, the gate rules, the level playbook on a
-  # level note, the slice of the cause of waking and the note the job woke on arrive as text in the first message of
-  # the job, so the coordinator never opens those files. The markdown shapes of the operator's channel are handed
-  # over by name, and the coordinator opens them before it writes its first block into a note. Context files are
-  # handed over by name too, and the coordinator opens one when a decision bears on it.
+  # Every coordinator job is handed the common coordinator playbook, the common gate rules and the markdown shapes
+  # of the operator's channel, whichever path queued it, and beside them the playbook slice that only its cause of
+  # waking needs. A wake over a finished job gets the slice on judging that job's result and opening review on it; a
+  # wake over a document that changed stage gets the slice on running the coherence check. Every other cause has no
+  # slice and takes the common playbook, the common gate rules and the markdown shapes alone. A job woken on a level
+  # note also carries its level playbook, beside the same common playbook, gate rules, markdown shapes and slice.
+  # The gate rules are split by who reads them. The common ones go to every job. The rules only a release note reads,
+  # which say when each release gate closes, are added for a job woken on a release's own status note and for no
+  # other asset's note. The level gate rules are added for a job woken on a level note and nowhere else. The
+  # refusals of a gate flip are never handed over: the coordinator reads them when a gate flip is refused or fails,
+  # and before it repairs a cancel or an un-cancel made by hand. A slice tied to a condition rather than to a cause
+  # of waking is never handed over either; the coordinator reads it when the condition the common playbook names
+  # holds.
+  # The links split by how the coordinator gets them. The common playbook, the common gate rules, the extra gate
+  # rules of a release note or a level note, the level playbook on a level note, the slice of the cause of waking
+  # and the note the job woke on arrive as text in the first message of the job, so the coordinator never opens
+  # those files. The markdown shapes of the operator's channel are handed over by name, and the coordinator opens
+  # them before it writes its first block into a note. Context files are handed over by name too, and the
+  # coordinator opens one when a decision bears on it.
 
-  # the level playbook (if any), the common playbook, the gate rules, the channel's markdown part and the trigger's
-  # slice; core unions them with the dispatching routine's own protocols, which is how one routine serves two ladders
-  # with two playbooks. The playbooks, the gate rules and the slice are marked as text of the first message; the
-  # channel's markdown part stays named
+  # the level playbook (if any), the common playbook, the common gate rules, the extra gate rules of the note the
+  # job woke on (release or level), the channel's markdown part and the trigger's slice; core unions them with the
+  # dispatching routine's own protocols, which is how one routine serves two ladders with two playbooks. The
+  # playbooks, the gate rules and the slice are marked as text of the first message; the channel's markdown part
+  # stays named
   bundle[_WIRE_PROTOCOLS] = [
       *gate_dispatch.build_embedded_protocols([ *protocols, CoordinatorPlaybook.COORDINATION_PLAYBOOK,
-                                                CoordinatorPlaybook.GATE_RULES ]),
+                                                CoordinatorPlaybook.GATE_RULES,
+                                                *_select_role_gate_rules(is_level, asset_type) ]),
       CoordinatorPlaybook.DISPATCHER_CALLOUTS,
       *gate_dispatch.build_embedded_protocols(list(_TRIGGER_SLICES.get(trigger, ()))),
   ]

@@ -29,6 +29,9 @@ if str(_BIN) not in sys.path:
 import asset_types  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
+import bug_candidates  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
 import build_registry  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
@@ -88,12 +91,14 @@ SPECIALISTS_FILE = "specialists.json"
 TYPE_GUIDELINES_FILE = "type-guidelines.json"
 CHANGE_LIST_FILE = "change-list.json"
 STAGING_FILE = "staging.json"
+KNOWN_DEFECTS_FILE = "known-defects.json"
 
 # The keys of the change list and of the staging file.
 _SINCE = "since"
 _FROM_BUILD = "from_build"
 _CHANGED_PATHS = "paths"
 _STAGING_URL = "url"
+_BUGS = "bugs"
 
 # The keys of the bundle, of its payload, of a path entry and of an inline entry's text.
 _EXPERT = "expert"
@@ -138,9 +143,9 @@ _EXPERT_KEY_SEP = "."
 _ENTRY_PREFIX = "#### build "
 
 # The warning of a build whose change list the coordinator computes itself.
-WARN_CHANGE_LIST_LEFT = ( "change list not computed: the build starts from the base branch and the last "
-                          "implementation build was not accepted; compute it from the last accepted build and add "
-                          "it as context_inline change-list.json" )
+WARN_CHANGE_LIST_LEFT = ( "change list not computed: the build starts neither from the last implementation "
+                          "build's branch nor from the base branch after that build was accepted; compute it from "
+                          "the build it starts from and add it as context_inline change-list.json" )
 
 # The warning prefix of an included asset whose note is gone.
 _WARN_MEMBER_NOT_FOUND = "included asset not found: "
@@ -449,11 +454,12 @@ class JobInput:
     # Domain(spec.dispatch):
     # # The change list of a build
     # A build after the first redoes only what changed since the build it starts from, so it is handed the list of
-    # catalog documents that changed since that build was dispatched. The build it starts from is the previous one
-    # when that build's branch is still open, and the last accepted one otherwise. When the previous build is neither
-    # of those, the moment the last accepted build was dispatched is not on record, so the list is not computed
-    # here: the coordinator works it out and adds it to the job's input. A continuation gets no list, because it is
-    # no new build and its task is the remarks on the report.
+    # catalog documents that changed since the previous build was dispatched. That moment applies in two cases: the
+    # build starts from the previous build's branch, whatever that build ended with, or it starts from the base
+    # branch after the previous build was accepted. From any other start point the moment is not on record, so the
+    # list is not computed here: the coordinator works it out and adds it to the job's input. A continuation and a
+    # first build get no list, because a continuation is no new build and its task is the remarks on the report,
+    # and a first build has nothing to redo selectively.
 
     previous = self._read_number(ReleaseKey.IMPL_BUILD)
     since = str(self._values.get(ReleaseKey.IMPL_BUILD_AT, "")).strip()
@@ -462,9 +468,16 @@ class JobInput:
     if self.continuation or record is None or not previous or not since:
       return None
 
-    # guard: a start from the base branch runs since the previous build only when that build was accepted; from an
-    # earlier accepted build the coordinator computes the list itself, and the warning tells it so
-    if record.get(BuildRegistryKey.BRANCH_FROM) is None and not self._is_accepted(previous):
+    # where the build starts, set against the previous build's branch and outcome
+    branch_from = record.get(BuildRegistryKey.BRANCH_FROM)
+    prior = self._read_previous(previous)
+    from_previous = prior is not None and branch_from == prior.get(BuildRegistryKey.BRANCH)
+    accepted = prior is not None and prior.get(BuildRegistryKey.OUTCOME) == BuildOutcomeKind.ACCEPTED
+
+    # guard: the list runs since the previous build when the build starts from that build's branch, or from the base
+    # branch after that build was accepted; from any other point the coordinator computes the list itself, and the
+    # warning tells it so
+    if not (from_previous if branch_from is not None else accepted):
       self.warnings.append(WARN_CHANGE_LIST_LEFT)
       return None
 
@@ -473,13 +486,12 @@ class JobInput:
               if path.name not in ( SiblingDoc.CODE_REPORT, SiblingDoc.TEST_REPORT ) ]
     return { _SINCE: since, _FROM_BUILD: previous, _CHANGED_PATHS: self._read_all_changed(since, paths) }
 
-  def _is_accepted(self, build: int) -> bool:
-    # a build the registry does not hold was never accepted
+  def _read_previous(self, build: int) -> dict | None:
+    # the registry record of the previous build; a build the registry does not hold has none
     try:
-      record = build_registry.BuildRegistry.for_path(self.repo, str(self.note)).read_record(build)
+      return build_registry.BuildRegistry.for_path(self.repo, str(self.note)).read_record(build)
     except build_registry.BuildRegistryRefusedError:
-      return False
-    return record.get(BuildRegistryKey.OUTCOME) == BuildOutcomeKind.ACCEPTED
+      return None
 
   def _read_all_changed(self, since: str, paths: list[str]) -> list[str]:
     # guard: with nothing to look at, nothing changed
@@ -528,6 +540,9 @@ class JobInput:
       url = ( deploy.get(ReleaseConfigKey.STAGING) or {} ).get(ReleaseConfigKey.URL)
       if isinstance(url, str) and url:
         inline[STAGING_FILE] = self._embed_json({ _STAGING_URL: url })
+
+      # and which bugs the release left for later, so a test failing only on one of them is marked, not proposed
+      inline[KNOWN_DEFECTS_FILE] = self._embed_json({ _BUGS: self._find_all_deferred_bugs() })
       return inline
 
     # a build is handed the product's specialists and the guidelines of each member's type
@@ -545,6 +560,28 @@ class JobInput:
     if changes is not None:
       inline[CHANGE_LIST_FILE] = self._embed_json(changes)
     return inline
+
+  def _find_all_deferred_bugs(self) -> list[dict]:
+    """
+    Find the catalog bugs the release left for a later release.
+
+    Returns:
+      The bug records the release lists as deferred and that exist in the catalog, in the release's own order and
+      without repeats.
+
+    Raises:
+      JobInputRefusedError: If the catalog settings cannot be read.
+    """
+
+    # the catalog's bugs by link; a settings error refuses the job
+    try:
+      bugs = { bug[bug_candidates.LINK]: bug for bug in bug_candidates.find_all_bugs(self.repo) }
+    except ValueError as error:
+      raise JobInputRefusedError(str(error)) from error
+
+    # each deferred link that names an existing bug, in the release's own order
+    deferred = spec_frontmatter.read_list(self._text, ReleaseKey.DEFERRED)
+    return [ bugs[link] for link in dict.fromkeys(link.strip() for link in deferred) if link in bugs ]
 
   @staticmethod
   def _embed_json(value: dict) -> dict[str, str | bool]:
