@@ -47,7 +47,7 @@ Output the block below verbatim to the user. Do not summarize, rephrase, or add 
 **Documentation:**
 
 - [troubleshooting](https://github.com/mebius-san/lazy-cortex/blob/main/plugins/claude/lazycortex-wiki/help/troubleshooting.md) — Common failure modes across lazycortex-wiki skills — symptoms, likely causes, and fixes.
-- [faq](https://github.com/mebius-san/lazy-cortex/blob/main/plugins/claude/lazycortex-wiki/help/faq.md) — Answers to common questions about setting up scopes, running relinks, mirroring foreign repos, querying the wiki, the terms dictionary, the structure map, the domain-spec tree, the tag-values canon, and the wiki's own writing language.
+- [faq](https://github.com/mebius-san/lazy-cortex/blob/main/plugins/claude/lazycortex-wiki/help/faq.md) — Answers to common questions about setting up and removing scopes, running relinks, mirroring foreign repos, querying the wiki, the terms dictionary, the structure map, the domain-spec tree, the tag-values canon, and the wiki's own writing language.
 
 Offline copy at `~/.claude/plugins/cache/.../plugins/claude/lazycortex-wiki/help/`.
 <!-- help-block:end -->

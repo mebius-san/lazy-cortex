@@ -42,11 +42,12 @@ from spec_keys import ReleaseKey, SiblingDoc  # noqa: E402
 
 _EXIT_NO_NOTE = 2
 
-# The lines of a report: a run entry's heading, a heading above it, the known-defect mark with its links, and the
-# token naming a defect proposed in the entry by its slug, backticks allowed and never ending in `.` or `-`, so
-# sentence punctuation stays out; `defect:` inside `known defect:` is no such token
+# The lines of a report: a build entry's heading, a run's heading inside it, a heading above it, the known-defect
+# mark with its links, and the token naming a defect proposed in the run by its slug, backticks allowed and never
+# ending in `.` or `-`, so sentence punctuation stays out; `defect:` inside `known defect:` is no such token
 _ENTRY_RE = re.compile(r"^#### build\s+(\d+)\s*$")
 _ANY_ENTRY_RE = re.compile(r"^#### build\b")
+_RUN_RE = re.compile(r"^##### run\b")
 _UPPER_HEADING_RE = re.compile(r"^#{1,3} ")
 _MARK_RE = re.compile(r"known defect:", re.IGNORECASE)
 _DEFECT_RE = re.compile(r"(?<!known )\bdefect:\s*`?([A-Za-z0-9](?:[\w.-]*\w)?)`?", re.IGNORECASE)
@@ -84,17 +85,17 @@ def _read_build(values: dict) -> int | None:
   return int(raw)
 
 
-def _find_entry_lines(lines: list[str], build: int) -> list[str] | None:
+def _find_run_lines(lines: list[str], build: int) -> list[str] | None:
   """
-  Return the lines of a build's entry in a test report, code fences left out.
+  Return the lines of the newest run in a build's entry of a test report, code fences left out.
 
   Args:
     lines: Lines of the test report.
     build: Number of the build whose `#### build` entry is wanted.
 
   Returns:
-    The lines under that entry's heading up to the next run entry or higher heading, or `None` when the report
-    has no entry for the build.
+    The lines of the entry's first `##### run` block, up to the next run heading; the whole entry, up to the next
+    build entry or higher heading, when it holds no run heading; `None` when the report has no entry for the build.
   """
 
   fenced = spec_frontmatter.fenced_lines(lines)
@@ -107,10 +108,17 @@ def _find_entry_lines(lines: list[str], build: int) -> list[str] | None:
   if start is None:
     return None
 
-  # the entry runs to the next run entry or the next heading above it; its fenced lines are left out
+  # the entry runs to the next build entry or the next heading above it
   end = next(( i for i in range(start + 1, len(lines))
                if not fenced[i] and ( _ANY_ENTRY_RE.match(lines[i]) or _UPPER_HEADING_RE.match(lines[i]) ) ),
              len(lines))
+
+  # the runs of the entry, newest first; an entry an earlier version wrote without them is one run
+  runs = [ i for i in range(start + 1, end) if not fenced[i] and _RUN_RE.match(lines[i]) ]
+  if runs:
+    start, end = runs[0], ( runs[1] if len(runs) > 1 else end )
+
+  # the lines of the run, its fenced lines left out
   return [ lines[i] for i in range(start + 1, end) if not fenced[i] ]
 
 
@@ -168,8 +176,9 @@ def find_known_defects(repo: Path, release_note: Path) -> dict:
   later release. Nothing is written.
 
   Guarantees:
-    - Only the report entry of the release's current build is read; other builds' entries never contribute marks,
-      and lines inside code fences never count as marks.
+    - Only the newest run of the report entry of the release's current build is read — its first `##### run`
+      block, or the whole entry when it holds no run heading; other runs and other builds' entries never contribute
+      marks, and lines inside code fences never count as marks.
     - A line carrying `known defect:` or a `defect:` token is a mark; the `defect:` inside `known defect:` is no
       token.
     - A mark is known only when it names at least one bug or defect, every linked bug is both an existing bug asset
@@ -186,8 +195,7 @@ def find_known_defects(repo: Path, release_note: Path) -> dict:
   Returns:
     A mapping with the current build number (`None` when the release records none), whether the report has an
     entry for that build, the marks found in it with the bugs and defect slugs each names, and whether every mark
-    is known. A release with no build or
-    no entry has no marks and counts as all known.
+    is known. A release with no build or no entry has no marks and counts as all known.
 
   Raises:
     ValueError: If the catalog settings cannot be read.
@@ -198,7 +206,8 @@ def find_known_defects(repo: Path, release_note: Path) -> dict:
   # A test of the release's current test run does not count as red, and so does not hold the tests-passing gate,
   # when its line in the report names every defect it failed on and each of them is left to a bug. A line names a
   # defect in one of two ways: the mark `known defect:` with a link to a bug that the release had already left for
-  # later when the run began, or the token `defect:` with the slug of a defect proposed in that very report entry.
+  # later when the run began, or the token `defect:` with the slug of a defect proposed in that very run. The current
+  # run is the newest run of the current build: an earlier run of the same build no longer speaks for its tests.
   # A named bug counts only while it exists as a bug asset and the release lists it among the bugs left for later;
   # a named slug counts only while it is the folder name of exactly one such bug. A line that names nothing, or
   # names a bug or a slug that does not count, leaves the test red.
@@ -209,8 +218,9 @@ def find_known_defects(repo: Path, release_note: Path) -> dict:
   # red.
 
   # Contract:
-  # Only the report entry of the release's current build is read; the entries of other builds never contribute
-  # marks, and lines inside code fences never count as marks.
+  # Only the newest run of the report entry of the release's current build is read: the entry's first `##### run`
+  # block, or the whole entry when it holds no run heading. Earlier runs and the entries of other builds never
+  # contribute marks, and lines inside code fences never count as marks.
 
   # Contract:
   # A line carrying `known defect:` or a `defect: <slug>` token is a mark; the `defect:` inside `known defect:` is no
@@ -227,7 +237,7 @@ def find_known_defects(repo: Path, release_note: Path) -> dict:
   # Contract:
   # The call never writes to the repository, the release note or the test report.
 
-  values =spec_frontmatter.parse(spec_paths.read_text(release_note))[0]
+  values = spec_frontmatter.parse(spec_paths.read_text(release_note))[0]
   build = _read_build(values)
   report = release_note.parent / SiblingDoc.TEST_REPORT
   nothing: dict = { BUILD: build, ENTRY: False, MARKS: [], ALL_KNOWN: True }
@@ -235,10 +245,10 @@ def find_known_defects(repo: Path, release_note: Path) -> dict:
   # guard: without a build on record or a report there is no run to read
   if build is None or not report.is_file():
     return nothing
-  entry = _find_entry_lines(spec_paths.read_text(report).splitlines(), build)
+  run = _find_run_lines(spec_paths.read_text(report).splitlines(), build)
 
   # guard: a report without the current build's entry has no marks
-  if entry is None:
+  if run is None:
     return nothing
 
   # a bug counts when the release leaves it for later and it exists as a bug of the catalog
@@ -250,7 +260,7 @@ def find_known_defects(repo: Path, release_note: Path) -> dict:
     if bug[bug_candidates.LINK] in deferred:
       accepted.add(bug[bug_candidates.LINK])
       by_slug.setdefault(bug[bug_candidates.SLUG], []).append(bug[bug_candidates.LINK])
-  marks = [ _read_mark(line, accepted, by_slug) for line in entry
+  marks = [ _read_mark(line, accepted, by_slug) for line in run
             if _MARK_RE.search(line) or _DEFECT_RE.search(line) ]
   return { BUILD: build, ENTRY: True, MARKS: marks, ALL_KNOWN: all(mark[KNOWN] for mark in marks) }
 

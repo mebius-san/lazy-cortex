@@ -55,7 +55,7 @@ Every step goes through the runner — `chk-data` runs both phases with the cano
    bash ./cli/chk-data review
    ```
    Unlike steps 1-2, this one does not belong in the edit loop: it runs at the end of a logical piece of work, and is mandatory at the end of a full cycle of planned work. See `## Guideline review phase` below.
-4. **Final gate** — once, when the whole work is finished: `chk-data all -q` with no path, from the project root. It starts only when nothing is left open: the implementation is complete, the review has run as many rounds as the rule of the session or the job calls for, and every fix is done. Never after a single task, a single fix, or one review round, and never as a pre-commit step. Read the full output; a filtered view (`head`, `grep`, `tail`) hides findings. Green means exit 0 and a `Success` summary line from every phase — `dcf` reports its findings in the summary line, never in the exit status; anything red keeps the work open and is reported with the failing names, never presented as passing or dismissed as pre-existing.
+4. **Final gate** — once, when the whole work is finished: `chk-data all -q` with no path, from the project root. It starts only when nothing is left open: the implementation is complete, the review has run as many rounds as the rule of the session or the job calls for, and every fix is done. Never after a single task, a single fix, or one review round, and never as a pre-commit step. Read the full output; a filtered view (`head`, `grep`, `tail`) hides findings. Green means exit 0 and a `Success` summary line from every phase, or findings left only in data files that code writes, each named with the code that writes it — `dcf` reports its findings in the summary line, never in the exit status; anything red keeps the work open and is reported with the failing names, never presented as passing or dismissed as pre-existing.
    ```bash
    bash ./cli/chk-data all -q
    ```
@@ -66,7 +66,7 @@ Every step goes through the runner — `chk-data` runs both phases with the cano
 |---|---|---|
 | `parse` | A JSON, JSONC, JSON5, JSON Lines or TOML file that does not parse — in strict JSON and JSON Lines also a comment, a trailing comma, `NaN`, `Infinity`, a control character inside a string, or anything but whitespace after the top-level value; in JSON Lines a blank line; a file of any format, YAML included, that cannot be read as UTF-8 text. A YAML file that can be read never gets this finding: its syntax is the `yml` phase's. | no |
 | `indent` | A tab in leading whitespace; in the JSON family, a line that starts with a value, a key, a comment or a closing bracket and is not indented two spaces for every bracket open at its start, one level fewer when it starts by closing one; a line of a JSON Lines file outside the first column; in TOML, a line inside an array or an inline table not indented two spaces per bracket open at its start, counted from the line the outermost bracket opened on. In YAML only the tab: nesting depth is the `yml` phase's `indentation`. | no |
-| `line-length` | A line longer than the limit, unless the overflow is one token without whitespace. | no |
+| `line-length` | A line longer than the limit, unless the overflow is one token without whitespace, or the line of a JSON, JSONC or JSON Lines file holds one string value and nothing else: an optional key with its colon, the string, an optional comma. | no |
 | `blank-lines` | Two blank lines in a row; a blank line at the start of a file of more than one line; a blank line directly before a line that starts by closing a bracket. | no |
 | `whitespace` | Trailing whitespace; a file that does not end with exactly one newline. | no |
 | `duplicate-key` | A key written twice in one object of the JSON family, compared after its escapes are resolved. | yes |
@@ -117,7 +117,7 @@ What the review judges:
 - whether a `Domain(…):` group is listed in the project's domain-groups dictionary, and whether a knowledge block sits above the entry it describes;
 - whether the change removed, reworded or moved a marker comment that was there before it, switched off or narrowed a check (an `exclude` entry, an extra allowed language, a raised line limit), or added a waiver where the data could be fixed instead.
 
-The process obligations of the canon — run `chk-data` after every task and before every commit, pass `-q`, bring a touched file fully clean, never run yamllint by hand, dispatch the writer agents for knowledge blocks, finish a unit of work with the review — bind whoever does the work. No run of a tool can see them; `/lazy-data.check-style` walks them step by step, and the reviewer reports a diff that shows one broken.
+The process obligations of the canon — run `chk-data` after every task and before every commit, pass `-q`, leave the whole project clean (a data file that code writes may keep its findings), never run yamllint by hand, dispatch the writer agents for knowledge blocks, finish a unit of work with the review — bind whoever does the work. No run of a tool can see them; `/lazy-data.check-style` walks them step by step, and the reviewer reports a diff that shows one broken.
 
 ## Rule set of the `yml` phase
 
@@ -160,11 +160,11 @@ allowed_languages = ["english"]
 max_line_length = 117
 ```
 
-- `exclude` — path globs, relative to the repository root, of files neither phase reads from a directory it walks. A file named explicitly on the command line is still checked. Default: none.
+- `exclude` — path globs, relative to the repository root, of files neither phase reads from a directory it walks, on top of the places that are never walked (below); no entry brings those back. A file named explicitly on the command line is still checked. Default: none; `/lazy-data.install` writes `["tests/**"]`, so the project's test fixtures stay out.
 - `allowed_languages` — languages whose letters the `language` check accepts, by name (`english`, `russian`, `greek`, …). Default: `["english"]`.
 - `max_line_length` — the limit of `line-length`. Default: 117.
 
-Some places are never walked, whatever the settings: `node_modules/`, `.venv/`, `vendor/`, `.obsidian/`, `.vscode/`, `.idea/` wherever they sit inside the project, `.git/`, and every file git ignores. A project that itself lies inside such a folder keeps its files. A file named explicitly on the command line is checked even when git ignores it or an `exclude` glob matches it, but never when it sits inside one of the folders listed here.
+Some places are never walked, whatever the settings: `node_modules/`, `.venv/`, `vendor/`, `.obsidian/`, `.vscode/`, `.idea/` and the LazyCortex service folders `.state/`, `.runtime/`, `.experts/`, `.logs/` wherever they sit inside the project, `.git/`, and every file git ignores. A project that itself lies inside such a folder keeps its files. A file named explicitly on the command line is checked even when git ignores it or an `exclude` glob matches it, but never when it sits inside one of the folders listed here.
 
 ## Project runner (`data.check_cmd`)
 

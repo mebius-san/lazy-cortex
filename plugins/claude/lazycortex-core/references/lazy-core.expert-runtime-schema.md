@@ -153,7 +153,8 @@ Claude Code keeps a per-project memory under `<config dir>/projects/<slug>/memor
 Every plugin a job loads adds its skills, agents, rules and `SessionStart` hooks to the first request, which each later turn pays again. The pump therefore writes `enabledPlugins` into the job's `spawn.settings.json`, switching off what the job leaves out:
 
 - **No `plugins` key** — the job keeps every `lazycortex-*` plugin the loaded setting scopes switch on; every other plugin (another publisher's, written for the operator's live sessions) is switched off. This applies to every expert without configuration and is a deliberate change of behaviour, not a migration.
-- **`plugins: [<name>, …]`** — the job keeps the listed plugins, its agent's plugin and `lazycortex-core`; every other plugin is switched off. Names carry no `@<marketplace>`. An empty list keeps only the agent's plugin and core.
+- **`plugins: [<name>, …]`** — the job keeps the listed plugins, whoever publishes them, `lazycortex-core` and its agent's plugin when that is a `lazycortex-*` plugin; every other plugin is switched off. Names carry no `@<marketplace>`. An empty list keeps only the agent's plugin and core. A plugin of another publisher reaches a job only through this list.
+- The list lives on the expert alone. A routine carries no plugin list: a job a routine dispatches gets the plugins of its expert.
 - A kept plugin keeps every plugin its `.claude-plugin/plugin.json` `dependencies` names, transitively (a bare name, `name@marketplace`, or an object's `name`): Claude Code does not load a plugin whose dependency is switched off. A kept plugin whose manifest cannot be read fails the spawn settings; a plugin that is not installed adds no dependencies.
 - A plugin the project does not switch on is never switched on for a job.
 - A switched-off plugin is also switched off as `<plugin>@inline`, the key Claude Code gives a plugin loaded from a `--plugin-dir` development directory, so the set holds when the daemon runs from plugin sources.
@@ -166,6 +167,11 @@ experts:
 ```
 
 A list names the plugins whose skills, agents or rules the expert's own texts use — its agent body, protocols, aspects and the rules that govern its output — never only those its recent runs happened to call. `/lazy-runtime.preflight` fails an expert whose probe session lacks its agent's plugin, core, a listed plugin, or a plugin one of those depends on.
+
+A listed plugin the loaded setting scopes do not switch on, or one they switch on that is not installed for the checkout, cannot reach the job:
+
+- `/lazy-runtime.preflight` reports a `fail` finding for the expert that names the plugin and the reason.
+- The pump still runs each job of that expert without the plugin and records a `job_error` incident with severity `warn` and cause `plugin_unavailable` in the error ledger, its detail naming every such plugin and its reason.
 
 ### Session spend limit
 

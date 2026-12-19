@@ -21,9 +21,37 @@ Tokens are paths relative to the product's `spec_path` (`lazy-spec.lifecycle-pro
 
 `spec_cascade_done` and `spec_cascade_targets_done` are written by the coordinator through `note-set-key`, the same primitive that writes every other coordinator-owned frontmatter key on this note.
 
+- `spec_cascade_done` changes value while `spec_design_done` is `true`: the dispatcher wakes the open release of the change's release owner with `release-start`, whether or not its `spec_includes` lists the change, since the change enters or leaves that release's delta.
+
 ## The virtual dispatch labels
 
 A cascade job is dispatched through the same `dispatch-job` verb the launch-checkbox ladder uses, keyed by labels that are **virtual**: they are never ticked checkboxes and never appear in `# Gates` at all. The expert behind such a label resolves exactly as a launch checkbox's does (from the review class of the document the job writes), and the target token a cascade job concerns rides in the dispatched job's own payload — never in the `active_job` marker, whose shape is the same three keys for every dispatch.
+
+The three labels:
+
+- `Cascade design` — folds the change's delta into a target's `design.md`.
+- `Cascade check` — the change's own writer checks the change's `design.md` against the target's approved `design.md`.
+- `Cascade test-plan` — folds the delta into a target's `test-plan.md`.
+
+## The input of a cascade job
+
+`<specs-cli>` stands for the specs plugin's `bin/lazycortex-specs` file — the copy under `~/.claude/plugins/cache/lazycortex/lazycortex-specs/<version>/` that `~/.claude/plugins/installed_plugins.json` records as installed, or `plugins/claude/lazycortex-specs/` in a checkout that authors the plugin. Every verb runs through the interpreter, `"${LAZYCORTEX_PYTHON:-python3}" <specs-cli> <verb>`: the file carries no exec bit and is not on `PATH`.
+
+The input of every cascade job is assembled by one command, `"${LAZYCORTEX_PYTHON:-python3}" <specs-cli> job-input <change-note> --label "<label>" --target <token>`, where `<token>` is the `spec_targets` entry the job concerns. It answers the whole `dispatch-job` bundle, `job_id` and `dedup_key` left to the caller, and refuses (exit 1, no bundle) when the token is not in `spec_targets` or names no asset, when the change's `design.md` or the document the job writes does not exist, or when that document's review class names no main writer.
+
+| Label | `target_doc` | `source` | `context`, in this order |
+|---|---|---|---|
+| `Cascade design` | the target's `design.md` | the change's `design.md` | the change's folder, the target's folder, the product files |
+| `Cascade check` | the change's `design.md` | the change's `design.md` | the target's folder, the change's folder, the product files |
+| `Cascade test-plan` | the target's `test-plan.md` | the change's `design.md` | the change's folder, the target's folder, the product files |
+
+- A folder travels whole: every document and attachment in it, the change's `ui-design.md` and its mockups included.
+- The product files are the files lying directly in the folder of the product owning the change, each document followed by its attachment folder, then the same for each nested product down to the one owning the target. The rule is the one a release's design material follows (`lazy-spec.release-type.md`, "The input comes from one command").
+- The expert is the main writer of the review class of the document the job writes; `protocols` are the `review.protocols` default and that class's own list.
+- `payload` carries `target_doc`, the role's `guidelines` and the `decisions` of the change, of the target and of the owning product.
+- The caller may add paths with `--source` and `--context` and removes nothing.
+
+## Landing a fold
 
 A cascade job carries `target_doc` like every other document-writing dispatch (`lazy-spec.launch-checkbox-protocol.md` § Dispatch), and it is the one case where that path points into ANOTHER asset's folder: the target's own `design.md` or `test-plan.md`, not the change asset's. The writer never touches that document in the working tree — it returns the folded document through its own `result/`, exactly as a launch job does. Because the destination lies outside the dispatching asset's folder, the landing is the coordinator's own move on the job-done wake rather than `gate-tick`'s. `gate-tick` neither refuses nor halts on a `target_doc` inside the folder of an asset the note lists in `spec_targets`: it retires the job's marker, records `last_job` and raises `job-done`, leaving the bundle for the coordinator. A `target_doc` in any other asset's folder, or outside the catalog, is still refused and halts the note. On that wake the coordinator calls `land-result <job_dir> <asset_dir> --target <target asset>/<doc>`, which is the one route allowed to place a document outside one asset folder, bounded by the spec catalog. A landed fold retires the job's bundle; a refused one leaves it for diagnosis.
 

@@ -5,9 +5,9 @@ no_diagram: true
 source_skills:
   - lazycortex-data
   - data_blocks.py
-last_regen: 2026-12-09
-source_sha: 8ad72feda85dd0966b9e7067577a6281904f9dcd
-surface_sha: 7a7ae9cf9261e76d447ed669cd0fef630abbdd86c6ac20aa7ebf62725c610538
+last_regen: 2026-12-17
+source_sha: 2e6d1457436e5b7cc1b2dabf08704bba7d84bc6c
+surface_sha: 9739350739bf07b34b6357133c3891aab55567e54780306f9d0f52a543519e0c
 ---
 
 # Knowledge blocks in data files

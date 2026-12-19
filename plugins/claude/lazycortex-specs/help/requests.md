@@ -1,7 +1,7 @@
 ---
 chapter_type: block
 summary: "Ingest free-form requests and route them into the spec tree: classify, find candidates, attach, spawn, or link via a deterministic worker."
-last_regen: 2026-12-11
+last_regen: 2026-12-18
 diagram_spec:
   anchor: "How the block flows"
   request: "Flow diagram showing the requests block pipeline: the catalog-root routing coordinator orchestrates — it calls lazy-spec.request-classify (returns a class token), then lazy-spec.request-find-candidates (returns a ranked candidate list), then writes only structural routing fields (verb, kind, slug, product/path/targets/drop) into the routing decision — no per-target prose. Show an operator confirmation step whose \"different routing\" answer re-opens the review and loops back to the routing coordinator for a new round, then a single lazy-spec.request-apply node that branches internally into attach (folds the request onto an existing entity's primary doc) or spawn (scaffolds a new entity's folder and status note only, documents seeded later per launch checkbox) — both paths converge into 'doc's own writer builds from source in its review job'."
@@ -10,8 +10,8 @@ source_skills:
   - lazy-spec.catalog-coordinator
   - lazy-spec.request-classify
   - lazy-spec.request-find-candidates
-source_sha: e3c6983263f40afc2c3db8cc2e609af6d87045d2
-surface_sha: f9b335745ed17c63bc509fea399fd1c36b6193ac5df0e03f9bed339f3ec2355e
+source_sha: 6cfc6132e902ae6bef7b8be02993bd1ea203205c
+surface_sha: 712ab0ff97fbd87f9ad26b81bde3f221c9892bedd02aa22c200bd1eb783276b1
 ---
 # Requests
 

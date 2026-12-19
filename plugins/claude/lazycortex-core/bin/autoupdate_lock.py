@@ -18,7 +18,7 @@ from constants import ClaudeSettingsFile, ClaudeSettingsKey  # pylint: disable=i
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 from install_cli import evaluate_run_here  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
-from runtime_state import atomic_write_text  # pylint: disable=import-error
+from json_canon import write_canonical_json  # pylint: disable=import-error
 
 from typing import TYPE_CHECKING
 if TYPE_CHECKING:
@@ -205,7 +205,7 @@ class AutoUpdateLock:
     changed = self._lay(local, project)
     if changed:
       self.local_path.parent.mkdir(parents = True, exist_ok = True)
-      atomic_write_text(self.local_path, json.dumps(local, indent = 2) + "\n")
+      write_canonical_json(self.local_path, local)
 
     # the report names what was written and what only the operator can remove
     status = LockStatus.LOCKED if changed else LockStatus.UNCHANGED

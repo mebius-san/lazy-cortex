@@ -56,6 +56,7 @@ from expert_pump import (  # noqa: E402
   CORE_PLUGIN,
   build_expert_argv,
   collect_plugin_closure,
+  find_unavailable_plugins,
   load_spawn_settings,
   DEFAULT_EXPERT_PRIORITY,
   EXPERT_PRIORITY_KEY,
@@ -417,6 +418,8 @@ _MSG_UNPINNED_MODEL = "no explicit model resolves (spawn would inherit the CLI d
 _MSG_MISSING_AGENT = "missing 'agent' reference (spawn would fall back to the default assistant)"
 # Prefix of the finding message emitted when the agent reference does not resolve.
 _MSG_AGENT_UNRESOLVED = "agent ref does not resolve"
+# Prefix of the finding message emitted when a plugin the expert lists cannot reach its jobs.
+_MSG_PLUGIN_UNAVAILABLE = "the expert's `plugins` list names"
 # Substrings that fingerprint the agent-unresolved static findings (gates the probe).
 _AGENT_UNRESOLVED_MARKERS = (_MSG_AGENT_UNRESOLVED, _MSG_MISSING_AGENT)
 # Prefix of the probe's spawn-error message when the CLI binary cannot be started at all.
@@ -1037,6 +1040,7 @@ def _static_checks(repo: Path, expert: str, entry: dict | None) -> list[dict]:
   findings.extend(_mcp_config_checks(repo, entry.get(JobConfigKey.MCP_CONFIG)))
   findings.extend(_setting_sources_checks(entry.get(JobConfigKey.SETTING_SOURCES)))
   findings.extend(_validate_plugins(entry.get(JobConfigKey.PLUGINS)))
+  findings.extend(_unavailable_plugin_checks(repo, entry))
   findings.extend(_priority_checks(entry))
   findings.extend(_limit_checks(repo, expert))
 
@@ -1209,6 +1213,35 @@ def _validate_plugins(value: object) -> list[dict]:
 
   # a list of names is clean
   return []
+
+
+def _unavailable_plugin_checks(repo: Path, entry: dict) -> list[dict]:
+  """
+  Flag every plugin an expert lists that its jobs cannot load.
+
+  Args:
+    repo: Repository root whose settings files are read.
+    entry: The `experts[<expert>]` settings block.
+
+  Returns:
+    One `fail` finding per listed plugin that is not enabled or not installed, naming the plugin and why; empty
+    when every listed plugin is available or when the settings files cannot be read.
+  """
+
+  # guard: settings files the pump could not read are a spawn error the probe reports, not a plugin finding
+  try:
+    unavailable = find_unavailable_plugins(
+      repo, os.environ,
+      setting_sources = entry.get(JobConfigKey.SETTING_SOURCES), plugins = entry.get(JobConfigKey.PLUGINS),
+    )
+  except (OSError, ValueError):
+    return []
+
+  # each listed plugin the job cannot load is a failure naming the plugin and why
+  return [
+    _build_finding(Level.FAIL, f"{_MSG_PLUGIN_UNAVAILABLE} `{name}`, which is {reason}; its jobs run without it")
+    for name, reason in unavailable.items()
+  ]
 
 
 def _priority_checks(entry: dict) -> list[dict]:

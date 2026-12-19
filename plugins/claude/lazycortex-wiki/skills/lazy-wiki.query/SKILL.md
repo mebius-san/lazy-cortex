@@ -13,7 +13,7 @@ Answer a question by traversing the wiki graph — without loading the large `to
 
 Invocation: `/lazy-wiki.query "<question>"`
 
-Prerequisites: `/lazy-wiki.install` has run and at least one `wiki.scopes` entry is configured.
+Prerequisites: `/lazy-wiki.install` has run. Without a `wiki.scopes` entry the wiki is off and the skill says so.
 
 ## Execution discipline (MANDATORY — read before any action)
 
@@ -34,7 +34,7 @@ Resolve `<settings-root>`, the directory whose settings declare the scopes, via 
 
 Resolve `<core-cli>`, the core plugin's `bin/lazycortex-core` file, with `Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-wiki" core-cli --repo <settings-root>)` (exit 1 with an `error:` line means core is not installed — stop and say so), then run `Bash("${LAZYCORTEX_PYTHON:-python3}" <core-cli> settings-get wiki --key scopes --cwd <settings-root>)`. It prints `wiki.scopes` — the map of scope-id → config (each carries `topics_index`).
 
-If the file is absent or `wiki.scopes` is empty, abort: *"No wiki scopes configured — run `/lazy-wiki.install` and `/lazy-wiki.configure` first."*
+If the file is absent or `wiki.scopes` is empty, the wiki is turned off in this project: answer *"The wiki is turned off in this project: no wiki scopes are configured."*, recommend nothing, mark Phases 2–4 `skipped-wiki-off`, and stop. Answer the question from the sources directly afterwards when the caller still needs it.
 
 For each scope, the index's absolute path is `<settings-root>/<topics_index>`.
 

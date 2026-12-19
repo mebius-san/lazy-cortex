@@ -115,6 +115,9 @@ import spec_paths  # noqa: E402  # pylint: disable=import-error,wrong-import-pos
 import spec_job_markers  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
+from termination_hold import TerminationHold  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
 from spec_keys import (  # noqa: E402  # pylint: disable=import-error,wrong-import-position
     LEVEL_ROLES,
     CoordinatorTrigger,
@@ -243,9 +246,14 @@ def commit_note_change(asset_dir: Path, asset_note: Path, subject: str) -> None:
   """
   Commit the rewritten status folder-note under the `lazy-spec.gate-tick` bot identity.
 
-  Shared by every gate-tick mutation that touches only the single folder-note file, so the note
-  never stays dirty for the next daemon iteration. Nothing is committed when the asset lives in
-  a vault outside a git checkout; the folder-note write is then the whole mutation.
+  Shared by every gate-tick mutation that rewrites the folder-note, so the note never stays dirty
+  for the next daemon iteration. Every container note above the asset is recounted (its stats region
+  and its signal) and committed together with the note. Nothing is committed when the asset lives
+  in a vault outside a git checkout; the containers are still recounted there.
+
+  Notes:
+    - Rewrites every container note above the asset whose count changed; when the commit fails, each of them is
+      put back to the bytes it held before the recount and the error is re-raised.
 
   Args:
     asset_dir: The asset folder, locating the enclosing repository.
@@ -260,17 +268,29 @@ def commit_note_change(asset_dir: Path, asset_note: Path, subject: str) -> None:
   # the repository holding the asset anchors both the repaint and the git commands below
   repo = flip_gate.find_repo_top(asset_dir)
 
-  # guard: the vault lives outside a git checkout — nothing to commit into; the file write
-  # above stays and is the whole mutation. A git failure inside a checkout raised above
-  if repo is None:
-    return
+  # every container above the asset recounts what the note's new text says, its signal included
+  recounted: dict[Path, bytes] = {}
+  try:
+    flip_gate.recount_containers(asset_dir, recounted)
 
-  # commit the note by pathspec under the dedicated bot identity, its icon repaint folded in, so the tree is
-  # clean for the next daemon iteration and the operator's authorship and staging stay untouched
-  flip_gate.commit_paths(
-      repo, [ asset_note ], subject = subject, author_name = _PROMOTE_AUTHOR_NAME,
-      author_email = _PROMOTE_AUTHOR_EMAIL,
-  )
+    # guard: the vault lives outside a git checkout — nothing to commit into; the file writes
+    # above stay and are the whole mutation. A git failure inside a checkout raised above
+    if repo is None:
+      return
+
+    # commit the note and its recounted containers by pathspec under the dedicated bot identity, their icon repaint
+    # folded in, so the tree is clean for the next daemon iteration and the operator's authorship and staging stay
+    # untouched
+    flip_gate.commit_paths(
+        repo, [ asset_note, *recounted ], subject = subject, author_name = _PROMOTE_AUTHOR_NAME,
+        author_email = _PROMOTE_AUTHOR_EMAIL,
+    )
+  # waiver: the rollback boundary catches every exception on purpose, an interrupt included — a recounted container
+  # must never outlive a commit that did not land, and the exception is re-raised unchanged
+  except BaseException:
+    for container, held in recounted.items():
+      container.write_bytes(held)
+    raise
 
 
 def write_and_commit_note(
@@ -281,10 +301,12 @@ def write_and_commit_note(
   Write a folder-note's new text and commit it, putting the old text back when the commit fails.
 
   Guarantees:
-    - When the commit raises `OSError` or `subprocess.CalledProcessError` and the note can be put back, it is put
-      back to exactly `original_text` before the error propagates, so no uncommitted text is left in the tree and
-      a retry starts from the same bytes.
-    - When putting the note back fails too, the error that propagates is still the commit's own, never the
+    - A SIGTERM arriving between the write and the end of the commit waits for both; `WorkerTerminated` is raised
+      after them, so the note is either committed or put back before the worker stops.
+    - When the commit raises any exception, an interrupt or `WorkerTerminated` included, and the note can be put
+      back, it is put back to exactly `original_text` before the exception propagates, so no uncommitted text is
+      left in the tree and a retry starts from the same bytes.
+    - When putting the note back fails too, the exception that propagates is still the commit's own, never the
       restore's; the restore failure is attached to it as a note and named on stderr together with the note's
       path, and the note is left holding the uncommitted text.
 
@@ -303,33 +325,45 @@ def write_and_commit_note(
       a failed put-back attached to it as a note.
     subprocess.CalledProcessError: If the commit fails; the note is put back to `original_text` and the error is
       re-raised, with a failed put-back attached to it as a note and the note left holding the uncommitted text.
+    WorkerTerminated: If a SIGTERM arrived during the write and the commit; raised once both have finished.
+    BaseException: Any other exception the commit raises, an interrupt included; the note is put back to
+      `original_text` and the exception is re-raised unchanged.
   """
 
   # Contract:
-  # When the commit raises `OSError` or `subprocess.CalledProcessError` and the note can be put back, it is put
-  # back to exactly `original_text` before the error propagates, so no uncommitted text is left and a retry
-  # starts from the same bytes.
-  # When putting the note back fails too, the error that propagates is still the commit's own, never
+  # A SIGTERM arriving between the write and the end of the commit NEVER interrupts either; the worker stops
+  # only after the note is committed or put back.
+
+  # Contract:
+  # When the commit raises any exception, an interrupt or `WorkerTerminated` included, and the note can be put
+  # back, it is put back to exactly `original_text` before the exception propagates, so no uncommitted text is
+  # left and a retry starts from the same bytes.
+  # When putting the note back fails too, the exception that propagates is still the commit's own, never
   # the restore's. The restore failure is attached to it as a note and named on stderr together with
   # the note's path, and the note is then left holding the uncommitted text.
 
-  # write the new text first, the commit below decides whether it stays
-  spec_paths.write_text_atomic(asset_note, new_text)
+  # a termination asked for between the write and the end of the commit waits for both, so the note is either
+  # committed or put back before the worker stops
+  with TerminationHold.hold():
+    # write the new text first, the commit below decides whether it stays
+    spec_paths.write_text_atomic(asset_note, new_text)
 
-  # a commit that fails leaves the note as it was found, so the tick that retries it starts from the same text
-  # and records its line or callout once, and no uncommitted text is left in the tree
-  try:
-    (commit or commit_note_change)(asset_dir, asset_note, subject)
-  except (OSError, subprocess.CalledProcessError) as error:
-    # a restore that fails too must not hide the commit's own error: it is named on stderr and attached to the
-    # error that propagates, and the note is then left holding the uncommitted text
+    # a commit that fails leaves the note as it was found, so the tick that retries it starts from the same text
+    # and records its line or callout once, and no uncommitted text is left in the tree
     try:
-      spec_paths.write_text_atomic(asset_note, original_text)
-    except OSError as restore_error:
-      sys.stderr.write(f"gate-tick: {asset_note}: could not put the note back after a failed commit: "
-                       f"{restore_error}\n")
-      error.add_note(f"the note {asset_note} could not be put back: {restore_error}")
-    raise
+      (commit or commit_note_change)(asset_dir, asset_note, subject)
+    # waiver: the rollback boundary catches every exception on purpose, an interrupt included — the note must
+    # never outlive a commit that did not land, and the exception is re-raised unchanged
+    except BaseException as error:
+      # a restore that fails too must not hide the commit's own error: it is named on stderr and attached to the
+      # error that propagates, and the note is then left holding the uncommitted text
+      try:
+        spec_paths.write_text_atomic(asset_note, original_text)
+      except OSError as restore_error:
+        sys.stderr.write(f"gate-tick: {asset_note}: could not put the note back after a failed commit: "
+                         f"{restore_error}\n")
+        error.add_note(f"the note {asset_note} could not be put back: {restore_error}")
+      raise
 
 
 def target_asset_dir(asset_dir: Path, raw_target: str) -> Path | None:

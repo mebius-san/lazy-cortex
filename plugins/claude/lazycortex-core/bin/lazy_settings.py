@@ -54,7 +54,7 @@ from pathlib import Path
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 from constants import DaemonKey, GitConfigKey, SettingsKey  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
-import runtime_state  # pylint: disable=import-error
+from json_canon import write_canonical_json  # pylint: disable=import-error
 
 from typing import TYPE_CHECKING
 if TYPE_CHECKING:
@@ -1085,7 +1085,7 @@ def save_local_section(path: Path | str, section_key: str, section: dict) -> Non
 
 def _atomic_write(path: Path, data: dict) -> None:
   """
-  Write `data` as pretty-printed JSON to `path` atomically.
+  Write `data` to `path` atomically in the canonical JSON layout.
 
   Args:
     path: Destination file path. Parent directories are created when missing.
@@ -1096,7 +1096,7 @@ def _atomic_write(path: Path, data: dict) -> None:
     TypeError: If `data` is not JSON-serialisable.
   """
   # the shared writer keeps the file's mode and writes through a symlink to its real target
-  runtime_state.atomic_write_text(path, json.dumps(data, indent = 2, sort_keys = False) + "\n")
+  write_canonical_json(path, data)
 
 
 def _cli() -> None:

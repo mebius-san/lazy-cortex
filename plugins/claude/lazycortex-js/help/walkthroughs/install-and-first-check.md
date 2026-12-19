@@ -10,9 +10,9 @@ source_skills:
   - tst
   - lazy-js.check-style
   - lazy-js.check-style.sh
-last_regen: 2026-12-09
-source_sha: e3c3f8b111167fe1629603806e07d68a60a6b796
-surface_sha: 83a7693579cf4405075a4be6c6959400367aa16452ab4e1aa6075703db325040
+last_regen: 2026-12-17
+source_sha: 8ae55fac44fb469fd20e82199c75dde0c035b51d
+surface_sha: b5b2857dbfa60a6008a4a73fab611929c03f03871355d0a2dee0aed99e7d91cd
 ---
 # Install the plugin and run your first check
 
@@ -73,7 +73,7 @@ Run `/lazy-js.check-style`. It works through six steps:
 2. Finds the changed JavaScript files from the git diff, or uses the paths you pass. With no changed file it ends at once with `no-files-changed`.
 3. Reviews each file by hand for what the checkers cannot see: documentation-block quality, contract consistency, guard clauses, purpose comments, naming, marker clauses and comment preservation.
 4. Runs `chk-js all` on the files and then on the whole project.
-5. Fixes what it found with minimal edits. If a fix would touch a file under `tests/`, it stops and asks you first, naming the test file.
+5. Fixes what it found with minimal edits. If a fix would touch a file under `tests/`, it applies a strengthening, or a change that leaves behaviour identical, without asking. It applies a weakening only on a ground the `lazy-js.failing-tests` rule names, and the report names that ground beside the fix. It stops and asks you first, naming the test file, only for a weakening with no such ground or for any change to what a test marked `DO NOT RELAX` or `INSTANT FAIL` asserts.
 6. Re-runs `chk-js all -q` and `tst-js` on the modules it touched.
 
 Verification gate: the final line of its report reads `verified-clean`. If it reads `<N>-issues-remain`, the report lists each remaining issue with its file, line and the checker that raised it; you decide what happens next.

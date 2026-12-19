@@ -15,6 +15,8 @@ everywhere is "a declaration for this type exists", never "this name is in the e
 """
 from __future__ import annotations
 
+from typing import NamedTuple
+
 import argparse
 import json
 import os
@@ -32,6 +34,9 @@ _BIN = Path(__file__).resolve().parent
 if str(_BIN) not in sys.path:
   sys.path.insert(0, str(_BIN))
 
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
+import asset_types  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
 import flip_gate  # noqa: E402  # pylint: disable=import-error,wrong-import-position
@@ -90,6 +95,10 @@ _TOUCHED = "touched"
 _SKIPPED = "skipped"
 _CLEANED = "cleaned"
 _PATHS = "paths"
+_REFUSED = "refused"
+_PATH = "path"
+_REASON = "reason"
+_DESIGN = "design"
 
 # The frontmatter anchors the new key lands against: below `spec_role` when the document has one
 # (a scalar key — the next line is free), otherwise above `tags` — a block-mapping key whose list
@@ -148,6 +157,7 @@ class _K:
     CLASSES: Settings key holding the review-class registry.
     CLASS: Field naming one review class.
     CLASS_PRODUCT_SEP: Separator between a class name and the product qualifying it.
+    SPEC_PATH: Field of a product record naming the product's root under the content root.
   """
 
   # Frontmatter key naming a document's type.
@@ -174,6 +184,8 @@ class _K:
   CLASS = "class"
   # Separator between a class name and the product qualifying it.
   CLASS_PRODUCT_SEP = "@"
+  # Field of a product record naming the product's root under the content root.
+  SPEC_PATH = "spec_path"
 
 
 # Flag defaults applied to any declaration that omits them — a project type declaring only
@@ -368,46 +380,264 @@ def icon_color(repo: Path, doc_type: str, product: str | None = None, *,
   return declaration[DocTypeFlag.ICON], declaration.get(DocTypeFlag.COLOR, "")
 
 
-def _derive_type(path: Path, role: str) -> str:
+# ----------------------------------------------------------------------------------------
+class _Place:
   """
-  Derive a legacy document's type from what the file already states.
+  The places in a catalog a legacy document's type depends on.
 
-  `spec_role` wins over the basename when both are available.
-
-  Args:
-    path: The document being backfilled.
-    role: Its `spec_role` value, or the empty string when it carries none.
-
-  Returns:
-    The derived type name, or the empty string when the document is not a typed document
-    (a folder-note of any kind, or a stranger carrying neither a role nor a type-named basename).
+  Attributes:
+    CATALOG: The content root itself.
+    PRODUCT: The root folder of a registered product.
+    ASSET: An asset folder — a folder holding its own status folder-note.
+    RELEASE: A release folder — an asset folder whose status note names the release type.
+    NONE: Any other folder.
   """
 
-  # Domain(spec.declarations):
-  # # A document type never applies to a structural note
-  # A type describes what a piece of content is. A note that only marks a place in the
-  # catalog's own structure — the status note of an asset, or the level note of a product or of
-  # the catalog root — is not content, so it is never eligible to carry a type: a legacy stamp
-  # found on the level note of a product or of the catalog root is corrected back off rather than
-  # kept; the status note of an asset is simply never given one, and a stamp it already carries
-  # is left as it is.
+  # The content root itself.
+  CATALOG = "the content root"
+  # The root folder of a registered product.
+  PRODUCT = "a product root"
+  # An asset folder — a folder holding its own status folder-note.
+  ASSET = "an asset folder"
+  # A release folder — an asset folder whose status note names the release type.
+  RELEASE = "a release folder"
+  # Any other folder.
+  NONE = "a folder that is neither the content root, a product root, nor an asset or release folder"
 
-  # guard: a folder-note is a folder marker, not a typed document — the status note of an asset
-  # and the level note of a product or of the catalog root alike
-  if role == _STATUS_ROLE or role in spec_keys.LEVEL_ROLES:
-    return ""
 
-  # Decision: derive from `spec_role`, not from the basename — the two agree for every role the
-  # catalog ships today, but the role is doctor-validated, so it still names the right type on a
-  # document whose filename has drifted, which the basename by definition cannot.
+# The type every catalog role takes in each place the role is legal in. A role missing from the table is not a spec
+# role at all; a place missing from a role's entry is one the role is never legal in.
+_TYPE_BY_ROLE: dict[str, dict[str, str]] = {
+    "vision": { _Place.CATALOG: "system-vision", _Place.PRODUCT: "system-vision", _Place.ASSET: "vision" },
+    "use-cases": { _Place.CATALOG: "use-cases", _Place.PRODUCT: "system-use-cases", _Place.ASSET: "use-cases" },
+    "design": { _Place.CATALOG: "system-design", _Place.PRODUCT: "system-design", _Place.ASSET: "design" },
+    "architecture": { _Place.PRODUCT: "system-architecture" },
+    "ui-design": { _Place.PRODUCT: "system-ui-design", _Place.ASSET: "ui-design" },
+    "tech": { _Place.CATALOG: "system-tech", _Place.PRODUCT: "system-tech" },
+    "code-plan": { _Place.RELEASE: "code-plan" },
+    "code-report": { _Place.RELEASE: "code-report" },
+    "test-report": { _Place.RELEASE: "test-report" },
+    "test-plan": { _Place.PRODUCT: "system-test-plan", _Place.ASSET: "test-plan", _Place.RELEASE: "test-plan" },
+    "bug": { _Place.ASSET: "bug" },
+    "research": { _Place.ASSET: "research-report" },
+    "decisions": { _Place.CATALOG: "decisions", _Place.PRODUCT: "decisions", _Place.ASSET: "decisions",
+                   _Place.RELEASE: "decisions" },
+}
 
-  # the role is authoritative whenever the document carries one
-  if role:
-    return role
+# The types an asset's design document may carry; an asset type starting from one of them types its design with it.
+_DESIGN_FAMILY = frozenset({ "design", "content-design", "research-design" })
 
-  # no role to read: fall back to the filename, accepted only when it names a shipped type
-  stem = path.name[: -len(_MD_SUFFIX)]
-  return stem if stem in read_shipped_defaults() else ""
+# The roles an asset folder may hold besides a vision, by the asset's type: a bug ships only its report and the
+# opt-in test cases and decisions, a research asset its questions, its report and decisions, a content asset its
+# design and decisions, and a feature or a change the whole asset ladder. An asset type of the operator's own holds
+# what any operator-defined asset holds: a design and decisions.
+_ASSET_ROLES = {
+    "feature": frozenset({ "use-cases", "design", "ui-design", "test-plan", "decisions" }),
+    "change": frozenset({ "use-cases", "design", "ui-design", "test-plan", "decisions" }),
+    "bug": frozenset({ "bug", "test-plan", "decisions" }),
+    "content": frozenset({ "design", "decisions" }),
+    "research": frozenset({ "design", "research", "decisions" }),
+}
+_OTHER_ASSET_ROLES = frozenset({ "design", "decisions" })
+
+# The vision role, which an asset holds as its asset type's vision contract says: never under `none`, and under any
+# other contract, an undeclared one reading as `opt-in`, always.
+_VISION_ROLE = "vision"
+_VISION_FIELD = "vision"
+_VISION_OPT_IN = "opt-in"
+_VISION_NONE = "none"
+
+# The roles of intake files — requests and upstream notes — which follow their own protocols and carry no type.
+_INTAKE_ROLES = frozenset({ spec_keys.SpecValue.ROLE_REQUEST, spec_keys.UpstreamRole.UNIT,
+                            spec_keys.UpstreamRole.SOURCE })
+
+
+# ----------------------------------------------------------------------------------------
+class _Folder(NamedTuple):
+  """
+  What a catalog folder is, as far as typing the documents in it goes.
+
+  Attributes:
+    place: One of the `_Place` values.
+    asset_type: The asset type of an asset or release folder, else the empty string.
+    start_type: The document type the asset type starts from, else the empty string.
+    roles: The roles an asset folder holds, else the empty set.
+  """
+
+  # One of the `_Place` values.
+  place: str
+  # The asset type of an asset or release folder, else the empty string.
+  asset_type: str = ""
+  # The document type the asset type starts from, else the empty string.
+  start_type: str = ""
+  # The roles an asset folder holds, else the empty set.
+  roles: frozenset[str] = frozenset()
+
+
+# ----------------------------------------------------------------------------------------
+class _TypeDeriver:
+  """
+  Derive a legacy document's type from its role and from the place it sits in, or refuse the document with a reason.
+
+  One instance serves one backfill run over one catalog.
+  """
+
+  def __init__(self, settings_root: Path, content_root: Path) -> None:
+    """
+    Bind the deriver to one catalog.
+
+    Args:
+      settings_root: The directory holding the catalog's `.claude/lazy.settings.json`.
+      content_root: The catalog's spec content root.
+    """
+    self._settings_root = settings_root
+    self._content_root = content_root.resolve()
+    self._products = resolve_product.load_products(settings_root)
+    self._product_roots = { (self._content_root / record[_K.SPEC_PATH]).resolve()
+                            for record in self._products.values()
+                            if isinstance(record, dict) and isinstance(record.get(_K.SPEC_PATH), str) }
+    self._folder_types = asset_types.folder_map(settings_root)
+    # opt: one run walks every document of an asset folder; the folder's status note is read once per run, and
+    # nothing writes a status note during the run
+    self._places: dict[Path, _Folder] = {}
+
+  def derive(self, path: Path, role: str) -> tuple[str, str]:
+    """
+    Derive a legacy document's type from its role and its place, or refuse the document with a reason.
+
+    Args:
+      path: The document being backfilled.
+      role: Its `spec_role` value, or the empty string when it carries none.
+
+    Returns:
+      A `(doc_type, refusal)` pair. `doc_type` is the derived type; both are empty when the document is not a
+      typed document at all. `refusal` is non-empty, and `doc_type` empty, when the document names a role that is
+      no spec role, or sits in a place its role is never legal in — an asset folder counting as legal only for the
+      roles its asset type holds.
+    """
+
+    # Domain(spec.declarations):
+    # # A document type never applies to a structural note
+    # A type describes what a piece of content is. A note that only marks a place in the
+    # catalog's own structure — the status note of an asset, or the level note of a product or of
+    # the catalog root — is not content, so it is never eligible to carry a type: a legacy stamp
+    # found on the level note of a product or of the catalog root is corrected back off rather than
+    # kept; the status note of an asset is simply never given one, and a stamp it already carries
+    # is left as it is. An intake file — a request, an upstream note — follows its own protocol and
+    # carries no type either.
+
+    # Domain(spec.declarations):
+    # # A legacy document's type follows from its role and its place
+    # A document written before types existed is typed from the role it declares and the folder it
+    # sits in, because one role names different types at different levels: a vision or a design at
+    # the content root or a product root is the system document of that level, while the same role
+    # in an asset folder is the asset's own document. A tech document is always a system tech
+    # document, a research document is always a research report, and an asset's design takes the
+    # design type its asset type starts from. An asset folder holds only the roles its asset type
+    # holds: a bug carries no vision and no design, a research asset no test cases. A role that is
+    # no spec role, or a role in a place it is never legal in, gets no type: the document is
+    # refused with the reason, never given a type its catalog does not declare. A document with no
+    # role is read by its file name, when that name is a role, under the same rule.
+
+    # guard: a folder-note is a folder marker and an intake file follows its own protocol — neither is typed
+    if role == _STATUS_ROLE or role in spec_keys.LEVEL_ROLES or role in _INTAKE_ROLES:
+      return "", ""
+
+    # Decision: derive from `spec_role`, not from the basename — the role still names the right type on a document
+    # whose filename has drifted, which the basename by definition cannot; the basename is read only when no role is.
+
+    # with no role to read, the file name stands in for it, and only when it names a role
+    if not role:
+      stem = path.name[: -len(_MD_SUFFIX)]
+
+      # guard: a file name that names no role leaves an untyped stranger, not a candidate
+      if stem not in _TYPE_BY_ROLE:
+        return "", ""
+      role = stem
+
+    # guard: a role outside the catalog's roles names no type at all
+    if (by_place := _TYPE_BY_ROLE.get(role)) is None:
+      return "", f"role `{role}` is not a spec role, so it names no document type"
+    folder = self._find_place(path.parent)
+
+    # guard: a role in a place it is never legal in names no type there
+    if (doc_type := by_place.get(folder.place)) is None:
+      return "", f"role `{role}` names no document type in {folder.place}"
+
+    # guard: an asset folder holds only the roles its asset type holds
+    if folder.place == _Place.ASSET and role not in folder.roles:
+      return "", f"role `{role}` names no document type in an asset of type `{folder.asset_type or 'unknown'}`"
+
+    # an asset's design takes the design type its asset type starts from
+    if folder.place == _Place.ASSET and doc_type == _DESIGN and folder.start_type in _DESIGN_FAMILY:
+      return folder.start_type, ""
+    return doc_type, ""
+
+  def _find_place(self, folder: Path) -> _Folder:
+    """
+    Classify a folder of the catalog.
+
+    Args:
+      folder: The folder holding a document.
+
+    Returns:
+      What the folder is: its place, and for an asset or release folder its asset type, the document type that
+      asset type starts from and the roles an asset folder holds.
+    """
+    key = folder.resolve()
+
+    # a folder is classified once per run and answered from the record after that
+    if key not in self._places:
+      self._places[key] = self._classify(key)
+    return self._places[key]
+
+  def _classify(self, folder: Path) -> _Folder:
+    """
+    Classify a folder of the catalog, reading its status note when it has one.
+
+    Args:
+      folder: The resolved folder to classify.
+
+    Returns:
+      What the folder is, as `_find_place` returns it.
+    """
+
+    # the content root is the catalog's own level, whatever product shares it
+    if folder == self._content_root:
+      return _Folder(_Place.CATALOG)
+
+    # the root of a registered product is that product's level
+    if folder in self._product_roots:
+      return _Folder(_Place.PRODUCT)
+    note = folder / f"{folder.name}{_MD_SUFFIX}"
+
+    # a folder without a folder-note is no asset
+    if not note.is_file():
+      return _Folder(_Place.NONE)
+    # waiver: sibling-module frontmatter parser -- the one parser every specs primitive shares
+    fm_values, _fm_end = flip_gate.parse_frontmatter(spec_paths.read_text(note))
+
+    # a folder-note that is not a status note marks no asset
+    if fm_values.get(_SPEC_ROLE, "") != _STATUS_ROLE:
+      return _Folder(_Place.NONE)
+
+    # a status note not typed yet takes the type the asset-type backfill gives it from its group folder
+    asset_type = (str(fm_values.get(spec_keys.AssetTypeKey.TYPE, "")).strip()
+                  or self._folder_types.get(folder.parent.name, ""))
+
+    # a release note's folder is a release
+    if asset_type == spec_keys.ReleaseKey.ASSET_TYPE:
+      return _Folder(_Place.RELEASE, asset_type)
+
+    # an asset folder, with its type, the document type that type starts from, and the roles it holds — those of
+    # the type an alias borrows its playbook from, and a vision only when its own vision contract under its
+    # product's declarations allows one
+    rel = folder.relative_to(self._content_root).as_posix()
+    _key, record = resolve_product.effective_record_by_path(self._settings_root, rel, products = self._products)
+    roles = _ASSET_ROLES.get(asset_types.alias_base(asset_type, record or {}) or asset_type, _OTHER_ASSET_ROLES)
+    if (asset_types.resolve(asset_type, record or {}) or {}).get(_VISION_FIELD, _VISION_OPT_IN) != _VISION_NONE:
+      roles = roles | { _VISION_ROLE }
+    return _Folder(_Place.ASSET, asset_type, asset_types.start_doc(asset_type, record or {})[1], roles)
 
 
 def _insert_type(fm_text: str, doc_type: str) -> tuple[str, int]:
@@ -463,13 +693,16 @@ def backfill(repo: Path, *, dry_run: bool = False, with_paths: bool = False) -> 
 
   A typed document missing the key gains it. A level note carrying one loses it: no level note
   has a place for the key in its own schema. A file that is neither (status folder-note,
-  group-note, an untyped stranger) is not a candidate and is not counted at all.
+  group-note, intake file, an untyped stranger) is not a candidate and is not counted at all. A
+  document whose role names no type in the place it sits in is refused: it is left as it is and
+  reported with the reason.
 
   Guarantees:
     - Running this twice in a row leaves the second run reporting `touched == 0` and
       `cleaned == 0`, with every file byte-identical.
     - No git command is ever run; every change is left in the worktree for the caller to commit.
     - A dry run writes no file and reports the same counts, and the same paths, a real run would.
+    - Every type written is one the role names in the document's place; a refused document is never written.
 
   Args:
     repo: Absolute repository root (holds `.claude/lazy.settings.json`).
@@ -477,11 +710,17 @@ def backfill(repo: Path, *, dry_run: bool = False, with_paths: bool = False) -> 
     with_paths: When True, add the `paths` key to the result.
 
   Returns:
-    `{"touched": N, "skipped": M, "cleaned": K}` — `N` documents gained (or would gain) the key, `M` candidates
-    were left as they are (they already carried the key, or have no frontmatter fence to write it
-    into), `K` level notes had (or would have) a stale one taken back off. With `with_paths`, the result also
+    `{"touched": N, "skipped": M, "cleaned": K, "refused": [...]}` — `N` documents gained (or would gain) the key,
+    `M` candidates were left as they are (they already carried the key, or have no frontmatter fence to write it
+    into), `K` level notes had (or would have) a stale one taken back off, and `refused` lists, sorted by path, a
+    `{"path", "reason"}` record for each untyped document whose role names no type in its place, the path
+    settings-root-relative posix. With `with_paths`, the result also
     carries `paths`: the sorted, settings-root-relative posix paths of the files written, or on a dry run due to
     be written; without it the key is absent.
+
+  Raises:
+    ValueError: If the settings file cannot be read, is not valid JSON, is not UTF-8 text or is not a JSON object;
+      the error names the file.
   """
 
   # Contract:
@@ -494,6 +733,10 @@ def backfill(repo: Path, *, dry_run: bool = False, with_paths: bool = False) -> 
   # A dry run MUST write no file and MUST report the same counts, and the same `paths`, a real run over the same
   # tree would; a caller relies on the listed paths being exactly the files a real run writes.
 
+  # Contract:
+  # A type MUST be written only when the document's role names it in the document's place; a document refused for
+  # its role or place MUST be left byte-identical and listed under `refused` with its reason, never under `paths`.
+
   # walk every markdown document under the content root, counting each outcome and naming each file written
   settings_root = spec_paths.find_settings_root(repo)
   content_root = spec_paths.spec_content_root(settings_root)
@@ -501,6 +744,8 @@ def backfill(repo: Path, *, dry_run: bool = False, with_paths: bool = False) -> 
   skipped = 0
   cleaned = 0
   written: list[str] = []
+  refused: list[dict[str, str]] = []
+  deriver = _TypeDeriver(settings_root, content_root)
   for dirpath, _dirnames, filenames in os.walk(content_root):
     for name in filenames:
       # guard: only markdown files carry spec frontmatter
@@ -525,15 +770,20 @@ def backfill(repo: Path, *, dry_run: bool = False, with_paths: bool = False) -> 
         written.append(path.relative_to(settings_root).as_posix())
         cleaned += 1
         continue
-      doc_type = _derive_type(path, role)
+      doc_type, refusal = deriver.derive(path, role)
 
-      # guard: nothing to derive a type from — not a candidate at all
-      if not doc_type:
+      # guard: nothing to derive a type from and nothing to refuse — not a candidate at all
+      if not doc_type and not refusal:
         continue
 
       # an already-typed document is counted as skipped and left as it is
       if _K.DOC_TYPE in fm_values:
         skipped += 1
+        continue
+
+      # guard: a role that names no type in this place is refused with its reason, the file left as it is
+      if refusal:
+        refused.append({ _PATH: path.relative_to(settings_root).as_posix(), _REASON: refusal })
         continue
       new_fm, count = _insert_type(text[:fm_end], doc_type)
 
@@ -549,7 +799,8 @@ def backfill(repo: Path, *, dry_run: bool = False, with_paths: bool = False) -> 
       touched += 1
 
   # the counts, and on request the files written or due to be written
-  result: dict = { _TOUCHED: touched, _SKIPPED: skipped, _CLEANED: cleaned }
+  result: dict = { _TOUCHED: touched, _SKIPPED: skipped, _CLEANED: cleaned,
+                   _REFUSED: sorted(refused, key = lambda record: record[_PATH]) }
   if with_paths:
     result[_PATHS] = sorted(written)
   return result

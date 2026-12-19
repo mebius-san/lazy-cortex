@@ -33,6 +33,8 @@ from constants import (  # pylint: disable=import-error
 from lazy_settings import load_local_only_section, load_section  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 from daemon_write_root import DaemonWriteRoot  # pylint: disable=import-error
+# waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
+from json_canon import render_canonical_json  # pylint: disable=import-error
 
 from typing import TYPE_CHECKING
 if TYPE_CHECKING:
@@ -710,7 +712,7 @@ def sync(repo: Path | str, *, read: list[str] | None = None, write: list[str] | 
   if changed:
     path.parent.mkdir(parents = True, exist_ok = True)
     # waiver: stdlib encoding idiom
-    path.write_text(json.dumps(doc, indent = 2, ensure_ascii = False) + "\n", encoding = "utf-8")
+    path.write_text(render_canonical_json(doc, ensure_ascii = False), encoding = "utf-8")
 
   # what the caller reports: where the scope lives, and what this pass granted and dropped
   return {

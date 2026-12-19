@@ -78,6 +78,14 @@ _DIRECTIVE_RE = re.compile(r"yamllint\s+disable", re.IGNORECASE)
 _JSON_LANGUAGES = frozenset({ "json", "jsonc", "json5", "jsonl" })
 _TOML = "toml"
 
+# The languages of the JSON family that cannot continue a string over a line break, and the token kinds of a line
+# that holds one string value: the value alone, or a key, its colon and the value.
+_UNWRAPPABLE_LANGUAGES = frozenset({ "json", "jsonc", "jsonl" })
+_VALUE_LINE_SHAPES = (
+  ( JsonTokenKind.STRING, ),
+  ( JsonTokenKind.STRING, JsonTokenKind.COLON, JsonTokenKind.STRING ),
+)
+
 # The token kinds that open and close a bracket of the JSON family.
 _JSON_OPENERS = frozenset({ JsonTokenKind.OBJECT_OPEN, JsonTokenKind.ARRAY_OPEN })
 _JSON_CLOSERS = frozenset({ JsonTokenKind.OBJECT_CLOSE, JsonTokenKind.ARRAY_CLOSE })
@@ -199,7 +207,7 @@ class SourceLayout:
   """
   Layout facts of a data file that the checks share.
 
-  Answers which lines hold the content of a string rather than data, and which documents a file of the JSON family
+  Answers how the lines of a file relate to its strings and values, and which documents a file of the JSON family
   holds.
 
   Attributes:
@@ -207,6 +215,8 @@ class SourceLayout:
     opaque_lines: Lines wholly inside a string or a block scalar, whose content the checks leave alone.
     string_lines: Lines whose start belongs to a string or a block scalar: the opaque lines and the line each
       multi-line string closes on.
+    value_lines: Lines of a JSON, JSONC or JSON Lines file that hold nothing but one string value, alone or after
+      its key.
   """
 
   def __init__(self, source: DataSource) -> None:
@@ -224,6 +234,10 @@ class SourceLayout:
     self.opaque_lines: set[int] = set()
     self.string_lines: set[int] = set()
     self._mark_opaque()
+
+    # the lines that hold one string value and nothing else
+    self.value_lines: set[int] = set()
+    self._mark_value_lines()
 
   def _mark_opaque(self) -> None:
     """
@@ -258,6 +272,28 @@ class SourceLayout:
       last = self.source.line_of(end - 1)
       self.opaque_lines.update(range(first + 1, last))
       self.string_lines.update(range(first + 1, last + 1))
+
+  def _mark_value_lines(self) -> None:
+    """
+    Fill the value line set with the lines that hold one string value, for a language whose strings end on a line.
+    """
+
+    # guard: only a language that cannot continue a string over a line break has lines no wrap can shorten
+    if self.source.language not in _UNWRAPPABLE_LANGUAGES:
+      return
+
+    # the kinds of the tokens on each line, in file order
+    kinds: dict[int, list[JsonTokenKind]] = {}
+    for document in self.list_documents():
+      for token in document.tokens:
+        kinds.setdefault(self.source.line_of(token.start), []).append(token.kind)
+
+    # a line holds one string value when its tokens, a final comma aside, are the value or a key with the value
+    for line, found in kinds.items():
+      if found[-1] is JsonTokenKind.COMMA:
+        found.pop()
+      if tuple(found) in _VALUE_LINE_SHAPES:
+        self.value_lines.add(line)
 
   def list_documents(self) -> Iterator[JsonDocument]:
     """
@@ -352,8 +388,13 @@ class LineChecker(_BaseChecker):
     # # What is checked on every line
     # Three rules hold for a data file line by line. Leading whitespace holds no tab. No line ends with
     # whitespace, and the file ends with exactly one newline; an empty file has no end to judge. No line is
-    # longer than the limit, with one exception: a line whose part beyond the limit holds no whitespace is
-    # accepted, because that part is one token that cannot be wrapped. The lines that hold the content of a
+    # longer than the limit, with two exceptions. A line whose part beyond the limit holds no whitespace is
+    # accepted, because that part is one token that cannot be wrapped. In a JSON, JSONC or JSON Lines file a
+    # line that holds one string value and nothing else is accepted at any length: after the indentation come
+    # an optional key with its colon, exactly one string and an optional comma, and a string cannot be wrapped
+    # in those formats. A line with a second value, a bracket, a comment or a value that is not a string is
+    # measured as usual, and JSON5 has no such exception because it can continue a string over a line break.
+    # The tab and trailing whitespace rules still apply to such a line. The lines that hold the content of a
     # block scalar or of a string written over several lines are the author's own layout and are left alone.
 
     # each line outside the opaque strings
@@ -372,8 +413,8 @@ class LineChecker(_BaseChecker):
       if kept != text:
         self._log.add(line, CHECK_WHITESPACE, _MSG_TRAILING)
 
-      # a line over the limit whose overflow could be wrapped
-      if len(kept) > limit and _SPACE_RE.search(kept, limit) is not None:
+      # a line over the limit whose overflow could be wrapped, unless it holds one string value JSON cannot wrap
+      if len(kept) > limit and _SPACE_RE.search(kept, limit) is not None and line not in self._layout.value_lines:
         self._log.add(line, CHECK_LINE_LENGTH, f"line is {len(kept)} characters long, the limit is {limit}")
     self._check_file_end()
     self._check_directives()

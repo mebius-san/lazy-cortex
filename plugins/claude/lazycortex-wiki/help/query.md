@@ -1,7 +1,7 @@
 ---
 chapter_type: block
 summary: Associative Q&A over the wiki graph — /lazy-wiki.query runs in dispatcher mode (seeker + gatherer subagents) when the Agent tool is available, and agentless mode otherwise.
-last_regen: 2026-12-09
+last_regen: 2026-12-18
 diagram_spec:
   anchor: "How the query pipeline works"
   request: "Sequence diagram showing /lazy-wiki.query dispatching one seeker per scope in parallel to read topics.md and return entry points, then dispatching a single gatherer to traverse See-also links depth-first and return a synthesised answer block back to the skill, which presents the answer and entry-point seed to the user."
@@ -9,8 +9,8 @@ source_skills:
   - lazy-wiki.query
   - lazy-wiki.seeker
   - lazy-wiki.gatherer
-source_sha: 3e0b7aecb21cb4e61d1e7604efb6d0858b4006fa
-surface_sha: 960dc5e80af4bf5fd33844726094c8440788793155f05f5d15fec994b224acce
+source_sha: 18987ec8feaf6af4b5a53be1af809338f533c41d
+surface_sha: 261313674b82bd2d47d8fb75fbca6ec62bf029f874f7ba1a2983b5e6071691e1
 ---
 # Wiki query
 
@@ -26,7 +26,7 @@ Asking a question about your codebase or documentation through `/lazy-wiki.query
 
 ## How it fits together
 
-You invoke `/lazy-wiki.query "<question>"`. Before anything else the skill finds the nearest directory at or above your working directory (within the checkout) that holds `.claude/lazy.settings.json`, and reads the wiki scopes declared there. If the file is missing or no scope is configured, it stops and tells you to run `/lazy-wiki.install` and `/lazy-wiki.configure` first. It then resolves your project's configured answer language once, then decides which mode it's running in: if the agent executing it can call the `Agent` tool — the main session, or a subagent whose own tool list carries it — it runs **dispatcher mode**. If it's a one-shot context with no further fan-out capability (an expert job, or a subagent dispatched without `Agent`), it runs **agentless mode**, doing the same lookup itself because there's nowhere else to put it.
+You invoke `/lazy-wiki.query "<question>"`. Before anything else the skill finds the nearest directory at or above your working directory (within the checkout) that holds `.claude/lazy.settings.json`, and reads the wiki scopes declared there. If the file is missing or no scope is configured, the wiki counts as turned off in this project: the skill answers "The wiki is turned off in this project: no wiki scopes are configured.", recommends nothing, skips the remaining steps and stops. The question itself is not refused — when you still need an answer, it is answered from the sources directly instead of through the wiki. Otherwise it then resolves your project's configured answer language once, then decides which mode it's running in: if the agent executing it can call the `Agent` tool — the main session, or a subagent whose own tool list carries it — it runs **dispatcher mode**. If it's a one-shot context with no further fan-out capability (an expert job, or a subagent dispatched without `Agent`), it runs **agentless mode**, doing the same lookup itself because there's nowhere else to put it.
 
 ### Dispatcher mode
 
@@ -49,7 +49,7 @@ If no scope has a topic index on disk, or if no entry points are found, the skil
 ## Common adjustments
 
 - **Reading state badges.** If your scope's topic index lists a frontmatter key as a badge, entries carry it as `[<key>: <value>]` (for example `[spec_stage: draft]`). The badge travels with the entry point and the cited source, so a draft document is visibly a draft in the answer. Which keys appear is part of the scope's configuration; run `/lazy-wiki.configure` to change it.
-- **Progress ledger.** The skill announces its four steps — load wiki config, resolve entry points, gather answer, present answer and seed — and marks each one as it runs, so a skipped step shows up. A step with nothing to do reports an explicit outcome such as `no-scopes` or `no-entry-points`.
+- **Progress ledger.** The skill announces its four steps — load wiki config, resolve entry points, gather answer, present answer and seed — and marks each one as it runs, so a skipped step shows up. A step with nothing to do reports an explicit outcome such as `no-entry-points`; when no wiki scope is configured, the first step reports `no-scopes` and the other three are marked `skipped-wiki-off`.
 
 - **Multiple scopes.** If your project has several wiki scopes (e.g. one for source, one for docs), dispatcher mode runs a seeker per scope in parallel; agentless mode reads each scope's index in turn. Run `/lazy-wiki.configure` to add, edit, or remove scopes and their `topics_index` paths.
 - **Index out of date.** Both modes draw entry points only from `topics.md`. If a recently added node hasn't been indexed yet, it won't appear as an entry point. Run `/lazy-wiki.relink` to bring the index up to date, or wait for the next scheduled relink routine. `/lazy-wiki.relink` is the daemon-free way to do this in-session: it classifies and links every changed node, rebuilds `topics.md` once, and commits the result under your identity — useful when you don't run the runtime daemon, or want to force a refresh right before a query.

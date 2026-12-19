@@ -29,7 +29,7 @@ After making code changes, **always** verify in this order, with the scope the m
 | Before any commit | whole project (step 2) | local (step 3) |
 | Final gate (step 5) | whole project | whole suite |
 
-Every step goes through the wrappers — `chk-py` orchestrates the canonical pipeline (`pcf` + `toi` + `cmp` + `mypy` + `ruff` + `pylint`) in order with shared config, and `tst-py` applies the project's pytest args and venv; calling the underlying tools directly skips earlier phases and produces misleading findings. `-q` is mandatory on every invocation.
+Every step goes through the wrappers — `chk-py` orchestrates the canonical pipeline (`pcf` + `toi` + `cmp` + `mypy` + `ruff` + `pylint` + `pyc`) in order with shared config, and `tst-py` applies the project's pytest args and venv; calling the underlying tools directly skips earlier phases and produces misleading findings. `-q` is mandatory on every invocation.
 
 1. **Local check — lint + type-check each changed file**, after every task and every fix:
    ```bash
@@ -54,7 +54,7 @@ Do not run tests before lint and type-check are clean — typing errors mask tes
    ```
    Unlike steps 1-3, this one does not belong in the edit loop: it runs at the end of a logical piece of work, and is mandatory at the end of a full cycle of planned work. See `## Guideline review phase` below.
 
-5. **Final gate** — once, when the whole work is finished: `chk-py all -q` with no path and `tst-py -q` with no module argument, the whole project and the whole suite. It starts only when nothing is left open: the implementation is complete, the review has run as many rounds as the rule of the session or the job calls for, and every fix is done. Never after a single task, a single fix, or one review round, and never as a pre-commit step. A whole-suite run started while a finding or a defect is still open is wasted: the fix that follows invalidates it. Read the full output of both; a filtered view (`head`, `grep`, `tail`) hides failures in code the change reaches indirectly. Green means both exit 0; anything red keeps the work open and is reported with the failing names, never presented as passing or dismissed as pre-existing.
+5. **Final gate** — once, when the whole work is finished: `chk-py all -q` with no path and `tst-py -q` with no module argument, the whole project and the whole suite. It starts only when nothing is left open: the implementation is complete, the review has run as many rounds as the rule of the session or the job calls for, and every fix is done. Never after a single task, a single fix, or one review round, and never as a pre-commit step. A whole-suite run started while a finding or a defect is still open is wasted: the fix that follows invalidates it. Read the full output of both; a filtered view (`head`, `grep`, `tail`) hides failures in code the change reaches indirectly. Green means both exit 0 and every phase that ends with a summary line (`pcf`, `toi`, `mypy`) ends with `Success` — `pcf` reports its findings in the summary line, never in the exit status; anything red keeps the work open and is reported with the failing names, never presented as passing or dismissed as pre-existing.
    ```bash
    bash ./cli/chk-py all -q
    bash ./cli/tst-py -q
@@ -162,6 +162,18 @@ The spec-link rule is opt-in. `pcf`'s `spec-link` check reads the `pcf` setting 
 - Fast syntax / bytecode-compile check of every `.py` file under the given paths.
 - Phase `cmp` of `chk-py`, third in the `all` sequence; run alone as `chk-py cmp <path> -q` to confirm "this parses and compiles" without running the test suite or the heavy type-check phases.
 - Does NOT perform type checking, style linting, or import availability validation.
+- Writes no bytecode into the project tree: the compiled files go to a scratch directory that is removed afterwards.
+
+## Stray bytecode (pyc)
+
+Python keeps bytecode next to the code, in `__pycache__/`, unless `PYTHONPYCACHEPREFIX` sends it elsewhere. A synced working copy (Dropbox and the like) then carries that bytecode to every machine.
+
+- A call of Python with `-I` passes `-X pycache_prefix="$PYTHONPYCACHEPREFIX"`: `-I` ignores every `PYTHON*` variable, and without the flag the bytecode lands next to the code.
+- The project venv carries `00-lazy-python-bytecode.pth` in its `site-packages`, written by `cfg-py` and by `/lazy-python.install`: at every start of the venv's interpreter, `-I` included, it sets the bytecode prefix to `${XDG_CACHE_HOME:-$HOME/.cache}/python-bytecode` unless one is already set. A run of another interpreter is not covered; the `pyc` phase catches what it leaves.
+- Phase `pyc` of `chk-py`, last in the `all` sequence; run alone as `chk-py pyc -q`. It checks the whole project, whatever paths are given.
+- The phase fails on every `__pycache__` directory of the project outside `.git/`, `node_modules/`, the venv (`.venv/`, or `[tool.lazy-python].venv` when it lies inside the project), a directory git ignores as a whole, a nested repository or submodule, and the paths of `[tool.mypy].exclude`, `[tool.ruff].exclude`, `[tool.ruff].extend-exclude` and `[tool.pylint].ignore`. An entry without `/` matches a path component by name; an entry with `/` matches a project-relative path prefix.
+- The failure lists the directories and names the cause; with `PYTHONPYCACHEPREFIX` unset it also advises setting it. Fix the call that wrote them, then delete the directories.
+- `stray-pycache-check = false` under `[tool.lazy-python]` in `pyproject.toml` turns the phase off; absent or `true`, it runs.
 
 ## Type-only imports (toi)
 

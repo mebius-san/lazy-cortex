@@ -1,16 +1,16 @@
 ---
 chapter_type: block
-summary: Run integrity checks across a wiki scope, its terms dictionary, structure map, mirrors, and domain tree — with optional auto-repair.
-last_regen: 2026-12-09
+summary: "Run integrity checks across a wiki scope, its terms dictionary, structure map, mirrors, and domain tree — with optional auto-repair."
+last_regen: 2026-12-18
 no_diagram: true
 source_skills:
   - lazy-wiki.audit
-source_sha: 822c9d74b7f042ac9f4502733f24475ef5b840b4
-surface_sha: 913e03fc7c9529a8d43758815690a71dc2ff08b4cd794c7ea4120a246931c145
+source_sha: 18987ec8feaf6af4b5a53be1af809338f533c41d
+surface_sha: 401fad2954be03fc92dbb47a3ec95d0405ebc6fceea35028ccd1eca4650bba9d
 ---
 # Wiki integrity audit
 
-Over time a curated wiki drifts: See-also links point to renamed or deleted nodes, summaries go missing on newly added files, the topic index falls out of sync with actual tag usage, axes get mistyped, a document and the terms dictionary settle on different words for the same concept, or the project-structure map stops matching the tree it describes. The audit block gives you a read-only snapshot of every integrity problem across a scope — categorised by severity and annotated with the route that repairs each one. It writes nothing: running the repair is your move. When a scope mirrors a foreign repo, or the domain-spec tree is configured (or code carries `Domain(…)` blocks with no dictionary to validate them), the same run checks those too.
+Over time a curated wiki drifts: See-also links point to renamed or deleted nodes, summaries go missing on newly added files, the topic index falls out of sync with actual tag usage, axes get mistyped, a document and the terms dictionary settle on different words for the same concept, or the project-structure map stops matching the tree it describes. The audit block gives you a read-only snapshot of every integrity problem across a scope — categorised by severity and annotated with the route that repairs each one. It writes nothing: running the repair is your move. When a scope mirrors a foreign repo, or the domain-spec tree is configured (or code carries `Domain(…)` blocks with no dictionary to validate them), the same run checks those too. A whole-repo run also looks for leftovers of a scope you removed: curation still sitting in documents no scope covers, and a topic index no scope owns.
 
 `<wiki-cli>` stands for the wiki plugin's own `bin/lazycortex-wiki` file, `${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-wiki` — Claude Code substitutes the variable with the root the skill's plugin was loaded from, so there is nothing to look up. Outside a skill, use the install path that `~/.claude/plugins/installed_plugins.json` records for the plugin, or `plugins/claude/lazycortex-wiki/` in a checkout that authors it; never search the plugin cache directories for a copy. Every verb runs through the interpreter, `"${LAZYCORTEX_PYTHON:-python3}" <wiki-cli> <verb>`: the file carries no exec bit and is not on `PATH`. `<core-cli>` names the same kind of file for the core plugin — its own `bin/lazycortex-core`, located through the install path the registry records for `lazycortex-core` (or its checkout directory), run through the same interpreter, `"${LAZYCORTEX_PYTHON:-python3}" <core-cli> <verb>`.
 
@@ -28,13 +28,14 @@ Over time a curated wiki drifts: See-also links point to renamed or deleted node
 - When a wiki scope's own `exclude_paths` ends up swallowing everything its `paths` admits — the audit catches a scope that has quietly stopped indexing anything.
 - When a mirrored scope's clone is stale, missing, or carries local edits a sync would overwrite.
 - When the domain-spec tree (`docs/domains/` by default) is missing a group's gloss, carries a doc for a group the dictionary no longer lists, or its hashes are stale against the code.
+- After removing a wiki scope — documents it used to cover can keep their summaries, tags and See-also blocks, and its topic index can stay on disk; a whole-repo audit reports both as fixable `retired-node` and `retired-index` findings.
 - Before committing a milestone where you want the wiki, and its companion trees, in a clean state.
 
 ## How it fits together
 
 You invoke `/lazy-wiki.audit` with an optional scope id. Omit the id and the skill audits every scope configured in your project. The run has three phases and ends at its report — nothing is ever written.
 
-**Phase 1 — the core audit.** Read-only: `"${LAZYCORTEX_PYTHON:-python3}" <wiki-cli> doctor` prints per-scope findings grouped by severity, tagging each one the CLI can repair, and ends with a grand-total count. This is also where the mirror checks and, when `wiki.domains` is configured, the domain-tree checks are printed — both report-only. If the scope id you name is unknown, or no scopes are configured at all, the command exits non-zero and the skill stops there rather than proceeding to later phases.
+**Phase 1 — the core audit.** Read-only: `"${LAZYCORTEX_PYTHON:-python3}" <wiki-cli> doctor` prints per-scope findings grouped by severity, tagging each one the CLI can repair, and ends with a grand-total count. This is also where the mirror checks and, when `wiki.domains` is configured, the domain-tree checks are printed — both report-only. A whole run (no scope id) additionally prints a repo-level `retired` section covering what a removed scope left behind. If the scope id you name is unknown, or an audit fails, the command exits non-zero and the skill stops there rather than proceeding to later phases. With no scopes configured the command still exits 0 — only the `retired` and `domains` sections can then carry findings — and the audit carries on to the later phases.
 
 **Phase 2 — terms scopes and the structure map.** Neither has a CLI of its own for most of what it checks, so this phase mostly reads `lazy.settings.json` directly. The dictionary is a directory with one markdown file per term — the term on the file's title line, its definition below. For each configured terms scope the audit checks two things. The first is format and configuration, judged by reading: a dictionary directory that does not exist yet (reported as `INFO` — it appears with the first term), a scope that still carries a legacy single-file dictionary and so was never migrated, overlapping scope globs, a missing terms-scan routine or one whose `path_filter` no longer matches the scope's `paths`, term files whose names don't match their titles, two files differing only in letter case, definitions longer than three lines or split into two paragraphs, and documents that still carry a leftover `## Terms` section. The second is meaning, dispatched to the terms curator in report mode, which returns divergence / missing / duplicate / dead findings without writing anything. The project-structure map gets similar treatment, with one exception: whether the three scan routines' watch filtering still matches what the map requires is not judged by reading — it's run through a dedicated CLI check that fails outright on drift, because the cost of getting it wrong is unbounded (a routine with no filtering dispatches one expert job per changed path instead of one per changed directory, and a single large refactor commit can burn a whole evening's budget). Everything else about the structure section — configuration and the map-versus-tree comparison — stays read-and-judge and writes nothing. Either sub-check is skipped with a stated reason when nothing is configured (`no-terms-scopes`, `no-structure`).
 
@@ -53,6 +54,8 @@ Applying a fix only touches the lines that need it — the rest of a node's See-
 ## Findings, fixable vs report-only
 
 **Repaired by `"${LAZYCORTEX_PYTHON:-python3}" <wiki-cli> doctor --apply`:** `orphan-topic` and `index-desync` rebuild the topic index; `index-stale` rebuilds it too, specifically for a topics-index entry whose linked file is gone or a tagged node the index never links — the pair a folder rename produces; `see-also-path-base` rewrites a See-also link written against a non-canonical path form; `broken-see-also` drops a dead link; `stale-gloss` refreshes an outdated gloss.
+
+**Also repaired, by a run without a scope id:** `retired-node` and `retired-index`, reported in the repo-level `retired` section of a whole-repo audit. `retired-node` is a document no scope covers any more that still carries curation from a removed scope; the repair strips that curation. `retired-index` is a topics index no scope owns; the repair deletes it. Run `"${LAZYCORTEX_PYTHON:-python3}" <wiki-cli> doctor --apply` with no scope id for these — naming a scope does not reach them. As with the other fixable findings, the changes are left uncommitted in the worktree, and the `lazy-wiki.doctor-apply` routine runs the same command with `--commit`.
 
 **Report-only** — the right fix depends on your intent, so the skill surfaces the problem and names a route rather than rewriting content for you:
 
@@ -83,7 +86,8 @@ Applying a fix only touches the lines that need it — the rest of a node's See-
 - **A scope reports `scope-self-nullified`** — an `exclude_paths` glob you added is covering everything the scope's `paths` admit. The finding won't tell you how many files that wakes — narrow or drop that glob via `/lazy-wiki.configure` once you're sure that's what you want.
 - **`docs/structure.md` shows up as a finding in its own scope** — the map has no frontmatter to defend itself against being curated as an ordinary node. The exclusion belongs to the whole vault, not one scope: add `docs/structure.md` to `wiki.exclude` via `/lazy-wiki.configure vault` rather than excluding it scope by scope.
 - **A `legacy` terms finding on a document** — the document still carries a `## Terms` section the dictionary directory has replaced; queue one curator job for it with the `terms-sweep` route above rather than deleting the lines by hand.
-- **If the scope id you pass is not in `lazy.settings.json`** — the command exits non-zero and the skill surfaces the error without proceeding to the presentation or apply phases.
+- **A `retired-node` or `retired-index` finding after removing a scope** — run `"${LAZYCORTEX_PYTHON:-python3}" <wiki-cli> doctor --apply` without a scope id, or wait for the daily `lazy-wiki.doctor-apply` routine; the first strips the leftover curation from documents no scope covers, the second deletes the orphaned topics index.
+- **If the scope id you pass is not in `lazy.settings.json`** — the command exits non-zero and the skill surfaces the error without proceeding to the presentation or apply phases. A repo with no scopes configured at all is not an error: the audit exits 0 and reports only the `retired` and `domains` sections.
 
 ## See also
 

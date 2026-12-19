@@ -115,8 +115,8 @@ DEFAULT_OVERRIDES: dict[str, dict[str, bool]] = {
   '**/tests/**/test_*.py': { 'check_assert': False, 'check_magic_literal': False },
 }
 
-# Values of the `init_export_style` setting: a package init exports only through wildcard imports, or only
-# through explicit name imports listed in `__all__`.
+# Layouts the `init_export_style` setting lists: a package init exports through wildcard imports, or through
+# explicit name imports listed in `__all__`.
 INIT_EXPORT_WILDCARD = 'wildcard'
 INIT_EXPORT_EXPLICIT = 'explicit'
 INIT_EXPORT_STYLES = ( INIT_EXPORT_WILDCARD, INIT_EXPORT_EXPLICIT )
@@ -175,8 +175,9 @@ DEFAULT_CONFIG = {
   # empty means autodetect a single top-level package (root or src/), and when neither
   # yields a name both project-import checks are disabled.
   'project_package': '',
-  # populated from [tool.pcf] init_export_style: how a package `__init__.py` exports names, one of
-  # INIT_EXPORT_STYLES; empty leaves both the wildcard and the explicit layout legal.
+  # populated from [tool.pcf] init_export_style: the layouts a package `__init__.py` may export names in, a list
+  # drawn from INIT_EXPORT_STYLES or one of them as a string; an absent key or an empty string leaves both layouts
+  # legal, while an empty list is reported.
   'init_export_style': '',
   # per-path overrides, see DEFAULT_OVERRIDES
   'overrides': DEFAULT_OVERRIDES,
@@ -1469,8 +1470,9 @@ class ImportFormatAnalyzer(ast.NodeVisitor):
     file_path: Path of the analyzed file.
     project_package: First-party package name used to classify project imports.
     project_root: Directory holding `pyproject.toml`.
-    init_export_style: The one export layout the project asks of a package init, `wildcard` or `explicit`; empty
-      when both are legal.
+    init_export_styles: The export layouts the project allows a package init, drawn from `wildcard` and
+      `explicit`; `None` when the project sets none and both are legal. An empty tuple or an unknown entry is
+      reported as a finding.
     all_line: Line of the module's `__all__` assignment, plain or annotated; `None` when there is none.
     own_imports: Imports from the package's own modules, one dot away, collected in a package init from the top
       level of the file, the inside of every compound statement there included, but never from the body of a
@@ -1505,7 +1507,7 @@ class ImportFormatAnalyzer(ast.NodeVisitor):
                file_path: str | None = None,
                project_package: str = '',
                project_root: str = '',
-               init_export_style: str = '') -> None:
+               init_export_styles: tuple[str, ...] | None = None) -> None:
     """
     Initialize the import format analyzer.
 
@@ -1519,8 +1521,8 @@ class ImportFormatAnalyzer(ast.NodeVisitor):
         package only when its path relative to that root starts inside the package directory (at the root or
         under `src/`); when empty, the package location is found from the first path segment named after the
         package, anywhere in the path.
-      init_export_style: the one way a package `__init__.py` may export names, `wildcard` or `explicit`; empty
-        leaves both legal.
+      init_export_styles: the layouts a package `__init__.py` may export names in, drawn from `wildcard` and
+        `explicit`; `None` leaves both legal, while an empty tuple or an unknown entry is reported as a finding.
     """
     # raw source lines: the AST drops blank lines, and the separation checks count them
     self.source_lines = source_lines
@@ -1537,8 +1539,8 @@ class ImportFormatAnalyzer(ast.NodeVisitor):
     # the directory holding pyproject.toml; a file belongs to the package only below its root there
     self.project_root = project_root
 
-    # the one export layout the project asks of a package init, empty when both are legal
-    self.init_export_style = init_export_style
+    # the export layouts the project allows a package init, `None` when both are legal
+    self.init_export_styles = init_export_styles
 
     # where the module assigns `__all__`, when it does
     self.all_line: int | None = None
@@ -2628,36 +2630,42 @@ class ImportFormatAnalyzer(ast.NodeVisitor):
 
   def _check_init_export_style(self) -> None:
     """
-    Check that a package init exports names the one way the project asks for.
+    Check that a package init exports names only in the layouts the project allows.
+
+    A layout list that is empty or names an unknown layout is reported as a finding instead of disabling the check.
     """
 
     # Domain(pytool.import-discipline):
     # # How a package hands out its names
-    # A package may hand out the names of its modules in two ways: by taking everything each module exports, or by
-    # importing each name explicitly and listing the public names itself. Both ways are legal unless the project
-    # settles on one. A project that settles on the first way accepts no explicit import of a name from the
-    # package's own modules and no hand-written list of public names. A project that settles on the second way
-    # accepts no take-everything import, and a package that imports names from its own modules must carry the
-    # list of public names. An import counts as taken from the package's own modules only when it is written
-    # relative to the package itself, and never when it is guarded as needed for type checking alone. Imports
-    # from anywhere outside the package, a parent package included, are not part of the hand-out and are judged
-    # by neither way. An import from the package's own modules counts wherever it stands at the top level of the
-    # file, also inside any compound construct there, including the fallback of a type-only guard; an
-    # import made inside a function or a class is not part of the hand-out, and neither is a list of public names
-    # written there. A setting
-    # that names neither way, a value that is no text included, is reported on every package, so a misspelt
-    # value never switches the rule off in silence.
+    # A package may hand out the names of its modules in two layouts: taking everything each module exports, or
+    # importing the names explicitly and listing the public names by hand. The project setting lists the layouts it
+    # allows, one or both; without the setting both are legal. A package passes when every layout it uses is
+    # listed, so listing both accepts a package that mixes them. Where taking everything is not allowed, each
+    # take-everything import from the package's own modules is reported. Where importing names explicitly is not
+    # allowed, each explicit import of a name from the package's own modules and the hand-written list of public
+    # names are reported. Where the explicit layout is allowed, a package that imports names from its own modules
+    # must carry the list of public names. An empty list of layouts, or any value other than the two layouts, one
+    # that is not text included, is reported once per package, so a misspelt value never switches the rule off in
+    # silence.
+    # An import counts as taken from the package's own modules only when it is written relative to the package
+    # itself, and never when it sits in the guarded block meant for type checking alone. Imports from anywhere
+    # outside the package, a parent package included, are not part of the hand-out and are judged by neither
+    # layout. An own-module import counts wherever it stands at the top level of the file, also inside compound
+    # constructs and in the else branch of a type-only guard; an import made inside a function or a class is not
+    # part of the hand-out, and neither is a list of public names written there.
 
-    # guard: only a package init is judged, and only when the project settled on one layout
-    if not self.is_init_file or not self.init_export_style:
+    # guard: only a package init is judged, and only when the project listed its layouts
+    if not self.is_init_file or self.init_export_styles is None:
       return
 
-    # guard: a value naming no known layout is reported instead of being read as "no rule"
-    if self.init_export_style not in INIT_EXPORT_STYLES:
+    # guard: a list naming no layout, or an unknown one, is reported instead of being read as "no rule"
+    unknown = [ style for style in self.init_export_styles if style not in INIT_EXPORT_STYLES ]
+    if unknown or not self.init_export_styles:
       self.issues.append(Finding(
         1,
         CheckId.IMPORT_FORM,
-        f"unknown init_export_style {self.init_export_style!r}; expected one of {', '.join(INIT_EXPORT_STYLES)}"
+        f"unknown init_export_style {list(self.init_export_styles)!r}; "
+        f"expected a list drawn from {', '.join(INIT_EXPORT_STYLES)}"
       ))
       return
 
@@ -2665,38 +2673,41 @@ class ImportFormatAnalyzer(ast.NodeVisitor):
     named = sorted(
       node.lineno for node in self.own_imports if not any(alias.name == '*' for alias in node.names)
     )
+    allowed = ', '.join(repr(style) for style in INIT_EXPORT_STYLES if style in self.init_export_styles)
 
-    # a wildcard project takes no explicit name import from the package's own modules and no `__all__`
-    if self.init_export_style == INIT_EXPORT_WILDCARD:
+    # without the explicit layout, no explicit name import from the package's own modules and no `__all__`
+    if INIT_EXPORT_EXPLICIT not in self.init_export_styles:
       for lineno in named:
         self.issues.append(Finding(
           lineno,
           CheckId.IMPORT_FORM,
-          "package exports go through 'from .submodule import *' (init_export_style = 'wildcard')"
+          f"package exports go through 'from .submodule import *' (init_export_style allows {allowed})"
         ))
       if self.all_line is not None:
         self.issues.append(Finding(
           self.all_line,
           CheckId.IMPORT_FORM,
-          "'__all__' is not written in a package init (init_export_style = 'wildcard')"
+          f"'__all__' is not written in a package init (init_export_style allows {allowed})"
         ))
-      return
 
-    # an explicit project takes no wildcard, and names imported from the package's own modules need `__all__`
-    for node in self.own_imports:
-      # an import that names what it takes is the layout asked for, so only the rest is reported
-      if node.lineno in named:
-        continue
-      self.issues.append(Finding(
-        node.lineno,
-        CheckId.IMPORT_FORM,
-        "package exports go through explicit name imports and '__all__' (init_export_style = 'explicit')"
-      ))
-    if named and self.all_line is None:
+    # without the wildcard layout, no wildcard import from the package's own modules
+    if INIT_EXPORT_WILDCARD not in self.init_export_styles:
+      for node in self.own_imports:
+        # an import that names what it takes is the explicit layout, judged below
+        if node.lineno in named:
+          continue
+        self.issues.append(Finding(
+          node.lineno,
+          CheckId.IMPORT_FORM,
+          f"package exports go through explicit name imports and '__all__' (init_export_style allows {allowed})"
+        ))
+
+    # with the explicit layout allowed, names imported from the package's own modules need `__all__`
+    if INIT_EXPORT_EXPLICIT in self.init_export_styles and named and self.all_line is None:
       self.issues.append(Finding(
         named[0],
         CheckId.IMPORT_FORM,
-        "a package init that imports names must list them in '__all__' (init_export_style = 'explicit')"
+        f"a package init that imports names must list them in '__all__' (init_export_style allows {allowed})"
       ))
 
 
@@ -7195,16 +7206,23 @@ def analyze_file(path: str, config: dict | None = None) -> list[Finding]:
   project_root_raw = config.get('_project_root')
   project_root = project_root_raw if isinstance(project_root_raw, str) else None
 
-  # the export layout asked of a package init; a value that is no string names no layout and is reported as such
+  # the export layouts allowed a package init: a list, or one layout as a string; an entry that is no string
+  # names no layout and is reported as such
   export_style_raw = config.get('init_export_style', '')
-  export_style = export_style_raw if isinstance(export_style_raw, str) else repr(export_style_raw)
+  export_styles: tuple[str, ...] | None
+  if export_style_raw == '':
+    export_styles = None
+  elif isinstance(export_style_raw, list):
+    export_styles = tuple(style if isinstance(style, str) else repr(style) for style in export_style_raw)
+  else:
+    export_styles = ( export_style_raw if isinstance(export_style_raw, str) else repr(export_style_raw), )
 
   # each analyzer is opt-out through its own config key
   if config.get('check_imports', True):
     import_analyzer = ImportFormatAnalyzer(
       source_lines, is_init_file = is_init_file, file_path = path,
       project_package = resolve_project_package(config), project_root = project_root or '',
-      init_export_style = export_style,
+      init_export_styles = export_styles,
     )
     import_analyzer.visit(tree)
     all_issues.extend(import_analyzer.analyze())

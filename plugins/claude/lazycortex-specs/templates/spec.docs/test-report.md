@@ -12,7 +12,7 @@ wiki_pinned_topics:
 <!-- The working journal of a release's test runs, one `#### build <k>` entry per run: the verdict against the plan's exit criteria, the defects found, what stayed open, and the log of every step, written for the operator during execution and never after the fact. A new run's entry goes first, right under this title, and earlier entries stay below it unchanged. What was to be tested lives in the sibling test-plan, and no plugin path, plugin version or environment variable belongs anywhere in this journal. -->
 
 ## Verdict
-<!-- The evaluation of the run against the plan's exit criteria, each shown by what the deployed product did. One line per criterion: met or not, with the evidence in plain words — what was checked and how it ended —, never a bare tool name, an internal step name or raw command output in place of a result. The defects behind an unmet criterion live in Defects. -->
+<!-- The evaluation of the run against the plan's exit criteria, each shown by what the running product did. One line per criterion: met or not, with the evidence in plain words — what was checked and how it ended —, never a bare tool name, an internal step name or raw command output in place of a result. The defects behind an unmet criterion live in Defects. -->
 
 ## Defects
 <!-- The defects the run found. One bullet per defect: the occurrence, its nature, and its status. A problem of the run itself, not of the product, lives in Unresolved problems. -->

@@ -568,6 +568,40 @@ def strip_owned_h1_sections(
   return "".join(body[s:e] for s, e in keep_ranges)
 
 
+def strip_sections_by_id(body: str, section_ids: set[str]) -> str:
+  """
+  Remove the owned H1 sections whose section id is in `section_ids`, keeping every other byte.
+
+  Guarantees:
+    - Only an H1 section whose first content line is a well-formed `#expert/<name>/<section-id>` tag with its section
+      id in the set is removed, heading, tag and content together.
+    - `# History`, untagged sections, foreign tagged sections and every other byte stay as they are.
+
+  Args:
+    body: Document body (no frontmatter).
+    section_ids: The section ids, the second part of an ownership tag, whose sections are removed.
+
+  Returns:
+    `body` without the matching owned sections; unchanged when none matches.
+  """
+
+  # Contract:
+  # Only an H1 section whose first content line is a well-formed `#expert/<name>/<section-id>` tag with its section
+  # id in the set is removed, heading, tag and content together; `# History`, untagged sections, foreign tagged
+  # sections and every other byte stay as they are.
+
+  # every owned section named in the set is dropped; the spans between and around them stay byte for byte
+  keep_ranges: list[tuple[int, int]] = []
+  cursor = 0
+  for start, end, _title, _heading in _enumerate_h1_spans(body):
+    owner = _owner_of_section(body[start:end][len(_heading_line_for(start, end, body)):])
+    if owner is not None and owner[1] in section_ids:
+      keep_ranges.append(( cursor, start ))
+      cursor = end
+  keep_ranges.append(( cursor, len(body) ))
+  return "".join(body[s:e] for s, e in keep_ranges)
+
+
 def strip_discussion(body: str) -> str:
   """
   Remove every discussion block of a report from `body`.

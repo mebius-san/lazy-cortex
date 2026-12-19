@@ -64,7 +64,6 @@ _SUB_JOB_RULES = "job-rules"
 _SUB_JOB_INPUT = "job-input"
 _SUB_MIGRATE_RELEASE_RULES = "migrate-release-rules"
 _SUB_RELEASE_SCAFFOLD = "release-scaffold"
-_SUB_RELEASE_DEPLOY = "release-deploy"
 _SUB_RELEASE_PUBLISH = "release-publish"
 _SUB_COHERENCE_APPLY = "coherence-apply"
 _SUB_COHERENCE_DISMISS = "coherence-dismiss"
@@ -86,6 +85,8 @@ _SUB_MIGRATE_REVIEW_CLASS = "migrate-review-class"
 _SUB_MIGRATE_REQUESTS = "migrate-requests"
 _SUB_MIGRATE_PLAN_VALIDATORS = "migrate-plan-validators"
 _SUB_MIGRATE_SPEC_TOOLS = "migrate-spec-tools"
+_SUB_MIGRATE_RELEASE_DEPLOY = "migrate-release-deploy"
+_SUB_MIGRATE_RELEASE_RETEST = "migrate-release-retest"
 _SUB_MIGRATE_PLAN_CONTEXT = "migrate-plan-context"
 _SUB_MIGRATE_PLAYBOOK_NAMES = "migrate-playbook-names"
 _SUB_MIGRATE_SOURCE_LINKS = "migrate-source-links"
@@ -97,6 +98,7 @@ _SUB_MIGRATE_REPORT_ORDER = "migrate-report-order"
 _SUB_MIGRATE_WRITER_CONTEXT = "migrate-writer-context"
 _SUB_MIGRATE_JOURNAL_PLAYBOOK = "migrate-journal-playbook"
 _SUB_MIGRATE_PLAN_DESIGN_VALIDATORS = "migrate-plan-design-validators"
+_SUB_MIGRATE_PLAN_ARCHITECT_VALIDATOR = "migrate-plan-architect-validator"
 _SUB_CANCEL_SWEEP = "cancel-sweep"
 _SUB_MIGRATE_JOURNALS = "migrate-journals"
 _SUB_DOCTOR = "doctor"
@@ -105,6 +107,9 @@ _SUB_LOCKIT_KEYS = "lockit-keys"
 _SUB_BUG_CANDIDATES = "bug-candidates"
 _SUB_KNOWN_DEFECTS = "known-defects"
 _SUB_MIGRATE_DEFECT_CHOICES = "migrate-defect-choices"
+_SUB_MIGRATE_DEFECT_LINKS = "migrate-defect-links"
+_SUB_ATTACHMENT_PLACE = "attachment-place"
+_SUB_MIGRATE_ATTACHMENT_FOLDERS = "migrate-attachment-folders"
 # waiver: usage string -- help text printed to stderr; not a domain constant
 _USAGE = (
     "usage: lazycortex-specs <subcommand> [args...]\n"
@@ -123,6 +128,8 @@ _USAGE = (
     "  gate-tick <asset_note> [--today YYYY-MM-DD]   clear finished job markers, run structural note-check\n"
     "  land-result <job_dir> <asset_dir> [--target <doc>]\n"
     "                                  put one finished job's result/ in place and commit it\n"
+    "  attachment-place               read {document, body, names} JSON on stdin, print where each attachment\n"
+    "                                  sits and the body with its links rewritten, as land-result places them\n"
     "  collect-tick [--repo DIR]      sweep the job-marker sidecar, gate-tick every recorded note\n"
     "  scaffold-asset <product> <type> <slug> [--doc <name>:<type> ...] [--path <dir>]\n"
     "                                  deterministic scaffold of a new asset folder\n"
@@ -201,9 +208,12 @@ _USAGE = (
     "                                  or test job, outermost layer first\n"
     "  job-input <release-note> --label Build|Test [--continuation] [--build N] [--plan-waived]\n"
     "            [--source PATH]... [--context PATH]...\n"
-    "                                  print the dispatch-job bundle of a release's Build or Test job, or of a\n"
-    "                                  continuation of either: expert, payload, protocols, source, context and\n"
-    "                                  inline context; exits 1 with the reason where the job must not be queued\n"
+    "  job-input <change-note> --label 'Cascade design'|'Cascade check'|'Cascade test-plan' --target TOKEN\n"
+    "            [--source PATH]... [--context PATH]...\n"
+    "                                  print the dispatch-job bundle of a release's Build or Test job, of a\n"
+    "                                  continuation of either, or of a change's cascade job into one target:\n"
+    "                                  expert, payload, protocols, source, context and inline context; exits 1\n"
+    "                                  with the reason where the job must not be queued\n"
     "  release-scaffold <product-key> --bump <part> | --refresh <release-note> [--no-architecture]\n"
     "                 | --include <release-note> <asset-note>... | --defer <release-note> <asset-note>...\n"
     "  bug-candidates [--slug <slug>] [--cwd DIR]\n"
@@ -212,10 +222,8 @@ _USAGE = (
     "                                  into an open release\n"
     "  known-defects <release-note> [--cwd DIR]\n"
     "                                  check the known-defect marks of the release's current test run\n"
-    "  release-deploy <release-note> <staging|production> [--build <k>]\n"
-    "                                  run one deploy target of the release's product and journal the outcome\n"
-    "  release-publish <release-note>  the Publish tick: deploy to production when declared, release the carried\n"
-    "                                  assets, tag them, write the manifest, one commit\n"
+    "  release-publish <release-note>  the Publish tick: release the carried assets, tag them, write the\n"
+    "                                  manifest, one commit\n"
     "  coherence-apply <job_dir> [--history-note <note> --history-line <line> --history-date <day>]\n"
     "                                  hang a coherence check's conflicts as callouts on the folder-notes and,\n"
     "                                  when asked, record the check's history line in the note, one commit\n"
@@ -274,6 +282,14 @@ _USAGE = (
     "                                  and tools from products' asset types, and data-report / docs-report\n"
     "                                  review classes no document uses (no commit); --check exits 0 when\n"
     "                                  anything would change, 1 when nothing would, 2 on failure\n"
+    "  migrate-release-deploy [--dry-run | --check] [--cwd DIR]\n"
+    "                                  drop release.deploy and release.test from products' settings and the\n"
+    "                                  Deploy staging rows from release notes (no commit); --check exits 0 when\n"
+    "                                  anything would change, 1 when nothing would, 2 on failure\n"
+    "  migrate-release-retest [--dry-run | --check] [--cwd DIR]\n"
+    "                                  drop the unticked Rebuild rows from release notes, so their coordinator\n"
+    "                                  hangs Test for a test reason (no commit); --check exits 0 when anything\n"
+    "                                  would change, 1 when nothing would, 2 on failure\n"
     "  migrate-plan-context [--dry-run | --check] [--cwd DIR]\n"
     "                                  add the context_from_verbs field to the code-plan review classes, scoped\n"
     "                                  ones included, that lack it (no commit); --check exits 0 when a class\n"
@@ -336,6 +352,14 @@ _USAGE = (
     "                                  rewrite the unticked bug proposals of the newest entry of a test report\n"
     "                                  under review to the catalog-wide search and the new choice lines (no\n"
     "                                  commit); --check exits 0 when a report would change, 1 when none would\n"
+    "  migrate-defect-links [--dry-run | --check] [--cwd DIR]\n"
+    "                                  add the bug's link to every bug link or reopen proposal of a test report\n"
+    "                                  under review that lacks one (no commit); --check exits 0 when a report\n"
+    "                                  would change, 1 when none would\n"
+    "  migrate-attachment-folders [--dry-run | --check] [--cwd DIR]\n"
+    "                                  move every flat non-markdown attachment of the catalog into its owner's\n"
+    "                                  attachment folder and rewrite the links to it (no commit); --check exits\n"
+    "                                  0 when a file would move, 1 when none would\n"
     "  cancel-sweep [--dry-run | --check] [--cwd DIR]\n"
     "                                  apply the cancel cascade to cancelled assets whose documents an earlier\n"
     "                                  version left behind, one commit per asset; --check exits 0 when an asset\n"
@@ -393,7 +417,6 @@ _ROUTES: dict[str, tuple[str, str]] = {
     _SUB_JOB_RULES: ( "job_rules", _MAIN ),
     _SUB_JOB_INPUT: ( "job_input", _MAIN ),
     _SUB_RELEASE_SCAFFOLD: ( "release_scaffold", _MAIN ),
-    _SUB_RELEASE_DEPLOY: ( "release_deploy", _MAIN ),
     _SUB_RELEASE_PUBLISH: ( "release_publish", _MAIN ),
     _SUB_COHERENCE_APPLY: ( "coherence", "main_apply" ),
     _SUB_COHERENCE_DISMISS: ( "coherence", "main_dismiss" ),
@@ -415,6 +438,8 @@ _ROUTES: dict[str, tuple[str, str]] = {
     _SUB_MIGRATE_REQUESTS: ( "request_migrate", _MAIN ),
     _SUB_MIGRATE_PLAN_VALIDATORS: ( "plan_validators_migrate", _MAIN ),
     _SUB_MIGRATE_SPEC_TOOLS: ( "spec_tools_migrate", _MAIN ),
+    _SUB_MIGRATE_RELEASE_DEPLOY: ( "release_deploy_migrate", _MAIN ),
+    _SUB_MIGRATE_RELEASE_RETEST: ( "release_retest_migrate", _MAIN ),
     _SUB_MIGRATE_PLAN_CONTEXT: ( "plan_context_migrate", _MAIN ),
     _SUB_MIGRATE_PLAYBOOK_NAMES: ( "playbook_names_migrate", _MAIN ),
     _SUB_MIGRATE_SOURCE_LINKS: ( "source_link_migrate", _MAIN ),
@@ -427,6 +452,7 @@ _ROUTES: dict[str, tuple[str, str]] = {
     _SUB_MIGRATE_WRITER_CONTEXT: ( "writer_context_migrate", _MAIN ),
     _SUB_MIGRATE_JOURNAL_PLAYBOOK: ( "journal_playbook_migrate", _MAIN ),
     _SUB_MIGRATE_PLAN_DESIGN_VALIDATORS: ( "plan_design_validators_migrate", _MAIN ),
+    _SUB_MIGRATE_PLAN_ARCHITECT_VALIDATOR: ( "plan_design_validators_migrate", "main_architect" ),
     _SUB_CANCEL_SWEEP: ( "cancel_sweep", _MAIN ),
     _SUB_MIGRATE_JOURNALS: ( "seed_doc", "main_journals" ),
     _SUB_DOCTOR: ( "spec_doctor", _MAIN ),
@@ -435,6 +461,9 @@ _ROUTES: dict[str, tuple[str, str]] = {
     _SUB_BUG_CANDIDATES: ( "bug_candidates", _MAIN ),
     _SUB_KNOWN_DEFECTS: ( "known_defects", _MAIN ),
     _SUB_MIGRATE_DEFECT_CHOICES: ( "defect_choices_migrate", _MAIN ),
+    _SUB_MIGRATE_DEFECT_LINKS: ( "defect_links_migrate", _MAIN ),
+    _SUB_ATTACHMENT_PLACE: ( "land_result", "main_attachment_place" ),
+    _SUB_MIGRATE_ATTACHMENT_FOLDERS: ( "attachment_folders_migrate", _MAIN ),
 }
 
 

@@ -1,6 +1,6 @@
 ---
 chapter_type: block
-summary: Per-project overlay guidelines under docs/guidelines/data/ refine the YAML, JSON and TOML canon; install scaffolds them and they win on conflict.
+summary: "Per-project overlay guidelines under docs/guidelines/data/ refine the YAML, JSON and TOML canon; install scaffolds them and they win on conflict."
 diagram_spec:
   anchor: "How an overlay is read"
   request: "Flow of guideline layers from the plugin canon through the project overlay, the project rules and CLAUDE.md, showing each later layer overriding the earlier one, with install scaffolding the overlay stubs once and the reviewer and writer agents reading the layers"
@@ -9,9 +9,9 @@ source_skills:
   - lazy-data.yaml-guidelines
   - lazy-data.json-guidelines
   - lazy-data.toml-guidelines
-last_regen: 2026-12-09
-source_sha: 8ad72feda85dd0966b9e7067577a6281904f9dcd
-surface_sha: 569d320b2d56804d5bd41649fb5779364d4da1b4c4924364226226cbd728af7a
+last_regen: 2026-12-17
+source_sha: 12cb59ea7c664cc888564ce039b7416d002b8f26
+surface_sha: 556d5b5f4a3e577da445384e5b39ae7b68d173031e262c3146c867e5cd6d30a3
 ---
 
 # Project overlays

@@ -1,6 +1,6 @@
 ---
 chapter_type: block
-summary: Install syncs one starter template per data format into .claude/templates/data/ and registers it, so a new data file starts from the canon's skeleton.
+summary: "Install syncs one starter template per data format into .claude/templates/data/ and registers it, so a new data file starts from the canon's skeleton."
 diagram_spec:
   anchor: "How a template reaches a new file"
   request: "Flow showing /lazy-data.install syncing the six format templates into .claude/templates/data/ and registering their globs with lazy-core.scaffold, then a new data file matching a glob being started from its template"
@@ -12,7 +12,7 @@ source_skills:
   - data/json5-template.json5
   - data/jsonl-template.jsonl
   - data/scaffold.entries.json
-last_regen: 2026-12-09
+last_regen: 2026-12-17
 source_sha: 3a9c67460f2c9c5f69c8927e4439e20a61383492
 surface_sha: 57fe27e04448d87049ab32d39be827f725177fb49cad84b2ce9d835679499342
 ---
@@ -47,6 +47,8 @@ The step reports one line per template with a copy state, then the registry outc
 - `refreshed` — the copy differed and was overwritten from the shipped source.
 - `protected` — the target is write-protected and was left alone.
 - `failed` — the write did not verify.
+
+After the per-template lines comes the registry outcome, one of `registered`, `unchanged`, `created-and-registered`, `none`, `collision` or `error`. The step has succeeded only when that outcome is printed.
 
 The templates belong to the plugin. Install overwrites a differing copy without asking, so do not tailor them in place: a change there is lost on the next install. Project-specific rules for how your data files should look belong in the overlays under `docs/guidelines/data/`, which install scaffolds as stubs and never overwrites.
 

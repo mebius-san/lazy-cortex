@@ -67,6 +67,7 @@ Wrong — two members on one line, a space before a colon:
 ### Line length, blank lines, whitespace (`line-length`, `blank-lines`, `whitespace`)
 
 - At most `max_line_length` characters — the limit `"${LAZYCORTEX_PYTHON:-python3}" <data-cli> config-get dcf --key max_line_length` prints (`<data-cli>` is the plugin's `bin/lazycortex-data` file under the root `"${LAZYCORTEX_PYTHON:-python3}" cli/cortex/lazy_data_locator.py root lazycortex-data` prints); a line whose overflow is one unbreakable token is accepted.
+- In JSON, JSONC and JSON Lines a line that holds one string value and nothing else — an optional `"key": `, the string, an optional comma — is accepted at any length: JSON cannot wrap a string. A line with a second value, a bracket or a comment is measured as usual. JSON5 gets no such exception, because it can continue a string over a line break.
 - Exactly one blank line separates two logical blocks. Two blank lines in a row never occur, the file never starts with one, and none stands directly before a line that closes a bracket.
 - No trailing whitespace. The file ends with exactly one newline.
 - The content of a JSON5 string continued over a line break is the author's own layout and is not checked.
@@ -79,6 +80,6 @@ JSON and JSON Lines have no comments. JSONC and JSON5 comments follow `lazy-data
 
 ## AI output contract
 
-- A touched file is brought fully clean: every finding `chk-data` reports in it is fixed, whether or not the change introduced it.
+- The whole project is left clean: every finding `chk-data` reports in any file is fixed, or waived with a real reason where its check allows a waiver, whether or not the change opened that file or introduced the finding. Outside a data file that code writes, a finding stays only on the operator's direct order, never on the decision of whoever does the work. A finding in a data file that code writes may stay unfixed: a hand fix is useless there, because the code rewrites the file. The work names that file and the code that writes it.
 - A check is never switched off, narrowed or waived to make a finding go away. A waiver states why the data is right as written.
 - Marker comments already in a file are never removed, reworded or moved.

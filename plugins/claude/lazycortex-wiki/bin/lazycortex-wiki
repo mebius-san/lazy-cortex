@@ -193,6 +193,8 @@ _SUBCOMMANDS = {
                        "their depth.",
   "render-navigation-rule": "Render the navigation rule's Coverage and Domain coverage sections from the "
                             "settings into the installed rule (install or in-place refresh).",
+  "routine-plan":   "Print which wiki routines and experts the repository's scopes call for, as one JSON line "
+                    "(register or unregister each).",
   "core-cli":       "Print the absolute path of the resolved lazycortex-core CLI (exit 1 with an error: line "
                     "when core is unreachable).",
   "knowledge-sweep": "Run one knowledge-sweep verb (scope, inventory, dictionary-apply, refile-headers, commit) "
@@ -823,6 +825,7 @@ class Cli:
   _CMD_MIRROR_PLAN    = "mirror-plan"
   _CMD_MIRROR_SYNC    = "mirror-sync"
   _CMD_CORE_CLI       = "core-cli"
+  _CMD_ROUTINE_PLAN   = "routine-plan"
   _CMD_RENDER_NAVIGATION_RULE = "render-navigation-rule"
   _CMD_KNOWLEDGE_SWEEP = "knowledge-sweep"
 
@@ -1155,7 +1158,6 @@ class Cli:
   _ACTION_STORE_TRUE = "store_true"
 
   # Doctor output / error message strings.
-  _MSG_NO_SCOPES = "doctor: no wiki scopes configured (run /wiki.install and /wiki.configure)"
   _MSG_CLEAN     = "  (clean)"
   _MSG_DOCTOR_UNKNOWN_SCOPE = "doctor: unknown scope"
 
@@ -1184,6 +1186,21 @@ class Cli:
 
   # Section label the repo-level domain findings are printed under.
   _DOMAIN_SECTION = "domains"
+
+  # Section label the findings of the removed-scope cleanup are printed under.
+  _RETIRED_SECTION = "retired"
+
+  # The routines and the expert the routine-plan verb decides on, and the words of its plan.
+  _ROUTINE_SCAN          = "lazy-wiki.scan"
+  _ROUTINE_SCAN_DELETES  = "lazy-wiki.scan-deletes"
+  _ROUTINE_RELINK_WEEKLY = "lazy-wiki.relink-weekly"
+  _ROUTINE_DOCTOR_APPLY  = "lazy-wiki.doctor-apply"
+  _ROUTINE_TAG_NORMALIZE = "lazy-wiki.tag-normalize"
+  _EXPERT_CURATOR        = "wiki.curator"
+  _PLAN_ROUTINES         = "routines"
+  _PLAN_EXPERTS          = "experts"
+  _PLAN_REGISTER         = "register"
+  _PLAN_UNREGISTER       = "unregister"
 
   # Domain-subcommand message strings.
   _MSG_DOMAINS_UNCONFIGURED_PLAN  = "domain-plan: wiki.domains not configured (run /wiki.configure domains)"
@@ -1513,6 +1530,7 @@ class Cli:
       self._CMD_STRUCTURE_APPLY: self._cmd_structure_apply,
       self._CMD_STRUCTURE_RESOLVE: self._cmd_structure_resolve,
       self._CMD_CORE_CLI: self._cmd_core_cli,
+      self._CMD_ROUTINE_PLAN: self._cmd_routine_plan,
       self._CMD_RENDER_NAVIGATION_RULE: self._cmd_render_navigation_rule,
       self._CMD_KNOWLEDGE_SWEEP: self._cmd_knowledge_sweep,
     }
@@ -1543,8 +1561,8 @@ class Cli:
         # neighbours takes the node path and the repo
         sub_parser.add_argument(self._ARG_PATH, help = self._ARG_NEIGHBOURS_PATH_HELP)
         sub_parser.add_argument(self._ARG_REPO, default = None, help = self._ARG_REPO_HELP)
-      elif name in (self._CMD_RESOLVE_LANGUAGE, self._CMD_CORE_CLI):
-        # resolve-language and core-cli read only the repo
+      elif name in (self._CMD_RESOLVE_LANGUAGE, self._CMD_CORE_CLI, self._CMD_ROUTINE_PLAN):
+        # resolve-language, core-cli and routine-plan read only the repo
         sub_parser.add_argument(self._ARG_REPO, default = None, help = self._ARG_REPO_HELP)
       elif name == self._CMD_TEXT:
         # text takes the explainer key, chosen from the published set
@@ -3385,6 +3403,66 @@ class Cli:
     return 0
 
 
+  def _cmd_routine_plan(self, args: argparse.Namespace) -> int:
+    """
+    Print whether each wiki routine and the curator expert should be registered, as one JSON line.
+
+    Args:
+      args: Parsed arguments; carries `.repo`.
+
+    Returns:
+      Integer exit code — 0 with the plan on stdout, 1 with an error on stderr when the repository's documents
+      cannot be listed.
+    """
+    repo = _wiki_locator.query_settings_root(args.repo)
+
+    # Domain(wiki.scope):
+    # # The wiki's upkeep follows whether the wiki is on
+    # The wiki is on while at least one scope is configured, and then every upkeep task runs and the curator
+    # stays registered. Removing the last scope turns the wiki off: watching changed documents, pruning links
+    # to deleted ones, the weekly relink and the curator go. The daily integrity pass stays while there is
+    # something for it to do, that is while a removed scope's leftovers still wait to be cleared or the
+    # domain tree is configured, so the cleanup after the last scope runs at least once. The weekly tag
+    # consolidation stays only for the domain tree, the one tag surface left without scopes.
+
+    # with a scope everything runs, without one only what still has work stays
+    on = bool(_scope.ScopeResolver(repo = repo).load_scopes())
+    domains = _domains.DomainConfig.load(repo) is not None
+    try:
+      leftovers = not on and bool(_doctor.RetiredScopeSweep(repo = repo).run_all())
+    except ( OSError, subprocess.SubprocessError ) as error:
+      print(f"{self._CMD_ROUTINE_PLAN}: {type(error).__name__}: {error}", file = sys.stderr)
+      return 1
+    wanted = {
+      self._ROUTINE_SCAN:          on,
+      self._ROUTINE_SCAN_DELETES:  on,
+      self._ROUTINE_RELINK_WEEKLY: on,
+      self._ROUTINE_DOCTOR_APPLY:  on or leftovers or domains,
+      self._ROUTINE_TAG_NORMALIZE: on or domains,
+    }
+
+    # one line, a verdict per routine and per expert
+    print(json.dumps({
+      self._PLAN_ROUTINES: { name: self._plan_verdict(keep) for name, keep in wanted.items() },
+      self._PLAN_EXPERTS:  { self._EXPERT_CURATOR: self._plan_verdict(on) },
+    }))
+    return 0
+
+
+  @classmethod
+  def _plan_verdict(cls, keep: bool) -> str:
+    """
+    Word whether one routine or expert should be registered.
+
+    Args:
+      keep: Whether it should be registered.
+
+    Returns:
+      `register` or `unregister`.
+    """
+    return cls._PLAN_REGISTER if keep else cls._PLAN_UNREGISTER
+
+
   @staticmethod
   def _cmd_knowledge_sweep(args: argparse.Namespace) -> int:
     """
@@ -3407,11 +3485,14 @@ class Cli:
     """
     Install or refresh the wiki navigation rule and print the outcome as one JSON line.
 
-    Install mode renders the shipped rule from the repository's configured wiki scopes and domains; with no
-    scopes configured the shipped Coverage text is kept. In-place mode refreshes only the named sections of the
-    already installed copy; with no scopes configured its Coverage section is left empty. The target is
-    `lazy-wiki.navigation.md` in the given rules directory, otherwise in the repository's `.claude/rules/`, with
-    the home `~/.claude/rules/` copy used only when it alone exists.
+    Install mode renders the shipped rule from the repository's configured wiki scopes and domains. In-place
+    mode refreshes only the named sections of the already installed copy. With no scopes configured both modes
+    drop the `## When to query (MANDATORY)` and `## Coverage` sections, and the `## Domain knowledge (MANDATORY)`
+    and `## Domain coverage` sections go too when no domain tree is configured either. In place, a section
+    group that must be present but is missing from the installed copy makes the verb render the whole rule
+    afresh from the shipped text. The target is `lazy-wiki.navigation.md` in the given rules directory,
+    otherwise in the repository's `.claude/rules/`, with the home `~/.claude/rules/` copy used only when it
+    alone exists.
 
     Guarantees:
       - Symbolic links are not supported when the run commits. With `--commit` and the rule inside the repository,
@@ -3479,9 +3560,11 @@ class Cli:
       print(f"{self._CMD_RENDER_NAVIGATION_RULE}: --create and --in-place exclude each other", file = sys.stderr)
       return 2
 
-    # the renderings both modes compose from
+    # the renderings both modes compose from; without scopes the wiki sections go, and the domain ones go too when
+    # there is no domain tree either
     coverage = _navigation.render_coverage(_scope.ScopeResolver(repo = repo).load_scopes())
     domain_cfg = _domains.DomainConfig.load(repo)
+    keeps_domains = coverage is not None or domain_cfg is not None
     domain_coverage = _navigation.render_domain_coverage(domain_cfg)
     target = self._resolve_nav_target(repo, args.rules_dir)
     outcome = {
@@ -3497,21 +3580,34 @@ class Cli:
       print(json.dumps(outcome))
       return 0
 
-    # in place, the installed copy is the source and only the named sections change
+    # in place, the installed copy is the source and only the named sections change; a section that has to be there
+    # and is missing, dropped while its feature was off, brings the whole rule back from the shipped text
     target_file = _textfile.TextFile(path = target)
     current = target_file.read() if target.is_file() else None
-    if args.in_place and current is not None:
-      wants_coverage = args.section in ( None, self._NAV_SECTION_COVERAGE )
-      wants_domains = args.section in ( None, self._NAV_SECTION_DOMAIN_COVERAGE )
+    wants_coverage = args.section in ( None, self._NAV_SECTION_COVERAGE )
+    wants_domains = args.section in ( None, self._NAV_SECTION_DOMAIN_COVERAGE )
+    if args.in_place and current is not None and not (
+      wants_coverage and coverage is not None and not _navigation.has_section(current, _navigation.COVERAGE_HEADING)
+      or wants_domains and keeps_domains
+      and not _navigation.has_section(current, _navigation.DOMAIN_COVERAGE_HEADING)
+    ):
       text = _navigation.compose(
         current,
-        coverage = (coverage or "") if wants_coverage else None,
+        coverage = coverage if wants_coverage else None,
         domain_coverage = domain_coverage if wants_domains else None,
       )
+      text = _navigation.drop_sections(text, (
+        *( _navigation.WIKI_SECTIONS if wants_coverage and coverage is None else () ),
+        *( _navigation.DOMAIN_SECTIONS if wants_domains and not keeps_domains else () ),
+      ))
     else:
       text = _navigation.compose(
         _textfile.TextFile(path = self._NAV_SHIPPED).read(), coverage = coverage, domain_coverage = domain_coverage,
       )
+      text = _navigation.drop_sections(text, (
+        *( _navigation.WIKI_SECTIONS if coverage is None else () ),
+        *( _navigation.DOMAIN_SECTIONS if not keeps_domains else () ),
+      ))
 
     # a run that commits the rule does not write it through a symbolic link: a rule inside the repository that is
     # a link, or sits under a linked folder, stops the run before anything is written; without a commit request
@@ -5033,11 +5129,14 @@ class Cli:
     Audits the named scope, or every configured scope when none is named, and prints findings
     to stdout grouped by scope and severity (FAIL, WARN, INFO) with a per-scope count and a
     grand total. Repo-level domain findings are reported as a further section when there are
-    any. When `--apply` is given, fixable findings are repaired in place and the printed lines
-    note which fixes were applied; `--commit` additionally commits the repaired files in one
-    commit, the whole run from the first repair to that commit standing or falling together, while a run
-    without it leaves the repairs uncommitted for the operator to inspect.
-    Unknown-scope and no-scope errors go to stderr. A scope whose audit fails is reported on stderr and the
+    any. A whole run, with no scope named, also looks for the wiki data a removed scope left in the
+    documents and reports it under a `retired` section, whether or not any scope remains; with no scope
+    configured a whole run audits no scope, and the missing scopes alone never fail it. When `--apply` is
+    given, fixable findings are repaired in place and the printed lines note which fixes were applied;
+    `--commit` additionally commits the repaired files in one commit, the whole run from the first repair to
+    that commit standing or falling together, while a run without it leaves the repairs uncommitted for the
+    operator to inspect.
+    Unknown-scope errors go to stderr. A scope whose audit fails is reported on stderr and the
     other scopes are still audited.
 
     Guarantees:
@@ -5079,6 +5178,12 @@ class Cli:
         prevents the commit of repairs already applied.
       - A mirror file that cannot be read, or a mirror source that cannot be listed, fails the run (exit 1) the
         same way.
+      - Having no scope configured never fails a whole run by itself: it audits no scope.
+      - A whole run, with no scope named, also clears the wiki data removed scopes left in the documents: with
+        `--apply` it is cleared, with `--apply --commit` the clearing lands in the run's one commit and is put back
+        with the rest when that commit is refused or the run is interrupted. A cleanup that fails is reported on
+        stderr and fails the run (exit 1) like a failed scope, yet never prevents the commit of repairs already
+        applied.
 
     Notes:
       - A scope whose mirror files could not be read, or whose mirror source could not be listed, opens a warning
@@ -5097,11 +5202,11 @@ class Cli:
 
     Returns:
       Integer exit code: 0 when the audit ran (read-only or `--apply`),
-      1 when a named scope id is unknown, no scopes are configured, a scope's audit failed or its repairs could
+      1 when a named scope id is unknown, a scope's audit failed or its repairs could
       not all be made (the scope is restored and reported), a scope was refused because its index state could
       not be recorded or a path it may touch, a node file of the scope included, is a symbolic link or is reached
       through one, a mirror file could not be read, a mirror source could not be listed, the repo-level domain
-      audit failed, or the requested commit step failed.
+      audit failed, the cleanup of removed scopes' data failed, or the requested commit step failed.
     """
 
     # Contract:
@@ -5162,13 +5267,18 @@ class Cli:
     # A mirror file that cannot be read, or a mirror source that cannot be listed, fails the run with
     # exit 1 the same way: the repairs already applied are still committed.
 
+    # Contract:
+    # Having no scope configured NEVER fails a whole run by itself: the run audits no scope, and only a
+    # failed cleanup, a failed domain audit or a failed commit fails it.
+
+    # Contract:
+    # A whole run, with no scope named, also clears the wiki data removed scopes left in the documents. With
+    # `--apply --commit` that clearing lands in the run's one commit and is put back with the rest when the
+    # commit is refused. A cleanup that fails fails the run with exit 1 like a failed scope, but it NEVER
+    # prevents the commit of repairs already applied.
+
     repo = _wiki_locator.query_settings_root(args.repo)
     scopes = _scope.ScopeResolver(repo = repo).load_scopes()
-
-    # guard: no scopes configured at all
-    if not scopes:
-      print(self._MSG_NO_SCOPES, file = sys.stderr)
-      return 1
 
     # audit the named scope, or every configured one when none is named
     if args.scope_id is None:
@@ -5208,13 +5318,17 @@ class Cli:
     """
     Audit the target scopes and the domain tree and report the findings.
 
+    A whole run, with no scope named, also clears the data removed scopes left in the documents and reports it
+    under a `retired` section.
+
     Notes:
       - With `--apply --commit` the repairs of every scope land in one commit, and a scope whose repairs cannot all
         be made is put back and left out of it.
-      - A failed scope or domain audit fails the run even when the repairs of the other scopes were committed.
+      - A failed scope, domain audit or cleanup of removed scopes' data fails the run even when the repairs of
+        the other scopes were committed.
 
     Args:
-      args: Parsed argument namespace; carries `.apply` and `.commit`.
+      args: Parsed argument namespace; carries `.scope_id`, `.apply` and `.commit`.
       repo: Repository root.
       scopes: Every configured scope's config, by scope id.
       target_ids: The scope ids to audit, in order.
@@ -5223,7 +5337,7 @@ class Cli:
 
     Returns:
       Integer exit code: 0 when every audit completed, 1 when a scope's audit failed, a mirror file or source
-      could not be read, or the repo-level domain audit failed.
+      could not be read, the repo-level domain audit failed, or the cleanup of removed scopes' data failed.
 
     Raises:
       WikiCommitError: When the commit of the applied repairs fails.
@@ -5278,6 +5392,22 @@ class Cli:
         detail = self._describe_unread_mirror(unread) if unread else None,
       )
 
+    # a whole run also clears what removed scopes left in the documents, with no scope left too; it lands in the
+    # same commit and is put back with the rest when that commit is refused
+    if args.scope_id is None:
+      try:
+        sweep_findings, sweep_touched = self._sweep_retired(repo, args, before = before)
+      # waiver: the cleanup lists, reads and rewrites documents across the whole repository; a narrower list would
+      # let whichever fault it misses keep the repairs above uncommitted
+      except Exception as error:  # pylint: disable=broad-exception-caught
+        print(f"doctor: {self._RETIRED_SECTION}: {type(error).__name__}: {error}", file = sys.stderr)
+        failed_scopes.append(self._RETIRED_SECTION)
+        sweep_findings, sweep_touched = [], set()
+      touched |= sweep_touched
+      if sweep_findings:
+        grand_total += len(sweep_findings)
+        self._print_scope_findings(self._RETIRED_SECTION, sweep_findings, apply = bool(args.apply))
+
     # repo-level domain checks ride the same report; report-only, so never printed on a clean tree. A failure
     # of this step is reported like a failed scope and never keeps the repairs above from being committed
     domain_error: str | None = None
@@ -5315,6 +5445,58 @@ class Cli:
 
     # a scope or a domain audit that failed fails the run even when the repairs of the others were committed
     return 1 if failed else 0
+
+
+  def _sweep_retired(self,
+                     repo: Path,
+                     args: argparse.Namespace,
+                     *,
+                     before: dict[str, _PathState]) -> tuple[list[dict], set[str]]:
+    """
+    Find, and with `--apply` clear, the wiki data removed scopes left in the repository's documents.
+
+    Notes:
+      - With `--apply --commit` what each file to clear holds is recorded first, so a refused commit of the run puts
+        it back; a file reached through a symbolic link, or with a `..` step, stops the cleanup before anything of it
+        is written.
+
+    Args:
+      repo: Repository root.
+      args: Parsed argument namespace; carries `.apply` and `.commit`.
+      before: Collector of what each file of the run held before it, with the files the cleanup touches added.
+
+    Returns:
+      The cleanup's findings, applied when `--apply` is given, and the paths the commit of the run carries for them:
+      every cleared file except a deleted index git never tracked.
+
+    Raises:
+      CalledProcessError: When git cannot list the documents, or, with `--commit`, cannot read the index.
+      OSError: When git cannot be started, a file cannot be rewritten or deleted, or, with `--commit`, a file to
+        clear is reached through a symbolic link or has a `..` step.
+    """
+    # a read-only pass names the files first
+    findings = _doctor.RetiredScopeSweep(repo = repo).run_all()
+
+    # guard: nothing to clear, or a read-only run
+    if not findings or not args.apply:
+      return findings, set()
+
+    # a committing run records what it is about to change, so its undo covers the cleanup too; a run that does not
+    # commit records nothing, and its cleanup stays whatever happens after it, as a scope's repairs do
+    rels = [ finding[self._F_NODE] for finding in findings ]
+    sweep_before = self._snapshot_paths(repo, rels) if args.commit else {}
+    with self._undo_on_failure(repo, sweep_before, verb = self._CMD_DOCTOR):
+      applied = _doctor.RetiredScopeSweep(repo = repo, apply = True).run_all()
+
+    # the cleanup stands: its record joins what a refused commit of the whole run puts back
+    for rel, state in sweep_before.items():
+      before.setdefault(rel, state)
+
+    # a deleted index git never tracked leaves nothing to commit, and naming it would fail the commit
+    return applied, {
+      rel for rel in rels
+      if (repo / rel).exists() or rel not in sweep_before or sweep_before[rel].entries != ()
+    }
 
 
   def _snapshot_scope(self, repo: Path, cfg: dict, *, index: bool = True) -> dict[str, _PathState]:

@@ -12,9 +12,9 @@ source_skills:
   - lazy-js.help
   - lazy-js.install
   - lazy-js.test-writer
-last_regen: 2026-12-09
-source_sha: 6b775f7f91bb1ee2fec376da10b05146a658d60e
-surface_sha: 2b2c53c671dfad156b0f7a5333e05b06093574d8d1124a2e0efe91d361129b0f
+last_regen: 2026-12-17
+source_sha: 8ae55fac44fb469fd20e82199c75dde0c035b51d
+surface_sha: ad852f79639e134b806262edf8b6c8a7120483ceafc3ee1914d2d0c1219ed97c
 ---
 
 # lazycortex-js FAQ
@@ -61,7 +61,7 @@ Not necessarily. `jscf` prints its findings as `note:` lines and still exits 0, 
 
 ## `/lazy-js.check-style` asked me whether to edit a test. Why?
 
-Any fix that would modify a file under `tests/` stops and asks you, naming the file. A silently adjusted test can turn a real regression green, and bending correct code to an outdated test hides a change made on purpose, so which side is wrong is your call. Answer `edit-test` to apply the change once, or `keep-test` to leave the test alone. The same discipline is carried by the `lazy-js.failing-tests` rule.
+Only some test edits stop and ask. A fix under `tests/` that strengthens a test, or that leaves its behaviour identical, is applied directly. A fix that weakens a test is applied only when the `lazy-js.failing-tests` rule names a ground for it, and the report names that ground beside the fix. It stops and asks you, naming the test file, in two cases: a weakening with no ground, and any change to what a test marked `DO NOT RELAX` or `INSTANT FAIL` asserts. A silently adjusted test can turn a real regression green, and bending correct code to an outdated test hides a change made on purpose, so in those cases which side is wrong is your call. Answer `edit-test` to apply the change once, or `keep-test` to leave the test alone.
 
 ## What is `chk-js review`, and why is it not part of `chk-js all`?
 

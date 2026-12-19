@@ -199,7 +199,7 @@ class _Wire:
   PENDING = "pending"
   # The cancel sweep's list of assets it swept.
   SWEPT = "swept"
-  # The cancel sweep's list of assets it refused.
+  # The list of entries a primitive refused: the cancel sweep's assets, the doc-type backfill's files.
   REFUSED = "refused"
   # The cancel sweep's list of assets it failed on.
   FAILED = "failed"
@@ -209,7 +209,7 @@ class _Wire:
   REASON = "reason"
   # A backfill's list of files it wrote, or would write.
   PATHS = "paths"
-  # The path of one entry of the spec-tree scan.
+  # The path of one entry of the spec-tree scan, or of one file the doc-type backfill refused.
   PATH = "path"
   # The kind of one scan or upstream finding.
   KIND = "kind"
@@ -632,10 +632,11 @@ class SpecDoctor:
 
   def _run_backfill(self, check: str, backfill: Backfill, message: str) -> None:
     """
-    Report the files a backfill primitive would write and, when repairing, run it.
+    Report the files a backfill primitive would write and the files it refuses, and, when repairing, run it.
 
     Notes:
       - A file the backfill still lists after the run stays pending.
+      - A file the backfill refuses is reported with the backfill's reason and stays pending.
       - The files written ride the batch commit.
 
     Args:
@@ -643,9 +644,11 @@ class SpecDoctor:
       backfill: The backfill primitive, called with the repository root and the dry-run and path-listing switches.
       message: The message every finding of this class carries.
     """
-    # every file the backfill would write
-    found = { rel: self._add(check, rel, message)
-              for rel in backfill(self.repo, dry_run = True, with_paths = True)[_Wire.PATHS] }
+    # every file the backfill refuses, with its reason, and every file it would write
+    listing = backfill(self.repo, dry_run = True, with_paths = True)
+    for record in listing.get(_Wire.REFUSED, []):
+      self._add(check, record[_Wire.PATH], record[_Wire.REASON])
+    found = { rel: self._add(check, rel, message) for rel in listing[_Wire.PATHS] }
 
     # guard: nothing to write, nothing to backfill
     if not found:

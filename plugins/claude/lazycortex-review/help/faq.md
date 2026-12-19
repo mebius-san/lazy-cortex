@@ -1,7 +1,7 @@
 ---
 chapter_type: faq
 summary: Answers to common questions about installing, configuring, and running the lazycortex-review document-review loop.
-last_regen: 2026-12-09
+last_regen: 2026-12-17
 no_diagram: true
 source_skills:
   - lazy-review.install
@@ -12,8 +12,8 @@ source_skills:
   - lazy-review.stop
   - lazy-review.finalize
   - lazy-review.audit
-source_sha: 024af779251e83869b777c027977b1dcaafe82c0
-surface_sha: 908d3913aa39180c97d78830da5538791c33711a56432627607c790b88b3d820
+source_sha: 01ded9c03e2dfbe64c90c91b412bd5836862fbb9
+surface_sha: ffbec7478f53f44c7082c751fe4b963b30dffa283b1e5acda2502384776e9577
 ---
 # Frequently asked questions
 
@@ -56,7 +56,7 @@ When install runs through a path with no operator to ask — an unattended rollo
 
 ## What does `/lazy-review.configure` actually ask me?
 
-The wizard collects the things the plugin cannot derive on its own: which file globs belong to this review class and the short identity token that names it (e.g. `design`, `request`), which experts act as main writers, which additional sections (validation or terminal) to add and who owns them, and which edit-marker style to use (`simple`, `diff`, `criticmarkup`, or `html`). Every value already persisted in `lazy.settings.json` is reused silently — re-running the wizard on a fully-configured class re-validates without asking a single question. A class may also carry a `protocols` list attached automatically by the plugin that owns the document kind; the wizard never asks about it and always preserves whatever is on record. The same goes for a class's `report` key: a class marked `report: true` reviews reports on finished work as a discussion that closes on an `accept` or `fix` decision rather than an approve. The plugin that owns the document kind seeds it, and re-running the wizard on that class keeps it.
+The wizard collects the things the plugin cannot derive on its own: which file globs belong to this review class and the short identity token that names it (e.g. `design`, `request`), which experts act as main writers, which additional sections (validation or terminal) to add and who owns them, and which edit-marker style to use (`simple`, `diff`, `criticmarkup`, or `html`). Every value already persisted in `lazy.settings.json` is reused silently — re-running the wizard on a fully-configured class re-validates without asking a single question. A class may also carry a `protocols` list attached automatically by the plugin that owns the document kind; the wizard never asks about it and always preserves whatever is on record. The same goes for a class's `report` key: a class marked `report: true` reviews reports on finished work as a discussion that closes on an `accept` or `fix` decision rather than an approve. The plugin that owns the document kind seeds it, and re-running the wizard on that class keeps it. The `source_verdicts` key works the same way: a class carrying `source_verdicts: true` lets a validator answer that the document under review is right and the validator's own document is wrong. The review then closes as `sent-to-source` instead of asking the document to change, and only the sections of the validators that said so stay, so whoever handles the document knows which documents must take its variant in first. The wizard never asks for it, the plugin that owns the document kind seeds it, and re-running the wizard keeps a recorded value. Without the key, or with any value other than `true`, every validator keeps to findings against the document itself.
 
 ---
 

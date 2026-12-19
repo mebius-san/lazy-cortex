@@ -1123,7 +1123,8 @@ def _is_in_territory(glob: str, spec_root: str | None, terms: tuple[str, ...] | 
   # A step may touch the Claude configuration tree, the generated domain-document tree, the project guideline
   # tree whose files the plugins' installs scaffold, the tracked state corner, the project's Python tool
   # configuration file, the project settings file at the root and in every nested subproject, the Claude
-  # settings file of every nested subproject, and the spec catalog. Through the terms token only,
+  # settings file of every nested subproject, the spec catalog, and every Python bytecode directory wherever it
+  # sits, since it holds nothing Python does not rebuild on its own. Through the terms token only,
   # it may also touch each terms scope's dictionary: its legacy dictionary file, the term files in its
   # dictionary directory, and the documents the scope serves. A path written literally that names a
   # dictionary is still outside. Anything else, the consumer's own code above all, is outside; so is any
@@ -1155,13 +1156,19 @@ def _is_entry_match(path: str, entry: str) -> bool:
 
   Args:
     path: The write glob, its catalog placeholder already substituted.
-    entry: A territory entry: a directory prefix ending in `/`, a file path at any depth starting with `**/`, or
-      an exact file path.
+    entry: A territory entry: a directory prefix ending in `/`, a file path at any depth starting with `**/`, a
+      directory at any depth starting with `**/` and ending in `/`, or an exact file path.
 
   Returns:
     Whether the glob stays under the entry; a file path at any depth holds the entry itself and any glob whose
-    last segments are that file path.
+    last segments are that file path; a directory at any depth holds everything under a folder of that name,
+    wherever it sits.
   """
+
+  # a directory at any depth holds everything under a folder of that name, at the top or under any folder
+  if entry.startswith(MigrationTerritory.ANY_DEPTH) and entry.endswith("/"):
+    folder = entry.removeprefix(MigrationTerritory.ANY_DEPTH)
+    return path.startswith(( entry, folder )) or f"/{folder}" in path
 
   # a directory prefix holds everything under it
   if entry.endswith("/"):

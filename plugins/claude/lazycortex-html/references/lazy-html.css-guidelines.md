@@ -110,6 +110,6 @@ A literal repeated across rules is a magic literal: it has no name, and changing
 
 ## AI output contract
 
-- A touched file is brought fully clean: every finding `chk-html` reports in it is fixed, whether or not the change introduced it.
+- The whole project is left clean: every finding `chk-html` reports in any file is fixed, or waived with a real reason where its check allows a waiver, whether or not the change opened that file or introduced the finding. A finding stays only on the operator's direct order, never on the decision of whoever does the work.
 - A check is never switched off, narrowed or waived to make a finding go away. A waiver states why the CSS is right as written.
 - Marker comments already in a file are never removed, reworded or moved.

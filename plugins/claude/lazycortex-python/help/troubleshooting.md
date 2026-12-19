@@ -1,7 +1,7 @@
 ---
 chapter_type: troubleshooting
-summary: Symptoms, causes, and fixes for lazycortex-python install, audit, style checks, the guideline-review gate, and writer agents.
-last_regen: 2026-12-11
+summary: "Symptoms, causes, and fixes for lazycortex-python install, audit, style checks, the guideline-review gate, and writer agents."
+last_regen: 2026-12-17
 diagram_spec:
   - anchor: "Audit check failures"
     request: "Decision-tree routing /lazy-python.audit failures: branch splits on check number (check-crash, check1 drift, check2 broken-pointer, check3 artifact-missing, check4 placeholder, check10 invalid-json, check11 venv-degraded, domain-groups-dictionary-missing routed to lazy-wiki.audit and lazy-wiki.knowledge-sweep); each leaf names the fix action"
@@ -27,8 +27,8 @@ source_skills:
   - lazy-python.code-reviewer
   - lazy-python.domain-writer
   - lazy-python.contract-writer
-source_sha: c656988fc23f45f5b14cf24d7d3f06fd84c3b9b8
-surface_sha: 78eb6ac4f02d75411b3cd1d3d1cdd908ce06a7e6648ef2c9d3787632384a98fd
+source_sha: 8ae55fac44fb469fd20e82199c75dde0c035b51d
+surface_sha: 1d924348d35ad8aff293eeaf0e142d3d87978dbbd54ec38ce98562dd35826a76
 ---
 # Troubleshooting
 
@@ -119,6 +119,16 @@ surface_sha: 78eb6ac4f02d75411b3cd1d3d1cdd908ce06a7e6648ef2c9d3787632384a98fd
 **Likely cause**: The install writes only edits it can make safely. It leaves `pyproject.toml` untouched, and says so in a note, when the file does not parse as TOML, when `tool` is not a table, when a section has no header line of its own, or when the mypy `plugins` value is not a list. In those cases every affected section comes back `manual-edit` rather than risk corrupting the file.
 
 **Fix**: Make the change each `manual_edits` note names, in `pyproject.toml` itself (it is your file, not a skill-managed one), then re-run `/lazy-python.install`; the sections it can now merge come back `installed` or `extended`, and `/lazy-python.audit` check 5 and check 13 confirm the result.
+
+---
+
+## `/lazy-python.install` Step 4 reports `pyproject-failed`
+
+**Symptom**: Install finishes the other steps, but Step 4 ends with `pyproject-failed` and the checker sections are not in `pyproject.toml`.
+
+**Likely cause**: The write to `pyproject.toml` did not land — the file or its directory is read-only. The install leaves the file exactly as it was.
+
+**Fix**: Make `pyproject.toml` (and its directory) writable, then re-run `/lazy-python.install`. Nothing was changed, so the re-run starts clean.
 
 ---
 
@@ -555,6 +565,16 @@ Re-run `chk-py all -q` after saving; the newly-declared config keys restore the 
 **Likely cause**: Those home-directory copies belong to one user and sit outside the repository; the repository's own `cli/` wrappers work without them, so this never rises above `INFO`.
 
 **Fix**: No action is needed. To get bare `cfg-py` / `chk-py` / `tst-py` commands, run `/lazy-python.install`, which deploys them.
+
+---
+
+## `/lazy-python.check-style` Step 2 reports `listing-failed`
+
+**Symptom**: `/lazy-python.check-style` stops at Step 2 with `listing-failed` and never builds the list of files to review.
+
+**Likely cause**: The skill lists the changed Python files through git. The directory is not a git repository, or `git` is not on `PATH`.
+
+**Fix**: Run it from inside a git checkout with `git` available, or pass the files to review explicitly.
 
 ---
 

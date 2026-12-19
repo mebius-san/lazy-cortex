@@ -7,6 +7,9 @@ When `apply=True` is requested, fixable checks apply their auto-repair
 (index rebuild, broken See-also line removal, stale gloss refresh) and
 re-emit each finding with an `applied` note.
 
+`RetiredScopeSweep` is the repo-level counterpart: it finds, and on request clears, the wiki data a removed
+scope left in the repository's documents.
+
 Cross-plugin Python import is forbidden (per the inter-plugin boundary contract),
 so all primitives used here are imported from within this plugin's own `bin/`.
 """
@@ -15,6 +18,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -43,6 +47,9 @@ import nodes as _nodes  # noqa: E402  # pylint: disable=import-error,wrong-impor
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
 import scope as _scope  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
+import textfile as _textfile  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
 import wiki_knowledge_sweep as _sweep  # noqa: E402  # pylint: disable=import-error,wrong-import-position
@@ -2223,3 +2230,206 @@ class DomainDoctor:
     except (OSError, json.JSONDecodeError):
       # guard: unreadable or malformed settings — treat as empty
       return {}
+
+
+# ----------------------------------------------------------------------------------------
+class RetiredScopeSweep:
+  """
+  Cleanup of the wiki data a removed scope left in the documents it used to cover.
+
+  Repo-level, run beside the per-scope audits: it looks at every markdown document of the repository, whatever
+  scopes remain configured, none included.
+
+  Attributes:
+    CHECK_RETIRED_NODE: Check identifier for a document no scope covers that still carries curation.
+    CHECK_RETIRED_INDEX: Check identifier for a topics index no configured scope owns.
+  """
+
+  # Check identifiers (canonical names).
+  CHECK_RETIRED_NODE  = "retired-node"
+  CHECK_RETIRED_INDEX = "retired-index"
+
+  # Frontmatter marker of a topics index.
+  _KEY_WIKI_ROLE      = "wiki_role"
+  _VAL_TOPICS_INDEX   = "topics-index"
+
+  # The lines `git grep` preselects candidates by; each candidate is read and decided on its own.
+  _GREP_PATTERNS      = (
+    "^wiki_summary:", "^wiki_connectors:", "^wiki_src_hash:", "^wiki_role:", "auto:see-also:start",
+  )
+
+  # `git grep` exits 1 when nothing matched, which is not a failure.
+  _GREP_NO_MATCH      = 1
+
+  # Messages of the two findings.
+  _MSG_NODE           = "document carries wiki curation but no scope covers it (removed scope)"
+  _MSG_INDEX          = "topics index belongs to no configured scope (removed scope)"
+
+  def __init__(self, *, repo: Path, apply: bool = False) -> None:
+    """
+    Initialise the sweep for one repository.
+
+    Args:
+      repo: Absolute path to the repository root.
+      apply: True to strip the curation and delete the indexes the sweep finds.
+    """
+    # the scopes that still stand decide what is retired
+    self._repo = Path(repo).resolve()
+    self._apply = apply
+    self._resolver = _scope.ScopeResolver(repo = self._repo)
+
+  # ── public ────────────────────────────────────────────────────────────────
+
+  def run_all(self) -> list[dict]:
+    """
+    Return a finding for every document and topics index a removed scope left behind.
+
+    Guarantees:
+      - Without `apply` nothing is written.
+      - With `apply`, a retired document loses only its summary, connectors, source hash and See-also
+        section, and its frontmatter fences when no key is left between them, and a retired topics index is
+        deleted; a document a configured scope covers is never
+        touched, whatever its frontmatter filter says.
+
+    Returns:
+      Finding dicts (`check`, `severity`, `node`, `message`, `fixable`, `applied`), sorted by path.
+
+    Raises:
+      CalledProcessError: When git cannot list the repository's documents.
+      OSError: When git cannot be started, or `apply` cannot rewrite or delete a file.
+    """
+
+    # Contract:
+    # Without `apply` the sweep NEVER writes. With `apply`, a retired document loses only its summary,
+    # connectors, source hash and See-also section, and its frontmatter fences when no key is left between
+    # them, and a retired topics index is deleted; a document a
+    # configured scope covers by its globs is NEVER touched, whatever its frontmatter filter says.
+
+    # Domain(wiki.scope):
+    # # What a removed scope leaves behind
+    # Removing a scope ends the wiki's care for the documents it covered, so what the wiki wrote into them
+    # goes too: the summary, the connector phrases, the source fingerprint and the See-also links, and the
+    # scope's catalogue of topics. The topic tags and the pinned topics stay, because other tools write and
+    # read them as well. A document still covered by another scope's patterns keeps everything, even while
+    # that scope's frontmatter condition withdraws it for a moment. The cleanup runs whether or not any
+    # scope remains.
+
+    # the topics indexes the remaining scopes own are theirs, under their own name and under the file a link leads
+    # to; a file a scope node links to is that scope's node too, as the scope itself lists it
+    owned: set[str] = set()
+    linked: set[str] = set()
+    for cfg in self._resolver.load_scopes().values():
+      index = Path(cfg.get(_CFG_TOPICS_INDEX) or DEFAULT_TOPICS_INDEX).as_posix()
+      owned |= { index, *self._resolved_rel(index) }
+      for link in self._resolver.find_all_linked_nodes(cfg):
+        linked.update(self._resolved_rel(link))
+
+    # each candidate is decided on its own text: an index or a curated document, owned or retired
+    findings: list[dict] = []
+    for rel in self._list_candidates():
+      file = _textfile.TextFile(path = self._repo / rel)
+      try:
+        text = file.read()
+      except (OSError, UnicodeDecodeError):
+        # a document that cannot be read as text is not the sweep's to judge
+        continue
+
+      # guard: an index or a document that a remaining scope owns
+      if rel in owned:
+        continue
+      if _nodes.read_scalar_field(text, self._KEY_WIKI_ROLE) == self._VAL_TOPICS_INDEX:
+        findings.append(self._retire_index(rel))
+        continue
+      if rel in linked:
+        continue
+      if _nodes.carries_curation(text) and self._resolver.resolve_scope_by_path(rel, apply_filter = False) is None:
+        findings.append(self._retire_node(rel, file, text))
+    return findings
+
+  # ── private ───────────────────────────────────────────────────────────────
+
+  def _list_candidates(self) -> list[str]:
+    """
+    List the repository's markdown documents that may carry wiki data.
+
+    Returns:
+      Sorted repo-relative paths of the tracked, and the untracked but not ignored, markdown files with a line
+      a wiki write leaves.
+
+    Raises:
+      CalledProcessError: When git fails for any reason other than finding nothing.
+      OSError: When git cannot be started.
+    """
+    # one git pass preselects the files; ignored trees stay out, and a directory outside any checkout is searched as
+    # plain files
+    patterns = [ arg for pattern in self._GREP_PATTERNS for arg in ( "-e", pattern ) ]
+    source = (
+      [ "--untracked" ] if _wiki_locator.find_checkout_toplevel(self._repo) is not None
+      else [ "--no-index", "--exclude-standard" ]
+    )
+    done = subprocess.run(
+      [ "git", "grep", "-z", "-l", "-I", *source, *patterns, "--", "*.md" ],
+      cwd = str(self._repo), capture_output = True, check = False,
+    )
+
+    # guard: nothing matched
+    if done.returncode == self._GREP_NO_MATCH:
+      return []
+    if done.returncode != 0:
+      raise subprocess.CalledProcessError(done.returncode, done.args, done.stdout, done.stderr)
+    return sorted(os.fsdecode(name) for name in done.stdout.split(b"\0") if name)
+
+  def _resolved_rel(self, rel: str) -> tuple[str, ...]:
+    """
+    Name the file a repo-relative path leads to, following every symbolic link on the way.
+
+    Args:
+      rel: Repo-relative path, possibly a link or under one.
+
+    Returns:
+      The repo-relative path of the file it leads to, alone in a tuple, or an empty tuple when it leads outside the
+      repository.
+    """
+    try:
+      return ( (self._repo / rel).resolve().relative_to(self._repo).as_posix(), )
+    except ValueError:
+      # a link that leads out of the repository names nothing the sweep looks at
+      return ()
+
+  def _retire_index(self, rel: str) -> dict:
+    """
+    Report a topics index no configured scope owns, deleting it when applying.
+
+    Args:
+      rel: Repo-relative path of the index.
+
+    Returns:
+      The `retired-index` finding.
+    """
+    # the index is deleted outright: no remaining scope rebuilds it
+    if self._apply:
+      (self._repo / rel).unlink()
+    return _build_finding(
+      check = self.CHECK_RETIRED_INDEX, severity = SEV_WARN, message = self._MSG_INDEX, node = rel,
+      fixable = True, applied = self._apply,
+    )
+
+  def _retire_node(self, rel: str, file: _textfile.TextFile, text: str) -> dict:
+    """
+    Report a document no scope covers that still carries curation, stripping it when applying.
+
+    Args:
+      rel: Repo-relative path of the document.
+      file: The document, as last read.
+      text: The document's current text.
+
+    Returns:
+      The `retired-node` finding.
+    """
+    # the curation goes; the document's own content stays
+    if self._apply:
+      file.write(_nodes.strip_curation(text))
+    return _build_finding(
+      check = self.CHECK_RETIRED_NODE, severity = SEV_WARN, message = self._MSG_NODE, node = rel,
+      fixable = True, applied = self._apply,
+    )

@@ -148,7 +148,7 @@ def open_submit(
       writer round as owed.
     - A document of a report class (`report` set) is never leapfrogged either: it lands in the same writer state,
       and its banner waits for the implementer's answer with no decision box.
-    - Submitting a report clears the verdict recorded for it in the marker sidecar, a stopped cycle's included.
+    - Submitting a report clears the verdicts recorded for it in the marker sidecar, a stopped cycle's included.
     - Submitting a document that already carries `review_active: true` is a no-op: nothing is written and
       the call returns `False`.
 
@@ -199,12 +199,12 @@ def open_submit(
   _start.open_review(file_path, expert=expert)  # bootstrap, writes in place, no commit
 
   # Contract:
-  # Submitting a report clears the verdict recorded for it in the marker sidecar, so its implementer's turn records
+  # Submitting a report clears the verdicts recorded for it in the marker sidecar, so its implementer's turn records
   # a fresh one before the operator is shown a decision box.
 
   # a report's implementer answers afresh on every submit, so no verdict recorded before survives it
   if report:
-    _job_markers.clear_verdict(_query_repo_root_for(file_path), file_path)
+    _job_markers.clear_cycle_verdicts(_query_repo_root_for(file_path), file_path)
 
   # the edits run on LF text; the document's own ending comes back once, on write
   bootstrapped, ending = _atomic_io.to_lf(_atomic_io.read_text(file_path))

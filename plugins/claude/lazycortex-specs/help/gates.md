@@ -1,7 +1,7 @@
 ---
 chapter_type: block
-summary: Drive an asset's readiness gates and per-file doc stages from creation through release using a two-layer progression model.
-last_regen: 2026-12-11
+summary: "Drive an asset's readiness gates and per-file stages, and settle the conflicts the coherence check finds between approved documents."
+last_regen: 2026-12-17
 diagram_spec:
   anchor: "How the layers feed each other"
   request: "Show the two-layer progression model: per-file spec_stage transitions (empty→draft→approved) feeding into an asset's design-only gates (spec_design_done, then spec_released set by a release's Publish) and a release note's full six-gate ladder via spec.coordinator's auto-flips and human signals, with lazy-spec.set-stage, lazy-spec.flip-gate, and spec.coordinator as the labeled actors — lazy-spec.gate-tick is a pure poller and decides no gate, so it is not one of the actors."
@@ -10,8 +10,8 @@ source_skills:
   - lazy-spec.gate-tick
   - lazy-spec.set-stage
   - lazy-spec.coherence-checker
-source_sha: 5a2ea297b6bab51775fbbedab0cece3d8fd183c4
-surface_sha: f5acf63ff75d102e0625fe3eab8a4f9d4c0a96235dacc1431a471609b39dd7d3
+source_sha: 1eade42e3a5ad38c69dab8147d4976ecd11703cb
+surface_sha: f3299c4aaefd4b8b487c066a906f09cb3db9fb295d3aa456c611608909b9fb6e
 ---
 # Gates — driving asset readiness from design to release
 
@@ -20,6 +20,13 @@ Every spec asset tracks its progress at two levels that reinforce each other. In
 When an asset's start document (`design.md`, or a bug's `bug.md`) is approved in the review loop, `spec_design_done` closes without you flipping anything by hand — the decision belongs to `spec.coordinator`, the LLM persona woken directly by the doc's own approval commit (as well as by a commit that changes the asset's folder-note). It reads the readiness rules this block describes, then calls `/lazy-spec.flip-gate` itself. From there the asset waits for a release: the release that carries it sets its `spec_released` when you tick `Publish`. A release note's own middle gates close on its build — plan done once the build's architecture revision and the release's plans are settled, develop done on an accepted `code-report.md` and a merged build, tests passing on an accepted green `test-report.md`, built once the build has merged — and its `spec_released` closes by itself after that. The coordinator narrates where things stand in the folder-note's `# Status brief`. You never modify gate frontmatter by hand — you flip it yourself via `/lazy-spec.flip-gate`, or let the coordinator flip it once it has the signal.
 
 **Where the coordinator actually runs.** The daemon that dispatches `spec.coordinator` runs in its own checkout — commonly a separate clone from the one you edit in Obsidian. Nothing you do reaches it until you commit AND push; nothing it decides reaches you until its own commit is pushed and you (or your vault's sync) pull. So "a commit wakes the coordinator" really means: you tick or edit → you commit and push → the daemon's own checkout pulls that commit in on its next iteration → the coordinator wakes, decides, and commits its own answer → the daemon pushes that commit → you pull it back. There is no faster path and no shared working tree.
+
+## What's in this block
+
+- **`/lazy-spec.set-stage`** is how you record where a single authored document stands: `empty`, `draft`, `approved`, `rejected`, `cancelled` or `deferred`. It keeps the `spec/<stage>` tag, the approval stamp, attachments and container-note stats consistent in one edit, so you never touch that frontmatter yourself.
+- **`/lazy-spec.flip-gate`** is how you advance, regress, cancel or un-cancel an asset's readiness gates on its folder-note. It is the only writer of gate booleans and stamps `spec_<gate>_at` for you.
+- **`lazy-spec.gate-tick`** is a background poller you never call. Each tick it clears a finished expert job's marker and structurally checks the folder-note; it decides no stage and no gate.
+- **`spec.coherence-checker`** is a read-only checker that runs after a document is approved. It compares the document with its approved neighbours and reports real contradictions as `[!warning] Conflict with …` callouts for you to settle. It never edits a document and never writes a stage or gate.
 
 ## When you'd use this
 
@@ -30,7 +37,7 @@ When an asset's start document (`design.md`, or a bug's `bug.md`) is approved in
 - Cancelling an optional doc (`tech.md`, `test-plan.md`, `use-cases.md`, `ui-design.md`, or a release's `code-plan.md`) when an asset needs no dedicated test cases, a release needs no separate plan, or an asset's behavior/interface is settled enough to skip a dedicated requirements or screens pass.
 - Reading a `[!warning] Conflict with …` callout in the `## Conflicts` group of `# Gates` — the coherence check found two approved documents that contradict each other — and choosing `Resolve here` or `Not a conflict`.
 
-## How it fits together
+## How they work together
 
 You reach for `/lazy-spec.set-stage` whenever you want to record a conscious authoring decision on a single doc: moving it from `empty` to `draft` when you start writing, or from `draft` to `approved` manually before the review machinery has run. You pass it one file path and one stage value from the closed set `empty | draft | approved | rejected | cancelled | deferred`. Add `--restamp` to `approved` when a document already at `approved` has been approved again in review: it rewrites `spec_approved_at` so the stamp records the re-approval and the coherence check that follows sees it (the coordinators pass it themselves; the flag is refused with any other stage). The skill rewrites `spec_stage` in frontmatter, keeps the `spec/<stage>` Obsidian tag in sync, and on `approved` stamps `spec_approved_at` (an ISO 8601 UTC datetime) on the doc itself; nothing is written to the folder-note. You never need to touch `spec_stage` or the mirror tag directly — the skill does both in a single edit and refuses any value outside the closed set, including the removed `review`, `done`, and `wtr` stages from older plugin versions. `deferred` is the park: a document you want to keep but not work on right now. Nothing automatic acts on a parked document — an approval landing on it moves nothing, no gate closes on it, nothing edits it, and no checkbox offers to write a replacement beside it. The coordinator still notices your commit and keeps the folder note tidy around it. What you get instead is a `Review <doc>` row on the folder note; ticking it unparks the document back to `draft` and reopens its review in one move. `draft` brings it back, whether you tick that row or run `/lazy-spec.set-stage <doc> draft` yourself; `/lazy-spec.set-stage <doc> cancelled` is the other way out, abandoning the parked document where it sits. Those are the only two exits: asking for `approved`, `rejected`, or `empty` on a parked document is refused rather than silently honoured, so unpark it with `draft` first. When the asset sits inside a group folder that has a container note (e.g. `bugs/bugs.md`), the same commit refreshes that note's stats summary so the bucket counts stay accurate — and because a group folder is transparent to the tally, the refresh climbs through every such shelf above it up to and including the product note, so a nested group folder's own note and the product's both stay current from one stage move. You never re-run a separate rollup step. An asset sitting straight at the product root refreshes the product's own note directly, since that note's stats region counts the product's children. Only the catalog root's own note is never refreshed from below. Approving a living doc — `use-cases.md`, `design.md`, `architecture.md`, `ui-design.md`, or `tech.md`, any type declared `stages: true` and `append_only: false` — also promotes its `[!decision]` blocks into the decisions registry via `lazy-spec.record-decision`, in the same commit; a refusal there (the asset is cancelled, halted, or released) is reported back to you rather than worked around, and `code-plan.md` / `test-plan.md` never trigger this since they aren't living docs. Before any of that runs, approving a doc whose body still carries a `[!decision-candidate]` callout — ticked or not, anywhere outside a code fence — is refused outright: fold the callout through the document's own review loop first, since deleting it by hand only hides the marker rather than resolving it.
 

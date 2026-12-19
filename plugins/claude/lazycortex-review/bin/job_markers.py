@@ -17,9 +17,14 @@ POSIX path:
         "last_seen_sha":   "<commit sha>" | null,
         "verdict":         "sufficient" | "new-plan" | null,
         "retried_sha":     "<commit sha>" | null,
-        "dispatch_sha":    "<commit sha>" | null
+        "dispatch_sha":    "<commit sha>" | null,
+        "source_sections": "<section id> <section id> ..." | null
       }
     }
+
+The `verdict` and `source_sections` fields belong to one review cycle: the verdict is the report writer's plan
+verdict, and `source_sections` holds, sorted and space-joined, the ids of the validation sections whose validators
+asked for their own document to be fixed.
 
 An absent key and an all-null entry mean the same thing; `update` prunes an entry once every
 field is null, so an untouched document leaves no row. Writes are atomic (temp file + rename)
@@ -44,7 +49,7 @@ from pathlib import Path
 
 from typing import TYPE_CHECKING
 if TYPE_CHECKING:
-  from collections.abc import Mapping
+  from collections.abc import Iterable, Mapping
 
 
 _BIN = Path(__file__).resolve().parent
@@ -67,7 +72,14 @@ from errors import MarkerStoreCorruptError  # noqa: E402  # pylint: disable=impo
 _FIELDS = (
     JobMarker.COORDINATOR_JOB, JobMarker.ACTIVE_JOB, JobMarker.PENDING_WAKE,
     JobMarker.LAST_SEEN_SHA, JobMarker.VERDICT, JobMarker.RETRIED_SHA, JobMarker.DISPATCH_SHA,
+    JobMarker.SOURCE_SECTIONS,
 )
+
+# The verdict fields of one review cycle, dropped together when the cycle ends or a new one opens.
+_CYCLE_VERDICT_FIELDS = ( JobMarker.VERDICT, JobMarker.SOURCE_SECTIONS )
+
+# What separates the section ids inside the `source_sections` field.
+_SECTION_SEP = " "
 
 # Maps the `mark-job` CLI's kind token to the entry field it writes.
 _FIELD_BY_KIND = {
@@ -548,32 +560,61 @@ def clear(repo: Path, doc: Path) -> None:
   update(repo, doc, dict.fromkeys(_FIELDS))
 
 
-def clear_verdict(repo: Path, doc: Path) -> None:
+def clear_cycle_verdicts(repo: Path, doc: Path) -> None:
   """
-  Drop the verdict recorded for one document, and nothing else.
+  Drop the verdicts one review cycle recorded for a document, and nothing else.
 
   Guarantees:
-    - Every other field of the document's entry is kept as it is.
-    - A document with no verdict recorded leaves the sidecar untouched, so no sidecar file appears for it.
+    - The plan verdict and the source sections of the document are both dropped; every other field of its entry is
+      kept as it is.
+    - A document with neither verdict recorded leaves the sidecar untouched, so no sidecar file appears for it.
 
   Args:
     repo: Repository root holding the sidecar.
     doc: The reviewed document's path.
 
   Raises:
-    OSError: If a recorded verdict is to be cleared and the sidecar cannot be rewritten as `update` describes.
+    OSError: If the entry holds a verdict and the sidecar cannot be rewritten.
   """
 
   # Contract:
-  # Every other field of the document's entry is kept as it is.
+  # The plan verdict and the source sections of the document are both dropped; every other field of its entry is
+  # kept as it is.
 
   # Contract:
-  # A document with no verdict recorded leaves the sidecar untouched, so no sidecar file appears for it.
+  # A document with neither verdict recorded leaves the sidecar untouched, so no sidecar file appears for it.
 
   # guard: nothing recorded, nothing to clear, and the sidecar stays as it is
-  if read(repo, doc)[JobMarker.VERDICT] is None:
+  entry = read(repo, doc)
+  if all(entry[field] is None for field in _CYCLE_VERDICT_FIELDS):
     return
-  update(repo, doc, { JobMarker.VERDICT: None })
+  update(repo, doc, dict.fromkeys(_CYCLE_VERDICT_FIELDS))
+
+
+def split_sections(value: str | None) -> list[str]:
+  """
+  Read the section ids a `source_sections` field holds.
+
+  Args:
+    value: The field's value, or `None` when the field is not recorded.
+
+  Returns:
+    The distinct section ids, sorted; empty when the value is `None` or blank.
+  """
+  return sorted(set((value or "").split()))
+
+
+def join_sections(section_ids: Iterable[str]) -> str | None:
+  """
+  Write section ids as a `source_sections` field value.
+
+  Args:
+    section_ids: The section ids to record; repeats count once.
+
+  Returns:
+    The distinct ids, sorted and joined by single spaces; `None` when there are none, which clears the field.
+  """
+  return _SECTION_SEP.join(sorted(set(section_ids))) or None
 
 
 def main(argv: list[str]) -> int:

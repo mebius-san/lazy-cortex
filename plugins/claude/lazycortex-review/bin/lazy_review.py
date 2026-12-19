@@ -83,12 +83,17 @@ import argparse
 import json
 import subprocess
 import sys
+import uuid
 from pathlib import Path
 
 from typing import TYPE_CHECKING
 if TYPE_CHECKING:
   pass
 
+
+# The prefix of the dedup token a manual wake gets when the caller names none, and how many hex digits follow it.
+_WAKE_HINT_PREFIX = "wake"
+_WAKE_HINT_LENGTH = 12
 
 _BIN = Path(__file__).resolve().parent
 if str(_BIN) not in sys.path:
@@ -520,8 +525,11 @@ def cmd_raise_wake(args: argparse.Namespace) -> int:
 
   # the flag goes up first, so a failed dispatch still leaves the wake for a later tick
   job_markers.update(repo, file_path, { JobMarker.PENDING_WAKE: JobMarker.JOB_DONE })
+  # each manual wake without a hint gets a token of its own: a finished coordinator job keeps its dedup key, so a
+  # fixed token would hand every later wake the old job back
+  hint = args.hint or f"{_WAKE_HINT_PREFIX}-{uuid.uuid4().hex[:_WAKE_HINT_LENGTH]}"
   try:
-    coordinator_dispatch.dispatch_job_done(repo, file_path, args.hint)
+    coordinator_dispatch.dispatch_job_done(repo, file_path, hint)
   except (RuntimeError, OSError, subprocess.CalledProcessError) as error:
     sys.stderr.write(f"raise-wake: {error}\n")
     return 1
@@ -558,7 +566,8 @@ def cmd_send_back(args: argparse.Namespace) -> int:
   # waiver: deferred local import — each verb loads its flat `bin/` sibling module only when that verb runs
   # waiver: sibling module resolved at runtime via the sys.path.insert above; mypy cannot see that path
   import send_back  # type: ignore  # pylint: disable=import-error
-  return send_back.main([ args.file, _ARG_REPO, args.repo, *([ "--decision" ] if args.decision else []) ])
+  flags = [ *([ "--decision" ] if args.decision else []), *([ "--to-source" ] if args.to_source else []) ]
+  return send_back.main([ args.file, _ARG_REPO, args.repo, *flags ])
 
 
 def cmd_strip_markup(args: argparse.Namespace) -> int:
@@ -1301,9 +1310,9 @@ def build_parser() -> argparse.ArgumentParser:
   # waiver: argparse CLI signature, not a domain key
   p_wake.add_argument("--repo", default = None)
   # waiver: argparse CLI signature, not a domain key
-  p_wake.add_argument("--hint", default = "wake",
+  p_wake.add_argument("--hint", default = None,
                       # waiver: one-off human-facing message -- argparse help text
-                      help = "stable token folded into the dispatch's dedup key")
+                      help = "token folded into the dispatch's dedup key; a fresh one per call when omitted")
   p_wake.set_defaults(func = cmd_raise_wake)
 
   # `finalize` — strip the review's markup from an approved document
@@ -1322,6 +1331,8 @@ def build_parser() -> argparse.ArgumentParser:
   p_send_back.add_argument("--repo", default = None)
   # waiver: argparse CLI signature, not a domain key
   p_send_back.add_argument("--decision", action = "store_true")
+  # waiver: argparse CLI signature, not a domain key
+  p_send_back.add_argument("--to-source", action = "store_true")
   p_send_back.set_defaults(func = cmd_send_back)
 
   # `strip-markup` — markup-resolved view for validation / terminal dispatch sources

@@ -28,6 +28,9 @@ import atomic_io as _atomic_io  # noqa: E402  # pylint: disable=import-error,wro
 import banner as _banner  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
+import body as _body  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
 import core_settings as _core_settings  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
@@ -51,7 +54,7 @@ from errors import ParseError, SettingsReadError  # noqa: E402  # pylint: disabl
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
 # pylint: disable-next=import-error,wrong-import-position
-from keys import JobKey, JobMarker, ReportVerdictKind, ResultValue, ReviewKey, Tag  # noqa: E402
+from keys import Bucket, JobKey, JobMarker, ReportVerdictKind, ResultValue, ReviewKey, Tag  # noqa: E402
 
 
 # A task line of the body: optional indentation, a `-` / `*` / `+` bullet, a checkbox, then the line's text.
@@ -80,6 +83,12 @@ SENT_BACK_KEY = "sent_back"
 
 # The stdout key naming the `review_result` a send-back stamped.
 RESULT_KEY = "result"
+
+# The stdout key naming the validation sections a send-back to the source kept.
+SECTIONS_KEY = "sections"
+
+# The refusal of a call that asks for the writer's verdict and for the validators' sources at once.
+_EXCLUSIVE_FLAGS_REASON = "--decision and --to-source exclude each other"
 
 # The result each writer verdict closes a report's review with.
 _VERDICT_RESULTS: dict[str | None, str] = {
@@ -167,7 +176,8 @@ def send_back_text(text: str, *, result: str = ResultValue.SENT_BACK) -> str:
 
   Args:
     text: Full document text, in LF line endings.
-    result: The `review_result` value to stamp: `sent-back`, or `sent-to-plan` for a report sent to a new plan.
+    result: The `review_result` value to stamp: `sent-back`, `sent-to-plan` for a report sent to a new plan, or
+      `sent-to-source` for a document whose validators asked for their own documents to be fixed.
 
   Returns:
     The document text with the cycle ended.
@@ -207,8 +217,8 @@ def _refuse(reason: str) -> int:
   Returns:
     The exit code of a refused send-back.
   """
-  # one stderr line names the refusal; the document stays untouched
-  sys.stderr.write(f"refused: {reason}\n")
+  # one stderr line names the refusal, a multi-line cause folded into it; the document stays untouched
+  sys.stderr.write(f"refused: {' '.join(line.strip() for line in reason.splitlines() if line.strip())}\n")
   return EXIT_REFUSED
 
 
@@ -248,37 +258,83 @@ def _decision_result(repo: Path, file_path: Path) -> tuple[str | None, str]:
   return result, ""
 
 
+def _source_sections(repo: Path, file_path: Path) -> tuple[list[str] | None, set[str], str]:
+  """
+  Resolve which validation sections a send-back to the source keeps and which it removes.
+
+  Args:
+    repo: Repository root holding the marker sidecar; the settings are the document's nearest ones.
+    file_path: The document under review.
+
+  Returns:
+    A triple: the sorted ids of the validation sections whose validators asked for their own document to be fixed;
+    the ids of the class's other validation sections; and an empty cause. When the review settings or the marker
+    sidecar cannot be read, or no validator asked, the first item is `None`, the second is empty and the third is
+    the refusal's cause.
+  """
+
+  # unreadable settings say nothing about the class's validation sections, so they refuse
+  try:
+    settings_root = _core_settings.query_settings_root_for(file_path)
+    settings = _core_settings.read_merged_sections(settings_root, JobKey.REVIEW)
+  except (RuntimeError, SettingsReadError) as error:
+    return None, set(), f"the review settings cannot be read, so the document's class is unknown: {error}"
+
+  # an unreadable sidecar refuses too, never reads as "no section asked"
+  try:
+    recorded = _job_markers.split_sections(_job_markers.read_checked(repo, file_path)[JobMarker.SOURCE_SECTIONS])
+  except OSError as error:
+    return None, set(), f"the marker sidecar cannot be read: {error}"
+
+  # guard: no validator asked for its own document to be fixed, so there is no source to send the document to
+  if not recorded:
+    return None, set(), f"no validator of {file_path} asked for its own document to be fixed"
+
+  # every other validation section of the class goes; the ones that asked stay as the request
+  class_cfg = _doc_class.class_for_file(settings, settings_root, file_path) or {}
+  validation = (class_cfg.get(JobKey.EXPERTS) or {}).get(Bucket.VALIDATION) or {}
+  return recorded, set(validation) - set(recorded), ""
+
+
 def main(argv: list[str]) -> int:
   """
-  Run the `send-back <file> [--repo] [--decision]` verb, handing a document back for fixing.
+  Run the `send-back <file> [--repo] [--decision] [--to-source]` verb, handing a document back for fixing.
 
   The document is rewritten in place with its review cycle ended, and its line endings are kept. The verb makes
   no commit. With `--decision` no ticked item is needed: the result comes from the writer's verdict recorded for
-  the report, `sufficient` closing the review as `sent-back` and `new-plan` as `sent-to-plan`.
+  the report, `sufficient` closing the review as `sent-back` and `new-plan` as `sent-to-plan`. With `--to-source`
+  no ticked item is needed either: the document goes back as sent to its source, to the validators that asked for
+  their own documents to be fixed.
 
   Guarantees:
     - A refused send-back, exit code 2, and a missing file, exit code 1, leave the document byte-identical.
     - A successful send-back replaces the document atomically, so a reader never sees a partial write.
     - A successful send-back keeps the line endings the document had before it.
-    - A successful send-back, with or without `--decision`, clears the writer's verdict recorded for the document
-      in the marker sidecar, so it never carries into the next cycle.
+    - A successful send-back, with any flag or none, clears the writer's verdict and the source sections recorded
+      for the document in the marker sidecar, so neither carries into the next cycle.
+    - With `--to-source`, a successful send-back stamps `review_result: sent-to-source`, keeps every validation
+      section of the document's class whose id the sidecar records as asking for its own document, removes every
+      other one, and prints the kept ids under `sections`. A call that also carries `--decision` is refused.
     - The verb never commits.
 
   Notes:
-    - Writes one JSON line `{"sent_back": <number of ticked items>}` to stdout on success; with `--decision` the
-      line also carries `"result"`, the `review_result` value stamped, and the count is 0 when no item is ticked.
+    - Writes one JSON line `{"sent_back": <number of ticked items>}` to stdout on success; with `--decision` or
+      `--to-source` the line also carries `"result"`, the `review_result` value stamped, and the count is 0 when no
+      item is ticked.
     - Writes one line naming the cause to stderr on a refusal or a missing file.
     - A relative `file` is resolved against the root of the checkout `--repo` names; an absolute `file` wins over it.
 
   Args:
     argv: Command-line arguments after the verb name: the document path, an optional `--repo` directory inside the
-      repository (default: `$LAZY_REPO_ROOT`, then the working directory) and the optional `--decision` flag.
+      repository (default: `$LAZY_REPO_ROOT`, then the working directory) and the optional `--decision` and
+      `--to-source` flags.
 
   Returns:
     0 on success; 1 when the file does not exist; 2 when the frontmatter does not parse, the document is not
-    under review, no send-back item is ticked and `--decision` is absent, or, with `--decision`, the review
-    settings cannot be read, the document is not of a report class, no known writer verdict is recorded, or the
-    marker sidecar cannot be read.
+    under review, `--decision` and `--to-source` are both given, no send-back item is ticked and neither flag is
+    given, or, with `--decision`, the review settings cannot be read, the document is not of a report class, no
+    known writer verdict is recorded, or the marker sidecar cannot be read, or, with `--to-source`, the review
+    settings or the marker sidecar cannot be read or no validator asked for its own document to be fixed.
 
   Raises:
     SystemExit: If the arguments are invalid.
@@ -292,8 +348,11 @@ def main(argv: list[str]) -> int:
   # gestures and control state go, and the document gets the sent-back outcome that tells its producer
   # to fix the ticked problems. Everything the producer wrote, ticks included, stays. An approval
   # ticked at the same time is not taken: the operator approves again once the fixes are back under
-  # review. A document not under review, or with nothing ticked and no decision asked for, is refused and left
-  # untouched.
+  # review. A cycle also ends without approval when a validator found the document right and its own document
+  # wrong: the document goes back to its producer as sent to its source, carrying only the sections of the
+  # validators that asked for their own documents to be fixed, so the producer knows which documents change
+  # first. A document not under review, with nothing ticked and neither a decision nor a source asked for, or
+  # asked for a source no validator named, is refused and left untouched.
 
   # Contract:
   # A refused call, exit code 2, and a call for a missing file, exit code 1, leave the document byte-identical.
@@ -306,8 +365,13 @@ def main(argv: list[str]) -> int:
   # A successful call keeps the line endings the document had before it.
 
   # Contract:
-  # A successful call, with or without `--decision`, clears the writer's verdict recorded for the document in the
-  # marker sidecar, so that verdict never carries into the next review cycle.
+  # A successful call, with any flag or none, clears the writer's verdict and the source sections recorded for the
+  # document in the marker sidecar, so neither carries into the next review cycle.
+
+  # Contract:
+  # With `--to-source` a successful call stamps `review_result: sent-to-source`, keeps every validation section of
+  # the document's class whose id the sidecar records as asking for its own document, removes every other one, and
+  # prints the kept ids under `sections`. A call that also carries `--decision` is refused.
 
   # Contract:
   # The verb never commits; the caller owns the commit that carries the change.
@@ -320,6 +384,8 @@ def main(argv: list[str]) -> int:
   ap.add_argument("--repo", default = None)
   # waiver: argparse CLI signature, not a domain key
   ap.add_argument("--decision", action = "store_true")
+  # waiver: argparse CLI signature, not a domain key
+  ap.add_argument("--to-source", action = "store_true")
   args = ap.parse_args(argv)
 
   # resolve the file against the root of the checkout `--repo`, `$LAZY_REPO_ROOT` or the cwd sits in; an absolute
@@ -344,8 +410,22 @@ def main(argv: list[str]) -> int:
   if meta.get(ReviewKey.ACTIVE, "").strip().lower() != _YAML_TRUE:
     return _refuse(f"{file_path} is not under review")
 
-  # the decision flag takes the result from the writer's verdict and needs no ticked item
+  # guard: a send-back takes its result from one source only
+  if args.decision and args.to_source:
+    return _refuse(_EXCLUSIVE_FLAGS_REASON)
+
+  # the source flag closes to the validators' own documents and needs no ticked item
+  kept: list[str] | None = None
+  dropped: set[str] = set()
   result: str = ResultValue.SENT_BACK
+  if args.to_source:
+    kept, dropped, cause = _source_sections(_finalize.query_repo_root_for(file_path), file_path)
+    # guard: a document no validator sent to its source is left untouched
+    if kept is None:
+      return _refuse(cause)
+    result = ResultValue.SENT_TO_SOURCE
+
+  # the decision flag takes the result from the writer's verdict and needs no ticked item
   if args.decision:
     decided, cause = _decision_result(_finalize.query_repo_root_for(file_path), file_path)
     # guard: a document with no usable verdict is left untouched
@@ -355,17 +435,26 @@ def main(argv: list[str]) -> int:
 
   # count the operator's ticked send-back items; the count is reported on success
   ticked = sum(1 for item in find_all_send_back_items(body) if item.ticked)
-  # guard: without a ticked item and without `--decision` the operator handed nothing back
-  if not ticked and not args.decision:
+  # guard: without a ticked item, `--decision` or `--to-source` the operator handed nothing back
+  if not ticked and not args.decision and not args.to_source:
     return _refuse(f"no send-back item is ticked in {file_path}")
 
-  # end the cycle in the working tree; the coordinator's own commit carries it
+  # end the cycle in the working tree, the validation sections that did not ask for their own document dropped;
+  # the coordinator's own commit carries it
   closed = send_back_text(lf_text, result = result)
+  if dropped:
+    closed_body = _fm.parse(closed)[1]
+    closed = closed[: len(closed) - len(closed_body)] + _body.strip_sections_by_id(closed_body, dropped)
   _atomic_io.write_text_atomic(file_path, _atomic_io.restore_ending(closed, ending))
 
-  # the cycle just closed, so the verdict it recorded belongs to no later cycle
-  _job_markers.clear_verdict(_finalize.query_repo_root_for(file_path), file_path)
-  print(json.dumps({ SENT_BACK_KEY: ticked, RESULT_KEY: result } if args.decision else { SENT_BACK_KEY: ticked }))
+  # the cycle just closed, so the verdicts it recorded belong to no later cycle
+  _job_markers.clear_cycle_verdicts(_finalize.query_repo_root_for(file_path), file_path)
+  answer: dict[str, int | str | list[str]] = { SENT_BACK_KEY: ticked }
+  if args.decision or kept is not None:
+    answer[RESULT_KEY] = result
+  if kept is not None:
+    answer[SECTIONS_KEY] = kept
+  print(json.dumps(answer))
   return 0
 
 

@@ -1,6 +1,6 @@
 ---
 chapter_type: block
-summary: Two path-scoped rules load on every data file and point at the reference canon for YAML, JSON, TOML, comments and checking.
+summary: "Two path-scoped rules load on every data file and point at the reference canon for YAML, JSON, TOML, comments and checking."
 diagram_spec:
   anchor: "How the layers connect"
   request: "Flow showing a data file edit pulling in the two path-scoped rules, the rules pointing at the reference guidelines, project overlays refining them, and the chk-data verification steps that follow"
@@ -13,9 +13,9 @@ source_skills:
   - lazy-data.comment-guidelines
   - lazy-data.checking-guidelines
   - lazy-data.guidelines-index
-last_regen: 2026-12-10
-source_sha: 792caa2ac9d2cbfb2f2538660f237811a479bfaa
-surface_sha: d5422c93fc6064ee1caa5aa33da6fcb20626d858e05ddcde44ebf30645deb413
+last_regen: 2026-12-17
+source_sha: 12cb59ea7c664cc888564ce039b7416d002b8f26
+surface_sha: c6ad5cc6a9d37d9ed668e392c8b0060378fff00c73cd2476527e00ff8e0dd626
 ---
 
 # Data-file discipline
@@ -55,11 +55,17 @@ The verification order in `lazy-data.style` ties it together:
 1. After every task or fix, run `bash ./cli/chk-data all <file> -q` on the files edited, and bring each one fully clean, old findings included.
 2. When the implementation is complete, after each cycle of review and fixes, and before any commit, run `bash ./cli/chk-data all -q` over the whole project.
 3. At the end of a logical piece of work, and always at the end of a planned cycle, run `bash ./cli/chk-data review`, dispatch the named agent, and render its findings with `--render`. The command exits 2 while the review is pending, and a pending review is never left undecided.
-4. Once, when the whole work is finished, run the whole-project check again as the final gate, with no path, from the project root. It starts only when nothing is left open: the implementation is complete, the review has run as many rounds as the rule of the session or the job calls for, and every fix is done. It is never run after a single task, a single fix or one review round, and never as a pre-commit step. Claude reads the full output, because a filtered view hides findings. Green means exit 0 and a `Success` summary line from every phase; anything red keeps the work open and is reported with the failing names, never presented as passing or dismissed as pre-existing.
+4. Once, when the whole work is finished, run the whole-project check again as the final gate, with no path, from the project root. It starts only when nothing is left open: the implementation is complete, the review has run as many rounds as the rule of the session or the job calls for, and every fix is done. It is never run after a single task, a single fix or one review round, and never as a pre-commit step. Claude reads the full output, because a filtered view hides findings. Green means exit 0 and a `Success` summary line from every phase, or findings left only in data files that code writes, each named together with the code that writes it. The `dcf` phase reports its findings in the summary line, not in the exit status, so the summary line is the signal to read. Anything else red keeps the work open and is reported with the failing names, never presented as passing or dismissed as pre-existing.
+
+The work leaves the whole project clean. A finding in any file keeps the work open until it is fixed, or waived with a real reason where its check allows a waiver. That holds whether or not the change opened the finding and however old it is. A finding stays unfixed only on your direct order, never on the decision of whoever does the work. The one exception is a data file that code writes: a hand fix is useless there because the code rewrites the file, so such a finding may stay, with the file and its writer named.
+
+For a review of a unit of work that spans intermediate commits, `chk-data review --base <ref>` names the commit the work started from. Without it the review covers only the working tree against `HEAD`, so only the tail of the work would be judged.
 
 A project that keeps its own check aggregator declares it once, and that command replaces `chk-data` at every step.
 
-A few prohibitions are worth knowing as a user. Claude never runs yamllint directly, because the plugin applies its own rule set and waiver mechanism. It never disables or relaxes a check (an `exclude` entry, an extra allowed language, a higher line limit) without your explicit approval for that exact change; when the data is right and the check is wrong, it proposes a narrow waiver and asks. It never removes, rewords or moves a marker comment that is already in a file without your approval. It never writes a `Domain(…):` or `Contract:` block by hand: those go through the `lazy-data.domain-writer` and `lazy-data.contract-writer` agents. And it never leaves a pending review undecided: when `chk-data review` exits 2, Claude either dispatches the reviewer agent and renders its findings, or, when it cannot dispatch the agent in its current context, asks you what to do with that scope. How many review rounds run is set by the rule of the session or the job, not by the check.
+Some places are never walked when a directory is checked: dependency and editor folders (`node_modules/`, `.venv/`, `vendor/`, `.obsidian/`, `.vscode/`, `.idea/`), the LazyCortex service folders (`.state/`, `.runtime/`, `.experts/`, `.logs/`), `.git/` and every file git ignores. The install step also seeds `exclude = ["tests/**"]` so test fixtures stay out of the walk. A file named explicitly on the command line is still checked, except inside those never-walked folders.
+
+A few prohibitions are worth knowing as a user. Claude never runs yamllint directly, because the plugin applies its own rule set and waiver mechanism, and it passes `-q` on every run. The `yml` phase finds yamllint at the pinned version on `PATH`, or through `uvx`; with neither it stops with a line naming the version and both install routes rather than passing silently. It never disables or relaxes a check (an `exclude` entry, an extra allowed language, a higher line limit) without your explicit approval for that exact change; when the data is right and the check is wrong, it proposes a narrow waiver and asks. It never removes, rewords or moves a marker comment that is already in a file without your approval. It never writes a `Domain(…):` or `Contract:` block by hand: those go through the `lazy-data.domain-writer` and `lazy-data.contract-writer` agents. And it never leaves a pending review undecided: when `chk-data review` exits 2, Claude either dispatches the reviewer agent and renders its findings, or, when it cannot dispatch the agent in its current context, asks you what to do with that scope. How many review rounds run is set by the rule of the session or the job, not by the check.
 
 ## Where this fits
 

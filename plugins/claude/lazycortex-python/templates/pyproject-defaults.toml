@@ -22,9 +22,16 @@
 #   [tool.ruff.lint]        — ruff rule selection + ignores
 #   [tool.ruff.lint.per-file-ignores] — ruff per-path rule relaxations
 #   [tool.ruff.lint.pylint] — ruff's pylint-compatible thresholds
+#   [tool.lazy-python]      — settings of the plugin's own runners (cfg-py / chk-py / tst-py)
 # =============================================================================
 
+# settings of the plugin's own runners: cfg-py, chk-py and tst-py
+[tool.lazy-python]
+# `chk-py all` (its `pyc` phase) fails on a `__pycache__` directory in the project tree outside the venv:
+# bytecode next to the code is synced with the working copy. `false` turns the check off.
+stray-pycache-check = true
 
+# pytest defaults for tst-py: one cache outside the tree, tests under `tests`, quiet logging
 [tool.pytest.ini_options]
 cache_dir = "~/.cache/pytest"
 testpaths = ["tests"]
@@ -33,10 +40,11 @@ norecursedirs = "*"
 log_cli = false
 log_level = "CRITICAL"
 
-
+# mypy in strict mode, with the protected-access plugin and its cache outside the tree
 [tool.mypy]
 cache_dir = "~/.cache/mypy"
-plugins = ["cli/mypy/protected_access.py"]  # the protected-access plugin; /lazy-python.install deploys this wrapper
+# the protected-access plugin; /lazy-python.install deploys this wrapper
+plugins = ["cli/mypy/protected_access.py"]
 python_version = "3.12"
 exclude = [
   "~archive",
@@ -46,9 +54,11 @@ exclude = [
   ".claude",
 ]
 
+# strict mode and how imported modules are followed
 strict = true
 follow_imports = "normal"
 
+# error codes strict mode would raise that the canon does not enforce
 disable_error_code = [
   "type-arg",
   "no-untyped-call",
@@ -57,9 +67,11 @@ disable_error_code = [
   "unused-ignore"
 ]
 
+# `None` is checked; a library without type information is not an error
 strict_optional = true
 ignore_missing_imports = true
 
+# every definition, call, decorator and global is typed
 disallow_untyped_defs = true
 disallow_untyped_calls = true
 disallow_untyped_decorators = true
@@ -67,16 +79,17 @@ disallow_incomplete_defs = true
 disallow_untyped_globals = true
 
 # explicitly tell mypy which top-level packages to check
-packages = []  # <add your source package roots, e.g. ["myapp", "api"]>
+# <add your source package roots, e.g. ["myapp", "api"]>
+packages = []
 
-
+# policy of the protected-access mypy plugin
 [tool.protected_access]
-# Repo-relative globs the protected-access mypy plugin never reports in (`**` spans
+# repo-relative globs the protected-access mypy plugin never reports in (`**` spans
 # directories, `*` / `?` stay within one segment). Tests reach into the internals they
 # verify, so the default covers every file under a directory named exactly `tests`.
 exempt_paths = [ "**/tests/**/*.py" ]
 
-
+# pylint policy: run settings and the paths it never reads
 [tool.pylint]
 jobs = 0
 init-hook = "import sys; sys.path.insert(0, '.')"
@@ -87,11 +100,14 @@ ignore = [
 ]
 ignore-paths = [".*~.*"]
 
-extension-pkg-allow-list = []  # <add C-extension packages requiring import for introspection, e.g. ["cairo"]>
+# <add C-extension packages requiring import for introspection, e.g. ["cairo"]>
+extension-pkg-allow-list = []
 
+# names of type variables and the two-space indent of the canon
 typevar-rgx = "^[_A-Z][a-zA-Z0-9]*Type?(_co|_contra)?$"
 indent-string = "  "
 
+# size limits of functions, classes and lines
 max-branches = 50
 max-locals = 40
 max-parents = 25
@@ -100,44 +116,70 @@ max-positional-arguments = 15
 max-args = 17
 max-line-length = 117
 
+# checks pylint skips: the canon covers them, or ruff and pcf already do
 disable = [
-  "duplicate-code",                 # R0801
-  "too-many-public-methods",        # R0904
-  "too-many-statements",            # R0915
-  "too-many-instance-attributes",   # R0902
-  "too-many-arguments",             # R0913
-  "too-many-return-statements",     # R0911
-  "too-few-public-methods",         # R0903
+  # pylint R0801
+  "duplicate-code",
+  # pylint R0904
+  "too-many-public-methods",
+  # pylint R0915
+  "too-many-statements",
+  # pylint R0902
+  "too-many-instance-attributes",
+  # pylint R0913
+  "too-many-arguments",
+  # pylint R0911
+  "too-many-return-statements",
+  # pylint R0903
+  "too-few-public-methods",
 
-  "line-too-long",                  # C0301
-  "missing-module-docstring",       # C0114
-  "trailing-newlines",              # C0305
-  "trailing-whitespace",            # C0303
-  "import-outside-toplevel",        # C0415
-  "too-many-lines",                 # C0302
-  "wrong-import-order",             # C0411
-  "ungrouped-imports",              # C0410
+  # pylint C0301
+  "line-too-long",
+  # pylint C0114
+  "missing-module-docstring",
+  # pylint C0305
+  "trailing-newlines",
+  # pylint C0303
+  "trailing-whitespace",
+  # pylint C0415
+  "import-outside-toplevel",
+  # pylint C0302
+  "too-many-lines",
+  # pylint C0411
+  "wrong-import-order",
+  # pylint C0410
+  "ungrouped-imports",
 
-  "wildcard-import",                # W0401
-  "unused-wildcard-import",         # W0614
-  "fixme",                          # W0511
-  "broad-exception-caught",         # W0718
-  "unnecessary-pass",               # W0107
-  "protected-access",               # W0212
-  "f-string-without-interpolation", # W1309
+  # pylint W0401
+  "wildcard-import",
+  # pylint W0614
+  "unused-wildcard-import",
+  # pylint W0511
+  "fixme",
+  # pylint W0718
+  "broad-exception-caught",
+  # pylint W0107
+  "unnecessary-pass",
+  # pylint W0212
+  "protected-access",
+  # pylint W1309
+  "f-string-without-interpolation",
 
-  "relative-beyond-top-level",      # E0402
+  # pylint E0402
+  "relative-beyond-top-level",
 ]
 
-
+# ruff policy: its cache outside the tree and its output format
 [tool.ruff]
 cache-dir = "~/.cache/ruff"
 output-format = "concise"
 
+# the Python floor, the line length and the two-space indent of the canon
 target-version = "py312"
 line-length = 117
 indent-width = 2
 
+# paths ruff never reads
 exclude = [
   "~archive",
   "~sandbox",
@@ -146,85 +188,142 @@ exclude = [
   ".claude",
 ]
 
+# ruff rule families the project checks
 [tool.ruff.lint]
 select = [
-  "E",      # pycodestyle errors
-  "W",      # pycodestyle warnings
-  "F",      # pyflakes
-  "I",      # isort
-  "B",      # flake8-bugbear
-  "C4",     # flake8-comprehensions
-  "UP",     # pyupgrade
-  "PL",     # pylint
-  "PIE",    # flake8-pie
-  "SLF",    # flake8-self
-  "SIM",    # flake8-simplify
-  "TID",    # flake8-tidy-imports
-  "RUF",    # ruff-specific rules
+  # pycodestyle errors
+  "E",
+  # pycodestyle warnings
+  "W",
+  # pyflakes
+  "F",
+  # isort
+  "I",
+  # flake8-bugbear
+  "B",
+  # flake8-comprehensions
+  "C4",
+  # pyupgrade
+  "UP",
+  # pylint
+  "PL",
+  # flake8-pie
+  "PIE",
+  # flake8-self
+  "SLF",
+  # flake8-simplify
+  "SIM",
+  # flake8-tidy-imports
+  "TID",
+  # ruff-specific rules
+  "RUF",
 ]
 
+# ruff rules the project does not enforce
 ignore = [
   # equivalent to pylint disabled rules
-  "PLR0904",  # too-many-public-methods
-  "PLR0915",  # too-many-statements
-  "PLR0913",  # too-many-arguments
-  "PLR0911",  # too-many-return-statements
-  "PLR0912",  # too-many-branches
-  "PLR0914",  # too-many-locals
-  "PLR0917",  # too-many-positional-arguments
-  "PLR1702",  # too-many-nested-blocks
-  "PLC0415",  # import-outside-top-level (mirrors pylint C0415 disable — deferred imports allowed)
-  "F541",     # f-string-without-placeholders (mirrors pylint W1309 disable)
+  # too-many-public-methods
+  "PLR0904",
+  # too-many-statements
+  "PLR0915",
+  # too-many-arguments
+  "PLR0913",
+  # too-many-return-statements
+  "PLR0911",
+  # too-many-branches
+  "PLR0912",
+  # too-many-locals
+  "PLR0914",
+  # too-many-positional-arguments
+  "PLR0917",
+  # too-many-nested-blocks
+  "PLR1702",
+  # import-outside-top-level (mirrors pylint C0415 disable — deferred imports allowed)
+  "PLC0415",
+  # f-string-without-placeholders (mirrors pylint W1309 disable)
+  "F541",
 
-  "E501",     # line-too-long (handled separately)
-  "E731",     # lambda-assignment
+  # line-too-long (handled separately)
+  "E501",
+  # lambda-assignment
+  "E731",
 
-  "W291",     # trailing-whitespace
-  "W293",     # blank-line-with-whitespace
-  "W391",     # trailing-newlines
+  # trailing-whitespace
+  "W291",
+  # blank-line-with-whitespace
+  "W293",
+  # trailing-newlines
+  "W391",
 
-  "F403",     # wildcard-import
-  "F405",     # undefined-or-from-star-import
+  # wildcard-import
+  "F403",
+  # undefined-or-from-star-import
+  "F405",
 
-  "I001",     # unsorted-imports (using custom import order)
+  # unsorted-imports (using custom import order)
+  "I001",
 
-  "B007",     # unused-loop-control-variable
-  "B904",     # raise-without-from-inside-except
+  # unused-loop-control-variable
+  "B007",
+  # raise-without-from-inside-except
+  "B904",
 
-  "SLF001",   # private-member-access
+  # private-member-access
+  "SLF001",
 
-  "SIM102",   # collapsible-if
-  "SIM103",   # return-bool-condition-directly
-  "SIM105",   # suppressible-exception
-  "SIM108",   # if-else-block-instead-of-if-exp
-  "SIM114",   # if-with-same-arms
-  "SIM117",   # multiple-with-statements
-  "UP046",    # non-pep695-generic-class (project uses legacy Generic[] syntax)
-  "UP047",    # non-pep695-generic-function (project uses legacy TypeVar syntax)
+  # collapsible-if
+  "SIM102",
+  # return-bool-condition-directly
+  "SIM103",
+  # suppressible-exception
+  "SIM105",
+  # if-else-block-instead-of-if-exp
+  "SIM108",
+  # if-with-same-arms
+  "SIM114",
+  # multiple-with-statements
+  "SIM117",
+  # non-pep695-generic-class (project uses legacy Generic[] syntax)
+  "UP046",
+  # non-pep695-generic-function (project uses legacy TypeVar syntax)
+  "UP047",
 
-  "TID252",   # relative-beyond-top-level
+  # relative-beyond-top-level
+  "TID252",
 
-  "UP007",    # non-pep604-annotation (allow Union[X, Y])
-  "UP015",    # unnecessary-mode-argument (open with explicit mode is clearer)
-  "UP035",    # deprecated-import (allow typing imports)
-  "UP040",    # non-pep695-generic-class (TypeVar style is preferred)
+  # non-pep604-annotation (allow Union[X, Y])
+  "UP007",
+  # unnecessary-mode-argument (open with explicit mode is clearer)
+  "UP015",
+  # deprecated-import (allow typing imports)
+  "UP035",
+  # non-pep695-generic-class (TypeVar style is preferred)
+  "UP040",
 
-  "PIE790",   # unnecessary-placeholder (explicit pass/... is clearer)
+  # unnecessary-placeholder (explicit pass/... is clearer)
+  "PIE790",
 
-  "RUF001",   # ambiguous-unicode-character-string (non-Latin UI strings are deliberate content)
-  "RUF012",   # mutable-class-default
-  "RUF021",   # parenthesize-chained-operators
-  "RUF100",   # unused-noqa
+  # ambiguous-unicode-character-string (non-Latin UI strings are deliberate content)
+  "RUF001",
+  # mutable-class-default
+  "RUF012",
+  # parenthesize-chained-operators
+  "RUF021",
+  # unused-noqa
+  "RUF100",
 ]
 
+# ruff rules relaxed for particular paths
 [tool.ruff.lint.per-file-ignores]
 "__init__.py" = ["F401", "F403", "F405"]
 "tests/*" = ["PLR2004", "SLF001", "PLC0415"]
-"tools/*" = ["PLR2004"]  # magic values are acceptable in tooling scripts
+# magic values are acceptable in tooling scripts
+"tools/*" = ["PLR2004"]
 # <add per-package overrides as needed, e.g.>
 # "<your-pkg>/geo/*" = ["PLR2004"]   # magic values for dimensions are inherent to geometry
 # "<your-pkg>/math/*" = ["PLR2004"]  # magic values for dimensions are inherent to math operations
 
+# ruff's pylint-compatible limits, kept equal to pylint's own
 [tool.ruff.lint.pylint]
 max-args = 17
 max-branches = 50
@@ -232,7 +331,7 @@ max-locals = 40
 max-nested-blocks = 10
 max-positional-args = 15
 
-
+# toi (type-only imports) checker: the paths it never reads
 [tool.toi]
 exclude = [
   "~archive",
@@ -243,7 +342,7 @@ exclude = [
   ".claude",
 ]
 
-
+# pcf (Python code format) checker: the paths it never reads
 [tool.pcf]
 exclude = [
   "~archive",
@@ -254,6 +353,7 @@ exclude = [
   ".claude",
 ]
 
+# the pcf checks that run
 check_docstrings = true
 check_docstring_content = true
 check_imports = true
@@ -261,19 +361,21 @@ check_code_format = true
 check_assert = true
 check_magic_literal = true
 
+# the line-length check and its limit
 check_line_length = true
 max_line_length = 117
 
-# Comment/docstring language admission by unicode script.
+# comment/docstring language admission by unicode script.
 allowed_languages = [ "english" ]
 
-# How a package `__init__.py` exports names. Absent: both layouts pass.
-# "wildcard": only `from .submodule import *`; "explicit": only explicit
-# name imports listed in `__all__`.
-# init_export_style = "wildcard"
+# the layouts a package `__init__.py` may export names in. Absent: both
+# layouts pass. "wildcard": `from .submodule import *`; "explicit":
+# explicit name imports listed in `__all__`. An init passes when every
+# layout it uses is listed.
+# init_export_style = [ "wildcard" ]
 
-# Substrings rejected anywhere in a docstring body (D5 check).
-# Each entry must be a short, unambiguous phrase that signals
+# substrings rejected anywhere in a docstring body (D5 check).
+# each entry must be a short, unambiguous phrase that signals
 # implementation-detail leakage or tautology.
 banned_docstring_phrases = [
   "Enter the context manager",
@@ -290,22 +392,22 @@ banned_docstring_phrases = [
   "internally",
 ]
 
-# Class attribute names whose declaration exempts a class from D2
+# class attribute names whose declaration exempts a class from D2
 # (private labels allowed in its Attributes: section). Empty = escape hatch disabled.
 # d2_exempt_marker_attrs = ["_my_filters"]
 
-# Private identifiers tolerated in docstring narrative by D9.
+# private identifiers tolerated in docstring narrative by D9.
 # private_name_allowlist = ["_my_filters"]
 
-# Extra numeric values never flagged as magic literals, merged onto the built-in
+# extra numeric values never flagged as magic literals, merged onto the built-in
 # trivial set ({-1, 0, 0.25, 0.5, 1, 2, 4}). Use for domain constants — e.g. angles.
 # allowed_magic_numbers = [45, 90, 180, 270, 360]
 
-# Extra string values never flagged as magic literals, merged onto the built-in
+# extra string values never flagged as magic literals, merged onto the built-in
 # trivial set ({"_", "__", "None", "set()", "null"}).
 # allowed_magic_strings = ["ACTIVE", "PENDING"]
 
-# Project-registered docstring sections merged into the section machinery.
+# project-registered docstring sections merged into the section machinery.
 # style: "bulleted" | "definition" | "plain". Order anchor: after/before must
 # name a built-in section or a previously declared entry (else appended last).
 # ref_exempt = true shields the section's body (# ref: lines) from D5/D7/D9.
@@ -315,8 +417,9 @@ banned_docstring_phrases = [
 # after = "Guarantees"
 # ref_exempt = true
 
+# pcf settings that apply to particular paths
 [tool.pcf.overrides]
-# Keys are repo-relative globs (`**` spans directories, `*` / `?` stay within one segment)
+# keys are repo-relative globs (`**` spans directories, `*` / `?` stay within one segment)
 # or plain path prefixes; the last matching key wins. The shipped default below keeps a
 # pytest test file's asserts and expected-value literals: under pytest the `assert` is the
 # check itself and a literal is the value being checked for. Redefine the key to change it,
@@ -326,7 +429,7 @@ banned_docstring_phrases = [
 # "tools"          = { check_magic_literal = false }
 # "<your-pkg>/foo" = { check_magic_literal = false }
 
-
+# pch (PyCharm inspection runner): what it reads and which inspections it skips
 [tool.pch]
 exclude = [
   "~archive",

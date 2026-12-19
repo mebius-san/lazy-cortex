@@ -4,6 +4,12 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 
 ## lazycortex-core
 
+### 15.1.1 — 2026-12-18 UTC
+
+- An expert's `plugins` list now keeps a listed plugin from any publisher, and reports a plugin its job cannot load instead of failing silently.
+- A coordinator-dispatch worker that times out now commits its note write or puts it back, so the working tree is no longer left dirty.
+- Every config file core writes under `.claude/`, plus `.guard-public.json`, now uses the data canon's JSON layout.
+
 ### 15.1.0 — 2026-12-11 UTC
 
 - New `job-process` verb lets an expert job stop its own background processes in a way that works inside the sandbox. The expert runtime contract now documents it.
@@ -979,6 +985,21 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 - `lazy-log.audit` verifies the logging rule is installed and coherent.
 
 ## lazycortex-specs
+
+### 20.0.0 — 2026-12-18 UTC
+
+- **Breaking:** Releases no longer deploy. A product's `release.deploy` and `release.test` settings and the `Deploy staging` gate rows in release notes are removed, because `Publish` deploys nothing and the tester always works on a local instance. `/lazy-core.setup` removes them from `.claude/lazy.settings.json`, from the local overlay `.claude/lazy.settings.local.json` and from release status notes.
+- **Breaking:** A defect in a red test run that names an existing bug now carries a clickable `link` to that bug beside its `target`. `/lazy-core.setup` adds the missing `link` line to proposals in test reports still under review and changes nothing else.
+- **Breaking:** A test reason now offers `Test` on the same build instead of `Rebuild`, and `Rebuild` is offered only when the code needs a new build. `/lazy-core.setup` drops the unticked `Rebuild` rows that earlier versions left in release status notes, and the coordinator hangs the right row again.
+- **Breaking:** Non-markdown attachments now live in a folder named after the document that owns them, for example `ui-design/`. A test report's attachments live in `test-report/build-<k>/`, so a later build no longer overwrites an earlier build's screenshot. `/lazy-core.setup` moves the files that lie flat beside the documents and rewrites their links. Files no document claims stay where they are and are listed.
+- **Breaking:** The `code-plan` class now has the architect as a validator, which checks that the plan's decisions about the shape of the code stand in `architecture.md`. The three plan classes also gain `source_verdicts: true`, so a plan validator can send its own document back to be fixed. `/lazy-core.setup` adds both to existing classes in `.claude/lazy.settings.json` and in the local overlay. It leaves anything you already set as written.
+- A change's three cascade jobs now get their input assembled by rule rather than ad hoc.
+- A change's completed cascade now wakes the open release, whether or not the change is a member of it.
+- Approving a target's document now wakes the change whose cascade is waiting for it.
+- A collection folder now shows the signal colour of its most urgent asset.
+- The doc-type backfill now types a legacy document by its role and its place, and refuses a document that no rule types.
+- A coordinator-dispatch worker that times out now commits its note write or puts it back, so the tree is no longer left dirty.
+- A build that leaves a checker finding now fails, and a data file that code writes may keep its findings.
 
 ### 19.0.1 — 2026-12-11 UTC
 
@@ -2043,6 +2064,13 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 
 ## lazycortex-review
 
+### 6.17.9 — 2026-12-18 UTC
+
+- A validator of a class that allows it can now say the document under review is right and its own document is wrong. The review then closes as `sent-to-source`, and only the sections of the validators that said so stay. A class turns this on with `source_verdicts: true`. A malformed verdict retires the job with a reason naming the field.
+- Attachments a writer returns in a review round of a spec catalog document now land where the spec catalog places them. Pictures and mockups go into the document's own attachment folder, and a test report goes into the folder of its build. The document's links point there. Documents outside a spec catalog keep their attachments beside them. The same happens, with one line saying why, when the spec plugin cannot answer.
+- Fixed: an operator commit buried under a bot repaint now wakes the review, even when the document has no watch cursor.
+- Fixed: a manual raise-wake without a hint now queues a fresh coordinator job instead of returning the last finished one.
+
 ### 6.17.8 — 2026-12-10 UTC
 
 - Review coordinator wakes now start from the document's structural report (frontmatter, callouts, ticks, send-back items) and read the full text only when a decision depends on it, which cuts the per-wake cost of a review.
@@ -2599,6 +2627,13 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 
 ## lazycortex-experts
 
+### 6.1.1 — 2026-12-17 UTC
+
+- The developer now treats any checker finding as open work, including a `note`, a finding in a file it never opened, and one that predates the job. It fixes the finding or waives it with a real reason, and a run counts as clean only when the output shows no findings. The exception is a data file that code writes, where the language's style rule allows findings to stay.
+- The developer no longer weakens a test without a ground: a behaviour change the plan names, or a contract or consumer the test checks. It passes the approved plan, or the approved designs when there is no plan, to the guideline reviewer, which checks each weakened test against them.
+- The planner settles a product decision the spec cannot supply as an in-document `[!question]` and no longer ends the job as `blocked`. Once the operator answers, the plan's validators carry the answer up to the document it belongs in.
+- The ui-designer's mockups are delivered as the document's attachments. In a spec catalog they land in the document's `ui-design/` attachment folder. New mockups are linked through `result/` and the link is rewritten to their final place. The agent's `description:` now names mockups as attachments.
+
 ### 6.1.0 — 2026-12-11 UTC
 
 - `/lazy-experts.install` now seeds a 3600-second session limit for the tester role, so long test runs are no longer cut off by the shorter default.
@@ -2921,6 +2956,14 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 - `lazy-experts.install` skill and `lazy-experts.help` command are included: `install` registers the plugin's agents and aspects into the active project; `help` surfaces available experts and usage patterns.
 
 ## lazycortex-python
+
+### 10.0.0 — 2026-12-17 UTC
+
+- **Breaking:** The update deletes every stray `__pycache__` directory in your project tree. These are directories left by Python runs without a bytecode prefix, and they would now fail `chk-py all`. Bytecode is rebuilt on demand, so no project content is lost. Directories under the venv, `.git`, `node_modules`, git-ignored directories and your exclude paths stay. `/lazy-core.setup` applies this.
+- `chk-py all` now ends with a `pyc` phase that fails on stray bytecode next to your code. Venv bytecode is kept out of the project tree. `/lazy-python.install` and `/lazy-python.audit` cover the new setup.
+- `init_export_style` now takes a list of allowed `__init__` export layouts instead of a single one.
+- A checker finding in any file now keeps the work open, and a run counts as green only with a Success summary.
+- Test edits now need a ground, not the operator's yes. Strengthening a unit test is free. Weakening one needs a named ground: an approved behaviour change, an approved plan, a contract or a consumer. Tests marked `DO NOT RELAX` or `INSTANT FAIL`, and exclusions from the run, still need the operator's yes. The code reviewer checks the ground instead of asking for per-test approval.
 
 ### 9.0.0 — 2026-12-11 UTC
 
@@ -3327,6 +3370,12 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 
 ## lazycortex-wiki
 
+### 5.5.0 — 2026-12-17 UTC
+
+- The wiki can now be turned off by removing its last scope. With no scope left, the doctor only cleans up and no longer fails.
+- Removing a scope now cleans up after it. The doctor clears the curation the scope left in documents and deletes its topics index, even while other scopes remain. The configure wizard can remove a scope, and the install skill registers or unregisters the wiki routines and the curator expert to match the configured scopes.
+- With no scope configured, `lazy-wiki.query` says the wiki is off instead of advising setup, and the navigation rule leaves out its query and coverage sections.
+
 ### 5.4.1 — 2026-12-10 UTC
 
 - Link curation skips nodes whose input has not changed since their last completed link job, so the daemon runs fewer redundant curator jobs.
@@ -3698,6 +3747,11 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 
 ## lazycortex-js
 
+### 1.2.0 — 2026-12-17 UTC
+
+- Editing a unit test no longer waits for your yes on each test. Strengthening a test is free, and weakening one needs a named ground: an approved behaviour change, an approved plan, or a contract or consumer the test checks. Tests marked `DO NOT RELAX` or `INSTANT FAIL`, and taking a test out of the run, still need your yes. The code reviewer now checks the ground, and `/lazy-js.check-style` asks only when a weakening has none. Re-run `/lazy-js.install` to refresh the mirrored rules.
+- A `chk-js` finding in any file of the project now keeps the work open, whether or not the change touched that file, and no finding may be left as pre-existing unless you order it. The final check counts as green only when both runs exit 0 and `jscf` ends with its `Success` line and printed no `note:` line. Re-run `/lazy-js.install` to refresh the mirrored rule.
+
 ### 1.1.1 — 2026-12-10 UTC
 
 - The JavaScript style rule and checking guide no longer say when a guideline review ends or who closes it. They now say the review runs as many rounds as the rule of your session or job calls for, so your own rule decides how many rounds run and what happens to leftover findings.
@@ -3749,6 +3803,10 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 
 ## lazycortex-html
 
+### 2.1.2 — 2026-12-17 UTC
+
+- A `chk-html` finding in any file now keeps the work open, whether or not the change touched that file. A finding is left only on the operator's direct order, and a green result needs a Success summary. Re-run `/lazy-html.install` to refresh the mirrored rule.
+
 ### 2.1.1 — 2026-12-10 UTC
 
 - The HTML review rule and `lazy-html.check-style` no longer fix when a guideline review ends or who closes it. The review now runs as many rounds as your session's or job's own rule calls for. Findings that rule says to fix are fixed, and the rest are counted per file in the report. Before this, rounds repeated only while a `FAIL` was open, and only the operator could close a review that had findings.
@@ -3797,6 +3855,12 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 - Initial scaffold. HTML and template markup discipline as a plugin: rules, reference guidelines, a markup checker, and the HTML language provider for other lazycortex plugins.
 
 ## lazycortex-data
+
+### 1.0.0 — 2026-12-17 UTC
+
+- **Breaking:** The plugin now leaves the project's `tests/` directory out of the `dcf` and `yml` phases of `chk-data`, because fixtures there are often malformed on purpose. Projects installed earlier keep their old `exclude` list in `project.toml` without the new entry. The migration step appends `tests/**` to the `[data.dcf]` `exclude` list and leaves every other entry, comment and the layout as they were. `/lazy-core.setup` applies it.
+- `dcf` no longer walks the runtime's service folders, and it accepts a JSON line that holds a single string value.
+- A `chk-data` finding in any file of the project now keeps the work open, not only in files the change touched, and no finding is left as "pre-existing" without the operator's order. The exception is a data file that code writes: its findings may stay, since the code would overwrite a hand fix, but the work must name the file and the code that writes it. A green run needs exit 0 and a `Success` summary line from every phase. Re-run `/lazy-data.install` to refresh the mirrored rule.
 
 ### 0.2.1 — 2026-12-10 UTC
 

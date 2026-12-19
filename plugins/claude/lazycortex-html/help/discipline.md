@@ -12,9 +12,9 @@ source_skills:
   - lazy-html.guidelines-index
   - lazy-html.markup-guidelines
   - lazy-html.style
-last_regen: 2026-12-10
-source_sha: 792caa2ac9d2cbfb2f2538660f237811a479bfaa
-surface_sha: b1a3aa2c17f0384895a67362997c2e42f4cb88f6f3fed9ac3714e51b459465af
+last_regen: 2026-12-17
+source_sha: f868c71810e559dea3f7a0f6641eeb445aa13e5e
+surface_sha: 95ae6f194c7f6f2c322c5ff7cb2a597af73b1b657e9cfab00e6fb487bb8caa70
 ---
 # Markup discipline: one canon for pages, templates and CSS
 
@@ -111,7 +111,7 @@ The checkers prove form. They cannot tell whether a purpose comment states a pur
 
 A few rules in the canon bind Claude's behaviour, and no tool run can see them:
 
-- A touched file is brought fully clean, including findings that were there before your edit.
+- The whole project is left clean. A finding in any file keeps the work open, whether or not the change opened it and whether or not it is older than the change. It is fixed, or waived with a real reason where its check allows a waiver. A finding stays only when you order it directly; whoever does the work never decides to leave one.
 - `chk-html` is always run with `-q`: `bash ./cli/chk-html all -q`.
 - When Claude tells you how to run the checks, it names only the project's runner: no alternatives, no optional variants.
 - djLint is never run by hand, because its own defaults are a different rule set and ignore waivers.

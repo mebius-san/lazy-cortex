@@ -30,7 +30,7 @@ Critical reminders for any HTML page, Jinja template, fragment or stylesheet. On
 - **A wrapped opening tag** aligns its attributes under the first one and keeps `>` on the last attribute's line.
 - **Every element is closed, every `{% endblock %}` names its block, every `<button>` states its `type`.**
 - **A waiver comment is the only exemption**, never `djlint:off`; its placement and reach are in `lazy-html.comments.md`.
-- **A touched file is brought fully clean, old findings included.**
+- **The whole project is left clean**: a finding in any file, opened by the change or not, older than the change or not, keeps the work open until it is fixed or waived with a real reason where its check allows a waiver. A finding stays only on the operator's direct order, never on the decision of whoever does the work.
 - **Source is English** — comments and names; visible text is data in the product's language.
 
 ## Verification Order

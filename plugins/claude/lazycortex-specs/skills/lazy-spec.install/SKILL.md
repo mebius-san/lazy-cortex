@@ -741,8 +741,9 @@ Under `review.classes` append each entry below whose `class:` token no existing 
 # (mechanisms, environment, smoke, regression, exit criteria) every release's tester reads first.
 # Product roots only. The tester writes; the designer validates that every decision of the
 # product's design has a check, as on the asset class; the glob is the asset class's — a typed
-# document routes by type.
+# document routes by type; source_verdicts lets a validator send its own document to be fixed.
 - class: system-test-plan
+  source_verdicts: true
   protocols: ["lazycortex-specs:lazy-spec.expert-signals-protocol", "lazycortex-core:lazy-core.markdown-expert-signals", "lazycortex-experts:lazy-experts.work-journal-job"]
   paths:
     - "*/test-plan.md"
@@ -800,11 +801,15 @@ Under `review.classes` append each entry below whose `class:` token no existing 
         position: bottom
 # code-plan.md class — planner writes; the designer validates that the plan's tasks cover and
 # name the decisions of the designs, and the ui-designer does the same for the ui-design
-# material, woken only for a product that has such material (`when`); context_from_verbs hands
+# material, woken only for a product that has such material (`when`); the architect validates
+# that every decision of the plan about the shape of the code stands in the architecture;
+# source_verdicts lets a validator send its own document to be fixed when the plan's variant is
+# better; context_from_verbs hands
 # the writer and the validators the product's specialist list as context/specialists.json, the
 # project's check and test commands as context/runners.json and the chain of products that own
 # the document, with the release's design material, as context/product-chain.json
 - class: code-plan
+  source_verdicts: true
   protocols: ["lazycortex-specs:lazy-spec.expert-signals-protocol", "lazycortex-core:lazy-core.markdown-expert-signals"]
   paths:
     - "*/code-plan.md"
@@ -828,9 +833,14 @@ Under `review.classes` append each entry below whose `class:` token no existing 
         section: UI designer review
         position: bottom
         when: the product has ui-design material
+      architect_review:
+        name: <architect-expert>
+        section: Architect review
+        position: bottom
 # test-plan.md class — tester writes; the designer validates that every decision of the
-# designs has a check in the plan
+# designs has a check in the plan; source_verdicts lets a validator send its own document to be fixed
 - class: test-plan
+  source_verdicts: true
   protocols: ["lazycortex-specs:lazy-spec.expert-signals-protocol", "lazycortex-core:lazy-core.markdown-expert-signals", "lazycortex-experts:lazy-experts.work-journal-job"]
   paths:
     - "*/test-plan.md"
@@ -962,7 +972,7 @@ The `design` and `test-plan` classes' `main` experts carry one dispatch beyond o
 
 `context_from_verbs` is the computed sibling of that key: at main-job dispatch the review dispatcher runs each listed CLI verb, `{doc}` replaced by the document's repo-relative path, and hands its answer to the writer as `context/<name>` — on `code-plan` that is `specialists.json`, the specialist list of the product that owns the release, a failing verb refuses the dispatch and the review coordinator escalates the refusal to the operator, and a successful verb's stderr lines travel as dispatch warnings (`lazy-review.dispatch-reference.md` § 4, Verb context).
 
-Validator composition follows one rule: the architect is the standing validator of everything design-shaped (`design`, `system-design`, `ui-design`, `system-ui-design`), the designer validates the actors/flows that precede design (`use-cases`, `system-use-cases`), the developer validates the bug report (`bug`), the researcher validates the research design (`research-design`), the data writer validates a content asset's design (`content-design`) because an entity's design has no code structure for the architect to judge, only data to be expressed, and no class is validated by its own main writer. `system-architecture` keeps its `planner_review` slot (the planner checking whether the product's architecture holds enough decisions to write a release's plan against). The plan classes are validated by the authors of the design a plan is written from: the designer validates `code-plan`, `test-plan` and `system-test-plan`, and the ui-designer validates `code-plan` under the condition `when: the product has ui-design material`, which the review coordinator reads before it wakes that validator. Each of these validators is the expert of the same domain as the class's `main[0]` writer. Seed the `ui-designer_review` slot only when a `ui-design` class is on record or is seeded in this run, and leave out any of these slots whose expert is not registered under `experts`, stating `plan-validator: skipped <class> <expert>`. A plan class already on record gains its validators through the plugin's migration step, never here. The vision classes (`vision`, `system-vision`), the report classes (`code-report`, `test-report`), `system-tech`, and `research-report` wire no validators — their doc is approved by the operator directly through the standard review UI. No class carries a `terminal` block — these classes have no post-approve routing (the apply transition completes the request lifecycle; downstream is the per-asset gate machine, not another review round). The settings-migration ladder's older steps (`_add_planner_review_to_design` in `lazycortex-core`'s `bin/lazy_settings_migrations/review.py`) predate this composition — they migrate old vaults to the pre-`system-design` shape; the current composition reaches an existing vault by manual migration, not by ladder.
+Validator composition follows one rule: the architect is the standing validator of everything design-shaped (`design`, `system-design`, `ui-design`, `system-ui-design`), the designer validates the actors/flows that precede design (`use-cases`, `system-use-cases`), the developer validates the bug report (`bug`), the researcher validates the research design (`research-design`), the data writer validates a content asset's design (`content-design`) because an entity's design has no code structure for the architect to judge, only data to be expressed, and no class is validated by its own main writer. `system-architecture` keeps its `planner_review` slot (the planner checking whether the product's architecture holds enough decisions to write a release's plan against). The plan classes are validated by the authors of the documents a plan is written from: the designer validates `code-plan`, `test-plan` and `system-test-plan`, the ui-designer validates `code-plan` under the condition `when: the product has ui-design material`, which the review coordinator reads before it wakes that validator, and the architect validates `code-plan` against the product's architecture. Each of these validators is the expert of the same domain as the class's `main[0]` writer. The three plan classes carry `source_verdicts: true`: a validator of a plan may answer that its own document, not the plan, must change, and the review then closes the plan as `sent-to-source` (`lazy-spec.release-type.md`, "A plan sent to its source"). Seed the `ui-designer_review` slot only when a `ui-design` class is on record or is seeded in this run, and leave out any of these slots whose expert is not registered under `experts`, stating `plan-validator: skipped <class> <expert>`. A plan class already on record gains its validators through the plugin's migration step, never here. The vision classes (`vision`, `system-vision`), the report classes (`code-report`, `test-report`), `system-tech`, and `research-report` wire no validators — their doc is approved by the operator directly through the standard review UI. No class carries a `terminal` block — these classes have no post-approve routing (the apply transition completes the request lifecycle; downstream is the per-asset gate machine, not another review round). The settings-migration ladder's older steps (`_add_planner_review_to_design` in `lazycortex-core`'s `bin/lazy_settings_migrations/review.py`) predate this composition — they migrate old vaults to the pre-`system-design` shape; the current composition reaches an existing vault by manual migration, not by ladder.
 
 **`tech.md` is reviewed.** The product-root and content-root `tech.md` (type `system-tech`) are reviewed under the `system-tech` class seeded above, with the architect as main writer and no validator.
 
@@ -1131,7 +1141,7 @@ Every authored catalog document carries a `spec_doc_type` frontmatter key naming
 Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-specs" doc-type backfill --cwd <repo-root>)
 ```
 
-It walks the spec content-root, derives each document's type from its `spec_role` (falling back to the filename stem when the document carries no role), and writes the key where it is missing. Report the returned `touched` / `skipped` / `cleaned` counts.
+It walks the spec content-root, derives each document's type from its `spec_role` (falling back to the filename stem when the document carries no role) and from the place it sits in — the content root, a product root, an asset folder (which holds only the roles its asset type holds), or a release folder — per `lazy-spec.file-roles-protocol.md` § Document type, and writes the key where it is missing. A document whose role names no type in its place is left as it is and listed under `refused` with the reason. Report the returned `touched` / `skipped` / `cleaned` counts and each `refused` entry's `path` and `reason`; a refused document needs its `spec_doc_type` written by hand or the file moved to a place its role is legal in.
 
 Idempotent by construction: a document already carrying the key is counted `skipped` and left byte-identical, so a fresh install reports zeros and a re-run after a bulk content import picks up only what is new. No folder-note is a candidate — neither an asset's status note nor a level note of a product or of the catalog root — and neither is an untyped stranger.
 
@@ -1139,7 +1149,7 @@ Idempotent by construction: a document already carrying the key is counted `skip
 
 **The backfill does not commit.** It leaves its writes in the worktree; committing them belongs to whoever is driving this install, in that repo's own commit.
 
-Outcome: `backfilled: <touched>/<skipped>/<cleaned>` (`backfilled: 0/0/0` on a fresh install with no catalog yet).
+Outcome: `backfilled: <touched>/<skipped>/<cleaned>` (`backfilled: 0/0/0` on a fresh install with no catalog yet), followed by `refused: <N>` when the `refused` list is not empty.
 
 ## Step 7d: Backfill `spec_asset_type` and rename the renamed document types
 

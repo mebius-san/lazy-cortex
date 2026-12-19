@@ -9,7 +9,8 @@
 #   [data.dcf] — settings of the dcf phase of chk-data
 # =============================================================================
 
+# settings of the dcf phase: the project's test fixtures stay out of the check
 [data.dcf]
-exclude = []
+exclude = ["tests/**"]
 allowed_languages = ["english"]
 max_line_length = 117

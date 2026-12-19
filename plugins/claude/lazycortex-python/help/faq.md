@@ -1,7 +1,7 @@
 ---
 chapter_type: faq
-summary: Answers to common questions about installing, running, and customising lazycortex-python across style, docstrings, knowledge markers, tests, and the checker stack.
-last_regen: 2026-12-11
+summary: "Answers to common questions about installing, running, and customising lazycortex-python across style, docstrings, knowledge markers, tests, and the checker stack."
+last_regen: 2026-12-17
 no_diagram: true
 source_skills:
   - lazy-python.install
@@ -21,8 +21,8 @@ source_skills:
   - review.py
   - lazy-python.coding-guidelines
   - lazy-python.checking-guidelines
-source_sha: 4a5e802d86d347d0cda0774cfdb8ed821970055b
-surface_sha: 55cdd40ca25844ef1c34fbd2c35da165f2d18fca00c0fd8fd42285c8025bb791
+source_sha: f868c71810e559dea3f7a0f6641eeb445aa13e5e
+surface_sha: b2f5f77b4389aa750962c708a9e9955e46482cc6fab036c46fec6aa03f41beef
 ---
 # Frequently asked questions
 
@@ -30,7 +30,7 @@ surface_sha: 55cdd40ca25844ef1c34fbd2c35da165f2d18fca00c0fd8fd42285c8025bb791
 
 It depends on what you want to pick up. The `cfg-py`, `chk-py` and `tst-py` wrappers self-resolve the active plugin at exec time — they locate the current plugin source each time they run, so they keep working correctly across a `/plugin update` without a re-install. Any new canon rules, updated checker configuration, or new overlay stubs that came with the update do require a re-run of `/lazy-python.install`, because those artifacts land in your project tree only when the install phases run.
 
-A practical rule: re-run `/lazy-python.install` after any plugin update where the release notes mention changes to rules, `pyproject.toml` defaults, or the wrapper scripts themselves. The install is idempotent — it refreshes the plugin-owned mirrors (rules, wrappers, the locator copy, the mypy shim) and adds missing sections to files you own; your existing project additions are left untouched. It also brings the project venv up to date when it is missing or stale (Step 7.8), so a re-run is the quickest way to repair an environment a daemon job could not use.
+A practical rule: re-run `/lazy-python.install` after any plugin update where the release notes mention changes to rules, `pyproject.toml` defaults, or the wrapper scripts themselves. The install is idempotent — it refreshes the plugin-owned mirrors (rules, wrappers, the locator copy, the mypy shim), writes the bytecode `.pth` file into the project venv (Step 7.9) and adds missing sections to files you own; your existing project additions are left untouched. It also brings the project venv up to date when it is missing or stale (Step 7.8), so a re-run is the quickest way to repair an environment a daemon job could not use.
 
 If the update moved files your repo already carries — for example the overlay folder change described in the overlay question below — the move is a migration step that `/lazy-core.setup` runs after the install chain, not something the install does.
 
@@ -84,13 +84,13 @@ The PostToolUse hook runs `pcf.py` automatically on every `.py` edit and surface
 
 ## Which checks and tests should run when? The whole suite takes too long after every edit.
 
-The always-loaded style rule's Verification Order scopes each run by the moment of the work. After every task or fix, run the local check (`chk-py all <file>.py -q`) and then the local tests (`tst-py <module> -q`), and only once the check is clean. The whole-project check (`chk-py all -q`) runs when the implementation is complete, after each cycle of review and fixes, and before any commit — not after a single task. The guideline review (`chk-py review`) runs on its own cadence, batched over the whole change. The whole test suite (`tst-py -q` with no module) runs once, at the final gate, together with the whole-project check, and only when nothing is left open: implementation complete, the review has run as many rounds as the rule of your session or job calls for, every fix done. It is never a per-task, per-fix, per-review-round or pre-commit step, because a fix that follows an open finding invalidates the run. Read the full output of both final-gate commands; a filtered view hides failures in code the change reaches indirectly. If your project declares its own runner through `python.check_cmd` / `python.test_cmd`, that command replaces `chk-py` / `tst-py`, and the order stays the same.
+The always-loaded style rule's Verification Order scopes each run by the moment of the work. After every task or fix, run the local check (`chk-py all <file>.py -q`) and then the local tests (`tst-py <module> -q`), and only once the check is clean. A finding anywhere in the project keeps the work open, whether or not the change opened that file and whether or not it predates the change: fix it, or waive it with a real reason where its check allows a waiver. The whole-project check (`chk-py all -q`) runs when the implementation is complete, after each cycle of review and fixes, and before any commit — not after a single task. The guideline review (`chk-py review`) runs on its own cadence, batched over the whole change. The whole test suite (`tst-py -q` with no module) runs once, at the final gate, together with the whole-project check, and only when nothing is left open: implementation complete, the review has run as many rounds as the rule of your session or job calls for, every fix done. It is never a per-task, per-fix, per-review-round or pre-commit step, because a fix that follows an open finding invalidates the run. Read the full output of both final-gate commands; a filtered view hides failures in code the change reaches indirectly. Green means both exit 0 and each of `pcf`, `toi` and `mypy` ends with its `Success` line, because `pcf` reports its findings only in that summary line, never in the exit status. If your project declares its own runner through `python.check_cmd` / `python.test_cmd`, that command replaces `chk-py` / `tst-py`, and the order stays the same.
 
 ---
 
 ## Can I run `mypy`, `pylint`, or `ruff` directly instead of `chk-py`?
 
-No. The plugin enforces running all style and type validation through `chk-py`. The aggregator runs `pcf`, `toi`, `cmp`, `mypy`, `ruff`, and `pylint` in that order with shared config from `pyproject.toml` (the guideline review, `chk-py review`, is its own subcommand); calling any one tool directly skips earlier phases and can produce misleading results. Similarly, use `tst-py` rather than raw `pytest` — the wrapper applies project-wide pytest args and uses the correct venv, and it takes the bare module name (`tst-py core -q`, `tst-py billing -q`), never a file path or a `.py` filename.
+No. The plugin enforces running all style and type validation through `chk-py`. The aggregator runs `pcf`, `toi`, `cmp`, `mypy`, `ruff`, `pylint` and `pyc` in that order with shared config from `pyproject.toml` (the guideline review, `chk-py review`, is its own subcommand); calling any one tool directly skips earlier phases and can produce misleading results. Similarly, use `tst-py` rather than raw `pytest` — the wrapper applies project-wide pytest args and uses the correct venv, and it takes the bare module name (`tst-py core -q`, `tst-py billing -q`), never a file path or a `.py` filename.
 
 ---
 
@@ -114,7 +114,7 @@ It used to, and that's now fixed. mypy applies its own config `exclude` pattern 
 
 ## What is `chk-py review`, and why is it not part of `chk-py all`?
 
-It is the guideline-review phase — its own command, deliberately not a step of `chk-py all`, which runs six deterministic checkers and stops (one review dispatch carries the whole guideline canon, so it runs once per unit of work, not per edit). Unlike those six, `review.py` does not run a deterministic tool against your code — it resolves the scope (your current working-tree diff plus untracked files, or explicit paths you pass), collects every applicable canon and overlay layer, and writes a manifest under `.runtime/lazy-python/review/` in your project. It then prints that manifest path and names the `lazy-python.code-reviewer` agent to dispatch against it — a judgement pass over clauses no checker AST-walk can prove (comment purpose and density, `# guard:` semantics, naming-prefix correctness, useless intermediate variables, docstring-vs-code contract drift, suppression hygiene). Dispatch the agent against that manifest; it writes a findings document (FAIL / WARN / INFO) and never edits your code itself. `chk-py review --render <findings.json>` renders the findings the agent already produced, and is what actually clears the gate.
+It is the guideline-review phase — its own command, deliberately not a step of `chk-py all`, which runs seven deterministic checkers and stops (one review dispatch carries the whole guideline canon, so it runs once per unit of work, not per edit). Unlike those six, `review.py` does not run a deterministic tool against your code — it resolves the scope (your current working-tree diff plus untracked files, or explicit paths you pass), collects every applicable canon and overlay layer, and writes a manifest under `.runtime/lazy-python/review/` in your project. It then prints that manifest path and names the `lazy-python.code-reviewer` agent to dispatch against it — a judgement pass over clauses no checker AST-walk can prove (comment purpose and density, `# guard:` semantics, naming-prefix correctness, useless intermediate variables, docstring-vs-code contract drift, suppression hygiene). Dispatch the agent against that manifest; it writes a findings document (FAIL / WARN / INFO) and never edits your code itself. `chk-py review --render <findings.json>` renders the findings the agent already produced, and is what actually clears the gate.
 
 ---
 
@@ -224,7 +224,7 @@ Because the file it sits in did. The agent re-reads every `opt:` in a file whene
 
 ## The reviewer flagged my `Contract:` / `Domain(…):` / `opt:` block for having no test. What test does it want?
 
-Per the testing canon's *Knowledge-derived tests* section, a changed or added knowledge marker is itself a testable claim: a `Contract:` block wants one test per guarantee it states (including one inherited from an interface declaration), a `Domain(…):` block wants expected values worked out by hand from the formula or rule for two or three inputs, and an `opt:` clause wants a test that violates the named assumption and asserts the result stays correct or the cache is dropped. The reviewer's own test check is aimed at markers the change added or altered, but that does not make an older gap in an edited file someone else's problem: the coding canon says a touched file is brought fully clean, so a finding that predates your change yet sits in a file you edit is fixed in the same pass, or waived with a real reason when the code is right as it stands. Findings in files the change never opens stay out of scope. A `Domain(unfiled):` block is judged the same as any filed one: parking the group does not park its test.
+Per the testing canon's *Knowledge-derived tests* section, a changed or added knowledge marker is itself a testable claim: a `Contract:` block wants one test per guarantee it states (including one inherited from an interface declaration), a `Domain(…):` block wants expected values worked out by hand from the formula or rule for two or three inputs, and an `opt:` clause wants a test that violates the named assumption and asserts the result stays correct or the cache is dropped. The reviewer's own test check is aimed at markers the change added or altered, but that does not make an older gap someone else's problem: the coding canon says the whole project is left clean, so a checker finding that predates your change, in a file you edited or not, is fixed in the same work, or waived with a real reason when the code is right as it stands. A `Domain(unfiled):` block is judged the same as any filed one: parking the group does not park its test.
 
 ---
 
@@ -386,19 +386,19 @@ The testing canon forbids testing a stub. A method whose body is a placeholder u
 
 ## A test written by the agent fails against the current implementation. Should I fix the test?
 
-No. Per the Golden Rule in `lazy-python.test-writer`: if a test correctly reflects documented behaviour but fails against the current implementation, the implementation is suspect. The agent leaves the test in the run and red — it never adds a `skip`, `skipif`, or `xfail` marker, which the `lazy-python.failing-tests` rule forbids without your explicit yes — names the divergence in its report, and finishes as blocked: the report ends with a `Status: blocked` line instead of `Status: done`. Fix the production code (or update the docstring if the spec has changed), not the test; the test goes green once the fix lands. Modifying an existing test also requires your explicit approval naming the specific test file — the agent will ask before touching it.
+No. Per the Golden Rule in `lazy-python.test-writer`: if a test correctly reflects documented behaviour but fails against the current implementation, the implementation is suspect. The agent leaves the test in the run and red — it never adds a `skip`, `skipif`, or `xfail` marker, which the `lazy-python.failing-tests` rule forbids without your explicit yes — names the divergence in its report, and finishes as blocked: the report ends with a `Status: blocked` line instead of `Status: done`. Fix the production code (or update the docstring if the spec has changed), not the test; the test goes green once the fix lands. The agent does not weaken an existing test to make it pass: softening or deleting an assertion, changing an expected value, or deleting a test is allowed only on a named ground (a behaviour change you approved, an approved plan that names the change, or a contract or consumer the test checks), and a test marked `DO NOT RELAX` or `INSTANT FAIL` changes only with your yes naming that test. Strengthening a test, such as a stricter assertion or a new case, needs no ground.
 
 ---
 
 ## Why won't Claude exclude or skip a failing test to get the run green?
 
-The `lazy-python.failing-tests` rule, which `/lazy-python.install` mirrors into `.claude/rules/` and loads with any Python source, forbids taking a test out of the run without your explicit yes naming that test. That covers `--deselect`, `-k "not ..."`, `--ignore` and `--ignore-glob` (on the command line or in `addopts`), `collect_ignore` and collection-dropping hooks, narrowing `testpaths` or `python_files`, new `skip` / `skipif` / `xfail` markers, and reporting a subset run as green. Being sure the test is wrong is a reason to ask, not to exclude. When a test fails, Claude first decides which side is wrong: a code bug gets fixed in the code; an outdated test gets shown to you with the proposed diff, and you decide. A job with no operator leaves the test failing and finishes as blocked rather than done.
+The `lazy-python.failing-tests` rule, which `/lazy-python.install` mirrors into `.claude/rules/` and loads with any Python source, forbids taking a test out of the run without your explicit yes naming that test. Editing a test is a separate question: strengthening one is free, weakening one needs a named ground, and a test marked `DO NOT RELAX` or `INSTANT FAIL` needs your yes. That covers `--deselect`, `-k "not ..."`, `--ignore` and `--ignore-glob` (on the command line or in `addopts`), `collect_ignore` and collection-dropping hooks, narrowing `testpaths` or `python_files`, new `skip` / `skipif` / `xfail` markers, and reporting a subset run as green. Being sure the test is wrong is a reason to ask, not to exclude. When a test fails, Claude first decides which side is wrong: a code bug gets fixed in the code; an outdated test gets shown to you with the proposed diff, and you decide. A job with no operator leaves the test failing and finishes as blocked rather than done.
 
 ---
 
 ## `/lazy-python.check-style` wants to fix an issue by editing a test file. Why is it stopping to ask?
 
-Step 5's test-edit guard fires whenever the minimal fix for a Step 3 or Step 4 finding would touch a file under `tests/**`. The skill names the exact test file and the finding it's tied to, then asks you to choose between letting it edit that test just for this run or leaving the test untouched and fixing the code instead — it never doctors a test on its own judgement, because a test edit can just as easily paper over a real regression as fix a stale expectation. Choosing to keep the test means any remaining issue attached to it stays open in Step 6's report rather than being silently cleared.
+Step 5's test-edit guard follows the failing-tests rule. A fix that strengthens a test, or leaves its behaviour identical, is applied; a weakening backed by a ground (an approved behaviour change, an approved plan, or a contract or consumer the test checks) is applied and the report names the ground. The guard stops and asks only when the minimal fix for a Step 3 or Step 4 finding would weaken a test with no ground, or change a test marked `DO NOT RELAX` or `INSTANT FAIL`. The skill names the exact test file and the finding it's tied to, then asks you to choose between letting it edit that test just for this run or leaving the test untouched and fixing the code instead — it never doctors a test on its own judgement, because a test edit can just as easily paper over a real regression as fix a stale expectation. Choosing to keep the test means any remaining issue attached to it stays open in Step 6's report rather than being silently cleared.
 
 The always-loaded `lazy-python.failing-tests` rule backs this guard: a failing test is judged before anything is fixed, and bending correct code to an outdated test is as forbidden as quietly editing what the test asserts.
 
@@ -469,6 +469,24 @@ The entry never overwrites a value you configured yourself, but it does complete
 ## `chk-py pcf` printed findings but exited 0. Is the check broken?
 
 No. `pcf` exits 0 whatever it finds: a finding never changes its exit status, which is 1 only when a single file you named explicitly fails to parse. So a `pcf` finding never turns `chk-py` red on its own. The summary line is what tells you whether `pcf` is clean — `Success: no issues found in <N> source files`, or `Found <M> issues in <K> of <N> source files`. A finding is still work: fix it, or waive it with a `# waiver: <reason>` comment where its check allows, before you call the work done.
+
+---
+
+## `chk-py all` fails in its last phase, `pyc`, on a `__pycache__` directory. What is it?
+
+`pyc` is the seventh phase of `chk-py all`, also runnable alone as `chk-py pyc -q`. Python keeps bytecode in `__pycache__/` next to the code unless `PYTHONPYCACHEPREFIX` sends it elsewhere, and a synced working copy then carries that bytecode to every machine. The phase checks the whole project whatever paths you pass, and fails on every `__pycache__` directory outside `.git/`, `node_modules/`, the project venv, a directory git ignores as a whole, a nested repository or submodule, and the paths in the `[tool.mypy]`, `[tool.ruff]` and `[tool.pylint]` exclude lists. The failure lists the directories and names the cause. Fix the call that wrote them, then delete the directories. The project venv carries a `.pth` file that points its interpreter's bytecode at `${XDG_CACHE_HOME:-$HOME/.cache}/python-bytecode`, so the usual cause is a different interpreter, or a run with no prefix set; set `PYTHONPYCACHEPREFIX` for such runs. `cfg-py` and `/lazy-python.install` (Step 7.9) write the `.pth` file. A project that ran Python before this phase existed gets its old directories removed by a migration step that `/lazy-core.setup` runs after the install chain. `stray-pycache-check = false` under `[tool.lazy-python]` in `pyproject.toml` turns the phase off; propose it and get the user's explicit approval rather than switching a checker off on your own judgement.
+
+---
+
+## `/lazy-python.audit` warns about the venv bytecode prefix file (Check 23). How do I fix it?
+
+Check 23 warns when a `site-packages` directory of the project venv lacks the `.pth` file install Step 7.9 and `cfg-py` write, or carries one that differs from the shipped copy. Without it, a run of the venv's interpreter with `-I`, or from an environment without `PYTHONPYCACHEPREFIX`, writes bytecode next to the code and the `pyc` phase fails. Re-run `/lazy-python.install`. A repo with no venv yet reports `PASS`, because `cfg-py` writes the file when it creates one. A `pyproject.toml` that cannot be read is also a `WARN`; fix that file first.
+
+---
+
+## `chk-py` now reports `init_export_style` findings in a package `__init__.py`. How do I choose the layouts?
+
+The `[tool.pcf]` setting `init_export_style` lists the layouts a package `__init__.py` may export names in: `wildcard` (take everything each module exports) and `explicit` (import names and list them in `__all__`). It takes a list such as `["wildcard"]` or `["wildcard", "explicit"]`; a single string still names a list of one, and an absent key leaves both layouts legal. An init passes when every layout it uses is listed, so an init that mixes both needs both listed. An empty list or an unknown entry is reported on every package init instead of silently switching the check off. Choosing the list is your project's decision; propose it and get the user's approval rather than editing it on your own judgement.
 
 ---
 

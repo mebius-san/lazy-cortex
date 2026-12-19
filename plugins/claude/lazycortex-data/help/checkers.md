@@ -18,9 +18,9 @@ source_skills:
   - data_review.py
   - data_changed_files.py
   - lazy-data.check-style
-last_regen: 2026-12-10
-source_sha: 792caa2ac9d2cbfb2f2538660f237811a479bfaa
-surface_sha: 8d88b3eaf4f66cef496405710a8a9972315b2612edda166591eb56c79753d3a5
+last_regen: 2026-12-17
+source_sha: 2e6d1457436e5b7cc1b2dabf08704bba7d84bc6c
+surface_sha: aba68711c4bccd7bf5792811e9481029d7048d67ad54707e4597ddc2e58d5cfa
 ---
 
 # Checkers
@@ -35,7 +35,7 @@ Data files drift quietly because the program that reads them forgives almost eve
 
 - parsing of the JSON family and TOML (a file that does not parse gets exactly one `parse` finding and nothing else);
 - duplicate keys in JSON-family objects;
-- layout for every format: indentation, line length, blank lines, trailing whitespace and the final newline, JSON object and array layout, TOML `=` spacing and table-header spacing, trailing commas in JSONC and JSON5;
+- layout for every format: indentation, line length (in a JSON, JSONC or JSON Lines file a line that holds one string value and nothing else, with an optional key and comma, is accepted at any length because those formats cannot wrap a string; JSON5 has no such exception), blank lines, trailing whitespace and the final newline, JSON object and array layout, TOML `=` spacing and table-header spacing, trailing commas in JSONC and JSON5;
 - the text `yamllint disable` anywhere in a data file;
 - comments, for the formats that have them (YAML, TOML, JSONC, JSON5): block comments, comment placement, marker and knowledge-block clauses, and the language of comment text.
 
@@ -53,7 +53,7 @@ JSON and JSON Lines carry no comments, so they get none of the comment checks. T
 
 Pick the tool by the moment:
 
-- **After every edit or fix** — `bash ./cli/chk-data all <file> -q`. When more than three files in one directory changed, target the directory. A touched file leaves the loop clean as a whole, including findings that were there before your edit.
+- **After every edit or fix** — `bash ./cli/chk-data all <file> -q`. When more than three files in one directory changed, target the directory. Fix every finding the run reports, including findings that were there before your edit.
 - **Before a commit, and after a cycle of fixes** — `bash ./cli/chk-data all -q` from the project root.
 - **At the end of a unit of work** — `chk-data review`, then dispatch the reviewer if it exits 2, then render the findings. This is mandatory before the work is called complete.
 - **When you want all of that walked for you** — run `/lazy-data.check-style`. It drives the same commands in order and adds the manual read.
@@ -61,11 +61,13 @@ Pick the tool by the moment:
 
 `chk-data all` runs `dcf`, then `yml`. The first phase that exits non-zero ends the run with its status and says so on standard error: `chk all: FAILED at <phase> — not run: <phases after it>`. The phases it names did not run, so their findings are still unknown; fix what stopped the run and run it again before calling a file clean. A setup error of a phase and a failed yamllint run exit 2; a usage error of the runner exits 1.
 
+**What counts as clean.** The project is left clean: every finding in any file is fixed, or waived where its check allows a waiver, whether or not your change opened that file. The one exception is a data file that code writes, because a hand fix is useless there when the code rewrites the file; the work names that file and the code that writes it. At the final gate, `chk-data all -q` with no path, green means exit 0 and a `Success` summary line from every phase (or findings left only in such code-written files). `dcf` reports its findings in its summary line, never in its exit status, so read the summary lines and do not rely on the exit status alone.
+
 Never run yamllint by hand. Its own defaults are a different rule set, it would read a project's yamllint configuration, and its findings would ignore waivers.
 
 **Waivers.** A finding is silenced by a `waiver: <reason>` comment on the line directly above the line the finding names, in the comment syntax of the format. Within `dcf` only `duplicate-key`, `trailing-comma` and `language` can be waived; every other `dcf` check has no legitimate exception. Every yamllint finding can be waived, except the `[parse]` finding for a YAML file that cannot be read as UTF-8 text. JSON and JSON Lines have no comments, so nothing in them can be waived. The reason must make the data right as written, not explain why the fix was skipped.
 
-**Configuration.** Both phases read the optional `[data.dcf]` table of the `project.toml` nearest to each path, so every path is checked under its own settings. It holds three keys, each optional with a default: `exclude` (globs of files neither phase reads from a directory it walks; default none), `allowed_languages` (default English only) and `max_line_length` (default 117). `/lazy-data.install` seeds the table with the defaults. A file named explicitly on the command line is still checked even when an `exclude` glob matches it. Some places are never walked: `node_modules/`, `.venv/`, `vendor/`, `.obsidian/`, `.vscode/`, `.idea/`, `.git/` and every file git ignores. The review phase reads no settings.
+**Configuration.** Both phases read the optional `[data.dcf]` table of the `project.toml` nearest to each path, so every path is checked under its own settings. It holds three keys, each optional with a default: `exclude` (globs of files neither phase reads from a directory it walks; default none, but `/lazy-data.install` writes `["tests/**"]` so your test fixtures stay out), `allowed_languages` (default English only) and `max_line_length` (default 117). `/lazy-data.install` seeds the table with the defaults. A file named explicitly on the command line is still checked even when an `exclude` glob matches it. Some places are never walked: `node_modules/`, `.venv/`, `vendor/`, `.obsidian/`, `.vscode/`, `.idea/`, the LazyCortex service folders `.state/`, `.runtime/`, `.experts/` and `.logs/`, `.git/` and every file git ignores. Your `exclude` globs add to that list and never bring any of it back. The review phase reads no settings.
 
 **Never switch a check off to make it pass.** Adding an `exclude` entry, an extra allowed language, a raised line limit, a project yamllint configuration, a tool directive in a file, or a waiver where the data could be fixed instead needs your explicit approval for that exact change. When a check complains, fix the data. When the data is right and the check is wrong, propose a narrow waiver and ask. The reviewer flags a diff that weakens the pipeline, and `/lazy-data.check-style` never changes the `[data.dcf]` settings itself.
 

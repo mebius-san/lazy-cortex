@@ -284,7 +284,7 @@ class _K:
     DECISION_PATH_PREFIX: Prefix marking the optional `path=` field naming a spawn's folder.
     DECISION_DROP_PREFIX: Prefix marking the optional `drop=` field naming an attach's dropped docs.
     SCAFFOLD_PATH_FLAG: The `scaffold-asset` flag naming the folder the asset lands in.
-    SCAFFOLD_GROUP_NOTE_KEY: The scaffold result key naming the group folder-note it seeded.
+    SCAFFOLD_CONTAINERS_KEY: The scaffold result key listing the container notes it seeded or recounted.
     ASSET_TYPES: Settings key holding a product's own asset-type declarations.
     SOURCE_REQUESTS_H2: Sub-heading marking a folder-note's source-requests list.
     HISTORY_H2: Sub-heading marking a doc's history log.
@@ -402,8 +402,8 @@ class _K:
   DECISION_DROP_PREFIX = "drop="
   # The `scaffold-asset` flag naming the folder the asset lands in.
   SCAFFOLD_PATH_FLAG = "--path"
-  # The scaffold result key naming the group folder-note it seeded.
-  SCAFFOLD_GROUP_NOTE_KEY = "group_note"
+  # The scaffold result key listing the container notes it seeded or recounted.
+  SCAFFOLD_CONTAINERS_KEY = "containers"
   # Settings key holding a product's own asset-type declarations.
   ASSET_TYPES = "asset_types"
   # Settings section holding the vault-wide spec configuration.
@@ -1617,7 +1617,8 @@ class _Apply:
     review_cli: Resolved path to the sibling `lazycortex-review` CLI.
     populated_docs: Docs whose attribution changed via an attach target during this run.
     spawn_folder_notes: Folder-notes created by enacting a spawn target during this run.
-    spawn_group_notes: Group folder-notes the scaffolder seeded while enacting spawns this run.
+    spawn_container_notes: Container notes the scaffolder seeded or whose content it changed while enacting
+      spawns this run.
     attach_folder_notes: Folder-notes populated by enacting an attach target during this run.
     warnings: Non-fatal issues collected during this run, such as an unresolvable design-cascade
       target named in a change spawn's `targets=` field.
@@ -1652,7 +1653,7 @@ class _Apply:
     self.review_cli = _resolve_sibling_cli(_K.CLI_LAZYCORTEX_REVIEW, self.repo)
     self.populated_docs: list[Path] = []
     self.spawn_folder_notes: list[Path] = []
-    self.spawn_group_notes: list[Path] = []
+    self.spawn_container_notes: list[Path] = []
     self.attach_folder_notes: list[Path] = []
     self.warnings: list[str] = []
     self.dropped_docs: list[Path] = []
@@ -1876,15 +1877,14 @@ class _Apply:
             f"scaffold-asset failed for {kind} '{slug}': "
             f"exit={res.returncode} stderr={res.stderr.strip()[:240]}")
 
-    # a group folder-note the scaffolder seeded must reach the commit set — left untracked it
-    # halts the runtime daemon's clean-tree check; a missing/empty key or non-JSON stdout means
-    # nothing was seeded
+    # every container note the scaffolder seeded or recounted must reach the commit set — left
+    # untracked or dirty it halts the runtime daemon's clean-tree check; a missing key or non-JSON
+    # stdout means nothing was touched
     try:
-      seeded_group = (json.loads(res.stdout) or {}).get(_K.SCAFFOLD_GROUP_NOTE_KEY, "")
+      containers = (json.loads(res.stdout) or {}).get(_K.SCAFFOLD_CONTAINERS_KEY, [])
     except json.JSONDecodeError:
-      seeded_group = ""
-    if seeded_group:
-      self.spawn_group_notes.append(self.settings_root / seeded_group)
+      containers = []
+    self.spawn_container_notes.extend(self.settings_root / rel for rel in containers)
     return folder_note, spec_path
 
   def _read_settings_section(self, section: str) -> dict:
@@ -2603,8 +2603,8 @@ class _Apply:
     # a spawn scaffolds a whole asset folder, so the folder — not just its note — is the unit
     paths.extend(note.parent for note in self.spawn_folder_notes)
 
-    # a group folder-note the scaffolder seeded is a sibling of the asset folder, never inside it
-    paths.extend(self.spawn_group_notes)
+    # a container note the scaffolder seeded or recounted sits above the asset folder, never inside it
+    paths.extend(self.spawn_container_notes)
 
     # a spawned product's level note and seeded vision both live under its own spec folder
     paths.extend(self.spawn_product_dirs)

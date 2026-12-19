@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import posixpath
 import sys
 from pathlib import Path
@@ -1237,8 +1238,9 @@ def build_design_material(vault: Path, rel_path: str, *, products: dict | None =
   List the design material a writer or a job working on a document is handed.
 
   Guarantees:
-    - `files` holds every file that lies directly in the folder of the product owning the document, never a file of
-      a sub-folder, the products in order and each product's files by name.
+    - `files` holds every file that lies directly in the folder of the product owning the document, each followed by
+      the files of its attachment folder when it is a document that has one, and no file of any other sub-folder,
+      the products in order and each product's files by name.
     - For a document of a release, `folders` holds the folder of every included asset that is not cancelled, in the
       order the release lists them, and `files` also holds the top-level files of each product between the
       release's product and the product owning such an asset.
@@ -1257,9 +1259,10 @@ def build_design_material(vault: Path, rel_path: str, *, products: dict | None =
   """
 
   # Contract:
-  # `files` holds every file that lies directly in the folder of the product owning the document and never a file
-  # of a sub-folder. For a document of a release, `folders` holds the folder of every included asset that is not
-  # cancelled, in the order the release lists them, and `files` also holds the top-level files of every product
+  # `files` holds every file that lies directly in the folder of the product owning the document and every file of
+  # such a document's attachment folder, the sub-folder named after it that carries no note of its own, and no file
+  # of any other sub-folder. For a document of a release, `folders` holds the folder of every included asset that is
+  # not cancelled, in the order the release lists them, and `files` also holds the top-level files of every product
   # between the release's product and the product owning such an asset. A path no product covers is answered with
   # two empty lists.
 
@@ -1268,25 +1271,61 @@ def build_design_material(vault: Path, rel_path: str, *, products: dict | None =
   # Whoever plans, builds or tests a release works from the whole design of what it ships, so each of them is
   # handed the same material. It is the folder of every asset the release includes, whole, with every document and
   # every attachment of any kind in it, and every file that lies directly in the folder of the product: its own
-  # documents and the attachments beside them. The product's sub-folders are not part of it, because they hold its
-  # assets and releases, and the included ones arrive as folders already. When an included asset belongs to a
+  # documents, the markdown attachments beside them, and the other attachments in each document's own folder. The
+  # product's other sub-folders are not part of it, because they hold its assets and releases, and the included ones
+  # arrive as folders already. When an included asset belongs to a
   # nested product, the files of each product from the release's own down to that one are part of it too. A
   # cancelled asset is built into nothing and brings nothing.
 
   registry = products if products is not None else read_runtime_products(vault)
-  owner, _record = resolve_product_by_path(vault, rel_path, products = registry)
 
   # guard: a path no product covers has no material
-  if owner is None:
+  if resolve_product_by_path(vault, rel_path, products = registry)[0] is None:
     return { _ANSWER_FILES: [], _ANSWER_FOLDERS: [] }
 
-  # the owning product first, then the products down to each included asset's own
+  # the folder of every included asset, and the product files from the release's product down to each one's own
+  members = [ note.resolve().relative_to(vault.resolve()).as_posix()
+              for note in _find_all_live_members(vault, rel_path) ]
+  folders = [ posixpath.dirname(note_rel) for note_rel in members ]
+  files = list_lineage_files(vault, rel_path, members, products = registry)
+  return { _ANSWER_FILES: files, _ANSWER_FOLDERS: list(dict.fromkeys(folders)) }
+
+
+def list_lineage_files(vault: Path, rel_path: str, member_paths: list[str], *, products: dict | None = None
+                       ) -> list[str]:
+  """
+  List the top-level files of the products from a document's own down to the products owning other documents.
+
+  Guarantees:
+    - The files of the product owning `rel_path` come first, then those of each product between it and the product
+      owning a member path, outermost first, in the order the members are given; no path is listed twice.
+    - A product's files are every file lying directly in its folder, by name, hidden ones excluded, each document
+      followed by the files of its attachment folder; no file of any other sub-folder is listed.
+    - A path no product covers is answered with an empty list, and a member no product covers adds nothing.
+
+  Args:
+    vault: Vault root directory holding `.claude/lazy.settings.json`.
+    rel_path: Path of the document whose product comes first, relative to the vault root.
+    member_paths: Paths of the documents whose products close the chain, relative to the vault root.
+    products: An already-loaded products registry; None reads the one the expert runtime dispatches from.
+
+  Returns:
+    The files, relative to the vault root.
+
+  Raises:
+    ValueError: If the merged settings cannot be read.
+  """
+  registry = products if products is not None else read_runtime_products(vault)
+  owner = resolve_product_by_path(vault, rel_path, products = registry)[0]
+
+  # guard: a path no product covers has no product files
+  if owner is None:
+    return []
+
+  # the owning product first, then the products down to each member's own
   keys = [ owner ]
-  folders: list[str] = []
-  for note in _find_all_live_members(vault, rel_path):
-    note_rel = note.resolve().relative_to(vault.resolve()).as_posix()
-    folders.append(posixpath.dirname(note_rel))
-    member, _member_record = resolve_product_by_path(vault, note_rel, products = registry)
+  for member_rel in member_paths:
+    member = resolve_product_by_path(vault, member_rel, products = registry)[0]
 
     # guard: a member no product covers adds no product
     if member is None:
@@ -1294,15 +1333,46 @@ def build_design_material(vault: Path, rel_path: str, *, products: dict | None =
     lineage = [ *ancestor_chain(vault, member, products = registry), member ]
     keys += lineage[lineage.index(owner) + 1:] if owner in lineage else [ member ]
 
-  # every file directly in each product's folder, the products in order and each one's files by name
+  # every file directly in each product's folder and in its documents' attachment folders, the products in order
   files: list[str] = []
   content_root = spec_content_root(vault)
   for key in dict.fromkeys(keys):
     product_dir = content_root / str(registry[key].get(_SPEC_PATH_KEY) or "")
     if product_dir.is_dir():
-      files += [ entry.resolve().relative_to(vault.resolve()).as_posix() for entry in sorted(product_dir.iterdir())
-                 if entry.is_file() and not entry.name.startswith(_HIDDEN_PREFIX) ]
-  return { _ANSWER_FILES: list(dict.fromkeys(files)), _ANSWER_FOLDERS: list(dict.fromkeys(folders)) }
+      files += [ entry.resolve().relative_to(vault.resolve()).as_posix()
+                 for entry in _list_product_files(product_dir) ]
+  return list(dict.fromkeys(files))
+
+
+def _list_product_files(product_dir: Path) -> list[Path]:
+  """
+  List a product folder's own files and the files of its documents' attachment folders.
+
+  Args:
+    product_dir: The product's folder.
+
+  Returns:
+    Each top-level file by name, and right after a document the files of its attachment folder, the sub-folder named
+    after it that carries no note of its own, walked in name order.
+  """
+  found: list[Path] = []
+  for entry in sorted(product_dir.iterdir()):
+    # guard: a hidden entry and a folder are no file of the product's own
+    if entry.name.startswith(_HIDDEN_PREFIX) or not entry.is_file():
+      continue
+    found.append(entry)
+
+    # guard: only a document with an attachment folder that is not an asset of its own brings more files
+    attachments = product_dir / entry.stem
+    is_asset = (attachments / f"{entry.stem}{_MD_SUFFIX}").exists()
+    if entry.suffix != _MD_SUFFIX or not attachments.is_dir() or is_asset:
+      continue
+
+    # the attachment folder's files, every level walked in name order
+    for dirpath, dirnames, filenames in os.walk(attachments):
+      dirnames[:] = sorted(name for name in dirnames if not name.startswith(_HIDDEN_PREFIX))
+      found += [ Path(dirpath) / name for name in sorted(filenames) if not name.startswith(_HIDDEN_PREFIX) ]
+  return found
 
 
 def _find_all_live_members(vault: Path, rel_path: str) -> list[Path]:

@@ -21,7 +21,8 @@ Report shape (see `build_report`):
       "both_ticked_candidates": [{"callout_line": int}],
       "send_back_items": [{"line": int, "text": str, "ticked": bool}],
       "job_markers": {"coordinator_job": str | None, "active_job": str | None,
-                      "pending_wake": str | None},
+                      "pending_wake": str | None, "verdict": str | None,
+                      "source_sections": str | None, ...},
       "review_class": dict | None,
       "coordination_rules": str | None,
     }
@@ -1344,10 +1345,11 @@ def main(argv: list[str]) -> int:
   except (SettingsReadError, RuntimeError):
     report = None
 
-  # the writer's verdict is keyed by the document's repository root, whatever `--repo` names
+  # the cycle's verdicts are keyed by the document's repository root, whatever `--repo` names
   markers = _job_markers.read(repo, file_path)
-  markers[JobMarker.VERDICT] = \
-      _job_markers.read(_finalize.query_repo_root_for(file_path), file_path)[JobMarker.VERDICT]
+  verdicts = _job_markers.read(_finalize.query_repo_root_for(file_path), file_path)
+  markers[JobMarker.VERDICT] = verdicts[JobMarker.VERDICT]
+  markers[JobMarker.SOURCE_SECTIONS] = verdicts[JobMarker.SOURCE_SECTIONS]
 
   # build the structural report and print it as JSON
   print(json.dumps(

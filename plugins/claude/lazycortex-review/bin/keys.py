@@ -69,6 +69,20 @@ class ReportVerdictKind(StrEnum):
 
 
 # ----------------------------------------------------------------------------------------
+class ValidationVerdictKind(StrEnum):
+  """
+  The verdicts a validator gives on whose document its findings ask to change.
+
+  Attributes:
+    FIX_DOCUMENT: The document under review must change to answer the findings.
+    FIX_SOURCE: The validator's own document must change to take the variant of the document under review.
+  """
+
+  FIX_DOCUMENT = "fix-document"
+  FIX_SOURCE = "fix-source"
+
+
+# ----------------------------------------------------------------------------------------
 class ContinuationKind(StrEnum):
   """
   Moves of the review loop the postman makes itself after an expert job finishes.
@@ -288,6 +302,8 @@ class JobMarker:
     PENDING_WAKE: The wake the postman raised and the watch worker has yet to consume.
     LAST_SEEN_SHA: The last git-watch item sha the wake worker judged for this document.
     VERDICT: The plan verdict the report's main writer gave in its last landed job.
+    SOURCE_SECTIONS: The validation sections whose last landed verdict asked for the validator's own document to be
+      fixed, their ids sorted and joined by single spaces.
     RETRIED_SHA: The `LAST_SEEN_SHA` a failed coordinator job was already dispatched again for.
     DISPATCH_SHA: The document's newest commit when its main writer job in flight was dispatched.
     JOB_DONE: The `PENDING_WAKE` value a landed expert payload raises.
@@ -305,6 +321,9 @@ class JobMarker:
   LAST_SEEN_SHA = "last_seen_sha"
   # The plan verdict the report's main writer gave in its last landed job.
   VERDICT = "verdict"
+  # The validation sections whose last landed verdict asked for the validator's own document to be fixed, their ids
+  # sorted and joined by single spaces.
+  SOURCE_SECTIONS = "source_sections"
   # The `LAST_SEEN_SHA` a failed coordinator job was already dispatched again for.
   RETRIED_SHA = "retried_sha"
   # The document's newest commit when its main writer job in flight was dispatched.
@@ -428,6 +447,8 @@ class JobKey:
     OUTCOME: A job-outcome field.
     RESULT: A result-payload field.
     PLAN_VERDICT: The response field a report's main writer gives its plan verdict in.
+    VALIDATION_VERDICT: The response field a validator gives its verdict on whose document must change in.
+    MAY_FIX_SOURCE: The request field telling a validator it may ask for its own document to be fixed.
     STATUS: A status field.
     EMAIL: A git-author email field.
     EDIT_MARKER_STYLE: The configured edit-marker style key.
@@ -473,6 +494,7 @@ class JobKey:
     CLASS: A class-entry name field.
     PATHS: A class-entry paths-glob list field.
     REPORT: A class-entry flag marking the class's documents as reports decided by accept or fix.
+    SOURCE_VERDICTS: A class-entry flag letting the class's validators ask for their own document to be fixed.
     COORDINATION_RULES: The `review` block key naming the vault-wide coordinator rules file.
     CHECK: An audit-finding check-id field.
     LEVEL: An audit-bundle aggregate-level field.
@@ -547,6 +569,10 @@ class JobKey:
   RESULT = "result"
   # The response field a report's main writer gives its plan verdict in.
   PLAN_VERDICT = "plan_verdict"
+  # The response field a validator gives its verdict on whose document must change in.
+  VALIDATION_VERDICT = "validation_verdict"
+  # The request field telling a validator it may ask for its own document to be fixed.
+  MAY_FIX_SOURCE = "may_fix_source"
   # A status field.
   STATUS = "status"
   # A git-author email field.
@@ -637,6 +663,8 @@ class JobKey:
   PATHS = "paths"
   # A class-entry flag marking the class's documents as reports decided by accept or fix.
   REPORT = "report"
+  # A class-entry flag letting the class's validators ask for their own document to be fixed.
+  SOURCE_VERDICTS = "source_verdicts"
   # The `review` block key naming the vault-wide coordinator rules file.
   COORDINATION_RULES = "coordination_rules"
   # An audit-finding check-id field.
@@ -935,6 +963,7 @@ class ResultValue:
     APPROVED_WITH_CONCERNS: The document was finalized with outstanding concerns accepted.
     SENT_BACK: The cycle ended without approval, the operator's ticked problems handed back to the producer.
     SENT_TO_PLAN: A report's review ended by fix-by-remarks whose verdict asked for a new plan.
+    SENT_TO_SOURCE: The review ended because a validator asked for its own document to be fixed.
   """
 
   # The document was approved and finalized cleanly.
@@ -945,6 +974,8 @@ class ResultValue:
   SENT_BACK = "sent-back"
   # A report's review ended by fix-by-remarks whose verdict asked for a new plan.
   SENT_TO_PLAN = "sent-to-plan"
+  # The review ended because a validator asked for its own document to be fixed.
+  SENT_TO_SOURCE = "sent-to-source"
 
 
 # ----------------------------------------------------------------------------------------

@@ -104,6 +104,10 @@ _STRAY_COPY_CAUSE = "stray_result_copy"
 # The stable cause of the incident a job gets when a call could neither close nor reconcile it and
 # could not raise for it either.
 _UNCLOSABLE_CAUSE = "job_unclosable"
+# The cause of the warning recorded when a plugin the expert lists cannot reach its job.
+_PLUGIN_UNAVAILABLE_CAUSE = "plugin_unavailable"
+# The opening of that warning's detail; the plugins and their reasons follow it.
+_PLUGIN_UNAVAILABLE_DETAIL = "the job runs without plugins the expert lists: "
 # The text an isolated job's work-tree check returns when the tree itself could not be read, so its state is
 # unknown; the per-job run tells it from a broken commit obligation by this exact text.
 _TREE_CHECK_FAILED = "the worktree could not be read after the run: `git status` exited non-zero"
@@ -255,7 +259,8 @@ USER_SETTING_SOURCE = "user"
 _PROJECT_SETTING_SOURCE = "project"
 # The setting source of the project's gitignored local settings file.
 _LOCAL_SETTING_SOURCE = "local"
-# The name prefix of the plugin family a job keeps; plugins outside it never reach a job.
+# The name prefix of the plugin family a job keeps by default; a plugin outside it reaches a job only when its
+# expert names it.
 _PLUGIN_FAMILY_PREFIX = "lazycortex-"
 # The plugin every job keeps whatever its expert lists.
 CORE_PLUGIN = "lazycortex-core"
@@ -314,6 +319,23 @@ class _BranchOriginKind(StrEnum):
   EXISTED = "existed"
   # The job's first attempt created the branch.
   CREATED = "created"
+
+
+
+# ----------------------------------------------------------------------------------------
+class PluginUnavailableKind(StrEnum):
+  """
+  The reasons a plugin an expert lists cannot reach its job.
+
+  Attributes:
+    NOT_ENABLED: The settings scopes the job loads do not switch the plugin on.
+    NOT_INSTALLED: The settings switch the plugin on, but it is not installed for the checkout.
+  """
+
+  # The settings scopes the job loads do not switch the plugin on.
+  NOT_ENABLED = "not enabled in the settings the job loads"
+  # The settings switch the plugin on, but it is not installed for the checkout.
+  NOT_INSTALLED = "not installed for this checkout"
 
 
 
@@ -1190,6 +1212,38 @@ def _record_unclosable(repo: Path, unclosable: list[str]) -> None:
       IncidentKey.EXPERT: expert_name, IncidentKey.JOB_ID: job_id,
       IncidentKey.DETAIL: reason,
     })
+
+
+def _record_unavailable_plugins(repo: Path, expert_name: str, jdir: Path,
+                                unavailable: Mapping[str, PluginUnavailableKind]) -> None:
+  """
+  Warn on a job that the plugins its expert lists cannot reach it.
+
+  Notes:
+    - Records one `job_error` incident of severity `warn` in the error ledger, naming every unavailable plugin
+      with its reason; records nothing when the mapping is empty.
+
+  Args:
+    repo: Repository root whose error ledger receives the incident.
+    expert_name: Name of the expert the job runs for.
+    jdir: Path to the job directory the warning is charged to.
+    unavailable: Listed plugins the job cannot load, each mapped to the reason.
+  """
+
+  # guard: every plugin the expert names reaches the job, so there is nothing to report
+  if not unavailable:
+    return
+
+  # one warning per job names every plugin it runs without and why
+  error_ledger.record(repo, {
+    IncidentKey.INCIDENT: f"job:{expert_name}/{jdir.name}", IncidentKey.PHASE: IncidentPhase.OPENED,
+    IncidentKey.KIND: IncidentKind.JOB_ERROR, IncidentKey.CAUSE: _PLUGIN_UNAVAILABLE_CAUSE,
+    IncidentKey.SEVERITY: IncidentSeverity.WARN, IncidentKey.ACTOR: IncidentActor.PUMP,
+    IncidentKey.EXPERT: expert_name, IncidentKey.JOB_ID: jdir.name,
+    IncidentKey.DETAIL: _PLUGIN_UNAVAILABLE_DETAIL + "; ".join(
+      f"{name}: {reason}" for name, reason in unavailable.items()
+    ),
+  })
 
 
 def _update_halt_after_run(repo: Path, expert_name: str, jdir: Path) -> bool:
@@ -3837,7 +3891,8 @@ def _filter_dropped_plugins(enabled: dict[str, bool], *, agent_ref: str, plugins
   Args:
     enabled: Plugin keys mapped to whether the loaded settings switch them on.
     agent_ref: The scoped reference of the expert's agent.
-    plugins: The expert's own plugin list, or None for the default set.
+    plugins: The expert's own plugin list, whose plugins are kept whoever publishes them, or None for the default
+      set.
 
   Returns:
     The `<plugin>@<marketplace>` keys to switch off, in the order the settings name them.
@@ -3847,26 +3902,89 @@ def _filter_dropped_plugins(enabled: dict[str, bool], *, agent_ref: str, plugins
   # # A job loads only the plugins its expert works with
   # Every plugin a session loads adds its skills, its agents, its rules and its start-up hooks to the job's first
   # request, and that request is paid again on every turn of the job. A job therefore keeps only the project's
-  # own plugin family: plugins from other publishers are written for the operator's live sessions and never
-  # reach a job. An expert whose work needs fewer plugins names them; its job then keeps those, its agent's
-  # plugin and the core plugin, together with the plugins those depend on, and leaves out the rest of the family.
-  # Which plugins a kept plugin pulls in follows the rule that a kept plugin keeps its dependencies. A plugin the
-  # project does not switch on is never switched on for a job.
+  # own plugin family by default: plugins from other publishers are written for the operator's live sessions and
+  # reach a job only when its expert names them. An expert names the plugins its work needs; its job then keeps
+  # those, whoever publishes them, the core plugin and its agent's plugin when that belongs to the family, together
+  # with the plugins those depend on, and leaves out every other plugin, the rest of the family included. Which plugins a kept plugin pulls in
+  # follows the rule that a kept plugin keeps its dependencies. The list of plugins belongs to the expert alone: a
+  # job a routine dispatches gets the plugins of the expert it runs for. A plugin the project does not switch on
+  # is never switched on for a job.
 
-  # the agent's own plugin and the core plugin are always kept; an expert without a list keeps the whole family
-  kept = None if plugins is None else { *plugins, CORE_PLUGIN, parse_agent_plugin(agent_ref) }
+  # with a list, the listed plugins, the core plugin and a family agent's plugin are kept; an expert without a
+  # list keeps the whole family
+  listed = set(plugins or [])
+  kept = None if plugins is None else { *listed, CORE_PLUGIN, parse_agent_plugin(agent_ref) }
   dropped: list[str] = []
   for key, is_on in enabled.items():
-    name = key.split("@", 1)[0]
+    name = key.split(_MARKETPLACE_SEP, 1)[0]
 
-    # a plugin the settings already switch off needs no second switch
-    if not is_on:
+    # a plugin the settings already switch off needs no second switch, and one the expert names stays
+    if not is_on or name in listed:
       continue
 
     # a plugin outside the family, or outside the expert's own list, is left out of the job
     if not name.startswith(_PLUGIN_FAMILY_PREFIX) or (kept is not None and name not in kept):
       dropped.append(key)
   return dropped
+
+
+# waiver: `object` is the honest type — the value comes from a settings or JSON document as written and is
+# narrowed with isinstance inside
+def find_unavailable_plugins(repo: Path, env: Mapping[str, str], *, setting_sources: str | list[str] | None,
+                             plugins: object) -> dict[str, PluginUnavailableKind]:
+  """
+  Name the plugins an expert lists that its job cannot load, with the reason for each.
+
+  Guarantees:
+    - The result maps each plugin the expert lists, in list order, to `NOT_ENABLED` when no loaded settings scope
+      switches it on, or to `NOT_INSTALLED` when it is switched on but no locator stage finds it; an available
+      plugin is left out.
+    - A `plugins` value that is not a list yields an empty mapping.
+
+  Args:
+    repo: Repository root whose settings files are read and from which plugins are located.
+    env: Environment mapping the spawn inherits; read for Claude Code's config-directory override.
+    setting_sources: Per-expert setting scopes, or None for the hermetic `project,local` default.
+    plugins: The expert's own plugin list as written; anything but a list names no plugin.
+
+  Returns:
+    The unavailable plugins in list order, each mapped to the reason its job cannot load it.
+
+  Raises:
+    OSError: If a loaded settings file exists but cannot be read.
+    ValueError: If a loaded settings file is not valid JSON.
+  """
+
+  # Domain(runtime.job-execution):
+  # # A plugin an expert names but its job cannot load is reported
+  # An expert names the plugins its work needs, and its job keeps them. A named plugin that the project does not
+  # switch on, or that is not installed where the daemon runs, cannot reach the job. The job still runs without
+  # it, but this is never silent: the configuration check names each such plugin and why it is missing, and every
+  # job of that expert records a warning naming the same plugins.
+
+  # Contract:
+  # The result maps each plugin the expert lists, in list order, to the reason its job cannot load it:
+  # `NOT_ENABLED` when no loaded settings scope switches it on, `NOT_INSTALLED` when it is switched on
+  # but no locator stage finds it; an available plugin is left out. A `plugins` value that is not a
+  # list yields an empty mapping. A settings file that cannot be read raises `OSError`, and one that
+  # is not valid JSON raises `ValueError`.
+
+  # every plugin the expert names is checked, in the order it is named; without a list nothing is named
+  enabled = _read_enabled_plugins(repo, env, normalize_setting_sources(setting_sources))
+  switched_on = { key.split(_MARKETPLACE_SEP, 1)[0] for key, is_on in enabled.items() if is_on }
+  unavailable: dict[str, PluginUnavailableKind] = {}
+  for name in normalize_plugins(plugins) or []:
+    # a plugin the loaded settings do not switch on never reaches the job
+    if name not in switched_on:
+      unavailable[name] = PluginUnavailableKind.NOT_ENABLED
+      continue
+
+    # a switched-on plugin no locator stage finds is not installed for this checkout
+    try:
+      plugin_root(name, repo)
+    except PluginNotFoundError:
+      unavailable[name] = PluginUnavailableKind.NOT_INSTALLED
+  return unavailable
 
 
 def _read_plugin_rule_globs(name: str, repo: Path) -> list[str]:
@@ -4021,12 +4139,13 @@ def load_spawn_settings(repo: Path, env: Mapping[str, str], *, setting_sources: 
       `skillListingMaxDescChars`, which the runtime always sets; when the file is absent, the result carries no
       sandbox key and the spawn runs unconfined.
     - `enabledPlugins` switches off every plugin the loaded scopes switch on that the job leaves out: every plugin
-      outside the `lazycortex-*` family and, when the expert names its plugins, every family plugin besides those,
-      each under its own key and under `<plugin>@inline`, the key a plugin loaded from a development directory
-      carries. The key is set only when something is switched off.
-    - A plugin in the dependency closure of the kept `lazycortex-*` plugins is never switched off, under any key,
-      and its rules are never excluded. The kept plugins are the expert's listed family plugins, or without a list
-      every switched-on family plugin, plus its agent's plugin when that is a family plugin, plus `lazycortex-core`.
+      outside the `lazycortex-*` family that the expert does not list and, when the expert names its plugins, every
+      family plugin besides those, each under its own key and under `<plugin>@inline`, the key a plugin loaded
+      from a development directory carries. The key is set only when something is switched off.
+    - A plugin the expert lists, whoever publishes it, and every plugin in the dependency closure of the listed
+      plugins and of the kept `lazycortex-*` plugins is never switched off, under any key, and its rules are never
+      excluded. The kept family plugins are the expert's listed family plugins, or without a list every
+      switched-on family plugin, plus its agent's plugin when that is a family plugin, plus `lazycortex-core`.
     - `claudeMdExcludes` names the operator's user-scope `CLAUDE.md` by its absolute path unless the setting
       sources include `user`, and one pattern per rule file of each switched-off family plugin that can be
       located; a plugin no stage locates adds no pattern, so its installed rules stay. The key is set only when
@@ -4043,8 +4162,8 @@ def load_spawn_settings(repo: Path, env: Mapping[str, str], *, setting_sources: 
     env: Environment mapping the spawn inherits; read for Claude Code's config-directory override.
     setting_sources: Per-expert setting scopes, or None for the hermetic `project,local` default.
     agent_ref: The scoped reference of the expert's agent.
-    plugins: The expert's own plugin list as written; anything but a list means every `lazycortex-*` plugin the
-      project enables.
+    plugins: The expert's own plugin list as written, naming the plugins its job keeps, of any publisher; anything
+      but a list means every `lazycortex-*` plugin the project enables.
 
   Returns:
     The settings document, ready to be written as JSON.
@@ -4061,11 +4180,12 @@ def load_spawn_settings(repo: Path, env: Mapping[str, str], *, setting_sources: 
   # Every key of an existing sandbox settings file reaches the result unchanged, except
   # `claudeMdExcludes`, `enabledPlugins` and `autoMemoryEnabled` when the runtime sets them, and
   # `skillListingMaxDescChars`, which the runtime always sets; an absent file adds no sandbox key.
-  # `enabledPlugins` is set only when a plugin is switched off: exactly the
-  # switched-on plugins outside the `lazycortex-*` family and, with an expert list, the family
-  # plugins outside that list, each under its own key and under `<plugin>@inline`. A plugin that lies
-  # in the dependency closure of the kept `lazycortex-*` plugins is never switched off, under any
-  # key, and its rules are never excluded; the kept plugins are the expert's listed family plugins
+  # `enabledPlugins` is set only when a plugin is switched off: exactly the switched-on plugins
+  # outside the `lazycortex-*` family that the expert does not list and, with an expert list, the
+  # family plugins outside that list, each under its own key and under `<plugin>@inline`. A plugin
+  # the expert lists, whoever publishes it, and every plugin in the dependency closure of the
+  # listed plugins and of the kept `lazycortex-*` plugins is never switched off, under any key, and
+  # its rules are never excluded; the kept family plugins are the expert's listed family plugins
   # (without a list, every switched-on family plugin), its agent's plugin when that is a family
   # plugin, and `lazycortex-core`. A plugin manifest that cannot be read raises `OSError` or
   # `ValueError`. `claudeMdExcludes` is set only when it names a file: the user-scope
@@ -4102,12 +4222,16 @@ def load_spawn_settings(repo: Path, env: Mapping[str, str], *, setting_sources: 
   listed = normalize_plugins(plugins)
   dropped = _filter_dropped_plugins(enabled, agent_ref = agent_ref, plugins = listed)
 
-  # the family plugins the job keeps hold on to every plugin they depend on, so none of those is switched off
+  # the plugins the job keeps hold on to every plugin they depend on, so none of those is switched off: the ones
+  # the expert names whoever publishes them, and the kept family plugins
   kept = listed if listed is not None else [ key for key, is_on in enabled.items() if is_on ]
   closure = collect_plugin_closure(
     [
-      name for name in (*kept, CORE_PLUGIN, parse_agent_plugin(agent_ref))
-      if name and name.startswith(_PLUGIN_FAMILY_PREFIX)
+      *(listed or []),
+      *(
+        name for name in (*kept, CORE_PLUGIN, parse_agent_plugin(agent_ref))
+        if name and name.startswith(_PLUGIN_FAMILY_PREFIX)
+      ),
     ],
     repo,
   )
@@ -4310,6 +4434,38 @@ def _load_checkout_spawn_settings(repo: Path, *, setting_sources: str | list[str
                                plugins = plugins)
   except (OSError, ValueError) as error:
     raise _PumpEnvironmentError(f"spawn settings could not be composed: {error}") from error
+
+
+# waiver: `object` is the honest type — the value comes from a settings or JSON document as written and is
+# narrowed with isinstance inside
+def _report_unavailable_plugins(repo: Path, expert_name: str, jdir: Path, *,
+                                setting_sources: str | list[str] | None, plugins: object) -> None:
+  """
+  Warn on a job about every plugin its expert lists that the job cannot load.
+
+  Notes:
+    - Records a `job_error` incident of severity `warn` in the error ledger when any listed plugin is unavailable;
+      a job whose listed plugins all reach it records nothing.
+
+  Args:
+    repo: Repository root whose settings files are read.
+    expert_name: Name of the expert the job runs for.
+    jdir: Path to the job directory the warning is charged to.
+    setting_sources: Per-expert setting scopes, or None for the hermetic `project,local` default.
+    plugins: The expert's own plugin list as written; anything but a list names no plugin.
+
+  Raises:
+    _PumpEnvironmentError: If a loaded settings file cannot be read or is not valid JSON.
+  """
+
+  # the settings files are the checkout's: a fault reading them would fail every job alike, so the job stays queued
+  try:
+    unavailable = find_unavailable_plugins(repo, os.environ, setting_sources = setting_sources, plugins = plugins)
+  except (OSError, ValueError) as error:
+    raise _PumpEnvironmentError(f"spawn settings could not be composed: {error}") from error
+
+  # every listed plugin the job runs without is named on the job
+  _record_unavailable_plugins(repo, expert_name, jdir, unavailable)
 
 
 def _write_spawn_settings(jdir: Path, settings: dict) -> Path:
@@ -4832,6 +4988,10 @@ def _process_one(repo: Path, expert_name: str, jdir: Path) -> None:
   spawn_settings = _load_checkout_spawn_settings(
     repo, setting_sources = setting_sources, agent_ref = agent_ref, plugins = cfg.get(JobConfigKey.PLUGINS),
   )
+
+  # a plugin the expert lists that cannot reach the job is reported on the job, which still runs without it
+  _report_unavailable_plugins(repo, expert_name, jdir, setting_sources = setting_sources,
+                              plugins = cfg.get(JobConfigKey.PLUGINS))
 
   # `workspace: branch` enforcement — runtime-owned, invisible to the expert (it never
   # runs git worktree commands itself; see lazy-core.expert-runtime-contract.md "What you

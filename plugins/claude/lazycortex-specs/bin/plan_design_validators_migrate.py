@@ -1,12 +1,18 @@
 """
-Migration behind the `lazycortex-specs migrate-plan-design-validators` verb, which gives the plan review classes the
-validators that check a plan against the design it is written from.
+Migrations behind the `lazycortex-specs` verbs `migrate-plan-design-validators` and
+`migrate-plan-architect-validator`, which give the plan review classes the validators that check a plan against the
+design and the architecture it is written from.
 
-The review classes of the kinds `code-plan`, `test-plan` and `system-test-plan`, shared or product-scoped as
-`<kind>@<key>`, gain the designer as a validator, and a `code-plan` class also gains the ui-designer where a
-`ui-design` class of the same scope exists. A validator the operator already wired, every other key and the key order
-stay as read. Both settings layers are migrated, the tracked settings and the gitignored local overlay beside them,
-and the migration never commits.
+`migrate-plan-design-validators`: the review classes of the kinds `code-plan`, `test-plan` and `system-test-plan`,
+shared or product-scoped as `<kind>@<key>`, gain the designer as a validator, and a `code-plan` class also gains the
+ui-designer where a `ui-design` class of the same scope exists.
+
+`migrate-plan-architect-validator`: every `code-plan` class gains the architect as a validator, and every plan class
+of those kinds gains `source_verdicts: true`, which lets its validators answer that their own document must change.
+
+With either verb, a validator the operator already wired, a `source_verdicts` value already set, every other key and
+the key order stay as read. Both settings layers are migrated, the tracked settings and the gitignored local overlay
+beside them, and a migration never commits.
 """
 from __future__ import annotations
 
@@ -18,7 +24,7 @@ from pathlib import Path
 
 from typing import TYPE_CHECKING
 if TYPE_CHECKING:
-  pass
+  from collections.abc import Callable
 
 
 _BIN = Path(__file__).resolve().parent
@@ -48,10 +54,16 @@ _UI_DESIGN = "ui-design"
 # The slots the verb adds, the roles that fill them and the section each validator writes.
 DESIGNER_SLOT = "designer_review"
 UI_DESIGNER_SLOT = "ui-designer_review"
+ARCHITECT_SLOT = "architect_review"
 _DESIGNER_ROLE = "designer"
 _UI_DESIGNER_ROLE = "ui-designer"
+_ARCHITECT_ROLE = "architect"
 _DESIGNER_SECTION = "Designer review"
 _UI_DESIGNER_SECTION = "UI designer review"
+_ARCHITECT_SECTION = "Architect review"
+
+# The class key that lets a validator of the class answer that its own document must change.
+SOURCE_VERDICTS_KEY = "source_verdicts"
 _POSITION_BOTTOM = "bottom"
 
 # The condition the review coordinator reads before it wakes the ui-designer on a code plan.
@@ -97,6 +109,10 @@ _EXIT_OK = 0
 _EXIT_PENDING = 0
 _EXIT_NOTHING = 1
 _EXIT_FAILED = 2
+
+# The names the two verbs of this module carry on the command line.
+_DESIGN_VERB = "migrate-plan-design-validators"
+_ARCHITECT_VERB = "migrate-plan-architect-validator"
 
 # The seconds a core call may run before it counts as failed.
 _CALL_TIMEOUT_S = 120
@@ -151,6 +167,74 @@ def migrate(repo: Path, *, dry_run: bool = False) -> dict:
   # never be created, and a dry run and a run with nothing to add MUST write nothing; a migration step's
   # `applies_when` predicate and its rerun rely on that.
 
+  return _migrate_layers(repo, _migrate_entry, dry_run = dry_run)
+
+
+def migrate_architect(repo: Path, *, dry_run: bool = False) -> dict:
+  """
+  Give the code plan review classes the architect as a validator, and every plan class the right to send a
+  validator's own document to be fixed.
+
+  Guarantees:
+    - In each settings layer, every `code-plan` class, shared or product-scoped, gains the architect of its writer's
+      domain as the validator `architect_review`, without a condition, after the existing slots.
+    - A slot already present, an architect an existing slot already names, and an architect that is not a registered
+      expert leave the slots as read; the unregistered architect is named in `skipped`, and a skip is not a change.
+    - Every class of a plan kind gains `source_verdicts: true` when it lacks the key, whatever its writer or its
+      `validation` value; a value already set stays as read.
+    - Every other key, the key order and a class of any other kind stay as read.
+    - The two settings layers are each read and written alone, and an absent local overlay is never created.
+    - A dry run and a run with nothing to add write nothing.
+
+  Args:
+    repo: The repository root, or any directory under the one holding `.claude/lazy.settings.json`.
+    dry_run: When True, report what would change and write nothing.
+
+  Returns:
+    A mapping with `classes_updated`, the tokens of the classes that changed, and `skipped`, one
+    `{"class", "expert"}` entry per architect left out for want of its expert; in both the tracked layer comes first
+    and the local overlay after it.
+
+  Raises:
+    RuntimeError: When a core call cannot run, runs past its time limit or exits non-zero, or `settings-get` prints
+      anything but JSON.
+  """
+
+  # Contract:
+  # In each settings layer every `code-plan` class, named by its token or by the part before `@` of a product-scoped
+  # token, gains the architect of its writer's domain as `architect_review`, with no condition, after the existing
+  # slots. A slot already present, an architect an existing slot already names, and an architect that is not a
+  # registered expert (named in `skipped`, no change) leave the slots as read.
+
+  # Contract:
+  # Every class of a plan kind gains `source_verdicts: true` when it lacks the key, whatever its writer or its
+  # `validation` value; a value already set stays as read. Every other key, the key order and a class of any other
+  # kind stay as read; the layers are read and written alone, an absent local overlay MUST never be created, and a
+  # dry run and a run with nothing to add MUST write nothing.
+
+  # every plan class of both layers goes through the architect migration of one entry
+  return _migrate_layers(repo, _migrate_architect_entry, dry_run = dry_run)
+
+
+def _migrate_layers(repo: Path, migrate_entry: Callable[[object, set[str], set[str], list[dict]], object], *,
+                    dry_run: bool) -> dict:
+  """
+  Migrate every review class of both settings layers with one entry migration.
+
+  Args:
+    repo: The repository root, or any directory under the one holding `.claude/lazy.settings.json`.
+    migrate_entry: The migration of one review class entry, given the entry, the class tokens of both layers, the
+      keys of the registered experts and the list a skipped validator is appended to.
+    dry_run: When True, report what would change and write nothing.
+
+  Returns:
+    A mapping with `classes_updated`, the tokens of the classes that changed, and `skipped`, one
+    `{"class", "expert"}` entry per validator left out for want of its expert.
+
+  Raises:
+    RuntimeError: When a core call cannot run, runs past its time limit or exits non-zero, or `settings-get` prints
+      anything but JSON.
+  """
   settings_root = spec_paths.find_settings_root(repo)
 
   # both layers are read before anything is written, so a layer that fails to read leaves every file unwritten
@@ -166,7 +250,7 @@ def migrate(repo: Path, *, dry_run: bool = False) -> dict:
     # guard: a layer without a classes list carries no class to extend
     if not isinstance(classes, list):
       continue
-    migrated = [ _migrate_entry(entry, tokens, experts, skipped) for entry in classes ]
+    migrated = [ migrate_entry(entry, tokens, experts, skipped) for entry in classes ]
     changed = [ old[_CLASS_KEY] for old, new in zip(classes, migrated, strict = True) if new is not old ]
     updated += changed
     if changed and not dry_run:
@@ -250,6 +334,66 @@ def _migrate_entry(entry: object, tokens: set[str], experts: set[str], skipped: 
 
   # a new entry with the new slots after the existing ones; `validation` keeps its place, or closes `experts`
   return { **entry, _EXPERTS_KEY: { **entry[_EXPERTS_KEY], _VALIDATION_KEY: { **validation, **added } } }
+
+
+# waiver: `entry` is one item of operator-edited JSON and may be any JSON value; the body narrows it
+def _migrate_architect_entry(entry: object, _tokens: set[str], experts: set[str], skipped: list[dict]) -> object:
+  """
+  Give one review class entry the architect validator and the source verdicts it is missing.
+
+  Args:
+    entry: One item of the classes list.
+    _tokens: The class tokens of both settings layers; this migration does not read them.
+    experts: The keys of the registered experts.
+    skipped: The list an architect left out for want of its expert is appended to.
+
+  Returns:
+    The entry itself when it is no plan class, or when it needs nothing. Otherwise a new entry with
+    `source_verdicts: true` set when the key was absent and, for a `code-plan` class whose writer names a domain and
+    whose `validation` value is an object, the architect slot appended to `experts.validation`, the rest as read.
+  """
+
+  # Domain(spec.lifecycle):
+  # # A plan is checked against the architecture, and its validators may send their own document to be fixed
+  # A release's code plan lays out decisions the product's architecture already made, so the architect checks that
+  # every decision of the plan about the shape of the code stands in the architecture. The architect comes from the
+  # same group of experts as the plan's writer; one the operator already chose stays theirs, and one the project has
+  # not registered is left out and reported. Every plan document also lets its validators answer that their own
+  # document must change because the plan's variant is better; a choice the operator already made about that stays.
+
+  # guard: only an object of a plan kind, scoped or not, is migrated
+  if not isinstance(entry, dict) or not isinstance(token := entry.get(_CLASS_KEY), str) \
+      or token.split(_SCOPE_SEP, 1)[0] not in PLAN_CLASSES:
+    return entry
+
+  # every plan class lets its validators send their own document to be fixed, unless the operator already decided
+  migrated = entry if SOURCE_VERDICTS_KEY in entry else { **entry, SOURCE_VERDICTS_KEY: True }
+
+  # guard: only a code plan gains the architect
+  if token.split(_SCOPE_SEP, 1)[0] != _CODE_PLAN:
+    return migrated
+
+  # guard: without a writer that names its domain, or with a validation value that is no object, no slot is added
+  domain = _read_writer_domain(entry.get(_EXPERTS_KEY))
+  validation = entry[_EXPERTS_KEY].get(_VALIDATION_KEY, {}) if domain is not None else None
+  if not isinstance(validation, dict):
+    return migrated
+
+  # guard: a slot already there, or an architect another slot already names, stays as read
+  expert = f"{domain}{_EXPERT_SEP}{_ARCHITECT_ROLE}"
+  if ARCHITECT_SLOT in validation \
+      or expert in { slot.get(_NAME_KEY) for slot in validation.values() if isinstance(slot, dict) }:
+    return migrated
+
+  # guard: an architect the project has not registered is left out and reported
+  if expert not in experts:
+    skipped.append({ _CLASS_KEY: token, _SKIP_EXPERT: expert })
+    return migrated
+
+  # the slot follows the existing ones; `validation` keeps its place, or closes `experts`
+  slot = { _NAME_KEY: expert, _SECTION_KEY: _ARCHITECT_SECTION, _POSITION_KEY: _POSITION_BOTTOM }
+  experts_value = { **entry[_EXPERTS_KEY], _VALIDATION_KEY: { **validation, ARCHITECT_SLOT: slot } }
+  return { **migrated, _EXPERTS_KEY: experts_value }
 
 
 # waiver: `experts` is operator-edited JSON of any shape; the body narrows it
@@ -388,8 +532,49 @@ def main(argv: list[str]) -> int:
   # Any failure of the migration MUST exit 2 under every flag, so a migration step's `applies_when` predicate never
   # reads a failure as an answer.
 
+  return _run(argv, _DESIGN_VERB, migrate)
+
+
+def main_architect(argv: list[str]) -> int:
+  """
+  Run `migrate_architect` from the command line and print its result as JSON.
+
+  Guarantees:
+    - With `--check`, writes nothing and exits 0 when a class would change, 1 otherwise.
+    - Any failure of the migration exits 2 under every flag, never an answer `--check` gives.
+
+  Args:
+    argv: Command-line arguments, excluding the program name; `--dry-run`, `--check` and `--cwd` act as for
+      `main`.
+
+  Returns:
+    Exit code: with `--check`, 0 when a class would change and 1 otherwise; 0 without it; 2 when the migration
+    failed.
+
+  Raises:
+    SystemExit: With code 2, when an argument is unknown or malformed.
+  """
+  return _run(argv, _ARCHITECT_VERB, migrate_architect)
+
+
+def _run(argv: list[str], verb: str, run: Callable[..., dict]) -> int:
+  """
+  Run one migration from the command line and print its result as JSON.
+
+  Args:
+    argv: Command-line arguments, excluding the program name.
+    verb: The verb name the usage line and a failure line carry.
+    run: The migration to run, given the settings root and `dry_run`.
+
+  Returns:
+    Exit code: with `--check`, 0 when a class would change and 1 otherwise; 0 without it; 2 when the migration
+    failed.
+
+  Raises:
+    SystemExit: With code 2, when an argument is unknown or malformed.
+  """
   # waiver: argparse CLI signature, not a domain key
-  parser = argparse.ArgumentParser(prog = "lazycortex-specs migrate-plan-design-validators")
+  parser = argparse.ArgumentParser(prog = f"lazycortex-specs {verb}")
   # waiver: argparse CLI signature, not a domain key
   parser.add_argument("--dry-run", action = "store_true")
   # waiver: argparse CLI signature, not a domain key
@@ -400,11 +585,11 @@ def main(argv: list[str]) -> int:
 
   # a check runs dry; any failure exits 2, so no flag ever reads a failure as an answer
   try:
-    result = migrate(spec_locator.query_settings_root(args.cwd), dry_run = args.dry_run or args.check)
+    result = run(spec_locator.query_settings_root(args.cwd), dry_run = args.dry_run or args.check)
   # waiver: broad catch is the boundary of the migration step's `applies_when` predicate, which reads exit 1 as
   # "nothing to do"; an uncaught error would exit 1 too, so every failure must leave as exit 2
   except Exception as error:  # pylint: disable=broad-exception-caught
-    sys.stderr.write(f"migrate-plan-design-validators: {error}\n")
+    sys.stderr.write(f"{verb}: {error}\n")
     return _EXIT_FAILED
 
   # the result goes to stdout for the caller to read

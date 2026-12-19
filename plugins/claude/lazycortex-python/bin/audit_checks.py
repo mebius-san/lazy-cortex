@@ -47,6 +47,9 @@ import install_phases  # noqa: E402  # pylint: disable=import-error,wrong-import
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
 import python_locator  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
+import bytecode_pth  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 
 # One value of a JSON settings file.
 JsonValue: TypeAlias = dict | list | str | float | bool | None
@@ -1790,6 +1793,54 @@ class Check22HomeWrappers:
     return make_finding(Severity.PASS, f"per-user wrappers in {target_dir} are current and executable")
 
 
+# ----------------------------------------------------------------------------------------
+class Check23VenvBytecode:
+  """
+  Verify the consumer's venv carries the current `.pth` file that keeps its bytecode out of the source tree.
+
+  Attributes:
+    consumer_dir: Absolute path to the consumer repository root.
+  """
+
+  def __init__(self, *, consumer_dir: Path) -> None:
+    """
+    Bind the check to the consumer repository it audits.
+
+    Args:
+      consumer_dir: Absolute path to the consumer repository root.
+    """
+
+    # the consumer repository whose venv is looked at
+    self.consumer_dir: Path = consumer_dir
+
+  @answer_unreadable
+  def run(self) -> Finding:
+    """
+    Report whether the project's venv holds the current bytecode `.pth` file.
+
+    Returns:
+      Finding with severity PASS when the venv does not exist yet or the file is current in it, WARN naming
+      `/lazy-python.install` when the file is absent or stale, and WARN when `pyproject.toml` cannot be read.
+    """
+
+    # guard: a project file that cannot be read leaves the venv unknown
+    try:
+      venv = VenvSpec(project_dir = self.consumer_dir).target_venv()
+    except (UnicodeDecodeError, tomllib.TOMLDecodeError) as error:
+      return make_finding(Severity.WARN, f"{PYPROJECT_NAME} cannot be read ({error}) — {ROUTE_BY_HAND}")
+
+    # the file in every package directory of the venv; a venv not created yet gets it from cfg-py
+    state = bytecode_pth.read_state(venv)
+    if state == bytecode_pth.NO_VENV:
+      return make_finding(Severity.PASS, f"no venv at {venv} yet; cfg-py writes {bytecode_pth.PTH_NAME} when it "
+                                         f"creates one")
+    if state == bytecode_pth.PRESENT:
+      return make_finding(Severity.PASS, f"{venv} carries {bytecode_pth.PTH_NAME}")
+    return make_finding(Severity.WARN, f"{venv} has {bytecode_pth.PTH_NAME} {state}, so a run of its interpreter "
+                                       f"without a bytecode prefix writes bytecode next to the code — "
+                                       f"{ROUTE_INSTALL}")
+
+
 # The checks by the name the command line takes
 CHECKS: dict[str, type[_AuditCheck]] = {
   "check1": Check1RulesMirror,
@@ -1812,6 +1863,7 @@ CHECKS: dict[str, type[_AuditCheck]] = {
   "check19": Check19EnvSource,
   "check21": Check21SeededKeys,
   "check22": Check22HomeWrappers,
+  "check23": Check23VenvBytecode,
 }
 
 

@@ -1,7 +1,7 @@
 ---
 chapter_type: faq
-summary: Answers to common questions about setting up scopes, running relinks, mirroring foreign repos, querying the wiki, the terms dictionary, the structure map, the domain-spec tree, the tag-values canon, and the wiki's own writing language.
-last_regen: 2026-12-10
+summary: "Answers to common questions about setting up and removing scopes, running relinks, mirroring foreign repos, querying the wiki, the terms dictionary, the structure map, the domain-spec tree, the tag-values canon, and the wiki's own writing language."
+last_regen: 2026-12-18
 no_diagram: true
 source_skills:
   - lazy-wiki.install
@@ -21,16 +21,16 @@ source_skills:
   - lazy-wiki.structure-curator
   - lazy-wiki.tag-curator
   - lazy-wiki.terms-curator
-source_sha: 0b87ad73fdbd763975da7d809423a6817a62ae98
-surface_sha: 9001414422605bd006429daa0fc74d96d6621fc0f4f7419fb8a201fc6cf4257a
+source_sha: 18987ec8feaf6af4b5a53be1af809338f533c41d
+surface_sha: 1613afc64768653c4c60cbe491b5be326cac90002bc806376500f5dd87728596
 ---
 # Frequently asked questions
 
 ## Do I need to run `/lazy-wiki.install` before anything else?
 
-Yes. `/lazy-wiki.install` seeds the `wiki`, `structure`, and `terms` settings sections in `lazy.settings.json`, seeds agent model tiers for the curators, registers the `wiki.curator`, `wiki.terms-curator`, `wiki.structure-curator`, and `wiki.tag-curator` experts, and copies the navigation rule into your rules directory. Experts and the `lazy-wiki.scan`, `lazy-wiki.scan-deletes`, `lazy-wiki.relink-weekly`, `lazy-wiki.doctor-apply`, and `lazy-wiki.tag-normalize` routines are all registered unconditionally, whether or not your project runs the background daemon — a registered routine fires under `/lazy-runtime.tick` on a checkout with no daemon, so nothing here waits on a daemon decision. The `terms` section is seeded in its current shape, where each terms scope names a dictionary directory; an older section is brought to that shape by the core settings ladder, not by a question. Nothing else in the plugin will work until the `wiki` section exists. The install is idempotent — running it again on an already-configured project is safe and will not overwrite values you have set.
+Yes. `/lazy-wiki.install` seeds the `wiki`, `structure`, and `terms` settings sections in `lazy.settings.json`, seeds agent model tiers for the curators, registers the `wiki.terms-curator`, `wiki.structure-curator`, and `wiki.tag-curator` experts, and copies the navigation rule into your rules directory. The `wiki.curator` expert and the `lazy-wiki.scan`, `lazy-wiki.scan-deletes`, `lazy-wiki.relink-weekly`, `lazy-wiki.doctor-apply`, and `lazy-wiki.tag-normalize` routines follow your scopes instead: install registers them while the wiki has at least one scope, and removes them when it has none, so a project with no scope pays for none of them. Whether your project runs the background daemon decides nothing here — a registered routine fires under `/lazy-runtime.tick` on a checkout with no daemon. On a project with no scope, install prints one line saying the wiki is off and that `/lazy-wiki.configure` adds a scope; it never urges you to add one. The `terms` section is seeded in its current shape, where each terms scope names a dictionary directory; an older section is brought to that shape by the core settings ladder, not by a question. Nothing else in the plugin will work until the `wiki` section exists. The install is idempotent — running it again on an already-configured project is safe and will not overwrite values you have set.
 
-After install, run `/lazy-wiki.configure` to define at least one scope (the set of path globs the wiki covers and the tag axes it narrows to; the topics index is placed beside the covered material without asking). `/lazy-wiki.query` and `/lazy-wiki.relink` both require at least one configured scope to proceed.
+After install, run `/lazy-wiki.configure` to define at least one scope (the set of path globs the wiki covers and the tag axes it narrows to; the topics index is placed beside the covered material without asking). Creating the first scope turns the wiki on: the wizard re-runs install's alignment step, which registers the curator and the routines. `/lazy-wiki.relink` requires at least one configured scope to proceed. `/lazy-wiki.query` does not refuse without one — it says the wiki is turned off in this project and the question is answered from the sources directly.
 
 ---
 
@@ -44,7 +44,15 @@ Create one scope per coherent body of content that you want to navigate independ
 
 ## `/lazy-wiki.configure` keeps re-asking me for the same scope id — what went wrong?
 
-The id must match `^[a-z][a-z0-9_-]*$` — lowercase letters, digits, hyphens, and underscores, starting with a letter. Uppercase letters, dots, or spaces cause the wizard to re-ask. If you enter a valid id that already exists in `lazy.settings.json`, the wizard enters edit mode and shows existing values so you can keep or change them.
+The id must match `^[a-z][a-z0-9_-]*$` — lowercase letters, digits, hyphens, and underscores, starting with a letter. Uppercase letters, dots, or spaces cause the wizard to re-ask. If you enter a valid id that already exists in `lazy.settings.json`, the wizard asks whether to edit or remove it. Choosing `edit` shows the existing values so you can keep or change them; choosing `remove` is covered in the next question.
+
+---
+
+## How do I remove a wiki scope, and what happens to its documents?
+
+Run `/lazy-wiki.configure`, enter the scope's id, and answer `remove` when the wizard asks whether to edit or remove it. The wizard deletes the scope's entry, skips the per-field questions, and rewrites the navigation rule's `## Coverage` section without it. It leaves the scope's documents and its topics index alone. The daily `lazy-wiki.doctor-apply` routine then clears what the scope left behind: the summaries, connectors and See-also sections in documents no scope covers any more, and the topics index no scope owns. Without the routine, a whole-repo `/lazy-wiki.audit` reports the same leftovers as `retired-node` and `retired-index` findings, and the doctor repair in the audit question below clears them.
+
+Removing the last scope turns the wiki off. The wizard's final step re-runs install's alignment, which removes the five wiki routines and the `wiki.curator` expert — `lazy-wiki.doctor-apply` stays until the removed scope's leftovers are cleared, or for as long as the domain tree needs it, and `lazy-wiki.tag-normalize` stays for the domain tree. The navigation rule then drops its `## When to query (MANDATORY)` and `## Coverage` sections, and the first scope you create later brings them back.
 
 ---
 
@@ -112,6 +120,12 @@ Which questions count as "covered" is decided by the `## Coverage` section of th
 
 ---
 
+## `/lazy-wiki.query` says "The wiki is turned off in this project" — what do I do?
+
+No wiki scope is configured, so there is nothing for the query to traverse. The skill stops after saying so, recommends nothing, and the question is answered from the sources directly. If you want the wiki on, run `/lazy-wiki.configure` to add a scope; if you removed the last scope on purpose, nothing is wrong.
+
+---
+
 ## `/lazy-wiki.query` says "no wiki material matched this question" — why?
 
 There are two common causes. First, the topics index for the relevant scope may not exist yet — run `/lazy-wiki.relink` to build it. Second, the question may use terms that do not appear in any topic tag or summary in the index; try rephrasing with vocabulary closer to how the codebase names concepts. The skill shows you the entry points it attempted (including any paths dropped as not on disk) so you can see what the seeker found.
@@ -122,7 +136,7 @@ There are two common causes. First, the topics index for the relevant scope may 
 
 `<wiki-cli>` stands for the wiki plugin's own `bin/lazycortex-wiki` file, written `"${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-wiki"` inside the plugin's skills — Claude Code substitutes the variable with the root the plugin was loaded from, so no lookup is needed. Outside a skill, use the install path that `~/.claude/plugins/installed_plugins.json` records for the plugin, or `plugins/claude/lazycortex-wiki/` in a checkout that authors it; never pick a copy by scanning the plugin cache, which keeps every version ever installed. Every verb runs through the interpreter, `"${LAZYCORTEX_PYTHON:-python3}" <wiki-cli> <verb>`: the file carries no exec bit and is not on `PATH`.
 
-`/lazy-wiki.audit [<scope-id>]` runs a read-only audit first and groups findings by severity (`PASS`, `INFO`, `WARN`, `FAIL` — a check that ran with nothing wrong is a `PASS`). Fixable findings — `orphan-topic`, `index-desync`, `index-stale`, `see-also-path-base`, `broken-see-also`, and `stale-gloss` — are repaired by rebuilding the topic index (an `index-stale` finding covers a `topics.md` link whose file no longer exists there, and the reverse — a tagged node the index never links, typically after a rename or move), rewriting See-also links onto the canonical path base, dropping broken See-also lines, or refreshing stale glosses. The skill applies none of them — run `"${LAZYCORTEX_PYTHON:-python3}" <wiki-cli> doctor <scope-id> --apply` for that repair set, or let the daily `lazy-wiki.doctor-apply` routine do it.
+`/lazy-wiki.audit [<scope-id>]` runs a read-only audit first and groups findings by severity (`PASS`, `INFO`, `WARN`, `FAIL` — a check that ran with nothing wrong is a `PASS`). Fixable findings — `orphan-topic`, `index-desync`, `index-stale`, `see-also-path-base`, `broken-see-also`, `stale-gloss`, and, in a whole-repo run, `retired-node` and `retired-index` — are repaired by rebuilding the topic index (an `index-stale` finding covers a `topics.md` link whose file no longer exists there, and the reverse — a tagged node the index never links, typically after a rename or move), rewriting See-also links onto the canonical path base, dropping broken See-also lines, or refreshing stale glosses. `retired-node` and `retired-index` are the leftovers of a removed scope, reported in a repo-level `retired` section: a document no scope covers any more that still carries curation, and a topics index no scope owns; the repair strips that curation and deletes that index, and it only runs with no scope id — naming a scope does not reach them. A repo with no scopes at all is not an audit error: the run exits 0 and reports only the `retired` and `domains` sections. The skill applies none of them — run `"${LAZYCORTEX_PYTHON:-python3}" <wiki-cli> doctor <scope-id> --apply` for that repair set, or let the daily `lazy-wiki.doctor-apply` routine do it.
 
 `see-also-path-base` catches a See-also link written against the wrong path form for the target node (for example, a relative link that no longer matches how the node's canonical path is tracked in the index) — the fix rewrites the link's target to the canonical path without touching its gloss.
 
@@ -134,7 +148,7 @@ The same run also audits the terms dictionary (when any terms scope is configure
 
 ## `/lazy-wiki.audit` says "unknown scope" — how do I fix it?
 
-The scope id you passed is not present in `lazy.settings.json[wiki.scopes]`. Either run `/lazy-wiki.configure` to create it, or re-invoke `/lazy-wiki.audit` without a scope argument to audit every configured scope. You can list existing scopes by running `/lazy-wiki.configure`, which displays them in edit mode.
+The scope id you passed is not present in `lazy.settings.json[wiki.scopes]`. Either run `/lazy-wiki.configure` to create it, or re-invoke `/lazy-wiki.audit` without a scope argument to audit every configured scope. The wizard asks for a scope id and, for one already on record, offers to edit or remove it.
 
 ---
 
@@ -206,7 +220,7 @@ Mirror bodies are overwritten on every sync, so a hand-edit to a mirrored node's
 
 ## Is it safe to re-run `/lazy-wiki.install` on a project that is already set up?
 
-Yes. `/lazy-wiki.install` is idempotent, but "idempotent" means different things for different pieces of what it writes. Settings sections (`wiki`, `structure`, `terms`) and agent model overrides are seeded only when absent, reporting `seeded` or `already-present`; expert definitions are the same shape, reporting `seeded` or `kept-local` — none of these four is ever replaced once it exists, with two narrow additions for experts: an existing wiki expert entry that carries no `priority` key gets one (`500`, which queues the wiki experts behind every other expert's ready jobs), reported as `experts.<expert-key>/priority: seeded`, one line per existing entry; and an existing entry that carries no `plugins` key gets the list of plugins that expert's work names (so a job loads only those plugins' skills, agents, and rules instead of every enabled plugin's), reported as `experts.<expert-key>/plugins: seeded`. A `priority` or `plugins` list you already have on record is yours and is reported `kept`, never rewritten. Routine entries are not absent-only: registration is a reconcile, so a routine already on record still has its plugin-managed keys (things like `git_author`, `command`, and the request/filter shape) corrected on every run, while cadence knobs you've tuned by hand (`interval_sec`, `timeout_sec`, `priority`, `hooks_enabled`) are left alone. Each routine reports `registered` (newly created), `refreshed` (managed keys corrected), or `unchanged`. On every run install also brings the three structure-scan routines' `path_filter` current without a question — it is derived from the `structure` section and from the dictionary directories of your terms scopes (which the map never describes), so a routine registered before a terms scope named its directory is healed on the next install. Routines that only apply when you've configured the matching feature — the domain pair, and a scope's mirror-sync routine — report `skipped-no-domains` or `skipped-no-mirrors` instead when that feature isn't set up. The one interactive prompt you may still see is around a genuine conflict — an existing `lazy.settings.json` value that contradicts a value the install requires; when nothing in your settings contradicts what's shipped, install proceeds without asking.
+Yes. `/lazy-wiki.install` is idempotent, but "idempotent" means different things for different pieces of what it writes. Settings sections (`wiki`, `structure`, `terms`) and agent model overrides are seeded only when absent, reporting `seeded` or `already-present`; expert definitions are the same shape, reporting `seeded` or `kept-local` — none of these four is ever replaced once it exists, with two narrow additions for experts: an existing wiki expert entry that carries no `priority` key gets one (`500`, which queues the wiki experts behind every other expert's ready jobs), reported as `experts.<expert-key>/priority: seeded`, one line per existing entry; and an existing entry that carries no `plugins` key gets the list of plugins that expert's work names (so a job loads only those plugins' skills, agents, and rules instead of every enabled plugin's), reported as `experts.<expert-key>/plugins: seeded`. A `priority` or `plugins` list you already have on record is yours and is reported `kept`, never rewritten. The `wiki.curator` expert and the five wiki routines are the exception to "seeded when absent": install decides them from your scopes, so it seeds or registers them while a scope exists and removes them when none does, reporting `removed`, `unregistered` or `absent` for what it dropped. Routine entries are not absent-only: registration is a reconcile, so a routine already on record still has its plugin-managed keys (things like `git_author`, `command`, and the request/filter shape) corrected on every run, while cadence knobs you've tuned by hand (`interval_sec`, `timeout_sec`, `priority`, `hooks_enabled`) are left alone. Each routine reports `registered` (newly created), `refreshed` (managed keys corrected), or `unchanged`. On every run install also brings the three structure-scan routines' `path_filter` current without a question — it is derived from the `structure` section and from the dictionary directories of your terms scopes (which the map never describes), so a routine registered before a terms scope named its directory is healed on the next install. Routines that only apply when you've configured the matching feature — the domain pair, and a scope's mirror-sync routine — report `skipped-no-domains` or `skipped-no-mirrors` instead when that feature isn't set up. The one interactive prompt you may still see is around a genuine conflict — an existing `lazy.settings.json` value that contradicts a value the install requires; when nothing in your settings contradicts what's shipped, install proceeds without asking.
 
 ---
 

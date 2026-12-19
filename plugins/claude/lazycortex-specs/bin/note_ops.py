@@ -282,8 +282,10 @@ _WRITABLE_SCHEMA = {
     ReleaseKey.BUILD: _Kind.INT,
     ReleaseKey.BUILD_AT: _Kind.MOMENT,
     ReleaseKey.REBUILD_OWED: _Kind.BOOL,
-    # the implementation build's own number and moment, which a test-only rebuild leaves standing, the moment of the
-    # last `Test` dispatch, and the pin an operator-set version carries
+    # the flag a `Test` tick raises while its run waits for the plan, until the tester is dispatched
+    ReleaseKey.RETEST_OWED: _Kind.BOOL,
+    # the implementation build's own number and moment, the moment of the last `Test` dispatch, and the pin an
+    # operator-set version carries
     ReleaseKey.IMPL_BUILD: _Kind.INT,
     ReleaseKey.IMPL_BUILD_AT: _Kind.MOMENT,
     ReleaseKey.TEST_DISPATCHED_AT: _Kind.MOMENT,

@@ -67,6 +67,9 @@ if str(_BIN) not in sys.path:
 import asset_types  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
+import flip_gate  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
 import note_explainers  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
@@ -1052,15 +1055,16 @@ def ensure_group_note(repo: Path,
   # Domain(obsidian.icon-resolution):
   # # Container colour is the state axis
   # Colour marks state: an asset's folder takes its colour from its own state, and a document
-  # takes its colour from its stage. A container holds no state of its own, so only one kind of
-  # container is painted at all — the product root, in a neutral tone a product may override, so
-  # a product reads apart from the group folders beneath it. An ordinary group folder — a
-  # declared type's own folder or an ad-hoc one — carries no colour key whatsoever, only the
-  # icon of the type that owns it as its default folder. A type's declared colour never reaches
-  # that folder; it reaches only the asset status notes of that type, as their seed colour.
+  # takes its colour from its stage. A container holds no state of its own, so the product root
+  # is painted in a neutral tone a product may override, so a product reads apart from the group
+  # folders beneath it. An ordinary group folder — a declared type's own folder or an ad-hoc one —
+  # is seeded with only the icon of the type that owns it as its default folder and no colour; it
+  # is coloured later only by the signal of the assets it holds. A type's declared colour never
+  # reaches that folder; it reaches only the asset status notes of that type, as their seed colour.
 
-  # an ordinary container takes the owning type's icon and no colour at all: colour is the
-  # state axis and a shelf has no state (the intake shelves are the deliberate exception)
+  # an ordinary container is seeded with the owning type's icon and no colour: colour is the
+  # state axis, and a shelf shows only the signal its counts carry (the intake shelves are the
+  # deliberate exception)
   if home_type and (home_paint := asset_types.icon_color(home_type, owner_record)):
     group_text = inject_iconize(group_text, home_paint[0], "")
 
@@ -1092,6 +1096,9 @@ def scaffold(repo: Path,
     - With both `products` and `catalog_guidelines` handed in, every product lookup of the scaffold uses them and
       the tracked settings file is not read for product records or catalog-wide guidelines; only the content
       root's `spec.vault_root` is still read from it.
+    - The result's `containers` names every container note above the new asset that the call seeded or whose
+      content it changed, the seeded group note first, so a caller committing those paths with the asset leaves
+      no container note dirty.
 
   Args:
     repo: Repository root.
@@ -1109,7 +1116,8 @@ def scaffold(repo: Path,
 
   Returns:
     The result object: `outcome`, repo-relative `folder` and `folder_note`, the `docs` seeded with their
-    stages, and the `group_note` seeded, if any.
+    stages, the `group_note` seeded, if any, and the `containers`: repo-relative paths of every container note above
+    the new asset that the call seeded or whose content it changed, an already-existing group note included.
 
   Raises:
     ScaffoldRefusal: When the type, template or target folder refuses the scaffold, when the product is refused
@@ -1118,9 +1126,11 @@ def scaffold(repo: Path,
       anything is written.
     ValueError: When a registry is handed in without `catalog_guidelines` and the tracked settings file exists but
       cannot be read, is not UTF-8 text, is not valid JSON or is not a JSON object; with `catalog_guidelines` handed
-      in, the tracked file is not read for the catalog-wide guidelines.
-    RuntimeError: When a seeded note's own language and its product's yield nothing and the core plugin's CLI
-      cannot be resolved, its language verb exits non-zero, or the verb exits zero but answers nothing.
+      in, the tracked file is not read for the catalog-wide guidelines. The same applies while an existing container
+      note is recounted and its language is looked up.
+    RuntimeError: When a seeded note's own language and its product's yield nothing, or the same happens for an
+      existing container note being recounted, and the core plugin's CLI cannot be resolved, its language verb
+      exits non-zero, or the verb exits zero but answers nothing.
   """
 
   # Contract:
@@ -1215,6 +1225,25 @@ def scaffold(repo: Path,
   # the result names the group note only when this scaffold wrote it
   seeded_group = str(group_note.relative_to(repo)) if group_note and not existed else ""
 
+  # Domain(spec.notes):
+  # # A new asset is counted the moment it lands
+  # An asset that lands in a collection is counted there at once, whether the collection's note was written for it
+  # or was already there, and so is it in every wider count that reads through that collection. A collection
+  # whose note already existed would otherwise keep showing the count from before the arrival until some later
+  # change to one of its assets.
+
+  # Contract:
+  # The result's `containers` names every container note above the new asset that this call seeded or whose
+  # content it changed, the seeded group note first; a caller that commits those paths with the asset leaves no
+  # container note dirty behind the scaffold.
+
+  # every container above the new asset counts it now; the result names each note this call wrote or changed
+  recounted = [ note for note in flip_gate.containers_above(target_folder)
+                if summary_render.apply_container_stats(note, products = products,
+                                                        catalog_guidelines = catalog_guidelines) ]
+  containers = [ *([ seeded_group ] if seeded_group else []),
+                 *( rel for note in recounted if (rel := note.relative_to(repo).as_posix()) != seeded_group ) ]
+
   # repo-relative paths in the result so the calling skill can quote them straight back
   return {
       "outcome": Keys.OUTCOME_SUCCESS,
@@ -1222,4 +1251,5 @@ def scaffold(repo: Path,
       "folder_note": str(note_path.relative_to(repo)),
       "docs": produced,
       "group_note": seeded_group,
+      "containers": containers,
   }

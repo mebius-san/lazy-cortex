@@ -119,6 +119,12 @@ import spec_job_markers  # noqa: E402  # pylint: disable=import-error,wrong-impo
 import spec_paths  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
+from termination_hold import (  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+    TerminationHold,
+    WorkerTerminated,
+)
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
 from spec_keys import (  # noqa: E402  # pylint: disable=import-error,wrong-import-position
     LEVEL_ROLES,
     AnsweredQuestionKey,
@@ -132,6 +138,7 @@ from spec_keys import (  # noqa: E402  # pylint: disable=import-error,wrong-impo
     ReleaseKey,
     ReviewResultValue,
     Section,
+    SpecCascadeKey,
     SpecCoordinatorDocStateKey,
     SpecCoordinatorReadyStateKey,
     SpecHaltKey,
@@ -146,6 +153,8 @@ from spec_keys import (  # noqa: E402  # pylint: disable=import-error,wrong-impo
 
 # How a subprocess's undecodable output bytes are read: replaced, so odd output never raises.
 _DECODE_ERRORS = "replace"
+# The exit code of a tick the runtime asked to stop, the shell's code for a SIGTERM
+_TERMINATED_EXIT = 143
 
 # The fixed expert this worker ever dispatches — unlike `gate_dispatch`'s per-checkbox review-
 # class resolution, the coordinator is one persona for every asset (`spec.coordinator`,
@@ -206,6 +215,7 @@ _TRIGGER_SLICES: dict[str, tuple[str, ...]] = {
     CoordinatorTrigger.RELEASE_MEMBER: (),
     CoordinatorTrigger.TICK_PENDING: (),
     CoordinatorTrigger.STATE_RECHECK: (),
+    CoordinatorTrigger.CASCADE_TARGET_APPROVED: (),
 }
 
 
@@ -229,8 +239,6 @@ def _select_role_gate_rules(is_level: bool, asset_type: str) -> tuple[str, ...]:
   # the release gate rules belong to a release's own note alone
   return ( CoordinatorPlaybook.RELEASE_GATE_RULES, ) if asset_type == ReleaseKey.ASSET_TYPE else ()
 
-# The two keys of the snapshot whose change of value wakes the release owner above the asset
-_APPROVAL_EDGES = ( Gate.DESIGN_DONE, Gate.SPEC_CANCELLED )
 # The `recheck-state` verb's status-note suffix, error key and failure exit code.
 _RECHECK_NOTE_SUFFIX = ".md"
 _RECHECK_ERROR = "error"
@@ -240,6 +248,9 @@ _RECHECK_ACCEPTED = frozenset({ TickAction.DISPATCHED, TickAction.NOOP })
 # Prefix of the error-ledger incident key a failed release-owner or release-member wake opens, followed by the
 # woken note's path
 _WAKE_INCIDENT_PREFIX = "spec-wake:"
+# Prefix of the error-ledger incident key a failed lookup of the changes waiting for a target opens, followed by the
+# target's folder path; kept apart from the release-start wake's key on the same folder
+_CASCADE_LOOKUP_INCIDENT_PREFIX = "spec-cascade-lookup:"
 # Prefix of the error-ledger incident key a queued job that could not be cancelled opens, followed by the job's
 # `<expert>/<job_id>`
 _CANCEL_INCIDENT_PREFIX = "spec-job-cancel:"
@@ -1813,21 +1824,50 @@ def _has_snapshot_changed(cur_ready: dict, prev_ready: dict) -> bool:
   return any(value != prev_ready.get(key, False) for key, value in cur_ready.items())
 
 
-def _is_marker_legacy(prev_ready: dict) -> bool:
+def _is_marker_legacy(prev_ready: dict, cur_ready: dict) -> bool:
   """
-  Tell whether the recorded ready-state marker's keys differ from the two approval keys.
+  Tell whether the recorded ready-state marker's keys differ from the keys of the snapshot observed this tick.
 
-  A marker that was never recorded is not legacy. Callers stamp a legacy marker to the current two-key snapshot on
-  that wake and read its missing approval keys as matching the observed values.
+  A marker that was never recorded is not legacy. Callers stamp a legacy marker to the observed snapshot on that
+  wake and read its missing keys as matching the observed values.
 
   Args:
     prev_ready: The marker's recorded values; empty when no marker was recorded.
+    cur_ready: The snapshot observed this tick: `spec_design_done` and `spec_cancelled`, plus `spec_cascade_done`
+      on a change.
 
   Returns:
-    True when a marker was recorded and its keys are not exactly `spec_design_done` and `spec_cancelled`: either
-    one of them is missing or a retired key such as `spec_develop_done` or `spec_tests_passing` is still carried.
+    True when a marker was recorded and its keys are not exactly the observed snapshot's: one of them is missing,
+    or a retired key such as `spec_develop_done` or `spec_tests_passing` is still carried.
   """
-  return bool(prev_ready) and set(prev_ready) != set(_APPROVAL_EDGES)
+  return bool(prev_ready) and set(prev_ready) != set(cur_ready)
+
+
+def _is_change_asset(repo_root: Path, asset_dir: Path, asset_type: str) -> bool:
+  """
+  Tell whether an asset is a change, of the shipped `change` type or of a type declared as its alias.
+
+  Args:
+    repo_root: The repository root the product records resolve under.
+    asset_dir: The asset folder.
+    asset_type: The asset's declared `spec_asset_type`.
+
+  Returns:
+    True when the type is `change` or, by the owning product's declarations, an alias whose base is `change`;
+    False for every other type, and for an alias whose declaration cannot be resolved.
+
+  Raises:
+    ValueError: If the merged settings cannot be read.
+  """
+  # the type's base, read through the owning product's own declarations, which may make any type an alias of a
+  # change, exactly as the release delta reads it
+  _key, record = resolve_product.effective_record_by_path(repo_root, _to_rel_path(repo_root, asset_dir))
+  try:
+    base = asset_types.alias_base(asset_type, record or {}) or asset_type
+    return base == release_delta.CHANGE_ASSET_TYPE
+  # waiver: a broken alias declaration is the audit's to report; this tick only needs to know it is no change
+  except ValueError:
+    return False
 
 
 def wake_release_owner_on_publish(repo_root: Path, release_dir: Path, *, today: str | None) -> None:
@@ -2177,9 +2217,10 @@ def _wake_open_release(repo_root: Path,
                        asset_note: Path,
                        *,
                        key: str | None,
+                       members_only: bool = True,
                        today: str | None) -> None:
   """
-  Wake the open release whose `spec_includes` lists an asset with the `release-start` hop, best-effort.
+  Wake the open release of an asset's release owner with the `release-start` hop, best-effort.
 
   Notes:
     - A failure is reported to the error ledger, one incident per note, and never raised; a successful wake closes
@@ -2191,14 +2232,16 @@ def _wake_open_release(repo_root: Path,
     asset_note: The asset's status note.
     key: The key of the product the asset belongs to, resolved before the asset's own record was written; None
       for an asset outside any registered product, which no release carries.
+    members_only: True to wake the release only when its `spec_includes` lists the asset; False to wake it whether
+      or not it does, for a change that moves the asset into or out of the release's delta.
     today: Optional ISO date forwarded into the release note's own `# History` line.
   """
-  # the open release of the asset's release owner, woken when it carries the asset; best-effort, one incident per
-  # note
+  # the open release of the asset's release owner, woken when it carries the asset or when the asset's change
+  # reaches the delta; best-effort, one incident per note
   release_note = None
   try:
     release_note = release_delta.find_open_release(repo_root, key) if key else None
-    if release_note is not None and _is_release_member(repo_root, release_note, asset_note):
+    if release_note is not None and (not members_only or _is_release_member(repo_root, release_note, asset_note)):
       coordinator_dispatch(release_note, {}, today = today, release_start = True)
       error_report.resolve_marked(repo_root, f"{_WAKE_INCIDENT_PREFIX}{_to_rel_path(repo_root, release_note)}")
   # waiver: best-effort boundary — the asset's own change has landed, so a failed wake is reported, not raised
@@ -2210,6 +2253,116 @@ def _wake_open_release(repo_root: Path,
     )
 
 
+def _find_all_waiting_changes(repo_root: Path, target_dir: Path) -> list[tuple[Path, str]]:
+  """
+  Find the changes whose cascade waits for the approval of a document of one target asset.
+
+  Args:
+    repo_root: The repository root the spec catalog lives under.
+    target_dir: The target asset's folder.
+
+  Returns:
+    `(change note, token)` pairs in path order: every change, of the `change` type or an alias of it, that names the
+    target in `spec_targets`, stands with `spec_design_done` on, `spec_cascade_done` off and `spec_cancelled` off,
+    and has not listed that token in `spec_cascade_targets_done` yet.
+
+  Raises:
+    ValueError: If the merged settings cannot be read.
+  """
+  resolved_target = target_dir.resolve()
+  waiting: list[tuple[Path, str]] = []
+
+  # limit: walks the whole spec catalog on every accepted verdict, fine while a catalog holds hundreds of assets;
+  # an index of the changes by target is the upgrade
+  for dirpath, dirnames, filenames in os.walk(spec_paths.spec_content_root(repo_root)):
+    dirnames[:] = sorted(name for name in dirnames if not name.startswith("."))
+    here = Path(dirpath)
+
+    # guard: a folder without its own status note holds no asset
+    if f"{here.name}{_MARKDOWN_SUFFIX}" not in filenames:
+      continue
+    note = here / f"{here.name}{_MARKDOWN_SUFFIX}"
+    text = spec_paths.read_text(note)
+    frontmatter, fm_end = flip_gate.parse_frontmatter(text)
+    targets = gate_tick.read_fm_list(text[:fm_end], SpecTargetsKey.TARGETS)
+
+    # guard: only an approved, live change with its cascade still open waits for a target
+    if (
+        not targets
+        or not flip_gate.is_true(frontmatter, Gate.DESIGN_DONE)
+        or flip_gate.is_true(frontmatter, SpecCascadeKey.DONE)
+        or flip_gate.is_true(frontmatter, Gate.SPEC_CANCELLED)
+        or not _is_change_asset(repo_root, here, str(frontmatter.get(AssetTypeKey.TYPE) or ""))
+    ):
+      continue
+
+    # the first declared token naming the target, unless the cascade already folded it
+    folded = set(gate_tick.read_fm_list(text[:fm_end], SpecCascadeKey.TARGETS_DONE))
+    for token in targets:
+      if (found := gate_tick.target_asset_dir(here, token)) is not None and found.resolve() == resolved_target:
+        if token not in folded:
+          waiting.append(( note, token ))
+        break
+  return waiting
+
+
+def _wake_waiting_changes(repo_root: Path, target_dir: Path, *, today: str | None) -> None:
+  """
+  Wake every change whose cascade waits for the approval of a document of one target asset, best-effort.
+
+  Notes:
+    - A failure to find the changes, or to wake one of them, is reported to the error ledger, one incident per
+      target or change note, and never raised; a successful wake closes that incident.
+
+  Args:
+    repo_root: The repository root the spec catalog lives under.
+    target_dir: The folder of the target asset whose document was approved.
+    today: Optional ISO date forwarded into each change note's own `# History` line.
+  """
+
+  # Domain(spec.lifecycle):
+  # # A change hears when a target it waits for is approved
+  # A change carries its delta into each of its targets one at a time: the target's document is rewritten and goes
+  # back to review, and the change waits for that review to close approved before it checks the result and moves
+  # on to the next target. The approval is a change of the target, not of the change, so whenever a document of a
+  # target turns approved, every change whose cascade still waits for that target is told of it explicitly, after
+  # the target's own wake has landed.
+  # A change still waits for a target when it names that target among its own, its design is approved, its cascade
+  # is not complete, it is not cancelled, and it has not yet finished with that target. Any other change is not
+  # told.
+  # The telling is a wake like any other: a halted change ignores it, and a change busy with a job keeps it for
+  # later. A failure to tell one change is noted and never stops the others or undoes the approval.
+
+  # the changes waiting for this target; a catalog that cannot be read is noted against the target
+  target_incident = f"{_CASCADE_LOOKUP_INCIDENT_PREFIX}{_to_rel_path(repo_root, target_dir)}"
+  try:
+    waiting = _find_all_waiting_changes(repo_root, target_dir)
+  # waiver: best-effort boundary — the target's own change has landed, so a failed lookup is reported, not raised
+  except Exception as error:
+    error_report.report_marked_warning(
+        repo_root, cause = PluginErrorCause.CASCADE_WAKE_FAILED, incident = target_incident,
+        detail = f"{CoordinatorTrigger.CASCADE_TARGET_APPROVED}: {error}",
+    )
+    return
+  error_report.resolve_marked(repo_root, target_incident)
+
+  # one wake per change, each with its own incident, so one broken change never strands the rest
+  for change_note, token in waiting:
+    incident = f"{_WAKE_INCIDENT_PREFIX}{_to_rel_path(repo_root, change_note)}"
+    try:
+      coordinator_dispatch(change_note, {}, today = today, cascade_target = token)
+    # waiver: best-effort boundary — the target's own change has landed, so a failed wake is reported, not raised
+    except Exception as error:
+      error_report.report_marked_warning(
+          repo_root, cause = PluginErrorCause.CASCADE_WAKE_FAILED, incident = incident,
+          detail = f"{CoordinatorTrigger.CASCADE_TARGET_APPROVED}: {error}",
+      )
+      continue
+
+    # a wake that went through proves an earlier failure of the same change cleared
+    error_report.resolve_marked(repo_root, incident)
+
+
 def _wake_on_accepted_verdict(repo_root: Path,
                               asset_dir: Path,
                               asset_note: Path,
@@ -2218,12 +2371,14 @@ def _wake_on_accepted_verdict(repo_root: Path,
                               owner_note: Path | None,
                               start_reapproved: bool,
                               owner_woken: bool,
+                              release_woken: bool,
                               today: str | None) -> None:
   """
   Wake the open release that carries an asset, and its release owner, after a document of the asset was approved.
 
   Notes:
-    - The open release is woken with the `release-start` hop only when its `spec_includes` lists the asset.
+    - The open release is woken with the `release-start` hop only when its `spec_includes` lists the asset, and
+      not when a crossing this tick already woke it.
     - The release owner's level note is woken with `asset-approved` only for a re-approved start document, and
       not when a gate crossing this tick already woke it.
     - Both wakes are best-effort: a failure is reported to the error ledger and never raised.
@@ -2237,6 +2392,7 @@ def _wake_on_accepted_verdict(repo_root: Path,
       no owner to tell.
     start_reapproved: Whether the approved document is the asset's start document, approved once already.
     owner_woken: Whether a gate crossing this tick already woke the release owner.
+    release_woken: Whether a crossing this tick already woke the open release.
     today: Optional ISO date forwarded into the woken notes' own `# History` lines.
   """
 
@@ -2249,8 +2405,9 @@ def _wake_on_accepted_verdict(repo_root: Path,
   # product is never told twice. Both are told only after the asset's own wake has landed, and a failure to tell
   # either is noted and never undoes the approval.
 
-  # the open release of the asset's release owner, woken when it carries the asset
-  _wake_open_release(repo_root, asset_dir, asset_note, key = key, today = today)
+  # the open release of the asset's release owner, woken when it carries the asset and no crossing told it already
+  if not release_woken:
+    _wake_open_release(repo_root, asset_dir, asset_note, key = key, today = today)
 
   # a re-approved start document crosses no gate, so the owner hears of it here unless a crossing already told it
   if start_reapproved and not owner_woken:
@@ -2754,7 +2911,8 @@ def coordinator_dispatch(asset_note: Path,  # pylint: disable=too-many-branches
                          release_published: bool = False,
                          release_member: bool = False,
                          swept_wake: bool = False,
-                         state_recheck: bool = False) -> dict:
+                         state_recheck: bool = False,
+                         cascade_target: str | None = None) -> dict:
   """
   Detect operator activity on one coordinated folder-note and dispatch its expert when it wakes.
 
@@ -2845,6 +3003,8 @@ def coordinator_dispatch(asset_note: Path,  # pylint: disable=too-many-branches
       `dispatch-stale` for a dedup hit on a finished job).
     - A state recheck that finds the note's coordinator job queued or running remembers nothing to redeem
       afterwards: no wake flag is kept, so the finished job is never followed by a second job for the same recheck.
+    - A cascade wake on a note that is not a change answers `refused` and dispatches nothing; on a halted change it
+      answers `noop`; on a change busy with a job it is kept as a declined wake and redeemed once that job finishes.
 
   Notes:
     - A raise here does not lose the wake it carried: a non-zero exit from this CLI invocation is caught by
@@ -2864,8 +3024,13 @@ def coordinator_dispatch(asset_note: Path,  # pylint: disable=too-many-branches
       that exit too.
     - A changed `Gate.SPEC_CANCELLED` on an asset that is not a release also wakes the open release whose
       `spec_includes` lists it, with the `release-start` hop, since a member's cancellation changes what that
-      release builds. The wake is best-effort, runs only after this asset's own dispatch has landed, and runs on
-      the no-trigger exit too; a failure is reported to the error ledger and never raised to the caller.
+      release builds. When the asset's `Gate.DESIGN_DONE` is closed, or was closed in the recorded snapshot, the
+      open release is woken whether or not it lists the asset. The wake is best-effort, runs only after this
+      asset's own dispatch has landed, and runs on the no-trigger exit too; a failure is reported to the error
+      ledger and never raised to the caller.
+    - On a change (the `change` type or an alias of it) the snapshot also tracks `SpecCascadeKey.DONE`. A changed
+      value while `Gate.DESIGN_DONE` is closed wakes the open release of the asset's release owner with the
+      `release-start` hop, whether or not it lists the asset, the same best-effort way; it wakes no release owner.
     - A changed `Gate.SPEC_CANCELLED` on a note that is not a level note, in either direction,
       also wakes the note's own coordinator with `CoordinatorTrigger.OPERATOR_EDIT` whoever
       authored the commit, when no other trigger resolved for the tick and the note is not
@@ -2879,6 +3044,9 @@ def coordinator_dispatch(asset_note: Path,  # pylint: disable=too-many-branches
       unless a gate crossing this tick already woke it. A re-approval crosses no gate, so this is the only
       route by which the owner hears of it.
     - Both wakes are best-effort: a failure is reported to the error ledger and never raised to the caller.
+    - On the tick of an asset whose document turned accepted, every change whose cascade waits for that asset is
+      woken with `cascade_target`, after the asset's own dispatch has landed. That wake is best-effort too: a
+      failure is reported to the error ledger, one incident per change, and never raised to the caller.
 
   Args:
     asset_note: The status folder-note path; its parent is the asset dir.
@@ -2928,11 +3096,18 @@ def coordinator_dispatch(asset_note: Path,  # pylint: disable=too-many-branches
       asset's status note, a release's included — any other note refuses it; trigger resolution short-circuits to the
       `state-recheck` trigger (honoring the halt override), and a note busy with a job keeps nothing, since the
       running job judges the state itself; `item` is `{}` on this path.
+    cascade_target: The `spec_targets` token of a target whose document just turned accepted, when this call is the
+      synthetic wake raised on a change's status note so the change carries its cascade on. Accepted only by the
+      status note of a change — any other note refuses it; trigger resolution short-circuits to
+      `CoordinatorTrigger.CASCADE_TARGET_APPROVED` (honoring the halt override), and a change busy with a job keeps
+      the wake as a declined one; the token rides in `payload["target"]` and `item` is `{}` on this path. None for
+      every ordinary tick.
 
   Returns:
     `{"action": "refused", "reason"}` when `release_start` names a note that is not a release, or
     `release_published` names a note that is not a level note, or `release_member` names a release or a level
-    note, or `state_recheck` names a note that is not an asset's status note;
+    note, or `state_recheck` names a note that is not an asset's status note, or `cascade_target` names a note
+    that is not a change;
     `{"action": "noop"}`; `{"action": "dispatch-stale", "trigger", "job_id"}` when the dispatch
     matched an already-finished bundle — the trigger is retired, not retried, since the
     git-watch routine's own cursor has already advanced past this item regardless (N2); or
@@ -3039,6 +3214,13 @@ def coordinator_dispatch(asset_note: Path,  # pylint: disable=too-many-branches
     return {
         TickAction.ACTION: TickAction.REFUSED,
         TickAction.REASON: f"release-member on a note that is not an asset a release carries: {asset_note.name}",
+    }
+
+  # guard: a cascade wake belongs to the status note of a change and to nothing else
+  if cascade_target is not None and (is_level or not _is_change_asset(repo_root, asset_dir, asset_type)):
+    return {
+        TickAction.ACTION: TickAction.REFUSED,
+        TickAction.REASON: f"cascade-target-approved on a note that is not a change: {asset_note.name}",
     }
 
   # Domain(spec.lifecycle):
@@ -3166,7 +3348,7 @@ def coordinator_dispatch(asset_note: Path,  # pylint: disable=too-many-branches
       # member always keeps it as a declined wake to redeem once the running job finishes
       if (
           markers.get(JobMarker.PENDING_WAKE) is None
-          and (release_member or doc_landed or _has_group_wake(
+          and (release_member or cascade_target is not None or doc_landed or _has_group_wake(
               frontmatter, body, wake_members, raised_lags = raised_lags,
               operator_signal = operator_signal, basenames = doc_basenames,
               roots = note_ops.product_roots(repo_root),
@@ -3301,6 +3483,11 @@ def coordinator_dispatch(asset_note: Path,  # pylint: disable=too-many-branches
   elif state_recheck:
     # halt silences the recheck the same way; `item` is empty on this synthetic path
     trigger = None if flip_gate.is_true(frontmatter, SpecHaltKey.HALTED) else CoordinatorTrigger.STATE_RECHECK
+  elif cascade_target is not None:
+    # halt silences the cascade wake the same way; `item` is empty on this synthetic path
+    trigger = (
+        None if flip_gate.is_true(frontmatter, SpecHaltKey.HALTED) else CoordinatorTrigger.CASCADE_TARGET_APPROVED
+    )
   elif swept_wake:
     # the postman's direct wake carries no git item, so nothing here may read as an operator edit: the
     # raised flag alone decides, through the same redemption a remembered wake takes below
@@ -3384,6 +3571,8 @@ def coordinator_dispatch(asset_note: Path,  # pylint: disable=too-many-branches
   owner_edge_crossed = False
   cancel_crossed = False
   member_cancel_crossed = False
+  cascade_crossed = False
+  delta_crossed = False
   prev_ready: dict = {}
   if not is_level:
     prev_ready = _read_marker_dict(frontmatter, SpecCoordinatorReadyStateKey.STATE)
@@ -3391,6 +3580,10 @@ def coordinator_dispatch(asset_note: Path,  # pylint: disable=too-many-branches
         Gate.DESIGN_DONE: flip_gate.is_true(frontmatter, Gate.DESIGN_DONE),
         Gate.SPEC_CANCELLED: flip_gate.is_true(frontmatter, Gate.SPEC_CANCELLED),
     }
+
+    # a change also tracks its cascade, the one more thing its place in the release's delta waits for
+    if _is_change_asset(repo_root, asset_dir, asset_type):
+      cur_ready[SpecCascadeKey.DONE] = flip_gate.is_true(frontmatter, SpecCascadeKey.DONE)
 
     # Domain(spec.lifecycle):
     # # A cancellation is a change everyone concerned has to see
@@ -3405,13 +3598,20 @@ def coordinator_dispatch(asset_note: Path,  # pylint: disable=too-many-branches
     # changed.
     # The approval of a design is noticed the same way, in both directions. A snapshot recorded before the approval
     # gates were tracked reads as matching, so the upgrade itself raises no wake.
+    # An approved asset waits in the open release's list of candidates even when the release does not carry it
+    # yet, so its cancellation, or a lifted cancellation, tells that release too: the release decides whether it
+    # owes a rebuild. A change with an approved design enters that list only once it has been carried into its
+    # targets, so the moment that completes, or is undone, tells the open release as well, member or not, and
+    # tells nobody else. A snapshot recorded before a change's cascade was tracked reads as matching on it.
 
-    # the approval edge rides the same marker too, in both directions; a recorded marker from before the
-    # approval keys existed reads as matching on them, so the upgrade itself raises no hop
+    # every tracked key rides the same marker, in both directions; a recorded marker from before a key was tracked
+    # reads as matching on it, so the upgrade itself raises no hop
     crossed = {
-        key for key in _APPROVAL_EDGES
-        if cur_ready[key] != prev_ready.get(key, cur_ready[key] if prev_ready else False)
+        key for key, value in cur_ready.items()
+        if value != prev_ready.get(key, value if prev_ready else False)
     }
+    cascade_crossed = SpecCascadeKey.DONE in crossed
+    crossed.discard(SpecCascadeKey.DONE)
 
     # a release is created with its design gate closed, so only its cancellation is a crossing
     if asset_type == ReleaseKey.ASSET_TYPE:
@@ -3420,15 +3620,28 @@ def coordinator_dispatch(asset_note: Path,  # pylint: disable=too-many-branches
     cancel_crossed = Gate.SPEC_CANCELLED in crossed
     member_cancel_crossed = cancel_crossed and asset_type != ReleaseKey.ASSET_TYPE
 
+    # a crossing that moves the asset into or out of the open release's delta reaches that release, member or not:
+    # a cascade completed or undone on an approved change, or the cancellation of an asset whose design was approved
+    delta_crossed = (
+        (cascade_crossed and cur_ready[Gate.DESIGN_DONE])
+        or (member_cancel_crossed and (cur_ready[Gate.DESIGN_DONE] or bool(prev_ready.get(Gate.DESIGN_DONE))))
+    )
+
   # Domain(spec.lifecycle):
   # # Whom a change must tell is known before the change is recorded
   # A change of an asset's design approval tells only the product that owns releases. A cancellation, or a lifted
   # cancellation, tells that product too and, for an asset that is not itself a release, also the open release
-  # that carries the asset, and only when that release does carry it. A release's own design gate tells nobody:
+  # that carries the asset, and only when that release does carry it or the asset's design was approved. A
+  # release's own design gate tells nobody:
   # only its cancellation tells the owning product. An accepted verdict on one of the asset's documents, with no
   # gate moving, tells only the open release that carries the asset, when one does. The product that owns releases
   # is told only when that document is the asset's starting document approved again, on an asset that is not itself
-  # a release, and only if a gate crossing in the same pass has not already told it.
+  # a release, and only if a gate crossing in the same pass has not already told it. Whenever a document of the
+  # asset is approved, every change still waiting for that asset as one of its targets is told as well; that telling
+  # is separate from the releases and the product above.
+  # A change that moves an approved asset into or out of the open release's candidates tells that release even when
+  # it does not carry the asset: a cancellation or a lifted cancellation of an asset whose design was approved, and
+  # a change's cascade completed or undone while its design stands approved. The release is told once per pass.
   # Whom a change has to tell is worked out before the change is recorded or any work is queued. If that cannot be
   # worked out, the change is not recorded at all, so the next pass sees the same change again and nobody is
   # skipped (what the pass already did to let a finished coordinator job go may stand); recording it first and
@@ -3449,7 +3662,7 @@ def coordinator_dispatch(asset_note: Path,  # pylint: disable=too-many-branches
   # whereas one raising after the record would lose the crossing for good
   hop_key: str | None = None
   owner_note: Path | None = None
-  hops_resolved = owner_edge_crossed or member_cancel_crossed
+  hops_resolved = owner_edge_crossed or member_cancel_crossed or delta_crossed
   if hops_resolved:
     hop_key, owner_note = _resolve_release_hops(repo_root, asset_dir)
 
@@ -3467,7 +3680,7 @@ def coordinator_dispatch(asset_note: Path,  # pylint: disable=too-many-branches
     # dispatching path stamps it, so the edge cannot re-fire on a later tick.
     # A marker lacking the approval keys is stamped to the full snapshot on its first wake, so a
     # later approval or reopening is measured against a recorded value rather than read as matching.
-    stamped = owner_edge_crossed or _is_marker_legacy(prev_ready)
+    stamped = owner_edge_crossed or cascade_crossed or _is_marker_legacy(prev_ready, cur_ready or {})
     fm_head = text[:fm_end]
     if stamped and cur_ready is not None:
       fm_head = gate_tick.set_fm_json(fm_head, SpecCoordinatorReadyStateKey.STATE, cur_ready)
@@ -3478,7 +3691,7 @@ def coordinator_dispatch(asset_note: Path,  # pylint: disable=too-many-branches
     if stamped:
       # name what actually landed: a crossing outranks an upgrade
       what = (
-          f"recorded gate crossing on {asset_dir.name}" if owner_edge_crossed
+          f"recorded gate crossing on {asset_dir.name}" if owner_edge_crossed or cascade_crossed
           else f"recorded gate snapshot on {asset_dir.name}"
       )
       # a commit that fails puts the note back, so the retry observes the same crossing and no
@@ -3492,9 +3705,11 @@ def coordinator_dispatch(asset_note: Path,  # pylint: disable=too-many-branches
     if owner_edge_crossed:
       _wake_resolved_owner(repo_root, owner_note, asset_dir, today = today)
 
-    # a member's cancellation changes what its open release builds, so that release is told too
-    if member_cancel_crossed:
-      _wake_open_release(repo_root, asset_dir, asset_note, key = hop_key, today = today)
+    # a member's cancellation, or a crossing that moves the asset into or out of the delta, changes what the open
+    # release builds, so that release is told too
+    if member_cancel_crossed or delta_crossed:
+      _wake_open_release(repo_root, asset_dir, asset_note, key = hop_key, members_only = not delta_crossed,
+                         today = today)
     return { TickAction.ACTION: TickAction.NOOP }
 
   # an accepted verdict on one of the asset's documents, read before the dispatch while every stage still stands as
@@ -3543,6 +3758,11 @@ def coordinator_dispatch(asset_note: Path,  # pylint: disable=too-many-branches
   if len(group_transitions) > 1:
     # waiver: payload wire-key literal, same wire-schema dict as `_build_bundle`'s own wire-key literals
     payload["docs"] = sorted(group_transitions)
+
+  # a cascade wake names the target whose approval the change waited for
+  if cascade_target is not None:
+    # waiver: payload wire-key literal, same wire-schema dict as `_build_bundle`'s own wire-key literals
+    payload["target"] = cascade_target
 
   # a job-done wake names the launch job that just finished, so the coordinator can read its response
   if trigger == CoordinatorTrigger.JOB_DONE and isinstance(last_job := markers.get(JobMarker.LAST_JOB), dict):
@@ -3622,10 +3842,12 @@ def coordinator_dispatch(asset_note: Path,  # pylint: disable=too-many-branches
   # anything, so the NEXT tick's crossing check compares against the latest state (N1) — a
   # level note has no `cur_ready` to stamp, since it never runs the check itself. A
   # marker that already records every observed value is left as it is, so a wake that changed
-  # nothing does not rewrite it — unless it is a legacy marker, one whose keys differ from the two
-  # approval keys (including one still carrying the retired `spec_develop_done` /
-  # `spec_tests_passing`), which is stamped on its first wake
-  if cur_ready is not None and (_has_snapshot_changed(cur_ready, prev_ready) or _is_marker_legacy(prev_ready)):
+  # nothing does not rewrite it — unless it is a legacy marker, one whose keys differ from the
+  # observed snapshot's (including one still carrying the retired `spec_develop_done` /
+  # `spec_tests_passing`, or a change's marker from before its cascade was tracked), which is
+  # stamped on its first wake
+  if cur_ready is not None and (_has_snapshot_changed(cur_ready, prev_ready)
+                                or _is_marker_legacy(prev_ready, cur_ready)):
     fm_text = gate_tick.set_fm_json(fm_text, SpecCoordinatorReadyStateKey.STATE, cur_ready)
 
   # stamp the answered-question fingerprint so an identical ticked block never re-fires ANSWER
@@ -3798,16 +4020,21 @@ def coordinator_dispatch(asset_note: Path,  # pylint: disable=too-many-branches
     if owner_edge_crossed:
       _wake_resolved_owner(repo_root, owner_note, asset_dir, today = today)
 
-    # a member's cancellation changes what its open release builds, so that release is told too
-    if member_cancel_crossed:
-      _wake_open_release(repo_root, asset_dir, asset_note, key = hop_key, today = today)
+    # a member's cancellation, or a crossing that moves the asset into or out of the delta, changes what the open
+    # release builds, so that release is told too
+    if member_cancel_crossed or delta_crossed:
+      _wake_open_release(repo_root, asset_dir, asset_note, key = hop_key, members_only = not delta_crossed,
+                         today = today)
 
     # an accepted verdict wakes the open release carrying the asset, and the owner on a re-approved start
-    # document
+    # document; a release a crossing already told is not told twice
     if accepted_docs:
       _wake_on_accepted_verdict(repo_root, asset_dir, asset_note, key = hop_key, owner_note = owner_note,
                                 start_reapproved = start_reapproved, owner_woken = owner_edge_crossed,
-                                today = today)
+                                release_woken = member_cancel_crossed or delta_crossed, today = today)
+
+      # a change whose cascade waits for this asset is told its document was approved
+      _wake_waiting_changes(repo_root, asset_dir, today = today)
 
   # this tick's own trigger was retired, not dispatched
   if stale:
@@ -4000,7 +4227,37 @@ def _dispatch_single_path(changed: Path, item: dict, today: str | None) -> dict:
 
 def main(argv: list[str]) -> int:
   """
-  Run one coordinator-dispatch tick from the command line, printing the result as JSON.
+  Run one coordinator-dispatch tick from the command line, stopping cleanly when the runtime asks the worker to stop.
+
+  Guarantees:
+    - A SIGTERM never leaves the asset's status note written and uncommitted: a write under way is committed or put
+      back first.
+    - A SIGTERM ends the tick with exit code 143 and one stderr line, never a traceback.
+
+  Args:
+    argv: The command-line arguments after the verb.
+
+  Returns:
+    The tick's own exit code, or 143 when the worker was asked to stop.
+  """
+
+  # Contract:
+  # A SIGTERM ends the tick with exit code 143 and one stderr line, never a traceback, and a status note write under
+  # way is committed or put back before the worker exits.
+
+  # the runtime asks a worker that outlived its timeout to stop before it kills it; the handler turns that request
+  # into an exception the note writes roll back on, or hold back until their commit lands
+  TerminationHold.install()
+  try:
+    return _run_tick(argv)
+  except WorkerTerminated as stop:
+    sys.stderr.write(f"coordinator-dispatch: {stop}; the tick stopped, its unfinished items are owed to the next\n")
+    return _TERMINATED_EXIT
+
+
+def _run_tick(argv: list[str]) -> int:
+  """
+  Run one coordinator-dispatch tick for `main` and print its result as JSON.
 
   Invoked by the `lazy-spec.coordinator-watch` git-watch routine as `coordinator-dispatch
   <item-json>` — one call per tick under the routine's default `group: "all"`, per

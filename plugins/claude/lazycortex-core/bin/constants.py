@@ -521,8 +521,8 @@ class JobConfigKey:
       Written only by a dispatcher whose continuation may legitimately have nothing to commit.
     MCP_CONFIG: Explicit MCP-config path(s) the spawn loads under strict mode, or unset for none.
     SETTING_SOURCES: Setting scopes the spawn loads (`user`/`project`/`local`), or unset for the hermetic default.
-    PLUGINS: The plugins the expert's session keeps besides its agent's plugin and the core plugin, or unset for
-      every `lazycortex-*` plugin the project enables.
+    PLUGINS: The plugins, of any publisher, the expert's session keeps besides its agent's plugin and the core
+      plugin, or unset for every `lazycortex-*` plugin the project enables.
     WORKSPACE: The workspace mode (`main`/`branch`) the pump enforces before and after the spawn.
     PROVIDER: The resolved provider block for the spawn, or unset for Anthropic.
   """
@@ -1343,16 +1343,18 @@ class MigrationTerritory:
   The spec catalog root joins them at runtime, and the terms dictionaries join through the `{terms}` token.
 
   Attributes:
-    PREFIXES: Repo-relative directory prefixes (ending in `/`), exact file paths, and file paths at any depth
-      (starting with `**/`) of the territory.
+    PREFIXES: Repo-relative directory prefixes (ending in `/`), exact file paths, file paths at any depth
+      (starting with `**/`), and directories at any depth (starting with `**/` and ending in `/`) of the territory.
     TERMS_TOKEN: The `writes` entry that stands for every terms dictionary and the documents it serves.
     ANY_DEPTH: The start of an entry that names a file path at any depth.
   """
 
-  # Repo-relative directory prefixes (ending in `/`), exact file paths, and file paths at any depth (starting with
-  # `**/`) of the territory.
+  # Repo-relative directory prefixes (ending in `/`), exact file paths, file paths at any depth (starting with
+  # `**/`), and directories at any depth (starting with `**/` and ending in `/`) of the territory; the bytecode
+  # directories hold nothing but what Python rebuilds on its own.
   PREFIXES = ( ".claude/", "cli/", "docs/domains/", "docs/guidelines/", ".state/", "upstream/", "pyproject.toml",
-               ".obsidian.manifest.json", "project.toml", "**/project.toml", "**/.claude/lazy.settings.json" )
+               ".obsidian.manifest.json", "project.toml", "**/project.toml", "**/.claude/lazy.settings.json",
+               "**/__pycache__/" )
   # The start of an entry that names a file path at any depth.
   ANY_DEPTH = "**/"
   # The `writes` entry that stands for every terms dictionary and the documents it serves.

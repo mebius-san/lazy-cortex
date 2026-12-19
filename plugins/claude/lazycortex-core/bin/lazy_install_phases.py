@@ -22,6 +22,8 @@ from lazy_settings import load_tracked_section, save_section  # pylint: disable=
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 from permission_cli import render_like  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
+from json_canon import write_canonical_json  # pylint: disable=import-error
+# waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 import runtime_state  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 from plugin_locator import read_eligible_records  # pylint: disable=import-error
@@ -519,7 +521,7 @@ def migrate_log_hooks(settings_path: Path | str) -> str:
   if changed:
     # waiver: external Claude Code settings field name, not an internal key
     settings["hooks"] = hooks
-    runtime_state.atomic_write_text(settings_path, json.dumps(settings, indent = 2) + "\n")
+    write_canonical_json(settings_path, settings)
     # waiver: install-phase outcome token, not a reusable domain key
     return "migrated"
   # waiver: install-phase outcome token, not a reusable domain key
@@ -686,7 +688,7 @@ def record_python_env(repo: Path | str, command: str, executable: str) -> str:
   # absent — record the resolved command and write the merged settings back
   env[_PYTHON_ENV_VAR] = value
   path.parent.mkdir(parents = True, exist_ok = True)
-  runtime_state.atomic_write_text(path, json.dumps(settings, indent = 2) + "\n")
+  write_canonical_json(path, settings)
   # waiver: install-phase outcome token, not a reusable domain key
   return "recorded"
 
@@ -766,7 +768,7 @@ def _read_settings_object(path: Path) -> tuple[str | None, dict | None]:
   if not path.exists():
     return None, None
 
-  # the text is kept for the layout of a rewrite
+  # the text is kept for the spelling of non-ASCII text in a rewrite
   try:
     # waiver: stdlib encoding idiom
     original = path.read_text(encoding = "utf-8")
@@ -774,7 +776,7 @@ def _read_settings_object(path: Path) -> tuple[str | None, dict | None]:
   except UnicodeDecodeError:
     return None, None
 
-  # only a JSON object counts as settings; the text comes back with it so a rewrite can keep its layout
+  # only a JSON object counts as settings; the text comes back with it so a rewrite can keep its spelling
   try:
     data = json.loads(original)
   # guard: text that is not JSON carries no settings to keep
@@ -819,8 +821,8 @@ def ensure_expert_permissions(repo: Path | str) -> dict[str, str | list[str]]:
       ones are appended after it.
     - Every key the block does not concern survives the write.
     - A file with nothing missing and no legacy key is left byte-identical; no write happens.
-    - A rewritten file keeps its own layout (indent unit, key order, spelling of non-ASCII text, trailing
-      newline).
+    - A rewritten file is in the canonical JSON layout and keeps its key order; only the spelling of non-ASCII
+      text follows the file (raw unless it holds only unicode escapes).
 
   Notes:
     - Creates the `.claude/` directory of the checkout when it is missing.
@@ -856,7 +858,7 @@ def ensure_expert_permissions(repo: Path | str) -> dict[str, str | list[str]]:
   # `allow_added` and `directories_added` are lists of exactly the entries this call added; `path` is the
   # settings file. The install skill parses this report.
 
-  # the file is read once, as text for its layout and as the settings object the merge works on
+  # the file is read once, as text for its spelling and as the settings object the merge works on
   path = Path(repo) / SETTINGS_LOCAL_JSON_REL
   original, data = _read_settings_object(path)
   shipped = EXPERT_PERMISSION_BLOCK[_PERMISSIONS_KEY]
@@ -864,7 +866,7 @@ def ensure_expert_permissions(repo: Path | str) -> dict[str, str | list[str]]:
   # a missing or unparseable file has nothing to keep, so it takes the shipped block as is
   if data is None:
     path.parent.mkdir(parents = True, exist_ok = True)
-    runtime_state.atomic_write_text(path, json.dumps(EXPERT_PERMISSION_BLOCK, indent = 2) + "\n")
+    write_canonical_json(path, EXPERT_PERMISSION_BLOCK)
     return {
       PermissionReportKey.OUTCOME: PermissionOutcome.CREATED,
       PermissionReportKey.MIGRATION: PermissionOutcome.NO_LEGACY_SANDBOX,
@@ -909,9 +911,10 @@ def ensure_expert_permissions(repo: Path | str) -> dict[str, str | list[str]]:
     }
 
   # Contract:
-  # A rewritten file keeps its own layout: indent unit, key order, spelling of non-ASCII text, trailing newline.
+  # A rewritten file is in the canonical JSON layout and keeps its key order. Only the spelling of non-ASCII
+  # text follows the file: raw, unless the file holds only unicode escapes.
 
-  # the edited lists go back into the block, and the file is rewritten in its own layout
+  # the edited lists go back into the block, and the file is rewritten in the canonical layout
   perms[_ADDITIONAL_DIRECTORIES_KEY] = directories
   perms[_ALLOW_KEY] = allow
   data[_PERMISSIONS_KEY] = perms

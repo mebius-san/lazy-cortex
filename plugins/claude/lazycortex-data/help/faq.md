@@ -10,16 +10,16 @@ source_skills:
   - lazy-data.code-reviewer
   - lazy-data.domain-writer
   - lazy-data.contract-writer
-last_regen: 2026-12-10
-source_sha: 792caa2ac9d2cbfb2f2538660f237811a479bfaa
-surface_sha: 337785154933d3e95a1a1d0e257c194ab4b8873dea90a52d1732a2892039e0d5
+last_regen: 2026-12-17
+source_sha: 2e6d1457436e5b7cc1b2dabf08704bba7d84bc6c
+surface_sha: 2e3f0c36641c08af28906c4dadac00a41ec1bc0afbde81461238c385f8156c2c
 ---
 
 # Frequently asked questions
 
 ## Which files does the plugin check?
 
-Files that end in `.yaml`, `.yml`, `.json`, `.jsonc`, `.json5`, `.jsonl` or `.toml`. Dependency folders, vendored code, virtual environments, the settings folders of an Obsidian vault or an editor, `.git/` and every file git ignores are never walked.
+Files that end in `.yaml`, `.yml`, `.json`, `.jsonc`, `.json5`, `.jsonl` or `.toml`. Dependency folders, vendored code, virtual environments, the settings folders of an Obsidian vault or an editor, the LazyCortex service folders (`.state/`, `.runtime/`, `.experts/`, `.logs/`), `.git/` and every file git ignores are never walked. `/lazy-data.install` also writes `exclude = ["tests/**"]` into the `[data.dcf]` table of `project.toml`, so test fixtures stay out of directory walks; a file you name explicitly is still checked.
 
 ## How do I set the plugin up, and is it safe to run again?
 
@@ -79,7 +79,7 @@ Both writers write only into YAML, TOML, JSONC and JSON5, the formats that hold 
 
 ## What is `Domain(unfiled):` and how do I get rid of it?
 
-When no group in your project's domain-groups dictionary fits a rule, the domain-writer parks the block under `Domain(unfiled):` and reports a candidate group name with a one-line gloss, rather than inventing a permanent group. Add the group to the dictionary if it should exist, then dispatch the domain-writer with `refile=true` to move the parked blocks into their groups. A refile changes the group in the header line and nothing else.
+When no group in your project's domain-groups dictionary fits a rule, the domain-writer parks the block under `Domain(unfiled):` and reports a candidate group name with a one-line gloss, rather than inventing a permanent group. Add the group to the dictionary if it should exist, then refile the parked blocks: `/lazy-wiki.knowledge-sweep` does it, or you can dispatch the domain-writer yourself with `refile=true`. A refile changes the group in the header line and nothing else.
 
 ## In which language are Domain and Contract blocks written?
 

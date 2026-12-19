@@ -45,7 +45,7 @@ Requires these plugins from the same marketplace:
 | Skill | Description |
 |---|---|
 | `lazy-wiki.audit` | Run when the operator asks to check the wiki's health, or when the wiki misbehaves — `/lazy-wiki.query` misses covered material or returns entries that no longer exist, See-also links point at moved nodes, the topic index disagrees with the disk, or documents and the terms dictionary use different words for one concept. Read-only: it reports and leaves the repairs to the operator. |
-| `lazy-wiki.configure` | Use when the user wants to add a wiki scope or change what one covers — paths, axes, exclusions, topics index — or to set up domain specs (`domains`), a foreign-repo mirror (`mirror`), a terms dictionary (`terms`), the structure map (`structure`), or the vault-wide wiki keys (`vault`). Defines coverage only; bootstrapping the plugin is `/lazy-wiki.install`. |
+| `lazy-wiki.configure` | Use when the user wants to add, change or remove a wiki scope — paths, axes, exclusions, topics index — or to set up domain specs (`domains`), a foreign-repo mirror (`mirror`), a terms dictionary (`terms`), the structure map (`structure`), or the vault-wide wiki keys (`vault`). Defines coverage only; bootstrapping the plugin is `/lazy-wiki.install`. |
 | `lazy-wiki.domain-sync` | Use when the domain-spec tree needs regenerating right now — this checkout runs no runtime daemon, domain markers or the dictionary just changed and the operator wants the docs current, or a `/lazy-wiki.knowledge-sweep` backfill has landed. An optional group key limits the run to one group; reading the tree is `/lazy-wiki.domains`. |
 | `lazy-wiki.domains` | Use when a question needs domain knowledge from code's `Domain(…)` markers — defining a term, looking up a mechanic or formula, or surveying a group of related concepts — and `wiki.domains` is configured. A research skill: it hands back a bounded slice of the domain-spec tree, never the whole tree; regenerating the tree is `/lazy-wiki.domain-sync`. |
 | `lazy-wiki.install` | Run when the operator asks to set up the wiki in a repo, after a lazycortex-wiki update, or when wiki skills fail because the `lazy-wiki.navigation` rule, a `wiki` / `structure` / `terms` settings section, or a wiki expert is missing. Bootstrap only — what the wiki, the terms dictionary or the structure map covers is `/lazy-wiki.configure`. |
@@ -60,7 +60,7 @@ Requires these plugins from the same marketplace:
 Step-by-step walkthroughs, troubleshooting decision-tree, and FAQ for the scenarios above:
 
 - [troubleshooting](https://github.com/mebius-san/lazy-cortex/blob/main/plugins/claude/lazycortex-wiki/help/troubleshooting.md) — Common failure modes across lazycortex-wiki skills — symptoms, likely causes, and fixes.
-- [faq](https://github.com/mebius-san/lazy-cortex/blob/main/plugins/claude/lazycortex-wiki/help/faq.md) — Answers to common questions about setting up scopes, running relinks, mirroring foreign repos, querying the wiki, the terms dictionary, the structure map, the domain-spec tree, the tag-values canon, and the wiki's own writing language.
+- [faq](https://github.com/mebius-san/lazy-cortex/blob/main/plugins/claude/lazycortex-wiki/help/faq.md) — Answers to common questions about setting up and removing scopes, running relinks, mirroring foreign repos, querying the wiki, the terms dictionary, the structure map, the domain-spec tree, the tag-values canon, and the wiki's own writing language.
 
 ## Agents
 

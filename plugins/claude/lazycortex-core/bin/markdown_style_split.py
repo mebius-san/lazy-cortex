@@ -9,7 +9,7 @@ from constants import SettingsFile  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 from plugin_locator import query_repo_root  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
-from runtime_state import atomic_write_text  # pylint: disable=import-error
+from json_canon import write_canonical_json  # pylint: disable=import-error
 
 from typing import TYPE_CHECKING
 if TYPE_CHECKING:
@@ -182,7 +182,7 @@ class MarkdownStyleSplit:
 
     # only a file with a changed slot is written
     for rel in changed:
-      atomic_write_text(self.repo / rel, json.dumps(docs[rel], indent = 2, sort_keys = False) + "\n")
+      write_canonical_json(self.repo / rel, docs[rel])
     return changed
 
   @staticmethod

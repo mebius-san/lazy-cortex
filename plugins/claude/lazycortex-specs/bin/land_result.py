@@ -4,10 +4,13 @@
 A launch-checkbox job never writes into the spec catalog itself: it returns its result
 document as the FIRST entry of `response.json`'s `result` array and every attachment after
 it, and this worker puts them in place. The document lands at the target path the caller
-names; each attachment lands beside it under its own basename; the document's
-`result/<file>` links are rewritten to those neighbour names; and the whole set is
-committed under this worker's own bot identity with an explicit pathspec, because the
-checkout's index is shared with the operator and with every other routine.
+names; a markdown attachment lands beside it under its own basename, and any other attachment
+lands in the document's attachment folder, a sub-folder named after the document (for
+`test-report.md`, the folder of the build whose `#### build <k>` entry first links the file, else
+of the newest entry, else the document's own folder); the document's `result/<file>` links are
+rewritten to the paths the attachments take; and the whole set is committed under this worker's
+own bot identity with an explicit pathspec, because the checkout's index is shared with the
+operator and with every other routine.
 
 A landing ends in one of three results: `landed` when files were written and committed, `empty` when
 the job had nothing to deliver, and `refused` — with a one-line reason — when a delivery was declared
@@ -27,7 +30,6 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import re
 import shutil
 import subprocess
 import sys
@@ -44,6 +46,9 @@ if str(_BIN) not in sys.path:
 
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
+import attachment_folders  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
 import flip_gate  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
@@ -54,9 +59,6 @@ import scaffold_asset  # noqa: E402  # pylint: disable=import-error,wrong-import
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
 import seed_doc  # noqa: E402  # pylint: disable=import-error,wrong-import-position
-# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
-# sys.path
-import spec_frontmatter  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
 import spec_paths  # noqa: E402  # pylint: disable=import-error,wrong-import-position
@@ -91,23 +93,6 @@ _PATH_KEY = "path"
 _LAND_AUTHOR_NAME = "lazy-spec.land-result"
 LAND_AUTHOR_EMAIL = "lazy-spec.land-result@bot.invalid"
 
-# A link target pointing into the job's own result dir — what a writer spells when it references
-# an attachment it is returning alongside the document. Four shapes carry such a target: an inline
-# link `[a](result/x)`, a titled inline link `[a](result/x "t")`, a reference definition
-# `[a]: result/x`, and an HTML source attribute `src="result/x"`. A bare `(result/x)` in prose is
-# no link and stays as written. Only the opening delimiter is captured and replayed, so whatever
-# closes each shape is left exactly as the writer spelled it.
-_RESULT_LINK_RE = re.compile(
-    r"""(?P<open>\]\(|\]:[ \t]*|src[ \t]*=[ \t]*["'])result/(?P<name>[^)"'\s]+)""")
-
-# An inline code span: a backtick run, the shortest text, and a closing run of the same length.
-_CODE_SPAN_RE = re.compile(r"(`+).+?(?<!`)\1(?!`)")
-
-# `_RESULT_LINK_RE`'s capture groups: the delimiter that opened the shape, replayed verbatim,
-# and the returned file's name behind the `result/` prefix.
-_GROUP_OPEN = "open"
-_GROUP_NAME = "name"
-
 # The markdown suffix `_is_spec_document` recognizes, matched case-insensitively.
 _MD_SUFFIX = ".md"
 
@@ -118,6 +103,13 @@ _ACTION_EMPTY = "empty"
 _ACTION_REFUSED = "refused"
 _LANDED_KEY = "landed"
 _REASON_KEY = "reason"
+
+# The `attachment-place` verb's input and output keys.
+_DOCUMENT_KEY = "document"
+_BODY_KEY = "body"
+_NAMES_KEY = "names"
+_LABEL_KEY = "label"
+_PLACES_KEY = "places"
 
 # The report journals: documents that record every run, a failed one included.
 _JOURNAL_DOCS = frozenset({ SiblingDoc.CODE_REPORT, SiblingDoc.TEST_REPORT })
@@ -156,7 +148,7 @@ def _entry_path(entry: object) -> str:
 
 def _basename(entry: object) -> str:
   """
-  Resolve one `result` entry to the bare filename it takes beside the landed document.
+  Resolve one `result` entry to the bare filename it keeps wherever the landing places it.
 
   Args:
     entry: One `result` array member.
@@ -218,13 +210,15 @@ def _require_entry_lands(source: Path, dest: Path | None, document: Path) -> Non
 
   Args:
     source: The entry's file inside the job bundle's `result/` directory.
-    dest: The path the entry would take beside the document, or `None` for the job's own
-      result document, whose destination is the target the caller named.
+    dest: The path the entry would take, beside the document or in one of its attachment
+      folders, or `None` for the job's own result document, whose destination is the target
+      the caller named.
     document: The target path the job's result document takes.
 
   Raises:
     LandResultError: When the bundle file is a symlink or absent, or when the destination is a
-      symlink, the result document itself, or a spec catalog's own note.
+      symlink, sits in a symlinked attachment folder, is the result document itself, or is a
+      spec catalog's own note.
   """
 
   # Domain(spec.lifecycle):
@@ -257,6 +251,10 @@ def _require_entry_lands(source: Path, dest: Path | None, document: Path) -> Non
   # guard: writing through a symlinked destination puts the bytes wherever it points
   if dest.is_symlink():
     raise LandResultError(f"attachment destination is a symlink: {source.name!r}")
+
+  # guard: a symlinked attachment folder puts the bytes wherever it points, just as a symlinked file does
+  if any(( document.parent / folder ).is_symlink() for folder in dest.relative_to(document.parent).parents[:-1]):
+    raise LandResultError(f"attachment folder is a symlink: {source.name!r}")
 
   # guard: a canonical or status note of the catalog is nobody's attachment destination
   if _is_spec_document(dest):
@@ -519,53 +517,92 @@ def _resolve_target(job_dir: Path, asset_dir: Path) -> tuple[Path | None, str]:
   return target, ""
 
 
-def _fix_links(body: str, names: list[str], job_dir: Path) -> str:
+def place_attachments(owner: str, body: str, names: list[str]) -> dict[str, tuple[str, int | None]]:
   """
-  Rewrite the document's `result/<file>` targets to the neighbour names the attachments take.
-
-  Covers every shape a writer spells such a target in: an inline link, a titled inline link, a
-  reference definition, and an HTML `src` attribute.
-
-  Notes:
-    - Never raises and never drops a link: a mismatch between the links and the delivered
-      files is reported on stderr and the landing continues.
+  Decide where each attachment of a returned document sits, relative to the document's folder.
 
   Args:
-    body: The landed document's text as the expert returned it.
-    names: The attachment basenames this response delivered.
-    job_dir: The job-bundle directory, named in each log line.
+    owner: The filename the document lands under.
+    body: The document text as the expert returned it.
+    names: The attachment filenames the response delivered.
 
   Returns:
-    The document text with every `result/<file>` target rewritten to `<file>`.
+    Each name mapped to its path relative to the document's folder and the build entry that placed it, None when no
+    build did.
   """
-  delivered = set(names)
+
+  # Domain(spec.lifecycle):
+  # # An attachment goes where the entry that shows it lives
+  # A markdown attachment sits beside the document it belongs to. Any other attachment sits in the document's
+  # attachment folder; for a test report that is the folder of the build whose entry first links it, or of the newest
+  # entry when nothing links it, so a picture always lands with the run that took it.
+
+  lines = body.split("\n")
+  links = attachment_folders.find_links(lines)
+  newest = next(( build for build in attachment_folders.entry_builds(lines) if build is not None ), None)
+  places: dict[str, tuple[str, int | None]] = {}
+  for name in names:
+    # guard: a markdown attachment is a document and sits beside its owner
+    if not attachment_folders.is_foldable(name):
+      places[name] = ( name, None )
+      continue
+
+    # the entry of the first link to the file decides, the newest entry when nothing links it
+    linking = [ build for target, build in links if target in { f"{_RESULT_PREFIX}{name}", name } ]
+    build = linking[0] if linking else newest
+    places[name] = ( f"{attachment_folders.folder_of(owner, build)}/{name}", build )
+  return places
+
+
+def fix_links(body: str, places: dict[str, tuple[str, int | None]], label: str) -> str:
+  """
+  Rewrite the document's links to its attachments to the paths the attachments take.
+
+  Covers every shape a writer spells a link in: an inline link, a titled inline link, a reference definition, and an
+  HTML `src` attribute. A `result/<file>` target names a file the job returned; a bare `<file>` target names a
+  neighbour, and it is rewritten only on a line of the build entry the file landed under.
+
+  Notes:
+    - Never raises and never drops a link: a mismatch between the links and the delivered files is reported on
+      stderr and the landing continues.
+
+  Args:
+    body: The document text as the expert returned it.
+    places: Each delivered attachment's path relative to the document's folder and its build, as
+      `place_attachments` decides them.
+    label: The whole prefix each stderr line opens with; a line reads `<label>: ...`. A landing passes
+      `land-result: <job>`.
+
+  Returns:
+    The document text with every link to a delivered attachment pointing at the place it takes.
+  """
   linked: set[str] = set()
 
-  # replace one `result/<file>` link target with the bare neighbour name
-  def _neighbour(match: re.Match) -> str:
-    name = match.group(_GROUP_NAME)
-    linked.add(name)
+  # one link target: a returned file always rewrites, a neighbour only within the entry its file landed under
+  def _target(target: str, build: int | None) -> str | None:
+    if target.startswith(_RESULT_PREFIX):
+      name = target[len(_RESULT_PREFIX):]
+      linked.add(name)
 
-    # a link to a neighbour this response never delivered is reported, and the link still rewrites
-    if name not in delivered:
-      sys.stderr.write(f"land-result: {job_dir.name}: link to missing neighbour {name!r}\n")
-    return f"{match.group(_GROUP_OPEN)}{name}"
+      # a link to a file this response never delivered is reported, and the link still rewrites to the bare name
+      if name not in places:
+        sys.stderr.write(f"{label}: link to missing neighbour {name!r}\n")
+        return name
+      return places[name][0]
 
-  # rewrite the links of every line outside a fenced block, skipping inline code spans — a link
-  # quoted as code is an example, not a target
-  lines = body.split("\n")
-  fenced = spec_frontmatter.fenced_lines(lines)
-  for idx, line in enumerate(lines):
-    # guard: a fenced line is code, never a link
-    if fenced[idx]:
-      continue
-    prose = [ _RESULT_LINK_RE.sub(_neighbour, part) for part in _CODE_SPAN_RE.split(line)[::2] ]
-    spans = [ span.group(0) for span in _CODE_SPAN_RE.finditer(line) ]
-    lines[idx] = "".join(piece for pair in zip(prose, [ *spans, "" ], strict = True) for piece in pair)
+    # guard: a target naming no delivered file is someone else's link
+    if target not in places:
+      return None
+    linked.add(target)
+    path, place_build = places[target]
+    return path if path != target and place_build == build else None
+
+  # every line outside a fence, code spans skipped
+  lines = attachment_folders.rewrite_links(body.split("\n"), _target)
 
   # a file nobody references is still landed — the operator is told, the job is not failed
-  for name in sorted(delivered - linked):
-    sys.stderr.write(f"land-result: {job_dir.name}: attachment {name!r} is not linked from the document\n")
+  for name in sorted(set(places) - linked):
+    sys.stderr.write(f"{label}: attachment {name!r} is not linked from the document\n")
   return "\n".join(lines)
 
 
@@ -725,6 +762,38 @@ def _restore(snapshot: dict[Path, bytes | None]) -> None:
     dest.write_bytes(before)
 
 
+def _find_missing_folders(root: Path, destinations: list[Path]) -> list[Path]:
+  """
+  List the folders under `root` that the landing's destinations need and that do not exist yet.
+
+  Args:
+    root: The document's folder, which the landing creates on its own terms.
+    destinations: Every path the landing is about to write.
+
+  Returns:
+    The missing folders, the deepest first.
+  """
+  missing = { folder for dest in destinations for folder in dest.parents
+              if folder != root and folder.is_relative_to(root) and not folder.exists() }
+  return sorted(missing, key = lambda folder: len(folder.parts), reverse = True)
+
+
+def _remove_folders(folders: list[Path]) -> None:
+  """
+  Remove the folders a failed landing created, once they are empty again.
+
+  Args:
+    folders: The folders `_find_missing_folders` listed, the deepest first.
+  """
+  for folder in folders:
+    # a folder something else filled in the meantime stays
+    try:
+      folder.rmdir()
+    # waiver: a folder that is gone or not empty is left as it is; the roll-back must not mask the failure it unwinds
+    except OSError:
+      continue
+
+
 def land_result(job_dir: Path, target_doc: Path) -> dict:
   """
   Put one finished job's `result/` into the asset folder and commit it.
@@ -738,9 +807,10 @@ def land_result(job_dir: Path, target_doc: Path) -> dict:
       is refused when `response.json` is unreadable, when the response declares files under an outcome
       that names no word, when an entry is not a plain filename under
       `result/`, when the bundle file is a symlink or absent, when the document's basename is
-      not the target's, or when an attachment's destination is a symlink, the result document,
-      or a spec catalog's own note, or when the frontmatter a report journal needs cannot be
-      seeded — no template fits it, or the settings the seed depends on cannot be read.
+      not the target's, or when an attachment's destination is a symlink, lies in a symlinked
+      attachment folder, is the result document, or is a spec catalog's own note, or when the
+      frontmatter a report journal needs cannot be seeded — no template fits it, or the settings the seed
+      depends on cannot be read.
     - A job whose outcome's tokens include `error` against `code-report.md` or `test-report.md` lands its
       files like one that ended with an edit.
     - A response declaring files under an outcome with at least one token, and neither `error` nor `deferred`
@@ -757,9 +827,9 @@ def land_result(job_dir: Path, target_doc: Path) -> dict:
       writer parked in the shared index stays unpublished; a landing that changed no byte
       reports `landed` and makes no commit at all.
     - A write or a commit that fails puts every destination back to the bytes it held before
-      the landing — one the landing created is removed — takes back only the intent-to-add
-      registrations the landing made, so the operator's staged entries survive, and re-raises
-      the failure.
+      the landing — one the landing created is removed, and so is every folder the landing
+      created — takes back only the intent-to-add registrations the landing made, so the
+      operator's staged entries survive, and re-raises the failure.
 
   Notes:
     - Writes a one-line reason to stderr on every refusal.
@@ -825,39 +895,44 @@ def land_result(job_dir: Path, target_doc: Path) -> dict:
     if names[0] != target_doc.name:
       raise LandResultError(f"result document {names[0]!r} is not the target {target_doc.name!r}")
 
+    # the document's own bundle file is checked before its text decides where the attachments go
+    _require_entry_lands(job_dir / _RESULT_DIR / names[0], None, target_doc)
+    returned = (job_dir / _RESULT_DIR / names[0]).read_text(encoding = "utf-8")
+    places = place_attachments(target_doc.name, returned, names[1:])
+
     # every entry is a promise about a file and a destination: check the whole list before
     # anything is written, so one bad entry lands nothing at all rather than a part
-    for index, name in enumerate(names):
-      _require_entry_lands(job_dir / _RESULT_DIR / name,
-                           None if index == 0 else target_doc.parent / name, target_doc)
+    for name in names[1:]:
+      _require_entry_lands(job_dir / _RESULT_DIR / name, target_doc.parent / places[name][0], target_doc)
   except LandResultError as error:
     return _refuse_landing(job_dir, str(error))
 
   # the document text as it lands, built before anything is written so a journal that cannot be given its spec
   # keys lands nothing at all
   repo = flip_gate.repo_root(target_doc.parent)
-  returned = (job_dir / _RESULT_DIR / names[0]).read_text(encoding = "utf-8")
   try:
     document = _compose_document(repo, target_doc, returned)
   except LandResultError as error:
     return _refuse_landing(job_dir, str(error))
 
   # what every destination holds right now, so a failed commit can undo the whole landing
-  destinations = [target_doc, *(target_doc.parent / name for name in names[1:])]
+  destinations = [target_doc, *(target_doc.parent / places[name][0] for name in names[1:])]
   before = _read_snapshot(destinations)
+  created = _find_missing_folders(target_doc.parent, destinations)
   indexed = _query_indexed_paths(repo, [str(dest.resolve().relative_to(repo.resolve())) for dest in destinations])
   landed: list[str] = []
 
   # write and commit as one step: whatever the folder held comes back if the commit does not land
   try:
-    # the document first, with its links pointed at the neighbours it will sit beside
+    # the document first, with its links pointed at the places its attachments take
     target_doc.parent.mkdir(parents = True, exist_ok = True)
-    spec_paths.write_text_atomic(target_doc, _fix_links(document, names[1:], job_dir))
+    spec_paths.write_text_atomic(target_doc, fix_links(document, places, f"land-result: {job_dir.name}"))
     landed.append(str(target_doc.resolve().relative_to(repo.resolve())))
 
-    # then every attachment, beside it, under the basename the response declared
+    # then every attachment, at its place, under the basename the response declared
     for name in names[1:]:
-      dest = target_doc.parent / name
+      dest = target_doc.parent / places[name][0]
+      dest.parent.mkdir(parents = True, exist_ok = True)
       shutil.copyfile(job_dir / _RESULT_DIR / name, dest)
       landed.append(str(dest.resolve().relative_to(repo.resolve())))
 
@@ -868,6 +943,7 @@ def land_result(job_dir: Path, target_doc: Path) -> dict:
   except (subprocess.CalledProcessError, OSError):
     _unstage(repo, [path for path in landed if path not in indexed])
     _restore(before)
+    _remove_folders(created)
     raise
 
   # the landing is committed, so the paths it wrote are the ones it reports
@@ -912,6 +988,58 @@ def land_job(job_dir: Path, asset_dir: Path) -> dict:
   if _declared_entries(_read_response(job_dir)):
     return _refuse_landing(job_dir, reason)
   return { _ACTION_KEY: _ACTION_EMPTY, _LANDED_KEY: [] }
+
+
+def main_attachment_place(argv: list[str]) -> int:
+  """
+  Answer where a returned document's attachments sit and how its links read, for a collector outside this plugin.
+
+  Reads one JSON object from stdin: `document`, the filename the document lands under; `body`, the document text as
+  the expert returned it; `names`, the attachment filenames the response delivered; and an optional string `label`,
+  the whole prefix each stderr line opens with, so a line reads `<label>: ...`; without a string `label` it is
+  `attachment-place: <document filename>`. Prints `{"places": {<name>: <path>}, "body": <text>}`: each
+  attachment's path relative to
+  the document's folder, and the document text with its links pointing at those paths.
+
+  Args:
+    argv: Command-line arguments, excluding the program name; the verb takes none.
+
+  Returns:
+    Exit code: 0 with the answer printed, 2 when the input is not such an object.
+  """
+
+  # Contract:
+  # The answer places and links the attachments exactly as a `land-result` landing of the same document would: a
+  # collector that writes each attachment at its printed path and the printed body as the document ends with the
+  # files where this plugin's own landing puts them.
+
+  # the verb takes its input on stdin only
+  # waiver: argparse CLI signature -- program name shown in --help / usage
+  argparse.ArgumentParser(prog = "lazycortex-specs attachment-place").parse_args(argv)
+
+  # guard: an input that is not the documented object answers nothing
+  try:
+    request = json.loads(sys.stdin.read())
+  except json.JSONDecodeError as error:
+    sys.stderr.write(f"attachment-place: stdin is not JSON: {error}\n")
+    return 2
+  document = request.get(_DOCUMENT_KEY) if isinstance(request, dict) else None
+  body = request.get(_BODY_KEY) if isinstance(request, dict) else None
+  names = request.get(_NAMES_KEY) if isinstance(request, dict) else None
+  if not isinstance(document, str) or not isinstance(body, str) or not isinstance(names, list) \
+      or not all(isinstance(name, str) for name in names):
+    # waiver: one-off human-facing message -- the verb's refusal line on stderr
+    sys.stderr.write("attachment-place: stdin needs a string document, a string body and a list of names\n")
+    return 2
+
+  # the places and the rewritten body, as a landing of the document would make them
+  owner = Path(document).name
+  places = place_attachments(owner, body, names)
+  label = request.get(_LABEL_KEY)
+  fixed = fix_links(body, places, label if isinstance(label, str) else f"attachment-place: {owner}")
+  print(json.dumps({ _PLACES_KEY: { name: place[0] for name, place in places.items() }, _BODY_KEY: fixed },
+                   ensure_ascii = False))
+  return 0
 
 
 def main(argv: list[str]) -> int:

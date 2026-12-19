@@ -1,7 +1,7 @@
 ---
 chapter_type: block
 summary: Seven agents that turn a raw request into a scoped design, formal use cases, an optional UI, a code-structure design, a sourced research report, and an ordered implementation plan.
-last_regen: 2026-12-10
+last_regen: 2026-12-17
 diagram_spec:
   anchor: "The design-time pipeline"
   request: "Flow diagram, five nodes in a line: Interpreter -> Use-Case Writer -> Designer -> Architect -> Planner, edges labeled 'brief', 'use cases', 'design spec', 'architecture doc'. UI Designer hangs off Designer with a single edge labeled 'approved design' (UI Designer has no edge to Architect or Planner). No other nodes."
@@ -13,8 +13,8 @@ source_skills:
   - lazy-experts.architect
   - lazy-experts.planner
   - lazy-experts.researcher
-source_sha: 6503fe65ce394dc659b1b57ef5312d721f39ef2a
-surface_sha: f6d9a59b293ef340df4b16e8d1ec4f1ccab06a2d1126f7de781184737aad5b4e
+source_sha: 01ded9c03e2dfbe64c90c91b412bd5836862fbb9
+surface_sha: 142d12498495239ab6d9181df026bbc675ede7330c759c3eeffd515843006c22
 ---
 # Design-time agents
 
@@ -55,7 +55,7 @@ Each of the seven is independently dispatchable. If you already have a well-form
 ## Where this fits
 
 - Run `/lazy-core.agent-models` to adjust which model tier each of these seven agents uses.
-- The **aspects** block composes domain knowledge (e.g. `lazy-experts.claude-plugin-aspect`, `lazy-experts.game-dev-aspect`) into all seven via your `lazy.settings.json[experts]` entry. An aspect shapes how an agent interprets, writes use cases, designs, designs UI, architects, researches, or plans — it never changes which agent runs or what protocol it follows.
+- The **aspects** block composes domain knowledge (e.g. `lazy-experts.claude-plugin-aspect`, `lazy-experts.game-dev-aspect`) into all seven via your `lazy.settings.json[experts]` entry. An aspect shapes how an agent interprets, writes use cases, designs, designs UI, architects, researches, or plans — it never changes which agent runs or what protocol it follows. Aspects are assigned by role, not as one list for all seven: give each agent only the aspects whose subject its work governs, and put a sentence or two of an aspect straight into an agent's own text when that is all the role needs. A job's step order and the form of what it returns belong to the protocol the dispatching routine names, never to an aspect. `/lazy-experts.audit` reports an aspect assigned to a role that does not need it (`aspect-not-for-role`).
 - The **composition** block shows how to wire a concrete specialist — pairing one of these seven agents with one or more aspects — in `lazy.settings.json[experts]`.
 - Once the planner hands off its task list (or, for data-only or documentation work, the designer's approved spec hands off directly), the execution-stage agents pick up the work — see the sibling `execution-stage-agents` article.
 - The dispatching routine is not part of this plugin. You bring your own routine (consumer-side), or a future `lazycortex-specs` integration dispatches these agents as part of a spec workflow.

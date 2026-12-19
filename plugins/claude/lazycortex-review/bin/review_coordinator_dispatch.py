@@ -98,10 +98,11 @@ _LITERAL_PATHSPEC = ":(literal)"
 # to the named subset of the unit's `paths` (`lazy-core.routine-types-schema.md`).
 _FAILED_PATHS = "failed_paths"
 
-# Bound on the buried-operator window scan — how many of the document's own commits between the
-# item's sha and the sidecar's `last_seen_sha` cursor are examined before giving up.
-# limit: a window wider than this many commits on ONE document within one watch tick loses the
-# rescue; widen the cap if a real repo ever produces such a burst
+# Bound on the buried-operator window scan — how many of the document's own commits below the item's sha are
+# examined before giving up, whether the window ends at the sidecar's `last_seen_sha` cursor or, with no cursor, at
+# the commit that opened the review.
+# limit: a window wider than this many commits on ONE document loses the rescue; widen the cap if a real repo ever
+# produces such a burst
 _WINDOW_SCAN_CAP = 50
 
 # Terminal markers `lazycortex-core` writes into a job bundle. A bundle carrying any of them has
@@ -368,7 +369,7 @@ def _has_buried_operator_commit(repo: Path,
                                 last_seen: str | None,
                                 boundary_emails: set[str]) -> bool:
   """
-  Check whether an operator commit is buried between the sidecar cursor and the item's commit.
+  Check whether an operator commit is buried between the start of the review window and the item's commit.
 
   Rescues an operator edit that a later bot commit on the same document shadowed within one
   watch window, since the git watch surfaces only the file's last-changing commit per tick.
@@ -378,14 +379,19 @@ def _has_buried_operator_commit(repo: Path,
     asset_note: The reviewed document's path.
     item: The git-watch `changed_files` item for this note.
     bot_emails: System addresses, from `collect_bot_emails`.
-    last_seen: The sidecar's `last_seen_sha` cursor, or None when no invocation stamped one.
+    last_seen: The sidecar's `last_seen_sha` cursor, or None when the document has none: no
+      invocation stamped one yet, or its review cycle was just finalized.
     boundary_emails: Addresses whose commits end the scan with no finding, from `collect_boundary_emails`.
 
   Returns:
-    True when a commit strictly inside the `(last_seen, item sha)` window is operator-authored;
-    False otherwise — including when there is no cursor yet (conservative: the single-commit
-    author semantics apply unchanged), when a commit under a boundary address ends the scan first,
-    or when the cursor is unreachable in the file's history.
+    True when a commit strictly inside the scan window is operator-authored. The window ends at the
+    first of the cursor, a commit under a boundary address, or the commit that turned the document's
+    review on, whether or not there is a cursor. A cursor the history never reaches, or no cursor at
+    all, leaves the review-opening commit as the window's lower bound. False when the scan reaches
+    the window's end, a boundary commit, or the scan cap first.
+
+  Raises:
+    ValueError: If the document lies outside the repository.
   """
 
   # Domain(review.coordinator):
@@ -399,15 +405,22 @@ def _has_buried_operator_commit(repo: Path,
   # main-writer contribution nor a tracked job fires its entry wake from its current state alone,
   # since the entry transition itself may have been shadowed.
   #
-  # A buried operator edit is recovered by scanning the document's history between the previous
-  # wake's cursor and the current commit, newest first. Whose commit it is follows from the author
+  # A buried operator edit is recovered by scanning the document's history from the current commit
+  # back to the start of the window, newest first. Whose commit it is follows from the author
   # address alone; no commit message decides it. The first commit whose author address lies outside
   # the system set is the buried operator edit, even though the item points at a later system commit.
   #
+  # The start of the window is the previous wake's cursor or the commit that turned the document's
+  # review on, whichever the scan meets first. A document has no cursor when no earlier wake stamped
+  # it, and also right after a review cycle is finalized, because finalizing drops the cursor so
+  # that the next cycle begins without one. The scan runs in that case too. The commit that turned
+  # the review on belongs to the entry wake, and nothing older belongs to the current review, so
+  # reaching it ends the scan without a finding, with or without a cursor. A cursor the history
+  # never reaches therefore leaves that commit as the bound.
+  #
   # A commit by the coordinator's registered address or by any identity the review plugin itself
   # commits under ends the scan without a finding, since that wake already judged everything
-  # older. Any other system commit is passed
-  # over, but it counts toward the commits examined.
+  # older. Any other system commit is passed over, but it counts toward the commits examined.
   #
   # A commit explicitly marked as bookkeeping (the watch-skip trailer, compared case-insensitively)
   # is passed over and takes no place among the commits examined, so a long run of them cannot push
@@ -418,11 +431,11 @@ def _has_buried_operator_commit(repo: Path,
 
   sha = item.get(_ITEM_SHA, "")
 
-  # guard: no window to scan — no cursor, no sha, or the item IS the cursor
-  if not sha or not last_seen or sha == last_seen:
+  # guard: no window to scan — no sha, or the item IS the cursor; with no cursor the scan runs down to a boundary
+  if not sha or sha == last_seen:
     return False
 
-  # walk the document's history from the item's commit down to the cursor, newest first
+  # walk the document's history from the item's commit down to the window's start, newest first
   in_window = False
   scanned = 0
   for record in _git_ops.read_history_for_file(repo, asset_note):
@@ -431,8 +444,8 @@ def _has_buried_operator_commit(repo: Path,
       in_window = record.sha == sha
       continue
 
-    # reached the cursor — everything older was judged by an earlier invocation
-    if record.sha == last_seen:
+    # reached the cursor — everything older was judged by an earlier invocation; no cursor never matches here
+    if last_seen and record.sha == last_seen:
       return False
 
     # the newest commit by the coordinator or the review bot ends the scan: its wake counts as having judged the rest
@@ -450,10 +463,54 @@ def _has_buried_operator_commit(repo: Path,
     if scanned > _WINDOW_SCAN_CAP:
       return False
 
+    # the commit that opened the review starts the window when no cursor is met first: that commit is the entry
+    # wake's, and nothing older belongs to this review
+    if _is_review_opening(repo, asset_note, record.sha):
+      return False
+
     # a commit under an address outside the system set inside the window is the buried operator edit
     if not is_bot_email(record.author_email, bot_emails):
       return True
   return False
+
+
+def _is_review_opening(repo: Path, asset_note: Path, sha: str) -> bool:
+  """
+  Report whether the commit turned the document's review on.
+
+  Args:
+    repo: Repository root to read blobs in.
+    asset_note: The reviewed document's path.
+    sha: The commit to judge.
+
+  Returns:
+    True when the document carries an active review after the commit and did not before it.
+
+  Raises:
+    ValueError: If the document lies outside the repository.
+  """
+  # both sides of the commit, the parent side empty when the commit created the document
+  rel = _to_repo_rel(asset_note, repo).as_posix()
+  after = _read_blob_at(repo, sha, rel)
+  before = _read_blob(repo, sha, rel)
+
+  # only the off-to-on transition marks the opening commit; a commit inside an open review is not one
+  return _is_review_active(after or "") and not _is_review_active(before or "")
+
+
+def _is_review_active(text: str) -> bool:
+  """
+  Report whether a document text carries an active review.
+
+  Args:
+    text: The document text, empty when the document did not exist.
+
+  Returns:
+    True when the text's frontmatter marks the review active.
+  """
+  # waiver: 'frontmatter' is review_note_ops.build_report's own wire-shape key (module docstring), not a
+  # keys.py-promoted constant
+  return _note_ops.build_report(text)["frontmatter"].get(ReviewKey.ACTIVE) is True
 
 
 def _has_fresh_tick(blob_text: str, current_text: str) -> bool:
@@ -593,6 +650,28 @@ def _read_blob(repo: Path, sha: str, path: str) -> str | None:
   # the parent revision's blob; a failed show means the file has no parent version
   result = subprocess.run(
       [ "git", "show", f"{sha}^:{path}" ],
+      cwd = str(repo), capture_output = True, text = True, check = False, encoding = "utf-8",
+      # waiver: stdlib decode-error mode, not a domain constant
+      errors = "replace",
+  )
+  return result.stdout if result.returncode == 0 else None
+
+
+def _read_blob_at(repo: Path, sha: str, path: str) -> str | None:
+  """
+  Read the file's content as the commit left it.
+
+  Args:
+    repo: Repository root to run `git` in.
+    sha: The commit to read the file at.
+    path: The file's repo-relative path.
+
+  Returns:
+    The blob text, or None when the file does not exist at that commit.
+  """
+  # the commit's own blob; a failed show means the file is absent there
+  result = subprocess.run(
+      [ "git", "show", f"{sha}:{path}" ],
       cwd = str(repo), capture_output = True, text = True, check = False, encoding = "utf-8",
       # waiver: stdlib decode-error mode, not a domain constant
       errors = "replace",

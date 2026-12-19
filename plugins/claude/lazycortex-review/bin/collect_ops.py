@@ -23,7 +23,8 @@ payload, `"validation"` / `"terminal"` for a section-writer payload):
       "expert":     "<dispatch name of the section-owning writer>",  # required when mode != "main"
       "section_id": "<section id>",                                  # required when mode != "main"
       "section":    "<H1 section title>",                            # optional; defaults from `section_id`
-      "position":   "top" | "bottom"                                 # optional; defaults to bottom
+      "position":   "top" | "bottom",                                # optional; defaults to bottom
+      "may_fix_source": true                                         # a validator of a class that allows it
     }
 
 Response-payload fields this module reads (the agent's `response.json`):
@@ -32,8 +33,10 @@ Response-payload fields this module reads (the agent's `response.json`):
       "outcome": "edited" | "empty" | "error",
       "result": [{"path": "result/<document>"}, {"path": "result/<attachment>"}, ...],
                 # required when outcome == "edited"
-      "plan_verdict": "sufficient" | "new-plan"
+      "plan_verdict": "sufficient" | "new-plan",
                 # required of a `main` job on a document of a report class; ignored elsewhere
+      "validation_verdict": "fix-document" | "fix-source"
+                # optional on a `validation` job, `fix-document` when absent; ignored elsewhere
     }
 
 A report class's `main` job whose `plan_verdict` is absent or neither value is retired under `failed` with nothing
@@ -41,9 +44,17 @@ of it landed. The verdict of the last such job the landing applies is stored as 
 under the document's repository root, in the same write that clears `active_job` when the collect's repository is
 that root.
 
-The first `result` entry is the job's own document. Every further entry is an attachment the
-landing puts beside that document under the entry's own basename — accepted on `mode == "main"`
-only; any other mode's extra entries are dropped with a line on stderr.
+A `validation` job whose `validation_verdict` is neither value, or is `fix-source` while its request carries no
+`may_fix_source: true`, its outcome is not `edited` or its section holds no finding, is retired under `failed` with
+nothing of it landed. The section of every applied validation job joins the document's `source_sections` job marker
+on `fix-source` and leaves it otherwise.
+
+The first `result` entry is the job's own document. Every further entry is an attachment — accepted on
+`mode == "main"` only; any other mode's extra entries are dropped with a line on stderr. The landing puts an
+attachment beside that document under the entry's own basename, unless the document is a spec catalog document
+(its frontmatter carries `spec_role`): then each attachment lands where the `lazycortex-specs` verb
+`attachment-place` places it, in a folder under the document's folder or beside the document, and the document's
+links follow it. A spec document whose placement cannot be had lands its attachments beside it, with a stderr line.
 
 Only `outcome == "edited"` jobs carry content to apply. An `outcome == "empty"` job — a
 writer that finished with nothing to change — is consumed without touching the document, so
@@ -55,7 +66,7 @@ pass, and so is any outcome other than `edited` / `empty`. In the sweep, a finis
 own request can never be used (not a request object, or naming a target that cannot be turned into a path)
 is retired and named once in the sweep's `error`, while a finished bundle whose `response.json` can never be
 read as a response object is named in the sweep's `error` and handed to the coordinator, whose landing retires
-it under `failed`; and a job whose attachment cannot be put beside the document lands nothing and is retired
+it under `failed`; and a job whose attachment cannot be put in place lands nothing and is retired
 under `failed`, unless its attachments cannot all be put back to their earlier state: that job stays finished and
 unconsumed and is named under `unfinished`. Before anything is written, git is asked once about every file an
 attachment would replace, and each must be tracked and unmodified, or its name must be new; a job with an attachment
@@ -82,7 +93,7 @@ import re
 import subprocess
 import sys
 import unicodedata
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from typing import TYPE_CHECKING
 if TYPE_CHECKING:
@@ -142,8 +153,8 @@ import review_continuation as _continuation  # noqa: E402
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
 from keys import (  # noqa: E402  # pylint: disable=import-error,wrong-import-position
-    CoreCommand, EnvVar, JobFile, JobKey, JobMarker, JobStatus, Outcome, Paths, Phase, ReportVerdictKind, ReviewKey,
-    Tag,
+    Bucket, CoreCommand, EnvVar, JobFile, JobKey, JobMarker, JobStatus, Outcome, Paths, Phase, ReportVerdictKind,
+    ReviewKey, Tag, ValidationVerdictKind,
 )
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
@@ -180,10 +191,23 @@ _MISSING_VERDICT_REASON = f"a report's main writer gave no `{JobKey.PLAN_VERDICT
 # The reason reported for a report's main-writer job whose plan verdict is neither known value; the value follows it.
 _UNKNOWN_VERDICT_REASON = f"`{JobKey.PLAN_VERDICT}` is neither of {sorted(ReportVerdictKind)}"
 
+# The reason reported for a validator's job whose verdict is neither known value; the value follows it.
+_UNKNOWN_VALIDATION_VERDICT_REASON = f"`{JobKey.VALIDATION_VERDICT}` is neither of {sorted(ValidationVerdictKind)}"
+# The reason reported for a validator's job that asks for its own document to be fixed when its request never allowed
+# it.
+_UNALLOWED_SOURCE_REASON = (
+    f"`{JobKey.VALIDATION_VERDICT}` is `{ValidationVerdictKind.FIX_SOURCE}` but the request carries no "
+    f"`{JobKey.MAY_FIX_SOURCE}`"
+)
+# The reason reported for a validator's job that asks for its own document to be fixed and names no finding.
+_EMPTY_SOURCE_REASON = (
+    f"`{JobKey.VALIDATION_VERDICT}` is `{ValidationVerdictKind.FIX_SOURCE}` but the section holds no finding"
+)
+
 # The reason reported for an `edited` job whose payload or request is malformed.
 _UNAPPLIED_EDIT_REASON = "the edit's result or request is malformed and could not be applied"
-# The reason a job is reported with when one of its attachments could not be written beside the document.
-_UNLANDED_ATTACHMENT_REASON = "an attachment could not be put beside the document"
+# The reason a job is reported with when one of its attachments could not be written at its place.
+_UNLANDED_ATTACHMENT_REASON = "an attachment could not be put in place"
 # The Unicode normalisation form file names are brought to before they are compared: the composed one.
 _ONE_SPELLING: Final = "NFC"
 # The reason a job is reported with when one of its attachments would replace a file that git does not hold
@@ -233,6 +257,28 @@ DROPPED_ATTACHMENTS_TEMPLATE = (
 MISSING_NEIGHBOUR_TEMPLATE = "collect-job: {job}: link to missing neighbour {name!r}\n"
 # Log line for a delivered attachment no link references, filled with the job and the name.
 UNLINKED_ATTACHMENT_TEMPLATE = "collect-job: {job}: attachment {name!r} is not linked from the document\n"
+# Log line for a spec document whose attachments land flat because the spec catalog could not place them, filled
+# with the job and the reason.
+FLAT_FALLBACK_TEMPLATE = (
+    "collect-job: {job}: attachments land flat beside the document, spec placement failed: {reason}\n"
+)
+
+# The sibling plugin that places a spec document's attachments, and its verb answering where they sit.
+# waiver: sibling plugin's name and verb per dev.plugin-boundaries § 1c, owned by lazycortex-specs
+_SPECS_PLUGIN = "lazycortex-specs"
+_PLACE_VERB = "attachment-place"
+
+# The keys of the placement verb's stdin object (the document's file name, its returned body, the attachment names,
+# the stderr label) and of its answer (each name's place, and the body with its links rewritten).
+# waiver: the placement verb's JSON vocabulary, owned by lazycortex-specs
+_PLACE_DOCUMENT = "document"
+_PLACE_BODY = "body"
+_PLACE_NAMES = "names"
+_PLACE_LABEL = "label"
+_PLACE_PLACES = "places"
+
+# The path component that climbs out of a folder; no place of an attachment may carry it.
+_PARENT_HOP = ".."
 
 
 # ----------------------------------------------------------------------------------------
@@ -243,18 +289,41 @@ class _Step(NamedTuple):
   Attributes:
     jdir: The job-bundle directory.
     text_before: The document's LF text before this job was applied.
-    written: The attachments the job wrote, mapping each file name to its bytes.
-    landed: The repo-relative paths of the attachments the job put beside the document.
+    written: The attachments the job wrote, mapping each place (the path relative to the document's folder) to
+      its bytes.
+    landed: The repo-relative paths of the attachments the job landed.
+    created: The folders the job's landing created, deepest first.
   """
 
   # The job-bundle directory.
   jdir: Path
   # The document's LF text before this job was applied.
   text_before: str
-  # The attachments the job wrote, mapping each file name to its bytes.
+  # The attachments the job wrote, mapping each place (the path relative to the document's folder) to its bytes.
   written: dict[str, bytes]
-  # The repo-relative paths of the attachments the job put beside the document.
+  # The repo-relative paths of the attachments the job landed.
   landed: list[str]
+  # The folders the job's landing created, deepest first.
+  created: list[Path]
+
+
+# ----------------------------------------------------------------------------------------
+class _Placement(NamedTuple):
+  """
+  Where a main writer's attachments land, and the body whose links point at them.
+
+  Attributes:
+    places: Each attachment name mapped to its path relative to the document's folder.
+    body: The returned document body with its `result/<file>` links pointing at those paths.
+    notes: The log lines the placement wrote down for the landing to report, empty when there are none.
+  """
+
+  # Each attachment name mapped to its path relative to the document's folder.
+  places: dict[str, str]
+  # The returned document body with its `result/<file>` links pointing at those paths.
+  body: str
+  # The log lines the placement wrote down for the landing to report, empty when there are none.
+  notes: str
 
 
 # ------------------------------------------------------------- plan verdict
@@ -391,8 +460,78 @@ def _verdict_failure(response: dict) -> str | None:
     return _MISSING_VERDICT_REASON
 
   # guard: a value outside the closed pair would paint a banner that promises no known path
-  if verdict not in set(ReportVerdictKind):
+  if not isinstance(verdict, str) or verdict not in set(ReportVerdictKind):
     return f"{_UNKNOWN_VERDICT_REASON}: {verdict!r}"
+  return None
+
+
+def _cycle_verdict_markers(
+    verdict_repo: Path, file_path: Path, verdict: str | None, source_verdicts: dict[str, bool],
+) -> dict[str, str | None]:
+  """
+  Compute the verdict markers a landing writes for the document.
+
+  Args:
+    verdict_repo: The repository root the document's job markers are kept under.
+    file_path: The review document.
+    verdict: The plan verdict of the last applied main job, or `None` when the batch applied none.
+    source_verdicts: For each applied validator's section id, whether that validator asked for its own document to
+      be fixed.
+
+  Returns:
+    The marker fields to write: `verdict` when one landed, and `source_sections` when a validator landed; empty when
+    neither did.
+  """
+
+  # the report's plan verdict is written when one landed
+  markers: dict[str, str | None] = {} if verdict is None else { JobMarker.VERDICT: verdict }
+
+  # guard: no validator landed, so the sections that asked for their own document stay as recorded
+  if not source_verdicts:
+    return markers
+
+  # each landed validator's section joins or leaves the set the document already carries
+  recorded = set(_job_markers.split_sections(_job_markers.read(verdict_repo, file_path)[JobMarker.SOURCE_SECTIONS]))
+  kept = { *(recorded - set(source_verdicts)), *(section for section, fix in source_verdicts.items() if fix) }
+  markers[JobMarker.SOURCE_SECTIONS] = _job_markers.join_sections(kept)
+  return markers
+
+
+def _validation_verdict_failure(jdir: Path, request: dict, response: dict, document: Path) -> str | None:
+  """
+  Judge the verdict a validator gave on whose document must change.
+
+  Args:
+    jdir: Job-bundle directory of the validator's job.
+    request: Parsed `request.json` contents of the job.
+    response: Parsed `response.json` contents of the job.
+    document: The review document the job targets.
+
+  Returns:
+    The reason the job is retired under `failed`, or `None` when `validation_verdict` is absent or `fix-document`,
+    or is `fix-source` and the request allows it, the outcome is `edited` and the section holds a finding.
+
+  Raises:
+    PayloadError: When the returned document entry is not a plain deliverable file inside the bundle.
+    OSError: When the returned document cannot be read.
+  """
+  verdict = response.get(JobKey.VALIDATION_VERDICT, ValidationVerdictKind.FIX_DOCUMENT)
+
+  # guard: a value outside the closed pair names no known path for the document
+  if not isinstance(verdict, str) or verdict not in set(ValidationVerdictKind):
+    return f"{_UNKNOWN_VALIDATION_VERDICT_REASON}: {verdict!r}"
+
+  # guard: asking the document under review to change is what every validator may do
+  if verdict == ValidationVerdictKind.FIX_DOCUMENT:
+    return None
+
+  # guard: only a validator its class allows may send its own document to be fixed
+  if request.get(JobKey.MAY_FIX_SOURCE) is not True:
+    return _UNALLOWED_SOURCE_REASON
+
+  # guard: a request to fix the validator's own document carries the findings that say what to take in
+  if response.get(JobKey.OUTCOME) != Outcome.EDITED or not _read_result_body(jdir, response, document).strip():
+    return _EMPTY_SOURCE_REASON
   return None
 
 
@@ -635,16 +774,16 @@ def _require_entry_lands(source: Path, dest: Path | None, document: Path) -> Non
 
   Args:
     source: The entry's file inside the job bundle's `result/` directory.
-    dest: The path the entry would take beside the document, or `None` for the job's own
+    dest: The path the entry would take in or under the document's folder, or `None` for the job's own
       result document, which is read rather than copied out.
     document: The review document this job targets.
 
   Raises:
-    PayloadError: When the bundle file is a symlink or absent, or when the destination is a
-      symlink, differs from an entry already in its folder only by letter case (composed and decomposed
-      spellings of a character count as the same name), is the reviewed document itself, or is a spec
-      catalog's own note.
-    OSError: When the destination's folder cannot be listed.
+    PayloadError: When the bundle file is a symlink or absent, or when the destination or a folder between the
+      document's folder and it is a symlink, or the destination differs from an entry already in its folder only
+      by letter case (composed and decomposed spellings of a character count as the same name), is the reviewed
+      document itself, or is a spec catalog's own note.
+    OSError: When the destination's folder exists and cannot be listed.
   """
 
   # Domain(review.dispatch):
@@ -670,6 +809,8 @@ def _require_entry_lands(source: Path, dest: Path | None, document: Path) -> Non
   # A symlink is refused at both ends before anything is read or written, because what it names
   # is outside the checked location whatever it resolves to, and the containment the entry
   # passed was only ever about the name: a copy onto a symlinked destination writes through it.
+  # The same holds for a folder on the way to the destination when the attachment sits in a
+  # subfolder of the document's folder: a symlinked folder is written through just the same.
 
   # guard: a symlink names a file outside the bundle whatever it resolves to
   if source.is_symlink():
@@ -687,9 +828,14 @@ def _require_entry_lands(source: Path, dest: Path | None, document: Path) -> Non
   if dest.is_symlink():
     raise PayloadError(f"attachment destination is a symlink: {source.name!r}")
 
+  # guard: a symlinked folder between the document's folder and the destination is written through the same way
+  if any(folder.is_symlink() for folder in _folders_between(document.parent, dest)):
+    raise PayloadError(f"attachment destination lies in a symlinked folder: {source.name!r}")
+
   # guard: a name that differs from an entry of the folder only by letter case is that very file wherever
-  # letter case does not tell names apart, and writing it would replace a file nothing was asked about
-  if any(_is_case_clash(entry, dest.name) for entry in os.listdir(dest.parent)):
+  # letter case does not tell names apart, and writing it would replace a file nothing was asked about; a folder
+  # the landing has yet to create holds no entry to clash with
+  if dest.parent.is_dir() and any(_is_case_clash(entry, dest.name) for entry in os.listdir(dest.parent)):
     raise PayloadError(f"attachment name differs from an existing file only by letter case: {source.name!r}")
 
   # guard: the document an attachment rides with is never the file it overwrites
@@ -701,15 +847,14 @@ def _require_entry_lands(source: Path, dest: Path | None, document: Path) -> Non
     raise PayloadError(f"attachment would overwrite a spec document: {source.name!r}")
 
 
-def _attachment_names(request: dict, response: dict, jdir: Path, document: Path) -> list[str]:
+def _attachment_names(request: dict, response: dict, jdir: Path) -> list[str]:
   """
-  Resolve the response's attachment entries to the basenames they take beside the document.
+  Resolve the response's attachment entries to their basenames.
 
   Args:
     request: Parsed `request.json` contents.
     response: Parsed `response.json` contents.
     jdir: Job-bundle directory, named in the dropped-entry log line.
-    document: The review document this job targets, which the attachments land beside.
 
   Returns:
     The attachment basenames in declaration order; empty when the response carries none or
@@ -717,12 +862,7 @@ def _attachment_names(request: dict, response: dict, jdir: Path, document: Path)
 
   Raises:
     PayloadError: When an entry resolves to anything but a plain filename under `result/`,
-      carries a control character in its name, has a name not in composed (`NFC`) spelling,
-      names a file the job bundle never wrote or
-      symlinked, or would land on a symlink, on a name that differs from an existing file only
-      by letter case (composed and decomposed spellings of a character count as the same name), on
-      the reviewed document, or on a spec catalog's own note.
-    OSError: When the document's folder cannot be listed.
+      carries a control character in its name, or has a name not in composed (`NFC`) spelling.
   """
   entries = response[JobKey.RESULT][1:]
 
@@ -733,16 +873,164 @@ def _attachment_names(request: dict, response: dict, jdir: Path, document: Path)
           job = jdir.name, count = len(entries), mode = request.get(JobKey.MODE),
       ))
     return []
-  names = [_payload.attachment_basename(entry) for entry in entries]
-
-  # every entry is a promise about a file and a destination; check the whole list before
-  # anything is copied, so a response with one bad entry lands nothing at all rather than a part
-  for name in names:
-    _require_entry_lands(jdir / _RESULT_DIR / name, document.parent / name, document)
-  return names
+  return [_payload.attachment_basename(entry) for entry in entries]
 
 
-def _fix_attachment_links(body: str, names: list[str], jdir: Path) -> str:
+def _folders_between(folder: Path, dest: Path) -> list[Path]:
+  """
+  List the folders that lie between a folder and a path under it.
+
+  Args:
+    folder: The folder the path lies under.
+    dest: A path in `folder` or in one of its subfolders.
+
+  Returns:
+    The folders below `folder` that hold `dest`, outermost first; empty when `dest` sits directly in `folder`.
+  """
+  # every parent of the destination up to, and without, the folder itself
+  return list(reversed(dest.parents[ : len(dest.relative_to(folder).parts) - 1 ]))
+
+
+def _is_place_of(name: str, place: object) -> bool:
+  """
+  Tell whether a place answered for an attachment is a path inside the document's folder ending in its name.
+
+  Args:
+    name: The attachment's file name.
+    place: The place answered for it.
+
+  Returns:
+    True when the place is a relative POSIX path without a parent hop or a backslash whose last component is the
+    name; False otherwise.
+  """
+  # guard: only a string can name a place
+  if not isinstance(place, str):
+    return False
+
+  # the place stays inside the document's folder and keeps the attachment's own name
+  path = PurePosixPath(place)
+  return not path.is_absolute() and _PARENT_HOP not in path.parts and "\\" not in place and path.name == name
+
+
+def _query_places(document: Path, body: str, names: list[str], jdir: Path) -> _Placement:
+  """
+  Ask the spec catalog where a spec document's attachments sit and how its links read.
+
+  Args:
+    document: The spec document under review.
+    body: The document body the writer returned.
+    names: The attachment basenames the response delivered.
+    jdir: Job-bundle directory, named in the stderr lines the spec catalog writes.
+
+  Returns:
+    Each name's place relative to the document's folder, the body with its links pointing there, and the lines the
+    spec catalog logged about the links.
+
+  Raises:
+    RuntimeError: When the spec catalog's CLI cannot be resolved.
+    OSError: When its CLI cannot be launched.
+    ValueError: When it fails or answers anything but a place inside the document's folder for every name and a
+      body.
+  """
+  cli = _git_ops.resolve_plugin_cli(_SPECS_PLUGIN, repo = document.parent)
+  request = {
+      _PLACE_DOCUMENT: document.name, _PLACE_BODY: body, _PLACE_NAMES: names,
+      _PLACE_LABEL: f"collect-job: {jdir.name}",
+  }
+  proc = subprocess.run(
+      [ sys.executable, str(cli), _PLACE_VERB ],
+      input = json.dumps(request), capture_output = True, text = True, check = False, encoding = "utf-8",
+      # waiver: stdlib decode-error mode, not a domain constant
+      errors = "replace",
+  )
+
+  # guard: a failed verb answers nothing to land by
+  if proc.returncode != 0:
+    raise ValueError(f"`{_PLACE_VERB}` exited {proc.returncode}: {proc.stderr.strip()}")
+
+  # the verb's own lines about the links are kept for the landing to report
+  answer = json.loads(proc.stdout)
+  places = answer.get(_PLACE_PLACES) if isinstance(answer, dict) else None
+  fixed = answer.get(_PLACE_BODY) if isinstance(answer, dict) else None
+
+  # guard: an answer that misses a name, names another, or puts one outside the document's folder is not landed by
+  if not isinstance(places, dict) or not isinstance(fixed, str) or set(places) != set(names) \
+      or not all(_is_place_of(name, places[name]) for name in names):
+    raise ValueError(f"`{_PLACE_VERB}` answered no place inside the document's folder for every attachment")
+  return _Placement({ name: places[name] for name in names }, fixed, proc.stderr)
+
+
+def _place_attachments(document: Path, body: str, names: list[str], jdir: Path) -> _Placement:
+  """
+  Decide where a main writer's attachments land and rewrite the body's links to those places.
+
+  Notes:
+    - Never raises and writes nothing: a spec document whose attachments the spec catalog cannot place gets the
+      flat placement, with one log line naming the reason among the placement's notes.
+
+  Args:
+    document: The review document this job targets.
+    body: The document body the writer returned.
+    names: The attachment basenames the response delivered.
+    jdir: Job-bundle directory, named in each log line.
+
+  Returns:
+    For a spec document, the places the spec catalog gives the attachments and the body it rewrote; for any other
+    document, each attachment flat in the document's folder under its own name and the body with every
+    `result/<file>` link rewritten to `<file>`; with the log lines about the links and the placement, which the
+    landing reports when it uses the placement.
+  """
+
+  # Domain(review.dispatch):
+  # # A spec document's attachments sit where the spec catalog puts them
+  # An attachment a writer returns with a spec catalog document is placed the way the catalog's own landing
+  # places it: a non-markdown file in a folder named after the document, a test report's file in the folder of
+  # the build entry that links it, a markdown file beside the document; the document's links point at those
+  # places. Any other document keeps its attachments beside it under their own names. When the catalog cannot be
+  # reached or gives no usable answer, the attachments of that job land beside the document, so a lost placement
+  # never loses the round's work, and the log says why.
+
+  # guard: a document that is not a spec document, or a job without attachments, keeps the flat placement
+  if not names or not _is_spec_document(document):
+    return _Placement({ name: name for name in names }, *_fix_attachment_links(body, names, jdir))
+
+  # the spec catalog places the attachments; a catalog that cannot answer leaves them flat for this job
+  try:
+    return _query_places(document, body, names, jdir)
+  except (RuntimeError, OSError, ValueError) as error:
+    fixed, notes = _fix_attachment_links(body, names, jdir)
+    fallback = FLAT_FALLBACK_TEMPLATE.format(job = jdir.name, reason = error)
+    return _Placement({ name: name for name in names }, fixed, fallback + notes)
+
+
+def _read_result_body(jdir: Path, response: dict, document: Path) -> str:
+  """
+  Read the body of the document a job returned, as LF text without its frontmatter.
+
+  Args:
+    jdir: Job-bundle directory the response's `result` path resolves against.
+    response: Parsed `response.json` contents.
+    document: The review document this job targets.
+
+  Returns:
+    The returned document's body.
+
+  Raises:
+    PayloadError: When the document entry is not a plain deliverable file inside the bundle.
+    OSError: When the returned document cannot be read.
+  """
+  # the document entry is contained exactly like an attachment: one plain filename inside the
+  # bundle's own result/ dir, read through the payload contract's single checker
+  result_source = jdir / _RESULT_DIR / _payload.attachment_basename(response[JobKey.RESULT][0])
+  _require_entry_lands(result_source, None, document)
+
+  # the payload is processed as LF like the document; `collect_for_file` gives it the document's
+  # own ending on write
+  _result_meta, result_body = _fm.parse(_atomic_io.read_text(result_source).replace("\r\n", "\n"))
+  return result_body
+
+
+def _fix_attachment_links(body: str, names: list[str], jdir: Path) -> tuple[str, str]:
   """
   Rewrite the body's `result/<file>` links to the neighbour names the attachments will take.
 
@@ -751,7 +1039,7 @@ def _fix_attachment_links(body: str, names: list[str], jdir: Path) -> str:
 
   Notes:
     - Never raises and never drops a link: a mismatch between the links and the delivered
-      attachments is reported on stderr and the landing continues.
+      attachments is returned as log lines, and the landing continues.
 
   Args:
     body: The writer's document body as returned.
@@ -759,10 +1047,12 @@ def _fix_attachment_links(body: str, names: list[str], jdir: Path) -> str:
     jdir: Job-bundle directory, named in each log line.
 
   Returns:
-    The body with every `result/<file>` link rewritten to `<file>`.
+    The body with every `result/<file>` link rewritten to `<file>`, and the log lines naming each
+    link to a file the response never delivered and each delivered file no link references.
   """
   delivered = set(names)
   linked: set[str] = set()
+  notes: list[str] = []
 
   # replace one `result/<file>` link target with the bare neighbour name
   def _neighbour(match: re.Match) -> str:
@@ -771,7 +1061,7 @@ def _fix_attachment_links(body: str, names: list[str], jdir: Path) -> str:
 
     # warn when the document points at a neighbour this response never delivered
     if name not in delivered:
-      sys.stderr.write(MISSING_NEIGHBOUR_TEMPLATE.format(job = jdir.name, name = name))
+      notes.append(MISSING_NEIGHBOUR_TEMPLATE.format(job = jdir.name, name = name))
     return f"{match.group(_GROUP_OPEN)}{name}"
 
   # rewrite every result/ link in one pass, then report the two mismatch directions
@@ -779,13 +1069,13 @@ def _fix_attachment_links(body: str, names: list[str], jdir: Path) -> str:
 
   # an attachment nobody references is still landed — the operator is told, the job is not failed
   for name in sorted(delivered - linked):
-    sys.stderr.write(UNLINKED_ATTACHMENT_TEMPLATE.format(job = jdir.name, name = name))
-  return out
+    notes.append(UNLINKED_ATTACHMENT_TEMPLATE.format(job = jdir.name, name = name))
+  return out, "".join(notes)
 
 
 def _build_agent_body(
-    jdir: Path, request: dict, response: dict, document: Path,
-) -> tuple[str, str, tuple[str, str] | None, list[str]]:
+    jdir: Path, request: dict, response: dict, document: Path, placement: _Placement | None,
+) -> tuple[str, str, tuple[str, str] | None, dict[str, str]]:
   """
   Build the `reapply.reapply` inputs for one job's response payload.
 
@@ -794,35 +1084,38 @@ def _build_agent_body(
     request: Parsed `request.json` contents.
     response: Parsed `response.json` contents.
     document: The review document this job targets.
+    placement: The placement already decided for this job's attachments, or `None` to decide it here.
 
   Returns:
-    An `(agent_body, phase, owned_owner, attachments)` tuple — the first three ready to pass
-    into `reapply.reapply`, the fourth the attachment basenames this response delivered,
-    resolved once here so the caller never re-reads the array. `mode == "main"` yields a
-    main-writer's full document body — every `result/<file>` link already rewritten to the
-    neighbour name its attachment takes beside the document — with `owned_owner` `None`; any
+    An `(agent_body, phase, owned_owner, places)` tuple — the first three ready to pass
+    into `reapply.reapply`, the fourth each attachment name this response delivered mapped to its
+    place relative to the document's folder, resolved once here so the caller never re-reads the
+    array. `mode == "main"` yields a main-writer's full document body — every `result/<file>` link
+    already rewritten to the place its attachment takes — with `owned_owner` `None`; any
     other mode (`"validation"` / `"terminal"`) yields the body wrapped in the owned section's
     heading and ownership tag, with `owned_owner` identifying that section and no
     attachments.
 
   Raises:
     PayloadError: When any `result` entry — the document's own included — resolves to anything
-      but a plain deliverable file inside the bundle that is safe to land.
+      but a plain deliverable file inside the bundle that is safe to land at its place.
+    OSError: When a result file cannot be read, or an attachment's folder exists and cannot be listed.
   """
-  # the document entry is contained exactly like an attachment: one plain filename inside the
-  # bundle's own result/ dir, read through the payload contract's single checker
-  result_name = _payload.attachment_basename(response[JobKey.RESULT][0])
-  result_source = jdir / _RESULT_DIR / result_name
-  _require_entry_lands(result_source, None, document)
-  attachments = _attachment_names(request, response, jdir, document)
-  # the payload is processed as LF like the document; `collect_for_file` gives it the document's
-  # own ending on write
-  result_text = _atomic_io.read_text(result_source).replace("\r\n", "\n")
-  _result_meta, result_body = _fm.parse(result_text)
+  result_body = _read_result_body(jdir, response, document)
+  names = _attachment_names(request, response, jdir)
 
   # a main-writer payload is the full document body, no owned section
   if request.get(JobKey.MODE) == Phase.MAIN:
-    return _fix_attachment_links(result_body, attachments, jdir), Phase.MAIN, None, attachments
+    placed = placement if placement is not None else _place_attachments(document, result_body, names, jdir)
+
+    # the placement's log lines are reported once, by the landing that uses it
+    sys.stderr.write(placed.notes)
+
+    # every entry is a promise about a file and a destination; check the whole list before
+    # anything is copied, so a response with one bad entry lands nothing at all rather than a part
+    for name, place in placed.places.items():
+      _require_entry_lands(jdir / _RESULT_DIR / name, document.parent / place, document)
+    return placed.body, Phase.MAIN, None, placed.places
 
   # wrap the response body in the owned section's heading and ownership tag, per _reassemble_section
   section_id = request[JobKey.SECTION_ID]
@@ -832,12 +1125,13 @@ def _build_agent_body(
   owner_tag = f"{Tag.EXPERT_PREFIX}{flat_expert}/{section_id}"
   stripped = result_body.strip("\n")
   agent_body = f"# {title}\n{owner_tag}\n\n{stripped}\n" if stripped else f"# {title}\n{owner_tag}\n"
-  return agent_body, Phase.SECTION, owner, attachments
+  return agent_body, Phase.SECTION, owner, {}
 
 
 def _apply_one_job(
     text: str, jdir: Path, request: dict, response: dict, document: Path, ending: str,
-) -> tuple[str, list[str]] | None:
+    placement: _Placement | None = None,
+) -> tuple[str, dict[str, str]] | None:
   """
   Apply one DONE job's response to `text`.
 
@@ -846,17 +1140,18 @@ def _apply_one_job(
     jdir: Job-bundle directory the response's `result` path resolves against.
     request: Parsed `request.json` contents.
     response: Parsed `response.json` contents.
-    document: The review document this job targets, which the attachments land beside.
+    document: The review document this job targets, whose folder the attachments land in.
     ending: The document's line ending, which the payload's fenced code blocks take.
+    placement: The placement already decided for this job's attachments, or `None` to decide it here.
 
   Returns:
-    A `(document_text, attachments)` tuple — the updated document text and the attachment
-    basenames the response delivered — or `None` when the response's outcome is not `edited`,
-    carries no `result`, or the payload is otherwise malformed (an entry that is not a plain
-    filename, one the bundle never wrote or symlinked, or one that would overwrite the
-    document or a spec note). A job with a non-`edited` outcome is left uncollected for a
-    future pass to interpret; the caller retires an `edited` job that yields `None` and reports
-    it as failed.
+    A `(document_text, places)` tuple — the updated document text and each attachment name the
+    response delivered mapped to its place relative to the document's folder — or `None` when
+    the response's outcome is not `edited`, carries no `result`, or the payload is otherwise
+    malformed (an entry that is not a plain filename, one the bundle never wrote or symlinked,
+    one whose place is or lies in a symlink, or one that would overwrite the document or a spec
+    note). A job with a non-`edited` outcome is left uncollected for a future pass to interpret;
+    the caller retires an `edited` job that yields `None` and reports it as failed.
 
   Raises:
     OSError: When a result file of the bundle cannot be read right now; it is not turned into `None`, so the
@@ -875,7 +1170,7 @@ def _apply_one_job(
   # attachment entry yields nothing to apply either, and the caller retires the job the same way;
   # a result file that cannot be read right now is no verdict on the job, so that error goes up
   try:
-    agent_body, phase, owner, attachments = _build_agent_body(jdir, request, response, document)
+    agent_body, phase, owner, attachments = _build_agent_body(jdir, request, response, document, placement)
   except (KeyError, PayloadError):
     return None
 
@@ -915,24 +1210,28 @@ def _apply_one_job(
 
 
 def _restore_attachments(
-    repo: Path, folder: Path, names: list[str], earlier: list[dict[str, bytes]], tracked: set[str],
+    repo: Path, folder: Path, places: list[str], earlier: list[dict[str, bytes]], tracked: set[str],
+    created: list[Path],
 ) -> bool:
   """
   Put attachments back to the state they had before the jobs being taken out of a landing wrote them.
 
-  Each name returns to what the earlier jobs of the same call left under it, or, when none of them wrote it, to its
-  committed version, or is removed when it was new.
+  Each place returns to what the earlier jobs of the same call left under it, or, when none of them wrote it, to its
+  committed version, or is removed when it was new. The folders those jobs' landings created are removed once
+  they are empty again.
 
   Notes:
     - An attachment that cannot be put back is named on stderr, and the others are still put back.
+    - A created folder that is not empty, or cannot be removed, is left in place.
     - Never raises `OSError`.
 
   Args:
     repo: Absolute path to the repository root.
-    folder: The folder the attachments lie in, beside the document.
-    names: The attachment names to put back.
-    earlier: What each earlier job of this call that stays landed wrote, in landing order: name to bytes.
-    tracked: The attachment names that were tracked, unmodified files when the call began.
+    folder: The document's folder, which the places are relative to.
+    places: The attachment places to put back.
+    earlier: What each earlier job of this call that stays landed wrote, in landing order: place to bytes.
+    tracked: The attachment places that were tracked, unmodified files when the call began.
+    created: The folders the landings being taken out created.
 
   Returns:
     `True` when every named attachment is back in its earlier state; `False` when at least one could not be put
@@ -941,28 +1240,33 @@ def _restore_attachments(
   # whether every attachment is back in its earlier state
   is_restored = True
 
-  # each name goes back on its own
-  for name in names:
-    dest = folder / name
+  # each place goes back on its own
+  for place in places:
+    dest = folder / place
 
     # one attachment that cannot be put back must not stop the others; it is named, never passed over in silence
     try:
-      held = next(( written[name] for written in reversed(earlier) if name in written ), None)
+      held = next(( written[place] for written in reversed(earlier) if place in written ), None)
 
       # what an earlier job of this call wrote comes back from memory
       if held is not None:
         _atomic_io.write_bytes_atomic(dest, held)
 
       # a file the call found tracked and unmodified gets its committed version back
-      elif name in tracked:
+      elif place in tracked:
         _git_ops.restore_from_head(repo, dest)
 
-      # a name that was new goes, unless its write never happened or something else now sits there
+      # a place that was new goes, unless its write never happened or something else now sits there
       elif dest.is_file():
         dest.unlink()
     except (OSError, GitOpsError) as error:
       sys.stderr.write(f"collect-job: attachment {dest} could not be put back ({type(error).__name__}: {error})\n")
       is_restored = False
+
+  # a folder a landing created goes once nothing is left in it, the deepest first; one still holding a file stays
+  for created_folder in sorted(set(created), key = lambda path: len(path.parts), reverse = True):
+    with contextlib.suppress(OSError):
+      created_folder.rmdir()
   return is_restored
 
 
@@ -995,8 +1299,41 @@ def _folder_in_repo(repo: Path, file_path: Path) -> Path:
   return folder.relative_to(repo)
 
 
+def _read_placements(candidates: list[Path], document: Path) -> dict[Path, _Placement]:
+  """
+  Decide, before anything is written, where the attachments of every main writer's completed edit land.
+
+  Args:
+    candidates: The job bundles about to be landed.
+    document: The review document the jobs target.
+
+  Returns:
+    Each main writer's completed edit whose bundle reads mapped to the placement of its attachments. A bundle
+    whose files cannot be read, or whose entries name no plain file, has no entry, and each such job is judged by
+    the landing itself.
+  """
+  placements: dict[Path, _Placement] = {}
+
+  # each main writer's completed edit is placed once; the landing reuses the placement
+  for jdir in candidates:
+    try:
+      request = json.loads((jdir / JobFile.REQUEST).read_text(encoding = "utf-8"))
+      response = json.loads((jdir / JobFile.RESPONSE).read_text(encoding = "utf-8"))
+
+      # guard: only a main writer's completed edit carries attachments
+      if response.get(JobKey.OUTCOME) != Outcome.EDITED or request.get(JobKey.MODE) != Phase.MAIN:
+        continue
+      names = _attachment_names(request, response, jdir)
+      body = _read_result_body(jdir, response, document)
+    # waiver: a bundle's own files are untrusted data — whatever their content raises is the landing's to judge
+    except Exception:  # pylint: disable=broad-exception-caught
+      continue
+    placements[jdir] = _place_attachments(document, body, names, jdir)
+  return placements
+
+
 def _read_attachment_states(
-    repo: Path, rel_folder: Path, candidates: list[Path],
+    repo: Path, rel_folder: Path, placements: dict[Path, _Placement],
 ) -> tuple[set[str], set[str], set[str]]:
   """
   Ask git, before anything is written, about every file an attachment of the jobs may replace, and name the paths
@@ -1004,37 +1341,24 @@ def _read_attachment_states(
 
   Args:
     repo: Absolute path to the repository root.
-    rel_folder: The document's folder relative to the repository root; the attachments land in it.
-    candidates: The job bundles about to be landed.
+    rel_folder: The document's folder relative to the repository root; the attachments land in or under it.
+    placements: The placement of every main writer's completed edit that could be read ahead of the landing.
 
   Returns:
     Three sets: the repo-relative paths git cannot give back as they lie (untracked, ignored, modified, staged or
-    deleted); the bare names of the attachments that are tracked, unmodified files right now; and every
-    repo-relative attachment path git was asked about. An attachment whose path is in the first set or whose name is
-    in the second is a file git knows; any other asked-about path is a new file. A bundle whose files cannot be
-    read adds no path, so its job is held back by the landing.
+    deleted); the places (relative to the document's folder) of the attachments that are tracked, unmodified files
+    right now; and every repo-relative attachment path git was asked about. An attachment whose path is in the first
+    set or whose place is in the second is a file git knows; any other asked-about path is a new file. A job without
+    a placement adds no path, so it is held back by the landing.
 
   Raises:
     ValueError: When git cannot be launched or fails.
   """
-  paths: set[str] = set()
-
-  # the names are read ahead of the landing from every main writer's completed edit; a bundle that cannot be
-  # read and an entry that names no plain file add nothing here, and each job is judged by the landing itself
-  for jdir in candidates:
-    try:
-      request = json.loads((jdir / JobFile.REQUEST).read_text(encoding = "utf-8"))
-      response = json.loads((jdir / JobFile.RESPONSE).read_text(encoding = "utf-8"))
-      is_writer_edit = response.get(JobKey.OUTCOME) == Outcome.EDITED and request.get(JobKey.MODE) == Phase.MAIN
-      entries = response[JobKey.RESULT][1:] if is_writer_edit else []
-    # waiver: a bundle's own files are untrusted data — whatever their content raises is the landing's to judge
-    except Exception:  # pylint: disable=broad-exception-caught
-      continue
-    for entry in entries:
-      try:
-        paths.add((rel_folder / _payload.attachment_basename(entry)).as_posix())
-      except (PayloadError, TypeError, ValueError):
-        continue
+  # every place of every placed job, by the repo-relative path git is asked about
+  paths = {
+      (rel_folder / place).as_posix(): place
+      for placement in placements.values() for place in placement.places.values()
+  }
 
   # guard: a batch that puts nothing beside the document asks git nothing
   if not paths:
@@ -1046,28 +1370,49 @@ def _read_attachment_states(
     dirty = set(_git_ops.read_status(repo, [ repo / path for path in sorted(paths) ]))
   except (GitOpsError, OSError) as error:
     raise ValueError(f"the attachment paths cannot be checked against git: {error}") from error
-  return dirty, { Path(path).name for path in paths - dirty if (repo / path).is_file() }, paths
+  tracked = { place for path, place in paths.items() if path not in dirty and (repo / path).is_file() }
+  return dirty, tracked, set(paths)
+
+
+def _missing_folders(folder: Path, places: dict[str, bytes]) -> list[Path]:
+  """
+  List the folders a landing of attachments would have to create.
+
+  Args:
+    folder: The document's folder, which the places are relative to.
+    places: The attachments about to land, by place.
+
+  Returns:
+    Every folder between the document's folder and an attachment's place that does not exist yet, deepest first.
+  """
+  # each folder on the way to each place, once, when it is not there yet
+  missing = { held for place in places for held in _folders_between(folder, folder / place) if not held.exists() }
+  return sorted(missing, key = lambda path: len(path.parts), reverse = True)
 
 
 def _land_attachments(payloads: dict[str, bytes], dest_dir: Path) -> None:
   """
-  Write each attachment into a directory under its own name.
+  Write each attachment at its place under a directory, creating the folders it needs.
 
   Notes:
     - Nothing is undone by this call: when a write fails, the error propagates and the undo is left to the caller.
 
   Args:
-    payloads: The attachments, mapping each file name to its bytes.
-    dest_dir: The directory the attachments land in.
+    payloads: The attachments, mapping each place relative to `dest_dir` to its bytes.
+    dest_dir: The directory the places are relative to.
 
   Raises:
-    OSError: When a write fails; the names after it are not written.
+    OSError: When a folder cannot be created or a write fails; the places after it are not written.
   """
-  # each name is written in declaration order
-  for name, content in payloads.items():
+  # each place is written in declaration order
+  for place, content in payloads.items():
+    dest = dest_dir / place
+
     # limit: overwrites any same-named file, authorship unchecked — record the writer per attachment if strays appear
-    # the bytes are swapped in whole: a write that fails part-way leaves no part of them under the name
-    _atomic_io.write_bytes_atomic(dest_dir / name, content)
+    # the folder is made first; the bytes are swapped in whole, so a write that fails part-way leaves no part of
+    # them under the name
+    dest.parent.mkdir(parents = True, exist_ok = True)
+    _atomic_io.write_bytes_atomic(dest, content)
 
 
 def consume_job(repo: Path, jdir: Path) -> None:
@@ -1148,6 +1493,12 @@ def collect_for_file(repo: Path, file_path: Path) -> dict:
   cannot be put back is named on stderr, and its job is left finished and unconsumed and listed under `unfinished`.
   Nothing is stored between calls.
 
+  An attachment of a spec catalog document (its frontmatter carries `spec_role`) lands where the spec catalog
+  places it, which may be a folder under the document's folder, and the document's links point there; an undo also
+  removes the folders the landing created once they are empty again. When the placement cannot be had, that job's
+  attachments land beside the document, with one stderr line. Wherever an attachment is said below to sit beside
+  the document, it sits at that place.
+
   A consume of an applied job that core refuses raises `JobConsumeError` out of the call. The jobs before it stay
   applied and consumed, the document is rewritten to the text holding exactly their results, and the attachments of
   the refused job and of every later job are undone. The error carries in its `summary` what did land, and the jobs
@@ -1227,6 +1578,14 @@ def collect_for_file(repo: Path, file_path: Path) -> dict:
       other class the field is ignored. When the document has finished jobs and its review settings cannot be read,
       the call is refused with `ValueError` before anything is written: no job is consumed and the next pass
       retries; such settings are never read as "not a report".
+    - A `validation` job with outcome `edited` or `empty` lands like any other section job when its
+      `validation_verdict` is absent or `fix-document`. `fix-source` lands only when its request carries
+      `may_fix_source: true`, its outcome is `edited` and its section holds a finding. Any other value, and
+      `fix-source` without those, is a job whose result cannot be applied: its reason names the field. On any other
+      mode the field is ignored.
+    - The section of each applied `validation` job joins the document's `source_sections` job marker when its
+      verdict is `fix-source` and leaves it otherwise; the sections of validators that did not land keep their
+      place. The marker holds the section ids sorted and joined by single spaces, and is cleared when none is left.
     - A job whose result cannot be applied is, when the call returns, consumed and named under `failed` with its
       reason, and nothing of its result is in the document. When the call raises instead, the jobs of this kind
       not yet consumed stay finished, are not listed under `failed`, and the next pass reports them.
@@ -1338,9 +1697,11 @@ def collect_for_file(repo: Path, file_path: Path) -> dict:
   # A job whose attachment name cannot be encoded as a file name is unappliable and retired under `failed`, and
   # NEVER stops the call.
 
-  # git is asked once, before anything is written, which files an attachment may replace it can give back;
-  # each job is then judged by the answer for its own attachments
-  dirty, tracked, asked = _read_attachment_states(repo, rel_folder, candidates)
+  # where each main writer's attachments land is decided once, before anything is written; git is then asked
+  # once which files an attachment may replace it can give back, and each job is judged by the answer for its own
+  # attachments
+  placements = _read_placements(candidates, file_path)
+  dirty, tracked, asked = _read_attachment_states(repo, rel_folder, placements)
 
   # the document text accumulates payloads across the batch; `steps` keeps, per applied job in order, what
   # the text was before it and what it wrote beside the document
@@ -1365,6 +1726,9 @@ def collect_for_file(repo: Path, file_path: Path) -> dict:
   # write stores
   is_report = bool(candidates) and _is_report_document(file_path)
   verdict: str | None = None
+
+  # the verdicts the applied validators gave, by section: whether each asked for its own document to be fixed
+  source_verdicts: dict[str, bool] = {}
 
   # Contract:
   # A main writer's finished job (outcome `edited` or `empty`) MUST NOT land when the document's `dispatch_sha`
@@ -1421,6 +1785,7 @@ def collect_for_file(repo: Path, file_path: Path) -> dict:
 
       # what the job is: whether its outcome is one the landing consumes, and whether a main writer gave it
       job_verdict: str | None = None
+      job_source: tuple[str, bool] | None = None
       is_consumable = response.get(JobKey.OUTCOME) in (Outcome.EDITED, Outcome.EMPTY)
       is_main_job = is_consumable and request.get(JobKey.MODE) == Phase.MAIN
 
@@ -1440,17 +1805,39 @@ def collect_for_file(repo: Path, file_path: Path) -> dict:
           continue
         job_verdict = response[JobKey.PLAN_VERDICT]
 
+      # Contract:
+      # A validator's job that will be consumed lands like any other section job when its `validation_verdict` is
+      # absent or `fix-document`; `fix-source` lands only when its request carries `may_fix_source: true`, its
+      # outcome is `edited` and its section holds a finding. Any other value, and `fix-source` without those,
+      # retires the job under `failed` with a reason naming the field, and nothing of it lands. On any other mode
+      # the field is ignored.
+
+      # a validator says whose document must change, and a verdict it may not give lands nothing
+      if is_consumable and request.get(JobKey.MODE) == Bucket.VALIDATION:
+        reason = _validation_verdict_failure(jdir, request, response, file_path)
+        # guard: an unknown or unallowed verdict retires the job as failed, and nothing of it lands
+        if reason is not None:
+          sys.stderr.write(f"collect-job: {jdir}: {reason}\n")
+          failed.append(( jdir, reason ))
+          continue
+        job_source = (
+            str(request.get(JobKey.SECTION_ID)),
+            response.get(JobKey.VALIDATION_VERDICT) == ValidationVerdictKind.FIX_SOURCE,
+        )
+
       # an `empty` writer finished with nothing to change — count it for consumption as-is
       if response.get(JobKey.OUTCOME) == Outcome.EMPTY:
-        steps.append(_Step(jdir, text, {}, []))
+        steps.append(_Step(jdir, text, {}, [], []))
         verdict = job_verdict or verdict
+        source_verdicts.update([ job_source ] if job_source else [])
         continue
-      outcome_applied = _apply_one_job(text, jdir, request, response, file_path, ending)
+      outcome_applied = _apply_one_job(text, jdir, request, response, file_path, ending, placements.get(jdir))
 
-      # the attachments are read here, inside the boundary: one that cannot be read right now leaves the
-      # job queued like any other unreadable bundle file
+      # the attachments are read here, inside the boundary, by the place each takes: one that cannot be read right
+      # now leaves the job queued like any other unreadable bundle file
       payloads = {
-          name: (jdir / _RESULT_DIR / name).read_bytes() for name in (outcome_applied[1] if outcome_applied else ())
+          place: (jdir / _RESULT_DIR / name).read_bytes()
+          for name, place in (outcome_applied[1] if outcome_applied else {}).items()
       }
     except OSError as error:
 
@@ -1492,14 +1879,14 @@ def collect_for_file(repo: Path, file_path: Path) -> dict:
     # guard: an attachment path git was never asked about (the job's files could not be read ahead of the
     # landing) says nothing about what lies there now; the job is held back, unconsumed and unreported under
     # `failed`, for a later pass that can ask
-    unasked = sorted(path for name in payloads if (path := (rel_folder / name).as_posix()) not in asked)
+    unasked = sorted(path for place in payloads if (path := (rel_folder / place).as_posix()) not in asked)
     if unasked:
       sys.stderr.write(f"collect-job: {jdir}: {_UNASKED_ATTACHMENT_REASON}: {', '.join(unasked)}\n")
       continue
 
     # a job that passed every other check is refused here when an attachment of it would replace a file git
     # cannot give back: nothing of it is written, and the job is retired with the paths as its reason
-    lost = sorted(path for name in payloads if (path := (rel_folder / name).as_posix()) in dirty)
+    lost = sorted(path for place in payloads if (path := (rel_folder / place).as_posix()) in dirty)
     if lost:
       sys.stderr.write(f"collect-job: {jdir}: {_DIRTY_ATTACHMENT_REASON}: {', '.join(lost)}\n")
       failed.append(( jdir, f"{_DIRTY_ATTACHMENT_REASON}: {', '.join(lost)}" ))
@@ -1513,8 +1900,10 @@ def collect_for_file(repo: Path, file_path: Path) -> dict:
     # One exception: when that undo itself cannot put every attachment back, the rule on an attachment that cannot
     # be put back states what holds, and the job is then NOT retired in that call.
 
-    # the attachments ride the document: each lands beside it under its declared basename, and a job
-    # whose attachment cannot be written is this job's own failure, with nothing of it left behind
+    # the attachments ride the document: each lands at its place in or under the document's folder, and a job
+    # whose attachment cannot be written is this job's own failure, with nothing of it left behind, the folders
+    # its landing created included
+    created = _missing_folders(file_path.parent, payloads)
     try:
       _land_attachments(payloads, file_path.parent)
     except OSError as error:
@@ -1523,7 +1912,7 @@ def collect_for_file(repo: Path, file_path: Path) -> dict:
       # the job's attachments go back to what the earlier jobs of this call left; a job whose attachment
       # cannot be put back is not retired, so the failure stays visible and a later pass meets the job again
       if _restore_attachments(
-          repo, file_path.parent, list(payloads), [ done.written for done in steps ], tracked,
+          repo, file_path.parent, list(payloads), [ done.written for done in steps ], tracked, created,
       ):
         failed.append(( jdir, f"{_UNLANDED_ATTACHMENT_REASON}: {type(error).__name__}: {error}" ))
       else:
@@ -1533,10 +1922,11 @@ def collect_for_file(repo: Path, file_path: Path) -> dict:
 
     # the whole result is on disk or in hand now, so the job's text joins the batch; what the document
     # held before this job, and what the job wrote beside it, is kept so the job can be taken out again
-    landed = [ str(rel_folder / name) for name in payloads ]
-    steps.append(_Step(jdir, text, payloads, landed))
+    landed = [ (rel_folder / place).as_posix() for place in payloads ]
+    steps.append(_Step(jdir, text, payloads, landed, created))
     text = outcome_applied[0]
     verdict = job_verdict or verdict
+    source_verdicts.update([ job_source ] if job_source else [])
 
   # nothing landed — the document stays exactly as found, and the unappliable jobs are retired:
   # left unconsumed they would be counted as finished work by every later sweep
@@ -1609,6 +1999,11 @@ def collect_for_file(repo: Path, file_path: Path) -> dict:
   # A document that is itself outside the repository is not landed at all.
 
   # Contract:
+  # The section of each applied validator's job joins the document's `source_sections` marker when its verdict is
+  # `fix-source`, and leaves it otherwise; the sections of validators that did not land keep their place. The
+  # marker holds the section ids sorted and joined by single spaces, and is cleared when none is left.
+
+  # Contract:
   # The plan verdict of the last applied main-writer job of a report-class document is stored as the document's
   # `verdict` job marker under the document's repository root, whatever repository the collect was given; when the
   # collect's repository is that root, the verdict is stored in the same write that clears `active_job`. A batch
@@ -1623,10 +2018,11 @@ def collect_for_file(repo: Path, file_path: Path) -> dict:
     # write
     markers: dict[str, str | None] = { JobMarker.ACTIVE_JOB: None }
     verdict_repo = _finalize.query_repo_root_for(file_path)
-    if verdict is not None and verdict_repo.resolve() == repo.resolve():
-      markers[JobMarker.VERDICT] = verdict
-    elif verdict is not None:
-      _job_markers.update(verdict_repo, file_path, { JobMarker.VERDICT: verdict })
+    verdicts = _cycle_verdict_markers(verdict_repo, file_path, verdict, source_verdicts)
+    if verdict_repo.resolve() == repo.resolve():
+      markers.update(verdicts)
+    elif verdicts:
+      _job_markers.update(verdict_repo, file_path, verdicts)
     _job_markers.update(repo, file_path, markers)
     if text != original:
       _atomic_io.write_text_atomic(file_path, text)
@@ -1635,7 +2031,8 @@ def collect_for_file(repo: Path, file_path: Path) -> dict:
     if not is_written:
       # nothing of this pass stays beside the document either
       _restore_attachments(
-          repo, file_path.parent, list(dict.fromkeys(name for step in steps for name in step.written)), [], tracked,
+          repo, file_path.parent, list(dict.fromkeys(place for step in steps for place in step.written)), [],
+          tracked, [ folder for step in steps for folder in step.created ],
       )
 
   # Contract:
@@ -1712,8 +2109,9 @@ def collect_for_file(repo: Path, file_path: Path) -> dict:
       # the text no longer points at them, so their attachments go back to what the consumed jobs left; jobs
       # whose attachment could not be put back are named as left unfinished
       elif not _restore_attachments(
-          repo, file_path.parent, list(dict.fromkeys(name for later in steps[index:] for name in later.written)),
+          repo, file_path.parent, list(dict.fromkeys(place for later in steps[index:] for place in later.written)),
           [ done.written for done in steps[:index] ], tracked,
+          [ folder for later in steps[index:] for folder in later.created ],
       ):
         error.summary[_UNFINISHED] = unfinished + left
       raise

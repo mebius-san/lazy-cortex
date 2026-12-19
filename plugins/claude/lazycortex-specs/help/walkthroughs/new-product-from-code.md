@@ -1,7 +1,7 @@
 ---
 chapter_type: walkthrough
-summary: Register a product bound to existing code, generate vision/design/tech docs from source, then gap-scan for anything missed.
-last_regen: 2026-12-11
+summary: "Register a product bound to existing code, generate vision/design/tech docs from source, then gap-scan for anything missed."
+last_regen: 2026-12-17
 diagram_spec:
   anchor: "How the skills hand off"
   request: "Sequence diagram showing the three-skill journey: operator runs lazy-spec.product-config to register the product and write settings, then runs lazy-spec.create-from-code to scan source and produce vision + design + tech docs (and scaffold any candidate features), then runs lazy-spec.coverage to gap-scan the code against the spec tree and materialize anything missed; show the operator, each skill, and the spec vault as actors, with the key handoff points between them."
@@ -10,8 +10,8 @@ source_skills:
   - lazy-spec.create-from-code
   - lazy-spec.create-feature
   - lazy-spec.coverage
-source_sha: d7166ec8856175262fd57a236aef2a75dba43358
-surface_sha: 8225f250cca5ee58efd3efc8a4ce0f081292e9180aed52fca163ddb506c4bda9
+source_sha: e4f18d4bd21b14b0b6e7514297c96e4e6e4eeb90
+surface_sha: 16992acedc4ea35ac4cb3dbb64493dd72f2d1ee32c07ae431f50d9adb397fcff
 ---
 # How do I get specs for a codebase that already exists?
 

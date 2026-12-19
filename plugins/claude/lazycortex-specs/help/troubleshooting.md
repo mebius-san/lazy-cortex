@@ -1,7 +1,7 @@
 ---
 chapter_type: troubleshooting
 summary: "Common failure modes across lazycortex-specs skills — symptoms, likely causes, and targeted fixes."
-last_regen: 2026-12-11
+last_regen: 2026-12-17
 no_diagram: true
 source_skills:
   - lazy-spec.add-asset-type
@@ -23,8 +23,8 @@ source_skills:
   - lazy-spec.sync-with-code
   - lazy-spec.upstream-run
   - lazy-spec.audit
-source_sha: 5a2ea297b6bab51775fbbedab0cece3d8fd183c4
-surface_sha: 411469c7abcdaaca2185036ce801af856602237c0fd0b497e34415ee5efed0a7
+source_sha: 01ded9c03e2dfbe64c90c91b412bd5836862fbb9
+surface_sha: b866f18ba860fdf83af0ac34adc3b69d58e117731906bd3c113cfb180d4e2220
 ---
 # Troubleshooting
 
@@ -696,7 +696,17 @@ surface_sha: 411469c7abcdaaca2185036ce801af856602237c0fd0b497e34415ee5efed0a7
 
 **Likely cause**: Per-file stage now resolves purely from the document's declared type, never from its filename or path — an untyped document (usually predating the type-declaration model, or a hand-created file) has no type key to resolve.
 
-**Fix**: Run `"${LAZYCORTEX_PYTHON:-python3}" <specs-cli> doc-type backfill` to type every document in the catalog that's missing the key, or add `spec_doc_type` to that one document by hand, then re-invoke `/lazy-spec.set-stage`.
+**Fix**: Run `"${LAZYCORTEX_PYTHON:-python3}" <specs-cli> doc-type backfill` to type every document in the catalog that's missing the key, or add `spec_doc_type` to that one document by hand, then re-invoke `/lazy-spec.set-stage`. If the backfill lists the document under `refused`, see the next entry.
+
+---
+
+## `doc-type backfill` lists a document under `refused`
+
+**Symptom**: The backfill, or the `backfilled` step of `/lazy-spec.install`, ends with `refused: <N>` and names a document's `path` with a `reason`; that document still has no `spec_doc_type`.
+
+**Likely cause**: The backfill types a document from its `spec_role` and from the place it sits in: the content root, a product root, an asset folder (which holds only the roles its asset type holds), or a release folder. A document whose role names no type in that place is deliberately left untouched instead of being typed by guess.
+
+**Fix**: Either move the file to a place its role is legal in, or write its `spec_doc_type` by hand, then re-run the backfill. The report names each refused document and its reason.
 
 ---
 

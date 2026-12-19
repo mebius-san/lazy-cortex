@@ -13,6 +13,16 @@
     },
     {
       "when": {
+        "frontmatter.spec_signal": "stopped"
+      },
+      "resolve": {
+        "iconName": "{{frontmatter.iconize_icon}}",
+        "iconColor": "#fca5a5"
+      },
+      "priority": 648
+    },
+    {
+      "when": {
         "frontmatter.spec_upstream_fetch_status": "failing"
       },
       "resolve": {
@@ -95,6 +105,16 @@
     },
     {
       "when": {
+        "frontmatter.spec_signal": "waits-operator"
+      },
+      "resolve": {
+        "iconName": "{{frontmatter.iconize_icon}}",
+        "iconColor": "#fdba74"
+      },
+      "priority": 414
+    },
+    {
+      "when": {
         "frontmatter.spec_role": "status",
         "frontmatter.spec_state": "in-review"
       },
@@ -103,6 +123,16 @@
         "iconColor": "#93c5fd"
       },
       "priority": 335
+    },
+    {
+      "when": {
+        "frontmatter.spec_signal": "in-progress"
+      },
+      "resolve": {
+        "iconName": "{{frontmatter.iconize_icon}}",
+        "iconColor": "#93c5fd"
+      },
+      "priority": 334
     },
     {
       "when": {
@@ -304,6 +334,16 @@
         "iconColor": "#86efac"
       },
       "priority": 211
+    },
+    {
+      "when": {
+        "frontmatter.spec_signal": "ready"
+      },
+      "resolve": {
+        "iconName": "{{frontmatter.iconize_icon}}",
+        "iconColor": "#86efac"
+      },
+      "priority": 210
     },
     {
       "when": {

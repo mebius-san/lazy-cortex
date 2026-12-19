@@ -122,7 +122,7 @@ What the review judges:
 - whether two files that do the same job are written the same way;
 - whether the change removed, reworded or moved a marker comment that was there before it, switched off or narrowed a check (an `exclude` entry, an extra allowed language, a raised line limit), or added a waiver where the markup could be fixed instead.
 
-The process obligations of the canon — run `chk-html` after every task and before every commit, pass `-q`, bring a touched file fully clean, never run djLint by hand, dispatch the writer agents for knowledge blocks, finish a unit of work with the review — bind whoever does the work. No run of a tool can see them; `/lazy-html.check-style` walks them step by step, and the reviewer reports a diff that shows one broken.
+The process obligations of the canon — run `chk-html` after every task and before every commit, pass `-q`, leave the whole project clean, never run djLint by hand, dispatch the writer agents for knowledge blocks, finish a unit of work with the review — bind whoever does the work. No run of a tool can see them; `/lazy-html.check-style` walks them step by step, and the reviewer reports a diff that shows one broken.
 
 ## Rule set of the `djl` phase
 

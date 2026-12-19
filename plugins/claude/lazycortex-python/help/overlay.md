@@ -1,7 +1,7 @@
 ---
 chapter_type: block
 summary: "Project-specific guideline files in docs/guidelines/python/ plus [tool.pcf] declarations in pyproject.toml let you extend the project-neutral canon per repo."
-last_regen: 2026-12-11
+last_regen: 2026-12-17
 no_diagram: true
 source_skills:
   - lazy-python.install
@@ -10,8 +10,8 @@ source_skills:
   - lazy-python.comment-guidelines
   - lazy-python.testing-guidelines
   - lazy-python.guidelines-index
-source_sha: f3c5e847bd04faceb1212f2052d833b1f26a9cab
-surface_sha: faa762305abbb03b562e458affb0b7e1acd48cfc071e4f92d6b3548d9d576a7e
+source_sha: f868c71810e559dea3f7a0f6641eeb445aa13e5e
+surface_sha: f42fc8337be5c867dc9b5ab0f8acf5a1208f73bcd04cf20805e4a4566495872e
 ---
 # Per-repo overlay guidelines
 
@@ -48,7 +48,7 @@ The overlay lives in four files, one per stub topic:
 
 The practical workflow: fill in the overlay stub for the topic you care about, add any matching `[tool.pcf]` declaration to `pyproject.toml` if the rule is mechanical, then dispatch the relevant writer or reviewer agent (see the agents block article for their full dispatch discipline). The agent picks up your additions immediately — no flag, no re-install, no changes to the prompt. If you later tighten or extend a rule, re-run the agent against the affected files; it re-reads the overlay on every dispatch and its output will reflect the updated spec.
 
-**Overlay cannot loosen the failing-test policy.** `/lazy-python.install` mirrors the plugin's rules, including `lazy-python.failing-tests`, into `.claude/rules/`. It says that a failing test is judged before it is fixed (code wrong, or test outdated), that what a test asserts changes only with your explicit yes naming the test, and that no test is taken out of the run (deselecting, ignoring, narrowing collection, new skip or xfail markers) without that yes. It is plugin-owned and refreshed on every install; your `docs/guidelines/python/` files add project conventions around it and do not replace it.
+**Overlay cannot loosen the failing-test policy.** `/lazy-python.install` mirrors the plugin's rules, including `lazy-python.failing-tests`, into `.claude/rules/`. It says that a failing test is judged before it is fixed (code wrong, or test outdated); that a unit test may be strengthened freely (a stricter assertion, a new case) but weakened only on a named ground (a behaviour change you approved, an approved plan that names the change, or a contract or consumer the test checks), the ground being recorded with the edit; that a test marked `DO NOT RELAX` or `INSTANT FAIL` changes only with your explicit yes naming the test; and that no test is taken out of the run (deselecting, ignoring, narrowing collection, new skip or xfail markers) without that yes. It is plugin-owned and refreshed on every install; your `docs/guidelines/python/` files add project conventions around it and do not replace it.
 
 Neither writer agent requires the overlay to be present. When `docs/guidelines/python/` does not exist or a topic file is missing, the writer proceeds with the project-neutral canon alone. The reviewer agent behaves the same way — an empty or missing `docs/guidelines/python/` tree just means its `overlay` guideline layer is empty, and it reviews against canon only. The stubs created by `/lazy-python.install` Step 5 are intentionally minimal — add only what differs from the canon.
 
@@ -72,7 +72,7 @@ This follows the same File-sync policy `/lazy-python.install` applies to every a
 **Two overlay mechanisms, not one.** Docstring conventions split across two places depending on whether the rule is mechanical or prose:
 
 - **`docs/guidelines/python/documenting_guidelines.md`** — the content rules for any extra section you register (what belongs in it, how to phrase it) and any narrative conventions the checker can't enforce mechanically.
-- **`pyproject.toml` `[tool.pcf]`** — the mechanical declarations that the checker and the writer agent both need to parse: `extra_docstring_sections` (section name, list style, order anchor, optional `ref_exempt` flag for sections whose body carries `# ref:` lines), `d2_exempt_marker_attrs` (class attribute names whose declaration exempts a class from the private-attributes-in-Attributes check), `d2_exempt_attr_names` (private labels allowed in any class's `Attributes` section), `private_name_allowlist` (private identifiers tolerated in docstring narrative), `banned_docstring_phrases` (substrings that may never appear anywhere in a docstring body, matched case-sensitively; the template ships a starter list you extend with phrases that have no legitimate reading in your vocabulary), `allowed_languages` (the scripts the comment-and-docstring language check admits; the template ships `["english"]`), and `spec_link_paths` (the project's spec directories, for example `["docs/specs/"]`; see below). The shipped `pyproject-defaults.toml` template ships `extra_docstring_sections`, `d2_exempt_marker_attrs`, and `private_name_allowlist` as commented-out examples under `[tool.pcf]`, while `banned_docstring_phrases` and `allowed_languages` are active there; `d2_exempt_attr_names` is a recognised key you add yourself.
+- **`pyproject.toml` `[tool.pcf]`** — the mechanical declarations that the checker and the writer agent both need to parse: `extra_docstring_sections` (section name, list style, order anchor, optional `ref_exempt` flag for sections whose body carries `# ref:` lines), `d2_exempt_marker_attrs` (class attribute names whose declaration exempts a class from the private-attributes-in-Attributes check), `d2_exempt_attr_names` (private labels allowed in any class's `Attributes` section), `private_name_allowlist` (private identifiers tolerated in docstring narrative), `banned_docstring_phrases` (substrings that may never appear anywhere in a docstring body, matched case-sensitively; the template ships a starter list you extend with phrases that have no legitimate reading in your vocabulary), `allowed_languages` (the scripts the comment-and-docstring language check admits; the template ships `["english"]`), `spec_link_paths` (the project's spec directories, for example `["docs/specs/"]`; see below), and `init_export_style` (the package-init export layouts your project allows, a list drawn from `"wildcard"` and `"explicit"`; the template ships it as a commented-out example, and with the key absent both layouts pass). The shipped `pyproject-defaults.toml` template ships `extra_docstring_sections`, `d2_exempt_marker_attrs`, and `private_name_allowlist` as commented-out examples under `[tool.pcf]`, while `banned_docstring_phrases` and `allowed_languages` are active there; `d2_exempt_attr_names` is a recognised key you add yourself.
 
 `spec_link_paths` is opt-in: absent or empty, the `spec-link` check is off and nothing is assumed. When you list your spec directories, `chk-py` reports every path to a `.md` file under one of them that appears in a comment or a docstring, one finding per path. A directory matches as the whole start of the path, with or without its trailing slash; string literals are never scanned, and the `<path>#D-NNN` token of a `Decision:` marker passes. Code whose subject is spec paths can set `spec_link_paths = []` in `[tool.pcf.overrides]` for its own paths. A mention of a spec in words, without a path, stays the review phase's call.
 

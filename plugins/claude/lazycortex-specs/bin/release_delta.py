@@ -64,7 +64,7 @@ _ENCODING = "utf-8"
 _MD_SUFFIX = ".md"
 _SPEC_PATH_KEY = "spec_path"
 # The one shipped type whose delta entry waits for its cascade into the targets' designs
-_CHANGE_ASSET_TYPE = "change"
+CHANGE_ASSET_TYPE = "change"
 
 # Exclusion reasons
 REASON_CASCADE = "cascade-pending"
@@ -263,7 +263,7 @@ def _read_asset_verdict(repo: Path, owner_root: Path, note: Path, *,
   )
 
   # a change ships only once its delta is folded into the targets' designs; until then it is held back
-  if base == _CHANGE_ASSET_TYPE and not _is_true(fm_values, SpecCascadeKey.DONE):
+  if base == CHANGE_ASSET_TYPE and not _is_true(fm_values, SpecCascadeKey.DONE):
     return None, DeltaEntry(entry.note, entry.token, entry.asset_type, REASON_CASCADE)
   return entry, None
 

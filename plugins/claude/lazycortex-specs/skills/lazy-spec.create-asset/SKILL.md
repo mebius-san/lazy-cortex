@@ -150,11 +150,12 @@ On success the primitive prints a JSON object to stdout:
   "folder": "specs/<spec_path>/<asset-folder>/<slug>",
   "folder_note": "specs/<spec_path>/<asset-folder>/<slug>/<slug>.md",
   "docs": [{"file": "...design.md", "stage": "draft"}],
-  "group_note": "specs/<spec_path>/<asset-folder>/<asset-folder>.md"
+  "group_note": "specs/<spec_path>/<asset-folder>/<asset-folder>.md",
+  "containers": ["specs/<spec_path>/<asset-folder>/<asset-folder>.md"]
 }
 ```
 
-The `folder`, `folder_note`, and `group_note` fields are **repo-root-relative** (they include the vault-root prefix, e.g. `specs/`). `group_note` is an empty string when nothing was seeded (the group note already existed, the asset nested inside another asset, or it landed at the product root); when non-empty, the caller MUST fold the path into its commit pathspec — a seeded note left untracked halts the runtime daemon's clean-tree check. Consumers that need to open a file use `<repo-root>/<folder>`; a wikilink to the asset takes the content-root-relative short form (vault-root prefix omitted) while that form is unique, else the vault form — `${CLAUDE_PLUGIN_ROOT}/references/lazy-spec.file-roles-protocol.md` § Wikilinks.
+The `folder`, `folder_note`, `group_note` and `containers` fields are **repo-root-relative** (they include the vault-root prefix, e.g. `specs/`). `group_note` is an empty string when nothing was seeded (the group note already existed, the asset nested inside another asset, or it landed at the product root); when non-empty, the caller MUST fold the path into its commit pathspec — a seeded note left untracked halts the runtime daemon's clean-tree check. `containers` lists every container note above the new asset that the scaffold wrote or recounted (the seeded group note included), so the new asset is counted there at once; the caller MUST fold each into its commit pathspec too — a recounted note left dirty halts the same check. Consumers that need to open a file use `<repo-root>/<folder>`; a wikilink to the asset takes the content-root-relative short form (vault-root prefix omitted) while that form is unique, else the vault form — `${CLAUDE_PLUGIN_ROOT}/references/lazy-spec.file-roles-protocol.md` § Wikilinks.
 
 On `outcome: error` (logical failure — folder exists, unknown product, missing template, etc.) propagate the JSON to the caller and abort; do NOT improvise the scaffold inline. Emit outcome word: `scaffolded:<N>` where N is the doc count, or `refused:<error.category>`.
 
@@ -169,10 +170,10 @@ Otherwise author the asset's `# Summary` précis: 1–2 phrases capturing the fe
 Commit the folder-note together with everything the scaffold seeded, through the verb:
 
 ```
-Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-specs" commit-note <folder_note> --subject "docs(<slug>): author précis" [--path <group_note>] --path <doc> [--path <doc> ...])
+Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-specs" commit-note <folder_note> --subject "docs(<slug>): author précis" [--path <container> ...] --path <doc> [--path <doc> ...])
 ```
 
-Pass `--path <group_note>` whenever the scaffold's JSON reported a non-empty one, and one `--path` per `docs[].file` it reported, so the asset enters history whole — a seeded file left out stays untracked and halts the runtime daemon's clean-tree check. The verb commits by explicit pathspec and leaves the operator's index untouched.
+Pass one `--path` per entry of the scaffold's `containers` (it already names a seeded `group_note`), and one `--path` per `docs[].file` it reported, so the asset enters history whole — a seeded file left out stays untracked and halts the runtime daemon's clean-tree check. The verb commits by explicit pathspec and leaves the operator's index untouched.
 
 Outcome: `precis-authored` or `skipped-empty-mode`.
 

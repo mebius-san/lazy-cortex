@@ -246,7 +246,7 @@ _venv_interpreter_ok() {
 # Create or update <venv> to the project's requirements plus the checker tools, then
 # record the requirement stamp. Refuses in protected mode; never runs without uv.
 _cfg_venv() {
-  local venv="$1" python args_text arg verdict
+  local venv="$1" python args_text arg verdict pth_status
   local -a install_args
 
   # guard: protected mode installs nothing, whoever asks
@@ -291,6 +291,14 @@ _cfg_venv() {
   done <<< "${args_text}"
   echo "[lazy-python] installing project requirements and checker tools into ${venv}..." >&2
   uv pip install --quiet --python "${python}" "${install_args[@]}" >&2 || return 1
+
+  # bytecode: a .pth file sets the venv interpreter's bytecode prefix, so no run of it writes next to the code;
+  # a venv with no package directory has no place for it (exit 1), and only a failed write (exit 2) stops here
+  pth_status=0
+  "${python}" -I "${_lazy_py_bin}/bytecode_pth.py" write "${venv}" >/dev/null || pth_status=$?
+  if [ "${pth_status}" -gt 1 ]; then
+    return 1
+  fi
 
   # stamp: only a fully configured venv records the inputs it was configured against
   _venv_spec "${venv}" stamp || return 1

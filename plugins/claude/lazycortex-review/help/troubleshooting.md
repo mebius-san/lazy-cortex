@@ -1,7 +1,7 @@
 ---
 chapter_type: troubleshooting
 summary: Common failure modes across lazycortex-review skills — symptoms, likely causes, and fixes.
-last_regen: 2026-12-09
+last_regen: 2026-12-17
 diagram_spec:
   anchor: "Diagnostic flowchart"
   request: "Decision tree routing on observed symptom. Top-level branches: install/bootstrap failures (settings missing, permission error, malformed JSON), configure failures (audit FAIL after wizard, section-id loop), start/submit problems (file not opted in, no-op on re-run when unexpected), status reporting nothing useful, stop/resume confusion, finalize blocked or partial, audit FAIL findings. Each leaf names the troubleshooting entry that resolves it."
@@ -15,8 +15,8 @@ source_skills:
   - lazy-review.stop
   - lazy-review.finalize
   - lazy-review.audit
-source_sha: 024af779251e83869b777c027977b1dcaafe82c0
-surface_sha: 908d3913aa39180c97d78830da5538791c33711a56432627607c790b88b3d820
+source_sha: 01ded9c03e2dfbe64c90c91b412bd5836862fbb9
+surface_sha: ffbec7478f53f44c7082c751fe4b963b30dffa283b1e5acda2502384776e9577
 ---
 # Troubleshooting
 

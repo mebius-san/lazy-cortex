@@ -28,6 +28,8 @@ import re
 from pathlib import Path
 
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
+from json_canon import render_canonical_json, write_canonical_json  # pylint: disable=import-error
+# waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 import runtime_state  # pylint: disable=import-error
 
 from typing import TYPE_CHECKING
@@ -37,12 +39,8 @@ if TYPE_CHECKING:
 
 # An MCP tool name, the only shape the permission-edit verb writes.
 _MCP_NAME = re.compile(r"mcp__[A-Za-z0-9_-]+__[A-Za-z0-9_-]+")
-# The first indented line of a JSON document, whose leading whitespace is the file's indent unit.
-_INDENTED_LINE = re.compile(r"\n([ \t]+)\S")
 # A `\uXXXX` escape, the mark of a file that spells non-ASCII text as escapes.
 _UNICODE_ESCAPE = re.compile(r"\\u[0-9a-fA-F]{4}")
-# The indent a settings file the permission edit creates is written with.
-_NEW_FILE_INDENT = 2
 
 
 
@@ -220,7 +218,7 @@ def ensure_permission_allow(settings_path: Path, pattern: str) -> str:
 
   # the pattern joins the end of the allow list and the file is rewritten
   allow.append(pattern)
-  runtime_state.atomic_write_text(settings_path, json.dumps(data, indent = 2) + "\n")
+  write_canonical_json(settings_path, data)
   return _Outcome.ADDED
 
 
@@ -285,45 +283,31 @@ def cmd_permission_allow(argv: list[str]) -> int:
 
 def render_like(data: dict, original: str | None) -> str:
   """
-  Render a settings object in the layout of the text it was read from.
+  Render a settings object as the text to write over an existing settings file.
 
   Guarantees:
-    - An existing file's layout is kept: its indent unit (a one-line file stays on one line, compact if it was),
-      the order of its keys as given in `data`, its spelling of non-ASCII text (raw unless the file only uses
-      unicode escapes) and whether it ends with a newline.
-    - A file that does not exist yet (`original` is `None`) is rendered with a two-space indent and a trailing
-      newline.
+    - The text is always in the canonical JSON layout, never in the layout of the existing file, with the key
+      order given in `data`.
+    - Only the spelling of non-ASCII text follows the existing file: raw, unless the file holds only unicode
+      escapes.
+    - A file that does not exist yet gets unicode escapes.
 
   Args:
-    data: Settings object to render.
-    original: Text of the file as it was read, or `None` for a file that does not exist yet.
+    data: The settings object to render.
+    original: The current text of the settings file, or `None` when the file does not exist yet.
 
   Returns:
-    The JSON text, with the original's indent unit, its spelling of non-ASCII text and its trailing newline;
-    a new file gets a two-space indent and a trailing newline.
+    The canonical text of `data`, ending with one newline.
   """
 
   # Contract:
-  # The rendered text keeps the layout of an existing file: its indent unit (a one-line file stays on one line,
-  # compact if it was), the order of its keys as given in `data`, its spelling of non-ASCII text (raw, unless
-  # the file only uses unicode escapes) and whether it ends with a newline. A file that does not exist yet
-  # (`original` is `None`) is rendered with a two-space indent and a trailing newline.
-
-  # a file the edit creates has no layout of its own to keep, so it takes the default one
-  if original is None:
-    return json.dumps(data, indent = _NEW_FILE_INDENT) + "\n"
-
-  # the indent unit is the leading whitespace of the first indented line; a one-line file stays on one line,
-  # compact when it carries no space after its separators
-  indent_match = _INDENTED_LINE.search(original)
-  indent = indent_match.group(1) if indent_match else None
-  compact = indent is None and ": " not in original and ", " not in original
-  separators = ( ",", ":" ) if compact else None
+  # The rendered text is always in the canonical JSON layout, never in the layout of `original`, with the key
+  # order given in `data`. Only the spelling of non-ASCII text follows the existing file: raw, unless the file
+  # holds only unicode escapes. A file that does not exist yet (`original` is `None`) gets escapes.
 
   # non-ASCII text stays as the file spells it: escaped only when the file escapes it and holds none raw
-  escaped = bool(_UNICODE_ESCAPE.search(original)) and original.isascii()
-  newline = "\n" if original.endswith("\n") else ""
-  return json.dumps(data, indent = indent, ensure_ascii = escaped, separators = separators) + newline
+  escaped = original is None or ( bool(_UNICODE_ESCAPE.search(original)) and original.isascii() )
+  return render_canonical_json(data, ensure_ascii = escaped)
 
 
 def _edit_lists(allow: list[str], ask: list[str], *, add_allow: list[str], add_ask: list[str], remove: list[str],
@@ -382,9 +366,9 @@ def apply_permission_edit(path: Path, *, allow: Sequence[str] = (), ask: Sequenc
     - An `mcp__<server>__<tool>` name left in both lists after a write fails the edit with the error status.
     - Entries that are not `mcp__<server>__<tool>` names never fail the edit and are never touched.
     - A call that changes nothing, or a dry run, writes nothing.
-    - A rewritten existing file keeps its own layout: indent unit (a one-line file stays on one line, compact if it
-      was), key order, spelling of non-ASCII text (raw unless the file only uses unicode escapes) and trailing
-      newline. A file the edit creates gets a two-space indent and a trailing newline.
+    - A written file is in the canonical JSON layout whatever layout it had before, and keeps its key order. Only
+      the spelling of non-ASCII text follows an existing file: raw unless the file holds only unicode escapes. A
+      file the edit creates gets escapes.
 
   Args:
     path: Settings file to edit; a missing one is created by a real change.
@@ -421,10 +405,9 @@ def apply_permission_edit(path: Path, *, allow: Sequence[str] = (), ask: Sequenc
   # A call that changes nothing, and a dry run, write nothing.
 
   # Contract:
-  # An edit that rewrites an existing settings file keeps that file's own layout: its indent unit (spaces or tabs;
-  # a one-line file stays on one line, compact when it had no spaces after separators), the order of its keys,
-  # its spelling of non-ASCII text (raw, unless the file only uses unicode escapes) and whether it ends with
-  # a newline. A file the edit creates is written with a two-space indent and a trailing newline.
+  # An edit that writes a settings file writes it in the canonical JSON layout, whatever layout the file had
+  # before, and keeps the order of its keys. Only the spelling of non-ASCII text follows an existing file: raw,
+  # unless the file holds only unicode escapes; a file the edit creates gets escapes.
 
   # the file is read as it stands; a missing one starts empty and is only created by a real change
   original = path.read_text(encoding = "utf-8") if path.exists() else None

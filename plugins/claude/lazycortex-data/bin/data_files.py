@@ -99,9 +99,13 @@ _MANIFEST_REL = Path(".claude-plugin") / "plugin.json"
 _KEY_PROVIDES = "provides_languages"
 _KEY_EXTENSIONS = "extensions"
 
-# Directories never looked into: dependencies, vendored code, virtual environments, and the service folders of
-# Obsidian and of code editors. Public, so the review and the changed-files verb share one list.
-DROPPED_DIRS = frozenset({ "node_modules", ".venv", "vendor", ".obsidian", ".vscode", ".idea" })
+# Directories never looked into: dependencies, vendored code, virtual environments, the service folders of
+# Obsidian and of code editors, and the service folders of LazyCortex, whose files its own code writes. A project's
+# exclude globs add to this list and never cancel it. Public, so the review and the changed-files verb share one
+# list.
+DROPPED_DIRS = frozenset({
+  "node_modules", ".venv", "vendor", ".obsidian", ".vscode", ".idea", ".state", ".runtime", ".experts", ".logs",
+})
 _GIT_DIR = ".git"
 
 # The program that lists the files of a checkout, and the listing of tracked and untracked files git does not ignore.
@@ -498,12 +502,14 @@ class FileLister:
     # are the files git
     # tracks together with the untracked files it does not ignore; outside a repository, or when git is not
     # installed or cannot list the files, they are every file under the directory. Dependency folders,
-    # vendored code, virtual environments and the settings folders of an Obsidian vault and of code
-    # editors are never checked, wherever they sit inside the project and however they were named; a project
+    # vendored code, virtual environments, the settings folders of an Obsidian vault and of code
+    # editors, and the service folders of LazyCortex, whose files its own code writes, are never checked,
+    # wherever they sit inside the project and however they were named; a project
     # that itself lies inside such a folder keeps its files. A command-line check that names a file inside such a
     # folder stops with an error instead of reporting a run with nothing to check, while a walk of a directory
     # passes such folders over in silence. The project may leave out more paths with its
-    # exclude globs, matched against the path relative to the repository root. Those globs apply to what a
+    # exclude globs, matched against the path relative to the repository root. Those globs add to the list
+    # of folders never checked and never cancel it. They apply to what a
     # directory holds; a file the run names explicitly is checked even when a glob matches it, unless the run
     # is asked to honour the globs for named files too, as the edit hook does. A link to a
     # file counts by its own name and its own place, never by those of the file it points at.

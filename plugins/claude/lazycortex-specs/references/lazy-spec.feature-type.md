@@ -4,7 +4,7 @@ description: Type playbook for feature assets — the design-only definition flo
 ---
 # Feature type playbook — definition, then the release
 
-This document is the coordinator's law for any asset whose status folder-note carries `spec_asset_type: feature`. It covers the whole of a feature's own life: its definition documents and the three gates a feature carries. Everything that turns the approved design into working product — plan, code, data, documentation, tests, deploy — happens in the product's release and belongs to `lazy-spec.release-type.md`; this playbook neither hangs those rows nor knows their conditions.
+This document is the coordinator's law for any asset whose status folder-note carries `spec_asset_type: feature`. It covers the whole of a feature's own life: its definition documents and the three gates a feature carries. Everything that turns the approved design into working product — plan, code, data, documentation, tests, version — happens in the product's release and belongs to `lazy-spec.release-type.md`; this playbook neither hangs those rows nor knows their conditions.
 
 ## What this type is
 

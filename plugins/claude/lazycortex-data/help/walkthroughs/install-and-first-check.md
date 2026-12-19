@@ -1,6 +1,6 @@
 ---
 chapter_type: walkthrough
-summary: Install data-file checking, see what the canon says about the YAML, JSON and TOML files already in the project, and bring one file clean.
+summary: "Install data-file checking, see what the canon says about the YAML, JSON and TOML files already in the project, and bring one file clean."
 diagram_spec:
   anchor: "Journey at a glance"
   request: "Sequence of the first-check journey: /lazy-data.install, then chk-data all -q over the project, then /lazy-data.check-style on one file (manual review, chk-data, guideline review, fixes, re-verify), ending in a clean whole-project run."
@@ -8,7 +8,7 @@ source_skills:
   - lazy-data.install
   - chk
   - lazy-data.check-style
-last_regen: 2026-12-10
+last_regen: 2026-12-17
 source_sha: 792caa2ac9d2cbfb2f2538660f237811a479bfaa
 surface_sha: 05d166711a18b278f27e774ffff6a6ad2714dbdab8b46b9682cfa0994fdf469c
 ---

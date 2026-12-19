@@ -5,8 +5,8 @@ Defining each literal once here means a mistyped name surfaces as an `AttributeE
 silent state corruption in a running worker.
 
 The containers below hold plain `str` constants, not enums, so `value == Container.X` stays a string comparison and
-parsed strings keep matching. The exceptions are `LangId`, `MemberBuildState` and `BuildOutcomeKind`, `StrEnum`
-classes whose members still compare equal to the plain strings.
+parsed strings keep matching. The exceptions are `LangId`, `MemberBuildState` and `BuildOutcomeKind`, `StrEnum` classes
+whose members still compare equal to the plain strings.
 """
 from __future__ import annotations
 
@@ -82,6 +82,7 @@ class ReviewResultValue:
     APPROVED_WITH_CONCERNS: A round that closed accepted, with concerns recorded alongside it.
     SENT_BACK: A report an operator sent back to its writer; withholds acceptance.
     SENT_TO_PLAN: A report an operator sent back to the plan; withholds acceptance.
+    SENT_TO_SOURCE: A plan whose validator sent its own document to be fixed; withholds acceptance.
     ACCEPTED: Both terminal values that count as the document being accepted — a coordinator
       reacting to `SpecKey.REVIEW_RESULT` treats either the same way; only a value outside this
       set (a rejection, or the reopened token) withholds acceptance.
@@ -96,6 +97,9 @@ class ReviewResultValue:
   SENT_BACK = "sent-back"
   # An operator sent a report back to the plan; not an acceptance. Duplicated from review's `ResultValue` likewise.
   SENT_TO_PLAN = "sent-to-plan"
+  # A validator of a plan found the plan right and its own document wrong; not an acceptance. Duplicated from
+  # review's `ResultValue` likewise.
+  SENT_TO_SOURCE = "sent-to-source"
   # Both terminal values that count as the document being accepted — a coordinator reacting to
   # `SpecKey.REVIEW_RESULT` treats either the same way; only a value outside this set (a rejection, or the reopened
   # token) withholds acceptance.
@@ -618,10 +622,6 @@ class HistoryEvent:
     HALTED_CALLOUT: Tail of the persistent `[!failure]` Gates callout the same halt appends.
     JOB_DEAD: A coordinator job died and its marker was cleared.
     REQUEST_PROCESSED: An upstream request reached its processed state.
-    DEPLOYED: A release was deployed to one of the product's targets.
-    DEPLOY_FAILED: A release's deploy command exited non-zero.
-    DEPLOYED_BUILD: A named build of a release was deployed to one of the product's targets.
-    DEPLOY_FAILED_BUILD: A named build's deploy command exited non-zero.
     PUBLISHED: A release was published — its version frozen and its assets released.
     VERSION_SET: An operator set a release's version outright.
     COHERENCE_CHECKED: A coherence check of a document finished and its conflicts were hung.
@@ -642,14 +642,6 @@ class HistoryEvent:
   JOB_DEAD = "job-dead"
   # An upstream request reached its processed state.
   REQUEST_PROCESSED = "request-processed"
-  # A release was deployed to one of the product's targets.
-  DEPLOYED = "deployed"
-  # A release's deploy command exited non-zero.
-  DEPLOY_FAILED = "deploy-failed"
-  # A named build of a release was deployed to one of the product's targets.
-  DEPLOYED_BUILD = "deployed-build"
-  # A named build's deploy command exited non-zero.
-  DEPLOY_FAILED_BUILD = "deploy-failed-build"
   # A release was published — its version frozen and its assets released.
   PUBLISHED = "published"
   # An operator set a release's version outright.
@@ -915,8 +907,8 @@ class GateCheckbox:
   # the only way the test run of a build starts.
   TEST = "Test"
   # Label for the publish checkbox the release coordinator hangs on a release note once its `spec_built` closes —
-  # its tick runs `release-publish` (the production deploy, then every included asset's release and tag, the manifest
-  # and one commit) and never dispatches an expert job, so it never carries an `active_job` entry of its own.
+  # its tick runs `release-publish` (every included asset's release and tag, the manifest and one commit) and never
+  # dispatches an expert job, so it never carries an `active_job` entry of its own.
   PUBLISH = "Publish"
   # Prefix of the parameterised review-launch label — the full label is this prefix followed by the reviewable
   # markdown file's basename. Unlike the fixed labels, its tick opens a review rather than dispatching an expert
@@ -1118,6 +1110,33 @@ class SpecStateKey:
 
 
 # ----------------------------------------------------------------------------------------
+class ContainerSignal:
+  """
+  Signal frontmatter key on a collection's group note and its closed set of values.
+
+  The icon registry paints the collection's folder from the value.
+
+  Attributes:
+    KEY: The `spec_signal` key; absent when nothing in the collection signals.
+    STOPPED: An asset or release in the collection is halted.
+    WAITS_OPERATOR: An asset or release in the collection waits on the operator.
+    IN_PROGRESS: An asset or release in the collection is under way.
+    READY: Every asset and release the collection counts is ready or released.
+  """
+
+  # The `spec_signal` key; absent when nothing in the collection signals.
+  KEY = "spec_signal"
+  # An asset or release in the collection is halted.
+  STOPPED = "stopped"
+  # An asset or release in the collection waits on the operator.
+  WAITS_OPERATOR = "waits-operator"
+  # An asset or release in the collection is under way.
+  IN_PROGRESS = "in-progress"
+  # Every asset and release the collection counts is ready or released.
+  READY = "ready"
+
+
+# ----------------------------------------------------------------------------------------
 class AttachmentKey:
   """
   Ownership frontmatter key carried by a markdown attachment.
@@ -1248,6 +1267,8 @@ class PluginErrorCause:
       cancelled; it stays queued.
     RUNTIME_SIDECAR_CORRUPT: A runtime sidecar did not read as a JSON object store; it was moved aside and the
       store started empty.
+    CASCADE_WAKE_FAILED: A best-effort wake of a change whose cascade waits for a target raised after the approval
+      of the target's document had already landed.
   """
 
   # A best-effort wake of a release owner's level note raised after the change that triggered it had already landed.
@@ -1268,6 +1289,9 @@ class PluginErrorCause:
   QUEUED_JOB_CANCEL_FAILED = "queued-job-cancel-failed"
   # A runtime sidecar did not read as a JSON object store; it was moved aside and the store started empty.
   RUNTIME_SIDECAR_CORRUPT = "runtime-sidecar-corrupt"
+  # A best-effort wake of a change whose cascade waits for a target raised after the approval of the target's
+  # document had already landed.
+  CASCADE_WAKE_FAILED = "cascade-wake-failed"
 
 
 # ----------------------------------------------------------------------------------------
@@ -1318,6 +1342,9 @@ class CoordinatorTrigger:
     STATE_RECHECK: A request to judge the asset's `spec_state` and `# Status brief` afresh, raised on an asset's
       status note by the spec doctor for an asset whose state the audit found wrong, or by hand through the
       `recheck-state` verb. Synthetic, never derived from `item`; it creates and launches nothing.
+    CASCADE_TARGET_APPROVED: A document of a target a change's cascade waits for was approved; raised on the
+      change's status note after the target's own wake landed, so the change carries its cascade on. Carries
+      `payload["target"]`, the `spec_targets` token naming that target. Synthetic, never derived from `item`.
   """
 
   # A non-`@bot.`-authored commit that changed the asset note, or — on a grouped tick — a sibling doc not carrying
@@ -1372,6 +1399,10 @@ class CoordinatorTrigger:
   # spec doctor for an asset whose state the audit found wrong, or by hand through the `recheck-state` verb.
   # Synthetic, never derived from `item`; it creates and launches nothing.
   STATE_RECHECK = "state-recheck"
+  # A document of a target a change's cascade waits for was approved, dispatched onto the change's status note after
+  # the target's own wake landed, so the change carries its cascade on. Carries `payload["target"]`, the
+  # `spec_targets` token naming that target. Synthetic, never derived from `item`.
+  CASCADE_TARGET_APPROVED = "cascade-target-approved"
 
 
 
@@ -1461,9 +1492,9 @@ class SpecCoordinatorDocStateKey:
 # ----------------------------------------------------------------------------------------
 class SpecCoordinatorReadyStateKey:
   """
-  Frontmatter key recording this asset's own approval-gate values as last observed by this
-  worker, so a later wake can tell whether `spec_design_done` / `spec_cancelled` actually changed
-  value rather than fired for an unrelated reason.
+  Frontmatter key recording this asset's own approval-gate values, and a change's cascade flag, as last observed
+  by this worker, so a later wake can tell whether `spec_design_done` / `spec_cancelled` / `spec_cascade_done`
+  actually changed value rather than fired for an unrelated reason.
 
   Worker-internal bookkeeping, same convention as `SpecCoordinatorDocStateKey` — only
   `coordinator_dispatch.py`'s own direct write path ever sets it. Content-shaped rather than
@@ -1473,14 +1504,16 @@ class SpecCoordinatorReadyStateKey:
   Attributes:
     STATE: The `spec_coordinator_ready_state` frontmatter key. Its value is a JSON object
       `{Gate.DESIGN_DONE: bool, Gate.SPEC_CANCELLED: bool}` snapshotting the gates this worker watches for a
-      crossing, for the upward wake of the release owner's level note. Only these approval gates are tracked;
-      a release's publication wakes the owner through its own path, not through this marker.
+      crossing, for the upward wake of the release owner's level note; a change's object also carries
+      `SpecCascadeKey.DONE`, whose crossing wakes the open release. Only these keys are tracked; a release's
+      publication wakes the owner through its own path, not through this marker.
   """
 
   # The `spec_coordinator_ready_state` frontmatter key. Its value is a JSON object `{Gate.DESIGN_DONE: bool,
   # Gate.SPEC_CANCELLED: bool}` snapshotting the gates this worker watches for a crossing, for the upward wake of the
-  # release owner's level note. Only these approval gates are tracked; a release's publication wakes the owner
-  # through its own path, not through this marker.
+  # release owner's level note; a change's object also carries `SpecCascadeKey.DONE`, whose crossing wakes the open
+  # release. Only these keys are tracked; a release's publication wakes the owner through its own path, not through
+  # this marker.
   STATE = "spec_coordinator_ready_state"
 
 
@@ -1501,9 +1534,9 @@ class SpecTargetsKey:
 # ----------------------------------------------------------------------------------------
 class CascadeLabel:
   """
-  Virtual dispatch-label constants for the change-cascade job pair.
+  Virtual dispatch-label constants for the change-cascade jobs.
 
-  Unlike a `GateCheckbox` label, neither of these ever appears as a ticked `[!gate]` block in
+  Unlike a `GateCheckbox` label, none of these ever appears as a ticked `[!gate]` block in
   `# Gates` — the cascade dispatches automatically once a change's design is approved, with no
   operator tick. They share `gate_dispatch`'s wire-bundle shape and the `active_job` marker /
   dedup-key machinery with the launch ladder's checkboxes, so the resulting History lines and
@@ -1512,6 +1545,8 @@ class CascadeLabel:
   Attributes:
     DESIGN: The designer half of the pair — folds the change's Target State into the target
       feature's own `design.md`.
+    CHECK: The counter-check — the change's own writer checks the change's `design.md` against
+      the target's approved `design.md`.
     TEST_PLAN: The tester half of the pair — folds the same delta into the target's own
       `test-plan.md`, dispatched once the designer half's job completes.
   """
@@ -1526,6 +1561,8 @@ class CascadeLabel:
 
   # The designer half of the pair — folds the change's Target State into the target feature's own `design.md`.
   DESIGN = "Cascade design"
+  # The counter-check — the change's own writer checks the change's `design.md` against the target's approved one.
+  CHECK = "Cascade check"
   # The tester half of the pair — folds the same delta into the target's own `test-plan.md`, dispatched once the
   # designer half's job completes.
   TEST_PLAN = "Cascade test-plan"
@@ -1601,8 +1638,10 @@ class ReleaseKey:
       dispatch.
     REBUILD_OWED: The `spec_rebuild_owed` frontmatter key — true from a `Rebuild` tick until the next build is
       dispatched.
+    RETEST_OWED: The `spec_retest_owed` frontmatter key — true from a `Test` tick that waits for its plan, or from an
+      un-cancel of a `Test` job, until the tester is dispatched.
     IMPL_BUILD: The `spec_impl_build` frontmatter key — the number of the release's last implementation build; a
-      test-only rebuild leaves it as it is.
+      release an earlier version rebuilt for its tests alone reads it below `spec_build`.
     IMPL_BUILD_AT: The `spec_impl_build_at` frontmatter key — the ISO 8601 UTC moment of the last implementation
       build dispatch.
     TEST_DISPATCHED_AT: The `spec_test_dispatched_at` frontmatter key — the ISO 8601 UTC moment of the last `Test`
@@ -1635,8 +1674,11 @@ class ReleaseKey:
   BUILD_AT = "spec_build_at"
   # The `spec_rebuild_owed` frontmatter key — true from a `Rebuild` tick until the next build is dispatched.
   REBUILD_OWED = "spec_rebuild_owed"
-  # The `spec_impl_build` frontmatter key — the number of the release's last implementation build; a test-only
-  # rebuild leaves it as it is.
+  # The `spec_retest_owed` frontmatter key — true from a `Test` tick that waits for its plan, or from an un-cancel of
+  # a `Test` job, until the tester is dispatched.
+  RETEST_OWED = "spec_retest_owed"
+  # The `spec_impl_build` frontmatter key — the number of the release's last implementation build; a release an
+  # earlier version rebuilt for its tests alone reads it below `spec_build`.
   IMPL_BUILD = "spec_impl_build"
   # The `spec_impl_build_at` frontmatter key — the ISO 8601 UTC moment of the last implementation build dispatch.
   IMPL_BUILD_AT = "spec_impl_build_at"
@@ -1676,11 +1718,6 @@ class ReleaseConfigKey:
     IMPLEMENTER: The expert key that drives a release build.
     SPECIALISTS: The per-role overrides of the product's derived specialist list.
     MANIFEST: Repo-relative path of the file whose version field a published release writes.
-    DEPLOY: The deploy-targets object.
-    STAGING: The target a built release is deployed to before its tests run.
-    PRODUCTION: The target `Publish` deploys to.
-    COMMAND: A target's command, an argv list.
-    URL: A target's address, shown beside `Publish` as the place to check the build.
   """
 
   # The section key on the product record.
@@ -1691,16 +1728,6 @@ class ReleaseConfigKey:
   SPECIALISTS = "specialists"
   # Repo-relative path of the file whose version field a published release writes.
   MANIFEST = "manifest"
-  # The deploy-targets object.
-  DEPLOY = "deploy"
-  # The target a built release is deployed to before its tests run.
-  STAGING = "staging"
-  # The target `Publish` deploys to.
-  PRODUCTION = "production"
-  # A target's command, an argv list.
-  COMMAND = "command"
-  # A target's address, shown beside `Publish` as the place to check the build.
-  URL = "url"
 
 
 # ----------------------------------------------------------------------------------------

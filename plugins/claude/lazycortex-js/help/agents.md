@@ -12,9 +12,9 @@ source_skills:
   - lazy-js.docblock-writer
   - lazy-js.domain-writer
   - lazy-js.test-writer
-last_regen: 2026-12-09
-source_sha: 6b775f7f91bb1ee2fec376da10b05146a658d60e
-surface_sha: d6db861ffdc4b7511a5855fa8d63c22fcb5c6f465ddac538ee01c24d66657f0b
+last_regen: 2026-12-17
+source_sha: 8ae55fac44fb469fd20e82199c75dde0c035b51d
+surface_sha: 6717a0a7c226c903747f9c2b5e66085790d2ec219aa1b4bf2d36b685ca8f4f1a
 ---
 
 # Agents
@@ -23,7 +23,7 @@ Writing JavaScript that follows the project's style is more than formatting: doc
 
 ## What's in this block
 
-**`lazy-js.check-style`** is the skill you run yourself after a batch of edits and before committing ("check my style", "is this ready to commit"). It runs as six ordered steps (read guidelines, identify files, manual review, automated checks, fix, re-verify) and reads the canon guidelines and your overlay fresh each time. Without explicit paths it lists the `.js`, `.mjs` and `.cjs` files changed against `HEAD`, staged or not, plus untracked files git does not ignore; when that listing fails or comes back empty, it reports the outcome and stops. It reviews each file by hand for what the automated checkers cannot judge, runs the full `chk-js` and `tst-js` gate, fixes what it finds, and re-verifies. The manual pass covers documentation-block quality, contract consistency between a block and its signature, guard clauses, purpose comments, method order, naming, structural rules, marker clauses and comment preservation. It always ends with a report of one line per step, and it lists anything still failing instead of looping silently. If a fix would change a file under `tests/`, it stops and asks you first, naming the test file; you choose between editing the test and fixing the code instead.
+**`lazy-js.check-style`** is the skill you run yourself after a batch of edits and before committing ("check my style", "is this ready to commit"). It runs as six ordered steps (read guidelines, identify files, manual review, automated checks, fix, re-verify) and reads the canon guidelines and your overlay fresh each time. Without explicit paths it lists the `.js`, `.mjs` and `.cjs` files changed against `HEAD`, staged or not, plus untracked files git does not ignore; when that listing fails or comes back empty, it reports the outcome and stops. It reviews each file by hand for what the automated checkers cannot judge, runs the full `chk-js` and `tst-js` gate, fixes what it finds, and re-verifies. The manual pass covers documentation-block quality, contract consistency between a block and its signature, guard clauses, purpose comments, method order, naming, structural rules, marker clauses and comment preservation. It always ends with a report of one line per step, and it lists anything still failing instead of looping silently. When a fix would change a file under `tests/`, it applies the edit on its own if the change strengthens the test or leaves its behaviour identical. A change that weakens a test is applied only on a ground the plugin's failing-tests rule names, and the report states that ground beside the fix. It stops and asks you first, naming the test file, only when a weakening has no ground or when the change touches what a test marked `DO NOT RELAX` or `INSTANT FAIL` asserts; you then choose between editing the test and fixing the code instead.
 
 **`lazy-js.docblock-writer`** writes and fixes JSDoc documentation blocks on classes, functions, methods, accessors, fields, enums and type definitions. It never changes code. The types inside tags are checked by `tsc`, so it states the type the code really has; when a true type cannot be written without a form the canon bans, it leaves the tag out and reports the spot as unresolved. It keeps every marker comment untouched, writes English whatever language your documents use, and finishes with a `chk-js` run on each file it changed.
 

@@ -147,8 +147,12 @@ _RELEASE_PLAN_GATES = (
     ( SiblingDoc.TEST_PLAN, ( Gate.TESTS_PASSING, Gate.BUILT ) ),
 )
 
-# The release keys naming the jobs of its last build and test run.
-_RELEASE_JOB_KEYS = ( ReleaseKey.BUILD_JOB, ReleaseKey.TEST_JOB )
+# Each job key of a release, paired with the flag that owes that job's work again: a build for the `Build` job, a
+# test run of the same build for the `Test` job.
+_RELEASE_OWED_KEYS = (
+    ( ReleaseKey.BUILD_JOB, ReleaseKey.REBUILD_OWED ),
+    ( ReleaseKey.TEST_JOB, ReleaseKey.RETEST_OWED ),
+)
 
 # The key of a path-only wake item, the shape a manual wake hands the coordinator.
 _ITEM_PATH = "path"
@@ -1144,8 +1148,8 @@ def uncancel(asset_dir: Path, *, auto: bool = False, reason: str = "", today: st
       `spec_tests_passing` and `spec_built`, each with its timestamp dropped.
     - A release carries `spec_rebuild_owed: true` after the flip's commit only when its last tracked job in the
       specs runtime sidecar is marked `unlanded: true` and `retired_by_cancel: true` and its `job_id` equals the
-      note's `spec_build_job` or `spec_test_job`; a record unlanded before the cancel, by a refused landing or a dead
-      job, owes nothing.
+      note's `spec_build_job`, and `spec_retest_owed: true` instead when it equals `spec_test_job`; a record unlanded
+      before the cancel, by a refused landing or a dead job, owes nothing.
     - Once the flip has landed, the `retired_by_cancel` stamp is dropped from the status note's `last_job`, on a
       best-effort basis.
     - The live members of a release whose note does not read `spec_design_done: false` are repainted as members of
@@ -1225,8 +1229,8 @@ def uncancel(asset_dir: Path, *, auto: bool = False, reason: str = "", today: st
   # Contract:
   # A release carries `spec_rebuild_owed: true` after the flip's commit only when its last tracked job in the specs
   # runtime sidecar is marked `unlanded: true` and `retired_by_cancel: true` and its `job_id` equals the note's
-  # `spec_build_job` or `spec_test_job`; a record unlanded before the cancel, by a refused landing or a dead job,
-  # owes nothing.
+  # `spec_build_job`, and `spec_retest_owed: true` instead when it equals `spec_test_job`; a record unlanded before
+  # the cancel, by a refused landing or a dead job, owes nothing.
 
   # Contract:
   # Once the flip has landed, the `retired_by_cancel` stamp is dropped from the status note's `last_job`, on a
@@ -1527,7 +1531,7 @@ def _clear_round_state(doc: Path) -> None:
 def _settle_note(note: Path, fm_values: dict, left_approved: set[str]) -> None:
   """
   Reopen the gates the returned approvals had closed and mark a release whose build or test job the cancel kept from
-  landing as owing its rebuild.
+  landing as owing that build or that test run.
 
   Args:
     note: The asset's status note.
@@ -1542,12 +1546,13 @@ def _settle_note(note: Path, fm_values: dict, left_approved: set[str]) -> None:
   # step: the design checkpoint with the asset's start document, and on a release the plan checkpoint with its code
   # plan. On a release, a returned code plan rolls the whole build back: the plan, development, tests passing and
   # built checkpoints all open again. A returned test plan opens tests passing and built. This is the same rollback
-  # a rebuild applies. The build is owed again only when the release's own build or test job lost its result because
+  # a rebuild applies. The work is owed again only when the release's own build or test job lost its result because
   # of the cancellation: the cancellation killed it, or it had finished and only its landing was pending, or it
-  # finished after the asset was cancelled, whatever that job's outcome. A result lost before the cancellation, a
-  # refused landing or a job that died, owes nothing; it keeps waiting for the operator's rebuild. An earlier job
-  # that is not the release's current build or test job owes nothing either. Such a release carries the
-  # rebuild-owed flag that resumes it once the plan is settled. The cancellation's mark on the job's record is
+  # finished after the asset was cancelled, whatever that job's outcome. A lost build owes a new build, a lost test
+  # job a new test run of the same build. A result lost before the cancellation, a refused landing or a job that
+  # died, owes nothing; it keeps waiting for the operator's tick. An earlier job that is not the release's current
+  # build or test job owes nothing either. Such a release carries the rebuild-owed or the retest-owed flag that
+  # resumes it once the plan is settled. The cancellation's mark on the job's record is
   # removed once the asset is taken back.
 
   text = spec_paths.read_text(note)
@@ -1568,34 +1573,40 @@ def _settle_note(note: Path, fm_values: dict, left_approved: set[str]) -> None:
                                       f"{gate}{SpecMomentKey.AT_SUFFIX}")
 
   # a release whose last job the cancellation cut short, or whose build or test job it let go before the result
-  # landed, owes its build again
-  if is_release and _is_build_unlanded(note, fm_values):
-    new = spec_frontmatter.set_scalar(new, ReleaseKey.REBUILD_OWED, _TRUE)
+  # landed, owes that build or that test run again
+  owed = _find_owed_key(note, fm_values) if is_release else None
+  if owed:
+    new = spec_frontmatter.set_scalar(new, owed, _TRUE)
 
   # only a changed note is written; the flip's commit carries it
   if new != text:
     spec_paths.write_text_atomic(note, new)
 
 
-def _is_build_unlanded(note: Path, fm_values: dict) -> bool:
+def _find_owed_key(note: Path, fm_values: dict) -> str | None:
   """
-  Tell whether a release's last job record names its build or test job whose result the cancel kept from landing.
+  Name the flag a release owes when the cancel kept its build or test job's result from landing.
 
   Args:
     note: The release's status note, whose sidecar holds the stored `last_job` record.
     fm_values: The release note's parsed frontmatter.
 
   Returns:
-    True only when the record is marked both `unlanded: true` and `retired_by_cancel: true` and its job id is the
-    release's last build or test job.
+    `spec_rebuild_owed` when the record is marked both `unlanded: true` and `retired_by_cancel: true` and its job id
+    is the release's last build job, `spec_retest_owed` when it is the last test job; None otherwise.
   """
   # the release's stored last job, read from the sidecar of the repository tracking it
   last = spec_job_markers.read(_sidecar_repo(note.parent), note)[JobMarker.LAST_JOB]
 
-  # a job let go before its result landed owes the build only when it was the release's own build or test run
-  build_jobs = { fm_values.get(key, "").strip().strip('"') for key in _RELEASE_JOB_KEYS } - { "" }
-  return spec_job_markers.is_unlanded_record(last) and spec_job_markers.is_retired_by_cancel(last) \
-      and isinstance(last, dict) and str(last.get(JobMarker.JOB_ID, "")) in build_jobs
+  # guard: only a job the cancel let go before its result landed owes anything
+  if not ( isinstance(last, dict) and spec_job_markers.is_unlanded_record(last)
+           and spec_job_markers.is_retired_by_cancel(last) ):
+    return None
+
+  # the job owes its own work again only when it was the release's own build or test run
+  job_id = str(last.get(JobMarker.JOB_ID, ""))
+  return next(( owed for job_key, owed in _RELEASE_OWED_KEYS
+                if job_id and fm_values.get(job_key, "").strip().strip('"') == job_id ), None)
 
 
 def _start_doc_name(note: Path) -> str:

@@ -1,33 +1,33 @@
 ---
 chapter_type: walkthrough
 summary: "Adopt lazycortex-python in a repo with pre-existing Python, inventory every drift violation phase by phase (including pcf's language and project-package checks) and clear them until chk-py all passes, then backfill Domain/Contract markers with /lazy-wiki.knowledge-sweep."
-last_regen: 2026-12-11
+last_regen: 2026-12-17
 diagram_spec:
   anchor: "Migration flow"
-  request: "Sequence diagram: user invokes /lazy-python.install in a repo with pre-existing Python → install runs its ordered steps fully automatically (mirror rules, deploy cfg-py/chk-py/tst-py wrappers, detect PyCharm, bootstrap pyproject.toml, scaffold overlay, sync scaffold template, record python.env_source with a one-time disambiguation prompt only when multiple bootstrap-script candidates exist, seed agent-model tiers, register the code-reviewer expert, log) → user runs chk-py all -q → the six-step gate (pcf, toi, cmp, mypy, ruff, pylint) stops at the first failing phase, so the user also runs each phase on its own to inventory the existing violations, including pcf's language and project-package findings → user fixes violations in chunks and commits iteratively until chk-py all exits clean → user runs /lazy-wiki.knowledge-sweep (owned by the wiki plugin; the Python plugin supplies the language provider and its writer agents) to grow the domain-groups dictionary from any parked Domain(unfiled) blocks the fixes surfaced and file them under real groups"
+  request: "Sequence diagram: user invokes /lazy-python.install in a repo with pre-existing Python → install runs its ordered steps fully automatically (mirror rules, deploy cfg-py/chk-py/tst-py wrappers, detect PyCharm, bootstrap pyproject.toml, scaffold overlay, sync scaffold template, record python.env_source with a one-time disambiguation prompt only when multiple bootstrap-script candidates exist, seed agent-model tiers, register the code-reviewer expert, log) → user runs chk-py all -q → the seven-step gate (pcf, toi, cmp, mypy, ruff, pylint, pyc) stops at the first phase that exits non-zero (pcf never does, its findings show only in its summary line), so the user also runs each phase on its own to inventory the existing violations, including pcf's language and project-package findings and any stray __pycache__ directories → user fixes violations in chunks and commits iteratively until chk-py all exits clean → user runs /lazy-wiki.knowledge-sweep (owned by the wiki plugin; the Python plugin supplies the language provider and its writer agents) to grow the domain-groups dictionary from any parked Domain(unfiled) blocks the fixes surfaced and file them under real groups"
   kind_hint: sequence
 source_skills:
   - lazy-python.install
   - chk
   - pcf.py
   - lazy-python.contract-writer
-source_sha: d52ebfedaf27334a133239ce414f01232e9542ee
-surface_sha: 576e43431765b55de6abe7b3cb5f59df821101543fc82599f681bf7e033cb6b4
+source_sha: 3d84b359ba7fbecfd95c4f96d1f7d4bc499ef7f3
+surface_sha: 5f100462a67a0c7a1fc65ba19ea6786e61f44b5959d102ddfcdfe7735e86db8d
 ---
 # Adopt the plugin in a repo with pre-existing Python that drifted from the canon
 
-This walkthrough is for anyone bringing `lazycortex-python` into a repo that already has Python files — code written before the plugin existed, imported from another project, or accumulated without a consistent discipline layer. The install wires up the checker stack without touching your existing source; `chk-py` then inventories the violations the canon sees against your tree — style, type-only imports, syntax, types, and lint — so you can work through them in small, committed chunks rather than one enormous diff. Because `chk-py all` stops at the first phase that fails, the inventory runs each phase on its own. A drifted repo commonly surfaces two findings that a green-field repo never does: `pcf`'s language check (comments and docstrings not written in a configured language) and its project-package resolution (import-boundary checks aimed at the wrong first-party package). Once the checker gate is clean, `/lazy-wiki.knowledge-sweep` — a skill of the wiki plugin, with `lazycortex-python` acting as the Python language provider — catches up the repo's `Domain(...):` / `Contract:` knowledge markers, building the domain-groups dictionary from whatever the remediation pass parked along the way. By the end, every checker passes, the domain-groups dictionary reflects the repo's actual subject areas, and the PostToolUse hook prevents new drift from silently accumulating.
+This walkthrough is for anyone bringing `lazycortex-python` into a repo that already has Python files — code written before the plugin existed, imported from another project, or accumulated without a consistent discipline layer. The install wires up the checker stack without touching your existing source; `chk-py` then inventories the violations the canon sees against your tree — style, type-only imports, syntax, types, and lint — so you can work through them in small, committed chunks rather than one enormous diff. Because `chk-py all` stops at the first phase that fails, the inventory runs each phase on its own. A drifted repo commonly surfaces two findings that a green-field repo never does: `pcf`'s language check (comments and docstrings not written in a configured language) and its project-package resolution (import-boundary checks aimed at the wrong first-party package). Once the checker gate is clean (every phase exits 0 and `pcf` ends with a `Success` summary line), `/lazy-wiki.knowledge-sweep` — a skill of the wiki plugin, with `lazycortex-python` acting as the Python language provider — catches up the repo's `Domain(...):` / `Contract:` knowledge markers, building the domain-groups dictionary from whatever the remediation pass parked along the way. By the end, every checker passes, the domain-groups dictionary reflects the repo's actual subject areas, and the PostToolUse hook prevents new drift from silently accumulating.
 
 ## Outcome
 
 After this walkthrough you have:
 
-- The full plugin wired: the four rule mirrors in `.claude/rules/` (style, docstrings, tests, and the failing-tests rule that governs how a failing test is judged before anything is changed), `cli/cfg-py` / `cli/chk-py` / `cli/tst-py` wrappers plus the plugin locator they run (`cli/cortex/lazy_python_locator.py`) and the mypy plugin shim `cli/mypy/protected_access.py` (no exec bit needed — the wrappers launch through `bash`), matching human-facing `~/.local/bin/cfg-py` / `chk-py` / `tst-py` copies, `pyproject.toml` checker sections, overlay stubs under `docs/guidelines/python/`, scaffold template, an up-to-date project venv, and PostToolUse hook live.
+- The full plugin wired: the four rule mirrors in `.claude/rules/` (style, docstrings, tests, and the failing-tests rule that governs how a failing test is judged before anything is changed), `cli/cfg-py` / `cli/chk-py` / `cli/tst-py` wrappers plus the plugin locator they run (`cli/cortex/lazy_python_locator.py`) and the mypy plugin shim `cli/mypy/protected_access.py` (no exec bit needed — the wrappers launch through `bash`), matching human-facing `~/.local/bin/cfg-py` / `chk-py` / `tst-py` copies, `pyproject.toml` checker sections, overlay stubs under `docs/guidelines/python/`, scaffold template, an up-to-date project venv whose bytecode is sent to a cache directory instead of the tree, and PostToolUse hook live.
 - A baseline inventory — one run per checker phase, every pre-existing violation captured in its output — with nothing hidden and nothing auto-fixed.
 - A `[tool.pcf]` section in `pyproject.toml` that actually matches this repo — `allowed_languages` declared if the existing comments/docstrings aren't English, `project_package` pinned if autodetection picked the wrong first-party package.
 - Each violation batch committed as a separate, passing checkpoint so `git log` reflects coherent units of remediation work.
 - A domain-groups dictionary built (or grown) from the `Domain(unfiled):` blocks the remediation pass parked, with every block filed under a real group via `/lazy-wiki.knowledge-sweep`.
-- A clean `chk-py all -q` exit on the final tree — the repo is now on the same footing as a green-field install.
+- A clean `chk-py all -q` run on the final tree — every phase exits 0 and the `pcf` summary line reads `Success` — the repo is now on the same footing as a green-field install.
 
 ## What you need
 
@@ -59,6 +59,8 @@ If your repo also runs background expert jobs that work in an isolated git workt
 
 The install then brings the project venv up to date: a fresh venv is left untouched, a missing or stale one is created or updated from `pyproject.toml` and stamped. When your repo runs a daemon from a different checkout on this host, that checkout's venv is refreshed the same way. A refresh that fails (no `uv` on `PATH`, a package that does not install, protected mode) is reported with its output; fix what it names and re-run the install.
 
+Its last step points the venv's bytecode at a cache. Python otherwise writes `__pycache__/` directories next to your code, and a synced working copy carries them to every machine. The install drops a small `.pth` file into the venv's `site-packages` that sets the bytecode prefix to `${XDG_CACHE_HOME:-$HOME/.cache}/python-bytecode` whenever the venv's interpreter starts, unless you already set a prefix of your own. This matters for a migration because the checker stack's last phase, `pyc`, fails on every stray `__pycache__` directory in the project tree.
+
 One step matters specifically for a migration: the install scaffolds the four overlay stubs (`coding`, `documenting`, `testing`, `checking` guidelines) under `docs/guidelines/python/` but deliberately does **not** seed `docs/guidelines/domain-groups.md` — that dictionary is a language-neutral project registry, and the wiki plugin owns it, and Step 4 of this walkthrough builds it from what your repo actually contains rather than guessing at empty groups up front.
 
 Every step is idempotent — safe to re-run if interrupted.
@@ -71,13 +73,15 @@ If you run a wrapper by absolute path and the repo root contains a space (a sync
 
 **Migrating the checker exclude lists.** The checker sections the plugin ships now leave the tester's `trials/` directory out of every Python check. The install only completes sections that are absent, so a repo installed earlier keeps exclude lists without that entry. `/lazy-core.setup` runs the plugin's migration step, which appends the entry to each list that lacks it and leaves every other byte of `pyproject.toml` as it was; a list it cannot extend safely is named in the step's report for you to extend by hand.
 
+**Migrating stray bytecode.** If this repo ran Python before the install, it may already hold `__pycache__/` directories beside its code. The plugin ships a migration step for them: `/lazy-core.setup` runs it after the install chain and removes exactly the directories the `pyc` phase would report (never anything under the venv, `.git`, `node_modules`, an ignored directory or an excluded path). Bytecode is rebuilt on demand, so nothing of yours is lost. Without it, your first `chk-py all` would end at `pyc` on bytecode nobody can trace to a call any more.
+
 **Migrating from a pre-2.0 install.** If this repo adopted `lazycortex-python` before the 2.0.0 release, its docstrings may depend on things `pcf` used to ship built-in: `Generation Rules` / `Value Ranges` docstring sections and a hardcoded `_field_filters` private-name escape hatch. As of 2.0, none of that is baked in — every project declares its own via `[tool.pcf]` in `pyproject.toml`. The install only appends checker sections that are missing; it never touches a `[tool.pcf]` block you already have, so re-running `/lazy-python.install` on an existing repo is safe. If your repo relied on the old built-ins, open `pyproject.toml` and find the commented-out `extra_docstring_sections`, `d2_exempt_marker_attrs`, and `private_name_allowlist` examples under `[tool.pcf]` — uncomment and adapt them to your project's actual section names and field names before Step 2's inventory run, or `chk-py` will flag every class that used the old built-in sections as missing them.
 
 The same applies to private labels in a docstring's `Attributes` section. `pcf` no longer exempts a private label just because the class declares a matching class-level constant; a class either declares one of the configured `d2_exempt_marker_attrs`, or the label is listed by name in `[tool.pcf] d2_exempt_attr_names`. If your existing docstrings document private constants this way, expect a D2 finding on each one until you list the names there (or drop the private label from `Attributes`).
 
 **Migrating past the 3.0 marker rename.** Release 3.0 renamed three marker comments to fit a name-register scheme (the register a marker's name uses now encodes its category): `REF:` became `ref:` (lowercase, one-line annotation), `# DOC(...):` became `# Domain(...):` (Capitalized, opens a standalone knowledge block), and `# Contract!` became `# Contract:` (also Capitalized, also standalone — no text after the colon on the marker line itself). `pcf` also enforces a blank-line boundary around every Capitalized block marker (`Domain(...):`, `Contract:`, `Decision:`) — a marker glued to a statement, or a block whose last line touches the code that follows, is a violation in its own right, independent of the rename. If this repo's Python predates 3.0, expect leftover `REF:` / `DOC(...):` / `Contract!` occurrences and un-separated `Domain(...):` / `Contract:` / `Decision:` blocks to surface as `pcf` findings in Step 2's inventory — rename the markers and insert the separating blank lines as part of remediation.
 
-**Verification gate**: the install ends with a one-line-per-step report. Confirm each step shows an outcome word: the rule-mirror outcome covering all four shipped rules (style, docstrings, tests, and failing-tests), `wrappers-deployed-4 + gitignore-ensured` (or `gitignore-already-present`), the human-facing wrapper install's per-copy state (`installed` / `unchanged` / `refreshed`) for `~/.local/bin/cfg-py`, `chk-py` and `tst-py` — plus a `path-warning` note if `~/.local/bin` isn't on your `$PATH` — `pch-ready` or `pch-missing-inspect-sh`, `pyproject-bootstrapped`, `pyproject-already-complete` or `pyproject-manual-edit` (suffixed `+pch-enabled` or `+pch-skipped-no-pycharm`, and `+manual-edit` when the install printed a `manual-edit:` line), an `overlay-created-N` or `overlay-already-present` outcome for the overlay stubs, the scaffold-template sync (one copy state per template — `installed` / `unchanged` / `refreshed` / `protected` / `failed` — followed by the registry outcome), an `env-source-*` outcome, a `seeded` or `unchanged` tier-seed outcome, an `expert-registered`, `expert-refreshed`, or `expert-already-registered` outcome, a worktree-link outcome (`worktree-link-added`, `worktree-link-already-present`, or `worktree-link-not-needed`; `worktree-link-unreachable` is a warning with its own fix, `worktree-link-failed` means `pyproject.toml` did not parse), a project venv outcome (`venv-fresh`, `venv-configured`, or `venv-refresh-failed`) followed by a `daemon-venv-<state>` outcome for the daemon's checkout (`daemon-venv-missing` and `daemon-venv-failed` are warnings), and so on. The rule-mirror step also prints a per-rule receipt (`installed` / `unchanged` / `refreshed` / `failed`) — a `failed` entry means a write did not verify, so fix that before proceeding. If any line shows `ERROR` or is missing, see the troubleshooting doc before proceeding.
+**Verification gate**: the install ends with a one-line-per-step report. Confirm each step shows an outcome word: the rule-mirror outcome covering all four shipped rules (style, docstrings, tests, and failing-tests), `wrappers-deployed-4 + gitignore-ensured` (or `gitignore-already-present`), the human-facing wrapper install's per-copy state (`installed` / `unchanged` / `refreshed`) for `~/.local/bin/cfg-py`, `chk-py` and `tst-py` — plus a `path-warning` note if `~/.local/bin` isn't on your `$PATH` — `pch-ready` or `pch-missing-inspect-sh`, `pyproject-bootstrapped`, `pyproject-already-complete` or `pyproject-manual-edit` (suffixed `+pch-enabled` or `+pch-skipped-no-pycharm`, and `+manual-edit` when the install printed a `manual-edit:` line), an `overlay-created-N` or `overlay-already-present` outcome for the overlay stubs, the scaffold-template sync (one copy state per template — `installed` / `unchanged` / `refreshed` / `protected` / `failed` — followed by the registry outcome), an `env-source-*` outcome, a `seeded` or `unchanged` tier-seed outcome, an `expert-registered`, `expert-refreshed`, or `expert-already-registered` outcome, a worktree-link outcome (`worktree-link-added`, `worktree-link-already-present`, or `worktree-link-not-needed`; `worktree-link-unreachable` is a warning with its own fix, `worktree-link-failed` means `pyproject.toml` did not parse), a project venv outcome (`venv-fresh`, `venv-configured`, or `venv-refresh-failed`) followed by a `daemon-venv-<state>` outcome for the daemon's checkout (`daemon-venv-missing` and `daemon-venv-failed` are warnings), a bytecode outcome (`pth-installed`, `pth-unchanged`, `pth-refreshed` or `pth-no-venv`; `pth-failed` is a warning), and so on. The rule-mirror step also prints a per-rule receipt (`installed` / `unchanged` / `refreshed` / `failed`) — a `failed` entry means a write did not verify, so fix that before proceeding. If any line shows `ERROR` or is missing, see the troubleshooting doc before proceeding.
 
 ### Step 2 — Take a full violation inventory
 
@@ -89,7 +93,7 @@ bash ./cli/chk-py all -q
 
 The wrapper launches through `bash` rather than relying on an execute bit; once `~/.local/bin` is on your `$PATH` (Step 1 put it there), the same run is just `chk-py all -q` typed from anywhere under the repo. The install already configured the project venv (`.venv/` at the repo root by default) with the checker tools and the repo's own `pyproject.toml` requirements; if it is ever missing or stale (for instance after you change dependencies), the runner re-creates it before checking, which takes a while the first time. To refresh it up front from an interactive session, run `bash ./cli/cfg-py` (it needs `uv`, and refuses in protected mode).
 
-`chk-py all` runs the six-step gate in order: `pcf` (style critical-fail) → `toi` (type-only imports) → `cmp` (py_compile syntax check) → `mypy` → `rf` (ruff) → `pylint`. It **stops at the first phase that fails**: it prints which phase failed and which phases did not run after it, then exits with that phase's own exit code. On a drifted repo the first run therefore usually ends at `pcf` and tells you nothing about the later phases. To see the whole scope before touching a file, run each phase on its own — each one reports every violation of its kind regardless of the others:
+`chk-py all` runs the seven-step gate in order: `pcf` (style critical-fail) → `toi` (type-only imports) → `cmp` (py_compile syntax check) → `mypy` → `rf` (ruff) → `pylint` → `pyc` (stray bytecode). It **stops at the first phase that exits non-zero**: it prints which phase failed and which phases did not run after it, then exits with that phase's own exit code. `pcf` is the exception to read carefully: it exits 0 whatever it finds, so its findings never stop `all` and never turn `chk-py` red. `pcf` is clean only when its closing summary line reads `Success: no issues found in <N> source files`; a `Found <M> issues in <K> of <N> source files` line means open work even though the exit status is 0. On a drifted repo the first run therefore scrolls `pcf`'s findings past and then usually stops at `toi`, `mypy` or another later phase, telling you nothing about the phases after it. To see the whole scope before touching a file, run each phase on its own — each one reports every violation of its kind regardless of the others:
 
 ```bash
 bash ./cli/chk-py pcf -q
@@ -98,17 +102,19 @@ bash ./cli/chk-py cmp -q
 bash ./cli/chk-py mypy -q
 bash ./cli/chk-py rf -q
 bash ./cli/chk-py pylint -q
+bash ./cli/chk-py pyc -q
 ```
 
 The `-q` flag suppresses per-file progress and shows only violations and the final summary. The checkers skip files git ignores, so generated or vendored trees listed in `.gitignore` do not add noise to the inventory.
 
-Save the output of every phase — together they are your remediation queue. Do not start fixing yet; complete the inventory first so you know the scope before touching any file.
+Save the output of every phase — together they are your remediation queue. The `pyc` phase always checks the whole project, whatever paths you give it. If it lists directories, the migration step above (or deleting them after fixing the call that wrote them) clears it; it can be turned off with `stray-pycache-check = false` under `[tool.lazy-python]`, but that is a relaxation of a check, so make it only if you decide it. Do not start fixing yet; complete the inventory first so you know the scope before touching any file.
 
 **What to expect in a drifted repo**: `pcf` and `ruff` typically surface the most findings — missing or malformed docstrings, import-block ordering, line-length overruns, and bare `except` clauses. Two `pcf` finding classes are specific to repos that predate this discipline layer, and both are configured, not hand-fixed line by line:
 
 - **Language.** `pcf` checks that every comment and docstring is written in a configured language — by default just `english` (the shipped default no longer admits Greek letters, so a formula comment using them needs `greek` added), resolved by matching each letter's Unicode script against the language names in `[tool.pcf] allowed_languages`. A repo whose existing comments were written in another language (or several) surfaces one finding per offending line, naming the first letter that doesn't match. Add the languages this repo actually uses to `[tool.pcf] allowed_languages` in `pyproject.toml` before working through the language findings — a single wrong assumption otherwise produces a finding on every non-English comment in the tree. A finding you genuinely want to keep as-is (a proper noun, a quoted external string) is exempted with a trailing `# waiver: <reason>` rather than a config change.
 - **Project package.** `pcf`'s import-boundary checks (which imports count as first-party vs. third-party) resolve the project's own package name — from `[tool.pcf] project_package` when set, otherwise autodetected from the repo layout. A repo whose layout confuses the autodetector (an unconventional `src/` shape, multiple top-level packages) surfaces import-classification findings that trace back to the wrong package being treated as first-party. Pin `project_package` explicitly in `pyproject.toml` rather than fighting individual findings.
 - **Test files.** `pcf`'s magic-literal and assert-usage checks are off inside pytest test files through a shipped `[tool.pcf.overrides]` entry for `**/tests/**/test_*.py` — an `assert` and the literal value it checks against are the point of a test, not something to flag. A test tree that names its files differently adds its own entry, such as `"tests/**/*.py" = { check_assert = false, check_magic_literal = false }`. If a pre-existing test suite would otherwise have been buried in that noise, expect the inventory to skip it there.
+- **Package init layout.** If the repo sets `init_export_style` under `[tool.pcf]` — a list drawn from `"wildcard"` and `"explicit"` — each package `__init__.py` must use only the layouts listed. With the key absent both layouts pass. An existing package whose init mixes the two surfaces `import-form` findings once you list one layout, so decide the list before working through them.
 - **Cache markers.** `pcf` requires every definition under a `functools` cache decorator (`cache`, `lru_cache`, `cached_property` — bare or qualified, called or not) to carry an `# opt:` clause in the contiguous comment block directly above the decorator stack, naming the assumption the cache rests on — which inputs the stored value depends on, what invalidates it. Pre-existing caches almost never carry this marker, so expect one finding per undocumented cache (`cached '<name>' has no '# opt:' clause naming what the cache assumes`), anchored on the first decorator line. Fix by adding the `# opt:` clause above the decorator, not by removing the cache; a specific case can be exempted with a `# waiver: <reason>` on the decorator line instead. A hand-rolled memo dict or precomputed table has no decorator to key on and isn't caught by this check — it stays a review-phase finding.
 
 If Step 1's pre-2.0 migration note applies to your repo and you skipped uncommenting the `[tool.pcf]` examples, expect `pcf` to also flag every class that used the old `Generation Rules` / `Value Ranges` sections or the old `_field_filters` escape hatch — go back to Step 1 and declare them before continuing. If Step 1's 3.0 marker-rename note applies, expect additional `pcf` findings for any leftover `REF:` / `DOC(...):` / `Contract!` markers and for `Domain(...):` / `Contract:` / `Decision:` blocks that aren't blank-line-separated from their surroundings. `mypy` surfaces type annotation gaps. `pylint` adds naming and complexity findings. A repo with a few dozen Python files may produce hundreds of lines of output across the phases; that is normal and expected.
@@ -126,7 +132,7 @@ Called without a module argument, `tst-py` runs every module's tests (or bare `t
 Work through the violation queue in logical batches rather than one enormous commit. Recommended grouping:
 
 1. **Language and project-package config** — Resolve these first, in `pyproject.toml` (`allowed_languages`, `project_package`), before touching individual files. Fixing config once clears an entire finding class; fixing it file-by-file only re-derives the same config change dozens of times.
-2. **Syntax and critical style (`pcf` / `cmp` findings)** — These gate the other checkers; clear them first. A `pcf` violation blocks the whole `chk-py all` run from advancing past the first step cleanly. If this repo predates the 3.0 marker rename, fold the mechanical rename (`REF:` → `ref:`, `# DOC(...):` → `# Domain(...):`, `# Contract!` → `# Contract:`) and the blank-line separation those blocks now need into this same batch.
+2. **Syntax and critical style (`pcf` / `cmp` findings)** — These gate the other checkers; clear them first. `pcf` findings do not stop `chk-py all`, but they are still work: the `pcf` summary line must read `Success` before a batch counts as done. If this repo predates the 3.0 marker rename, fold the mechanical rename (`REF:` → `ref:`, `# DOC(...):` → `# Domain(...):`, `# Contract!` → `# Contract:`) and the blank-line separation those blocks now need into this same batch.
 3. **Type annotations (`mypy` findings)** — Group by module or class; one commit per module keeps the diff readable.
 4. **Import ordering and minor style (`ruff` findings)** — Usually mechanical; `ruff` can auto-fix many of these. Run `ruff check --fix <path>` for the mechanical subset, review the diff, then let `pcf` confirm the critical-fail layer still passes.
 5. **Naming, complexity, and docstrings (`pylint` / `pcf` docstring findings)** — Most labour-intensive; work file by file.
@@ -144,7 +150,7 @@ Confirm the batch clears the targeted checker without introducing new violations
 git commit -am "fix(<scope>): remediate <checker> violations"
 ```
 
-Repeat until `chk-py all -q` runs through all six phases and exits clean. Because `all` stops at the first failing phase, a clean `pcf` batch simply moves the stop to the next phase — run that phase alone to see its full list.
+Repeat until `chk-py all -q` runs through all seven phases, exits 0, and its `pcf` summary line reads `Success`. Because `all` stops at the first phase that exits non-zero, clearing a phase simply moves the stop to the next one — run that phase alone to see its full list.
 
 **Chunk sizing guidance**: aim for commits where `chk-py all -q` passes — not just "fewer violations than before". A partial-fix commit that still fails `mypy` is harder to bisect later than a commit that leaves `mypy` files untouched until they are fully resolved.
 
@@ -179,7 +185,7 @@ bash ./cli/chk-py all -q
 bash ./cli/tst-py -q
 ```
 
-Confirm all six checker steps report clean and `tst-py` shows every test passing (no new failures relative to your Step 2 baseline).
+Confirm all seven checker steps report clean, with the `pcf` summary line reading `Success`, and `tst-py` shows every test passing (no new failures relative to your Step 2 baseline).
 
 `chk-py all` does not include the guideline review phase. When you want the judgement layer no script can check, run `bash ./cli/chk-py review` — it prints a manifest of the current diff and names the `lazy-python.code-reviewer` agent to dispatch; the agent reports findings only and never edits code. The command exits 2 while the review is pending, so a CI job stays red until the review is dispatched; the reviewer's findings come back through `bash ./cli/chk-py review --render <findings.json>`, which exits non-zero on a FAIL. `pch` (PyCharm inspections) is likewise a separate manual subcommand, not part of `all`.
 
@@ -199,39 +205,38 @@ The install is idempotent — re-running `/lazy-python.install` after any future
 %%{init: {'themeVariables':{'background':'transparent','primaryColor':'#1e3a5f','primaryBorderColor':'#4a90e2','primaryTextColor':'#fff','lineColor':'#4ae290','actorBkg':'#1e3a5f','actorBorder':'#4a90e2','actorTextColor':'#fff','actorLineColor':'#4a90e2','signalColor':'#4ae290','signalTextColor':'#000','noteBkgColor':'#5f4a1e','noteBorderColor':'#e2a14a','noteTextColor':'#fff','labelBoxBkgColor':'#5f4a1e','labelBoxBorderColor':'#e2a14a','labelTextColor':'#fff','loopTextColor':'#e2a14a'},'sequence':{'diagramPadding':5,'useMaxWidth':true}}}%%
 sequenceDiagram
   participant user as User
-  participant pyInstall as /lazy-python.install
+  participant pythonInstall as /lazy-python.install
   participant chkPy as chk-py
-  participant repo as Repo
+  participant repo as Repo with pre-existing Python
   participant knowledgeSweep as /lazy-wiki.knowledge-sweep
-  participant pythonPlugin as Python plugin
+  participant pythonProvider as Python language provider and writer agents
 
-  user->>pyInstall: invoke in a repo with pre-existing Python
-  Note over pyInstall: Ordered steps run fully automatically: mirror rules, deploy cfg-py / chk-py / tst-py wrappers, detect PyCharm, bootstrap pyproject.toml, scaffold overlay, sync scaffold template
+  user->>pythonInstall: /lazy-python.install
+  Note over pythonInstall: Fully automatic ordered steps - mirror rules, deploy cfg-py/chk-py/tst-py wrappers, detect PyCharm, bootstrap pyproject.toml, scaffold overlay, sync scaffold template
   alt multiple bootstrap-script candidates exist
-    pyInstall->>user: one-time disambiguation prompt for python.env_source
-    user-->>pyInstall: chosen bootstrap script
+    pythonInstall->>user: one-time disambiguation prompt
+    user-->>pythonInstall: chosen bootstrap script
   end
-  Note over pyInstall: Record python.env_source, seed agent-model tiers, register the code-reviewer expert, log
-  pyInstall-->>user: install complete
+  Note over pythonInstall: Record python.env_source, seed agent-model tiers, register the code-reviewer expert, log
+  pythonInstall-->>user: install finished
 
   user->>chkPy: chk-py all -q
-  Note over chkPy: Six-step gate: pcf, toi, cmp, mypy, ruff, pylint
-  chkPy-->>user: stops at the first failing phase
+  Note over chkPy: Seven-step gate - pcf, toi, cmp, mypy, ruff, pylint, pyc. Stops at the first phase that exits non-zero. pcf never does, its findings show only in its summary line
+  chkPy-->>user: non-zero exit at the first failing phase
 
-  loop each phase on its own to inventory existing violations
-    user->>chkPy: run one phase (pcf, toi, cmp, mypy, ruff or pylint)
-    chkPy-->>user: violations, incl. pcf language and project-package findings
+  loop each phase on its own
+    user->>chkPy: run one phase
+    chkPy-->>user: existing violations, incl. pcf language and project-package findings and stray __pycache__ directories
   end
 
   loop until chk-py all exits clean
-    user->>repo: fix violations in chunks and commit
+    user->>repo: fix violations in a chunk and commit
     user->>chkPy: chk-py all -q
     chkPy-->>user: exit status
   end
 
-  user->>knowledgeSweep: run after the gate is clean
-  Note over knowledgeSweep,pythonPlugin: Sweep is owned by the wiki plugin, the Python plugin supplies the language provider and its writer agents
-  knowledgeSweep->>pythonPlugin: request parked Domain(unfiled) blocks surfaced by the fixes
-  pythonPlugin-->>knowledgeSweep: unfiled blocks and writer agents
-  knowledgeSweep->>repo: grow domain-groups dictionary and file blocks under real groups
+  user->>knowledgeSweep: /lazy-wiki.knowledge-sweep
+  knowledgeSweep->>pythonProvider: parked Domain(unfiled) blocks the fixes surfaced
+  pythonProvider-->>knowledgeSweep: blocks filed under real groups
+  knowledgeSweep-->>user: domain-groups dictionary grown
 ```

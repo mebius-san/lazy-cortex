@@ -45,7 +45,7 @@ from lazy_settings import (  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 from plugin_locator import query_repo_root, query_settings_root  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
-from runtime_state import atomic_write_text  # pylint: disable=import-error
+from json_canon import write_canonical_json  # pylint: disable=import-error
 
 from typing import TYPE_CHECKING
 if TYPE_CHECKING:
@@ -707,7 +707,7 @@ def delete_mcp_server(path: Path, server: str) -> str:
 
   # only the one server leaves; every other key keeps its place
   del servers[server]
-  atomic_write_text(path, json.dumps(data, indent = 2) + "\n")
+  write_canonical_json(path, data)
   return Outcome.DROPPED
 
 

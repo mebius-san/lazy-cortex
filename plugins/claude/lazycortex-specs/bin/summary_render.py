@@ -25,12 +25,16 @@ if str(_BIN) not in sys.path:
 import note_explainers  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
+import spec_frontmatter  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
 import spec_paths  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
 # pylint: disable-next=import-error,wrong-import-position
 from spec_keys import (  # noqa: E402
-    Gate, GATE_ORDER, AssetState, AssetTypeKey, LangId, ReleaseKey, SpecHaltKey, SpecKey, SpecStateKey, SpecValue,
+    Gate, GATE_ORDER, AssetState, AssetTypeKey, ContainerSignal, LangId, ReleaseKey, SpecHaltKey, SpecKey,
+    SpecStateKey, SpecValue,
 )
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
@@ -90,6 +94,18 @@ _STATES_IN_PROGRESS = frozenset({
     AssetState.TESTING,
 })
 _STATES_READY = frozenset({ AssetState.AWAITING_RELEASE, AssetState.IN_RELEASE })
+# The asset states a collection's signal reads as work under way, and as work finished
+_SIGNAL_STATES_IN_PROGRESS = frozenset({
+    AssetState.DRAFT, AssetState.IN_REVIEW, AssetState.IMPLEMENTATION, AssetState.TESTING, AssetState.IN_RELEASE,
+})
+_SIGNAL_STATES_READY = frozenset({ AssetState.AWAITING_RELEASE, AssetState.DONE })
+# A counted child that raises no signal of its own but keeps its collection from reading as ready
+_NO_SIGNAL = ""
+# The urgency of each signal; the most urgent signal among a collection's children is the collection's own
+_SIGNAL_RANK = {
+    _NO_SIGNAL: 0, ContainerSignal.READY: 1, ContainerSignal.IN_PROGRESS: 2, ContainerSignal.WAITS_OPERATOR: 3,
+    ContainerSignal.STOPPED: 4,
+}
 # Request statuses the requests-inbox stats block counts, in the order their items appear.
 _REQUEST_STATUSES = ("draft", "accepted", "rejected")
 # The lockit key of each request status's localised label in the requests-inbox stats block, by status — the only
@@ -370,6 +386,85 @@ def _release_bucket(fm: str) -> str | None:
   return _BUCKET_RELEASE_OPEN
 
 
+def _child_signal(fm: str) -> str | None:
+  """
+  Read the signal one counted asset or release raises for its collection.
+
+  Args:
+    fm: The child status note's frontmatter block.
+
+  Returns:
+    The child's signal, the empty string when it raises none but keeps its collection from reading as ready, or
+    None when a cancelled child does not take part at all.
+  """
+
+  # Domain(spec.notes):
+  # # What one asset tells its collection
+  # Each asset and release a collection counts raises one signal of how urgently it needs a look. A cancelled one
+  # takes no part. A halted one is stopped, whatever its state. One waiting on the operator says so. One whose
+  # design is being written or reviewed, or which is being built, tested or carried by a release, is under way, and
+  # so is a release not yet published. One approved and waiting for a release, or shipped, is ready. A parked
+  # backlog raises nothing, and neither does an asset whose work has not started, yet both keep the collection
+  # from reading as ready. An asset that reports no known state is read from its ladder: any opened step means work
+  # under way.
+
+  # guard: a cancelled child stopped counting the moment it was cancelled
+  if _read_gate(fm, Gate.SPEC_CANCELLED):
+    return None
+
+  # a halt outranks whatever state the child last reported
+  if _read_gate(fm, SpecHaltKey.HALTED):
+    return ContainerSignal.STOPPED
+
+  # the child's own state decides next
+  state = _read_scalar(fm, SpecStateKey.STATE)
+  if state == AssetState.WAITS_OPERATOR:
+    return ContainerSignal.WAITS_OPERATOR
+  if state in _SIGNAL_STATES_IN_PROGRESS:
+    return ContainerSignal.IN_PROGRESS
+  if state in _SIGNAL_STATES_READY or _read_gate(fm, Gate.RELEASED):
+    return ContainerSignal.READY
+
+  # a parked backlog raises nothing
+  if state == AssetState.DEFERRED:
+    return _NO_SIGNAL
+
+  # an unpublished release is still being put together
+  if _is_release(fm):
+    return ContainerSignal.IN_PROGRESS
+
+  # an asset with no known state is under way once any ladder step has opened
+  return ContainerSignal.IN_PROGRESS if any(_read_gate(fm, g) for g in GATE_ORDER) else _NO_SIGNAL
+
+
+def _collection_signal(signals: list[str]) -> str:
+  """
+  Choose a collection's signal from the signals its counted children raise.
+
+  Args:
+    signals: One signal per counted child, the empty string for a child that raises none.
+
+  Returns:
+    The most urgent signal; ready only when every child is ready; the empty string when the collection counts no
+    child or nothing in it signals.
+  """
+
+  # Domain(spec.notes):
+  # # A collection shows its most urgent asset
+  # A collection's folder takes one colour from what it holds, so the operator sees from the tree whether anything
+  # inside needs them. The most urgent asset decides: a stopped one first, then one waiting on the operator, then
+  # one under way. The folder reads as ready only when every asset it counts is ready. An empty collection, or one
+  # whose assets signal nothing, shows no colour.
+
+  # the most urgent signal wins; an empty collection signals nothing
+  top = max(signals, key = _SIGNAL_RANK.__getitem__, default = _NO_SIGNAL)
+
+  # ready needs every child ready, so a child that raises nothing withholds it
+  if top == ContainerSignal.READY and _NO_SIGNAL in signals:
+    return _NO_SIGNAL
+  return top
+
+
 def _read_request_status(text: str) -> str | None:
   """
   Read the `request_status` value from a frontmatter string.
@@ -499,7 +594,7 @@ def is_shelf_note(note: Path) -> bool:
 
 
 def _tally_children(container_dir: Path, buckets: dict[str, int], *,
-                    visited: set[Path] | None = None) -> None:
+                    signals: list[str] | None = None, visited: set[Path] | None = None) -> None:
   """
   Tally one folder's status-note children into `buckets`, descending through group folders.
 
@@ -513,6 +608,7 @@ def _tally_children(container_dir: Path, buckets: dict[str, int], *,
   Args:
     container_dir: The folder whose subfolders are tallied.
     buckets: Asset, product and release bucket counters, incremented in place.
+    signals: Collects the signal of every counted asset and release, when given; None collects nothing.
     visited: Resolved folder paths already reached by this tally; None starts a fresh walk.
   """
 
@@ -555,8 +651,10 @@ def _tally_children(container_dir: Path, buckets: dict[str, int], *,
 
     # a release is counted by its own state and never entered
     text = note.read_text(encoding = "utf-8")
-    if (release := _release_bucket(_frontmatter(text))) is not None:
+    fm = _frontmatter(text)
+    if (release := _release_bucket(fm)) is not None:
       buckets[release] += 1
+      _collect_signal(signals, fm)
       continue
 
     # every other note falls into an asset bucket, the product bucket or the shelf reading
@@ -564,14 +662,29 @@ def _tally_children(container_dir: Path, buckets: dict[str, int], *,
 
     # a group folder is transparent — it is never counted, and the tally reads through it
     if bucket == _BUCKET_SHELF:
-      _tally_children(entry, buckets, visited = seen)
+      _tally_children(entry, buckets, signals = signals, visited = seen)
       continue
 
-    # an asset, or a nested product the walk counts whole and never enters
+    # an asset, or a nested product the walk counts whole and never enters; only an asset signals
     buckets[bucket] += 1
+    if bucket != _BUCKET_PRODUCT:
+      _collect_signal(signals, fm)
 
 
-def render_container_stats(container_dir: Path, *, lang: str = LangId.EN) -> str:
+def _collect_signal(signals: list[str] | None, fm: str) -> None:
+  """
+  Add one counted child's signal to a collection's signals.
+
+  Args:
+    signals: The collection's signals, appended in place; None collects nothing.
+    fm: The child status note's frontmatter block.
+  """
+  # a caller that wants no signal passes none, and a cancelled child takes no part
+  if signals is not None and (signal := _child_signal(fm)) is not None:
+    signals.append(signal)
+
+
+def render_container_stats(container_dir: Path, *, lang: str = LangId.EN, signals: list[str] | None = None) -> str:
   """
   Compute the stats block for a group container from the assets below it.
 
@@ -585,6 +698,8 @@ def render_container_stats(container_dir: Path, *, lang: str = LangId.EN) -> str
     container_dir: The group folder (e.g. `bugs/`) or requests inbox.
     lang: The language the total and state labels are written in, request statuses included; a language with no
       text falls back to English.
+    signals: Collects the signal of every asset and release the block counts, when given; a requests inbox adds
+      none.
 
   Returns:
     A multi-line markdown list. Total items sit at the top level and their breakdown items nest one
@@ -617,7 +732,7 @@ def render_container_stats(container_dir: Path, *, lang: str = LangId.EN) -> str
       _BUCKET_NOT_STARTED: 0, _BUCKET_CANCELLED: 0, _BUCKET_PRODUCT: 0,
       _BUCKET_RELEASE_RELEASED: 0, _BUCKET_RELEASE_OPEN: 0, _BUCKET_RELEASE_CANCELLED: 0,
   }
-  _tally_children(container_dir, buckets)
+  _tally_children(container_dir, buckets, signals = signals)
 
   # a nested product is counted beside the assets, never among them — it has its own ladder,
   # so its total heads the block as an item of its own
@@ -664,7 +779,12 @@ def apply_container_stats(note_path: Path,
   Rewrite the `spec:stats` region of a container note from its sibling children.
 
   The region is replaced by the multi-line markdown stats list the container's children produce, with its labels
-  written in the note's own language.
+  written in the note's own language. The note's `spec_signal` frontmatter key follows the signals of the
+  children it counts.
+
+  Notes:
+    - Writes the `spec_signal` key, or removes it when no counted child signals.
+    - A note that declares a `spec_role`, and a note without frontmatter, never gets the key.
 
   Args:
     note_path: The container folder-note (e.g. `bugs/bugs.md`).
@@ -691,11 +811,15 @@ def apply_container_stats(note_path: Path,
 
   # the freshly rendered stats replace whatever the marker pair held
   lang = note_explainers.lang_for_note(note_path, products = products, catalog_guidelines = catalog_guidelines)
-  stats = render_container_stats(note_path.parent, lang = lang)
+  signals: list[str] = []
+  stats = render_container_stats(note_path.parent, lang = lang, signals = signals)
   new = re.sub(
       re.escape(_STATS_START) + r".*?" + re.escape(_STATS_END), f"{_STATS_START}\n{stats}\n{_STATS_END}",
       text, flags = re.DOTALL,
   )
+
+  # a collection's note carries the signal of what it holds, refreshed with its counts
+  new = _with_signal(new, _collection_signal(signals))
 
   # every stats refresh also re-heals the note's section explainer lines
   new = note_explainers.heal_note_text(note_path, new, products = products, catalog_guidelines = catalog_guidelines)
@@ -705,6 +829,30 @@ def apply_container_stats(note_path: Path,
     return False
   spec_paths.write_text_atomic(note_path, new)
   return True
+
+
+def _with_signal(text: str, signal: str) -> str:
+  """
+  Give a collection's note text with its signal in the frontmatter, or with the signal taken out.
+
+  A note that declares a role, a product's or the catalog's level note, and a note without frontmatter are left
+  as they are.
+
+  Args:
+    text: The container note's full text.
+    signal: The collection's signal; the empty string takes the key out.
+
+  Returns:
+    The note text carrying the signal.
+  """
+  # guard: a level note answers for its own ladder and never carries a collection's signal
+  if _read_scalar(_frontmatter(text), SpecKey.ROLE) or not spec_frontmatter.block(text)[1]:
+    return text
+
+  # a signal is written in place; no signal leaves no key behind
+  if signal:
+    return spec_frontmatter.set_scalar(text, ContainerSignal.KEY, signal)
+  return spec_frontmatter.drop_key(text, ContainerSignal.KEY)
 
 
 def parent_container_note(asset_dir: Path) -> Path | None:

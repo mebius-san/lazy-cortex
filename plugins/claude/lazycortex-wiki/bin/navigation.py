@@ -10,6 +10,10 @@ if TYPE_CHECKING:
 COVERAGE_HEADING = "## Coverage"
 DOMAIN_COVERAGE_HEADING = "## Domain coverage"
 
+# The sections that route a question through the wiki, and the ones that route it through the domain tree.
+WIKI_SECTIONS = ( "## When to query (MANDATORY)", COVERAGE_HEADING )
+DOMAIN_SECTIONS = ( "## Domain knowledge (MANDATORY)", DOMAIN_COVERAGE_HEADING )
+
 # Scope config keys a coverage bullet is built from.
 _KEY_PATHS = "paths"
 _KEY_EXCLUDE_PATHS = "exclude_paths"
@@ -125,3 +129,43 @@ def replace_section(text: str, heading: str, body: str) -> str:
   # the body sits between one blank line after the heading and one before the next heading
   replacement = [ "", body, "" ] if body else [ "" ]
   return _NL.join([ *lines[:start], *replacement, *lines[end:] ])
+
+
+def has_section(text: str, heading: str) -> bool:
+  """
+  Return whether a markdown text holds a `## ` section under the given heading.
+
+  Args:
+    text: Markdown text to look in.
+    heading: Exact heading line of the section.
+
+  Returns:
+    True when the heading is one of the text's lines.
+  """
+  return heading in text.split(_NL)
+
+
+def drop_sections(text: str, headings: tuple[str, ...]) -> str:
+  """
+  Remove whole `## ` sections from a markdown text, heading and body alike.
+
+  Args:
+    text: Markdown text holding the sections.
+    headings: Exact heading lines of the sections to remove.
+
+  Returns:
+    The text without those sections; a heading the text lacks is passed over.
+  """
+  lines = text.split(_NL)
+
+  # each section runs from its heading to the next section heading, or the end of the text
+  for heading in headings:
+    # guard: the text has no such section
+    if heading not in lines:
+      continue
+    start = lines.index(heading)
+    end = next(
+      (index for index in range(start + 1, len(lines)) if lines[index].startswith(_SECTION_PREFIX)), len(lines),
+    )
+    del lines[start:end]
+  return _NL.join(lines)

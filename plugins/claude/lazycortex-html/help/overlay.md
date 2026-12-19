@@ -7,9 +7,9 @@ source_skills:
   - lazy-html.markup-guidelines
   - lazy-html.css-guidelines
   - lazy-html.guidelines-index
-last_regen: 2026-12-09
-source_sha: 51d4d1302a74d0183f454d89d5e37048c949c131
-surface_sha: 59fcef0a41bdb1d2f9f351c10dcfaa8f5f4bfe043ec6d0a92e0af7c098dd3000
+last_regen: 2026-12-17
+source_sha: f868c71810e559dea3f7a0f6641eeb445aa13e5e
+surface_sha: 465d5b0ee0050f9fff4fe7041679e064fdf115066e682786c91f98b9e42a409d
 ---
 # Overlay: your project's own additions to the markup canon
 
@@ -31,7 +31,7 @@ Both files start as stubs. Each opens with a heading that names its topic in low
 
 **Precedence.** The canon's index states the order: an overlay is read after the canon file it refines and overrides it on conflict. When the canon asks for one thing and your overlay another, the overlay is what Claude follows while writing markup and what the reviewer judges against. The markup overlay refines the markup canon and the CSS overlay refines the CSS canon, so a change to a template draws on the markup pair and a change to a stylesheet draws on the CSS pair.
 
-**The limit.** An overlay refines the canon; it never switches a check off. Turning a check off, or loosening it with an `exclude` entry, an extra allowed language or a higher line limit, is a configuration change that needs your explicit approval for that exact change, and an overlay is not the place for it. When the markup is right and a check is wrong, the route is a narrow waiver comment on the construct, proposed to you and added only with your approval, not a sentence in the overlay. The same holds for the project's runner: if you want a different command to run the checks, declare it through the checker settings rather than in the overlay, and keep any runner the overlay names identical to the one configured.
+**The limit.** An overlay refines the canon; it never switches a check off. Turning a check off, or loosening it with an `exclude` entry, an extra allowed language or a higher line limit, is a configuration change that needs your explicit approval for that exact change, and an overlay is not the place for it. When the markup is right and a check is wrong, the route is a narrow waiver comment on the construct, not a sentence in the overlay. Wherever the check allows a waiver, whoever does the work may add it with a real reason that says why the markup or CSS is right as written; a waiver is never used just to make a finding go away, and a check that does not allow waivers is fixed in the code. The same holds for the project's runner: if you want a different command to run the checks, declare it through the checker settings rather than in the overlay, and keep any runner the overlay names identical to the one configured.
 
 **What to put in it.** Write a convention the project actually holds and a reader can apply without asking: a naming scheme, a required structure, a preference between two forms the canon allows. Keep each entry short and state the rule, not the history. Because the overlay is read after the canon, there is no need to repeat canon rules in it.
 

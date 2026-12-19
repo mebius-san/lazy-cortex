@@ -8,9 +8,9 @@ source_skills:
   - lazy-js.test-writer
   - lazy-js.testing-guidelines
   - tst
-last_regen: 2026-12-09
-source_sha: 6b775f7f91bb1ee2fec376da10b05146a658d60e
-surface_sha: f686acfb7e8db0d4fec32ef18042d8bfa4bab4c3897cd0a50761e87845d6e747
+last_regen: 2026-12-17
+source_sha: 8ae55fac44fb469fd20e82199c75dde0c035b51d
+surface_sha: 4a9a679952486fd0d8144f1e1e4c278f98542f5f504b68c464b6f196ef3f8203
 ---
 # Write tests for a new class
 
@@ -64,7 +64,7 @@ This is the part that replaces ad-hoc cases. In the next steps the agent:
 
 ### 5. The agent handles mismatches
 
-Expected values come from your documentation blocks and knowledge markers, never from reading the implementation. If a test that follows the documented contract fails against your code, the agent does not bend the test and does not skip it. The test stays in the run, red, and the agent names it in its report and finishes `blocked`. You then decide which side drifted: fix the code if it broke a contract still in force, or change the documentation and test together if the contract changed on purpose.
+Expected values come from your documentation blocks and knowledge markers, never from reading the implementation. If a test that follows the documented contract fails against your code, the agent does not bend the test and does not skip it. The test stays in the run, red, and the agent names it in its report and finishes `blocked`. You then decide which side drifted: fix the code if it broke a contract still in force, or change the documentation and test together if the contract changed on purpose. If it is unclear which side is wrong, the guidelines say to ask rather than edit either side.
 
 ### 6. The agent verifies with the toolchain
 
@@ -100,7 +100,8 @@ Passing tests print nothing, and one summary line follows, such as `1 failed, 14
 - **Commit the test file with the class it covers.** The agent leaves the test file in your working tree uncommitted on purpose.
 - **Ask for the guideline review when you are ready.** The agent does not run it; `/lazy-js.check-style` does, pairing it with the full `chk-js` and `tst-js` gate.
 - **Fix bugs test-first.** When a defect turns up later, the guidelines ask for a failing regression test before the fix. Put it as one more `test` under the existing `describe`, titled for the behaviour it pins, in the same test file.
-- **Treat existing tests as protected.** Changing what a test asserts, weakening an assertion, or deleting or skipping a test needs your explicit approval. Mechanical edits that follow a contract change you approved, such as a renamed parameter, are fine.
+- **Treat existing tests as protected.** Strengthening a test is free. Weakening one, meaning softening, retargeting or deleting an assertion, changing its expected value, or deleting a test, needs a recorded ground: a behaviour change you approved, an approved plan that names the change, or a contract or consumer the test checks. The ground is named in the commit message or the build's journal entry. Without a ground, the proposed diff and the reason are shown to you first. Mechanical edits that follow a contract change you approved, such as a renamed parameter, are fine.
+- **Taking a test out of the run always needs your approval.** Using `skip`, `todo` or `only`, running with a name-pattern or shard flag, renaming a file so it no longer ends in `.test.js`, or reporting a subset as the suite requires your approval naming the test. A test marked `DO NOT RELAX` or `INSTANT FAIL` changes only with your approval naming that test.
 - **Tune the conventions through the overlay.** To declare shared test support modules, a DOM test environment, or a project logger's temporary-level method, edit `docs/guidelines/js/testing_guidelines.md`. It is your project's own document, and the next dispatch reads it after the canon.
 
 ## Test-writing flow at a glance

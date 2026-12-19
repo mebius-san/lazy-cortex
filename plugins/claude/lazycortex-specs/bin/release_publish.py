@@ -3,15 +3,12 @@ Logic behind the `lazycortex-specs release-publish <release-note>` verb — the 
 
 Publishing freezes a built release: its assets are released under the release's version, the product's manifest takes
 that version, and the whole set lands in one commit. The promises of a publish — what refuses it, how the reviews of
-the release folder are stopped and put back, how a production deploy is recorded, which members are released, and
-who is woken afterwards — live in the docstrings of `publish` and `main`.
+the release folder are stopped and put back, which members are released, and who is woken afterwards — live in the docstrings of `publish` and `main`.
 """
 from __future__ import annotations
 
 import argparse
 import json
-import re
-import string
 import sys
 from datetime import UTC, datetime
 from pathlib import Path
@@ -45,9 +42,6 @@ import note_explainers  # noqa: E402  # pylint: disable=import-error,wrong-impor
 import release_delta  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
-import release_deploy  # noqa: E402  # pylint: disable=import-error,wrong-import-position
-# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
-# sys.path
 import release_version  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
@@ -68,12 +62,9 @@ import spec_paths  # noqa: E402  # pylint: disable=import-error,wrong-import-pos
 # sys.path
 # pylint: disable-next=import-error,wrong-import-position
 from spec_keys import (  # noqa: E402
-    AssetState, AssetTypeKey, Gate, HistoryEvent, LangId, LevelDoc, MemberBuildState, ReleaseConfigKey, ReleaseKey,
-    Section, SpecMomentKey, SpecStateKey, Stage, StageKey,
+    AssetState, AssetTypeKey, Gate, HistoryEvent, LevelDoc, MemberBuildState, ReleaseConfigKey, ReleaseKey,
+    SpecMomentKey, SpecStateKey, Stage, StageKey,
 )
-# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
-# sys.path
-from spec_lockit import Lockit  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
 from summary_render import apply_container_stats  # noqa: E402  # pylint: disable=import-error,wrong-import-position
@@ -89,10 +80,6 @@ _UTC_SUFFIX = "Z"
 # The bot identity the publish commit is authored under
 PUBLISH_NAME = "lazy-spec.release-publish"
 
-# The note added to an exception of a publish that fails after its production deploy succeeded, so a caller knows
-# the deploy ran and must not be repeated unseen
-DEPLOYED_NOTE = "release-publish: the production deploy ran before the publish failed"
-
 # The name the publish reports a failure on stderr under
 _PUBLISH_LOG = "release-publish"
 
@@ -101,13 +88,7 @@ _MSG_PUBLISHED = "release is already published"
 _MSG_NO_PRODUCT = "no product covers the release note"
 _MSG_CANCELLED = "release is cancelled"
 _MSG_REBUILD_OWED = "release owes a rebuild"
-# The refusal reason of a release whose current build has no successful last staging deploy; the build number follows
-_MSG_STAGING_NOT_DEPLOYED = "no successful last staging deploy for build"
-
-
-# The placeholders of a deploy line the staging check pins; every other one matches any text
-_FIELD_BUILD = "build"
-_FIELD_TARGET = "target"
+_MSG_RETEST_OWED = "release owes a test run"
 
 # The suffix of a document that can be under review
 _MD_SUFFIX = ".md"
@@ -116,19 +97,14 @@ _MD_SUFFIX = ".md"
 _OUTCOME = "outcome"
 _REASON = "reason"
 _OUTCOME_REFUSED = "refused"
-_OUTCOME_DEPLOY_FAILED = "deploy-failed"
 _OUTCOME_PUBLISHED = "published"
 _OUTCOME_ERROR = "error"
 _VERSION = "version"
 _ASSETS = "assets"
 _MANIFEST = "manifest"
-_TARGET = "target"
-_EXIT_CODE = "exit_code"
-_LOG = "log"
 _REAPPROVED = "reapproved"
 _UNBUILT = "unbuilt"
 _CANCELLED = "cancelled"
-_DEPLOYED = "deployed"
 
 
 def _create_refusal(reason: str) -> dict:
@@ -205,95 +181,6 @@ def find_build_moment(fm_values: dict) -> datetime | None:
   # the implementation build's moment wins; the last build of any kind stands in for it
   return _parse_moment(str(fm_values.get(ReleaseKey.IMPL_BUILD_AT, ""))) \
       or _parse_moment(str(fm_values.get(ReleaseKey.BUILD_AT, "")))
-
-
-def _compile_deploy_line(event: str, lang: str, build: str) -> re.Pattern[str]:
-  """
-  Compile the pattern of one deploy line of a named build to the staging target, as one language renders it.
-
-  Args:
-    event: The deploy event key, `deployed-build` or `deploy-failed-build`.
-    lang: The language the line is rendered in.
-    build: The build number the line names.
-
-  Returns:
-    A pattern matching the line's tail with that build and the staging target, any log and exit code.
-  """
-  parts: list[str] = []
-  for literal, field, _spec, _conv in string.Formatter().parse(
-      Lockit.text(note_explainers.HISTORY_KEY_PREFIX + event, lang)):
-    parts.append(re.escape(literal))
-
-    # guard: a trailing literal names no field
-    if field is None:
-      continue
-
-    # the build and the target are pinned; the log and the exit code are any text
-    pinned = { _FIELD_BUILD: build, _FIELD_TARGET: ReleaseConfigKey.STAGING }.get(field)
-    parts.append(re.escape(pinned) if pinned is not None else ".*?")
-  return re.compile(r"(?:^|\s)" + "".join(parts) + r"\s*$")
-
-
-def is_staging_deploy_succeeded(text: str, build: str) -> bool:
-  """
-  Tell whether a release's last staging deploy of a build succeeded.
-
-  The lines read are the ones `release-deploy --build` journals, in any language the plugin writes in.
-
-  Guarantees:
-    - True only when the `# History` holds a successful staging deploy line for exactly `build` and no failed
-      staging deploy line for it after that one.
-    - Lines of other builds never count, whatever language a line is written in, and an empty `build` is never
-      deployed.
-
-  Args:
-    text: The release note's text.
-    build: The number of the release's current build; empty when it records none.
-
-  Returns:
-    True when the note's `# History` holds a successful staging deploy of `build` with no failed one after it; False
-    otherwise, and always for an empty `build`.
-  """
-
-  # Domain(spec.lifecycle):
-  # # A build is published only once its staging deploy succeeded
-  # A product that declares a staging target runs every build there before it is published. A build is published only
-  # when its last staging deploy succeeded. A build never deployed to staging, as after a rebuild of the tests alone,
-  # or whose last staging deploy failed, never reached the place it is checked in, so it is not published, whatever
-  # else the release reads. A deploy of another build counts for nothing: only the deploys of the current build
-  # decide.
-
-  # Contract:
-  # A build counts as deployed to staging only when the release's `# History` holds a successful staging deploy
-  # line for exactly that build and no failed staging deploy line for it after that one. Lines of other builds
-  # never count, a line counts in whatever language it is written, and an empty build is never deployed.
-
-  # guard: a release without a build has no deploy of it to read
-  if not build:
-    return False
-
-  # each language's success and failure lines for this build
-  ok_lines = [ _compile_deploy_line(HistoryEvent.DEPLOYED_BUILD, lang, build) for lang in LangId ]
-  failed_lines = [ _compile_deploy_line(HistoryEvent.DEPLOY_FAILED_BUILD, lang, build) for lang in LangId ]
-
-  # the `# History` section runs from its heading to the next H1
-  succeeded = False
-  in_history = False
-  for line in text.splitlines():
-    if line.startswith("# "):
-      in_history = line.strip() == Section.HISTORY
-      continue
-
-    # guard: only the journal's own lines count
-    if not in_history:
-      continue
-
-    # the later of the two outcomes wins
-    if any(rx.search(line) for rx in failed_lines):
-      succeeded = False
-    elif any(rx.search(line) for rx in ok_lines):
-      succeeded = True
-  return succeeded
 
 
 def _read_approval(doc: Path) -> tuple[bool, datetime | None]:
@@ -481,7 +368,7 @@ def release_asset(note: Path, version: str, moment: str) -> None:
 
 def publish(repo: Path, release_note: Path, *, today: str | None = None) -> dict:
   """
-  Publish a built release: deploy to production when declared, then release its assets and freeze its version.
+  Publish a built release: release its assets and freeze its version.
 
   A release whose build, merge, tests or settled code plan is not complete is refused.
 
@@ -490,22 +377,15 @@ def publish(repo: Path, release_note: Path, *, today: str | None = None) -> dict
 
   Once the publish commit has landed, the release owner's level note is woken once (`release-published`) and so is
   every member the publish wrote. The wakes are best-effort: any failure finding or waking them only writes a line
-  to stderr and never changes the publish outcome. A failed production deploy wakes neither the release owner nor the
-  members, whose wakes run only after the publish commit has landed; it raises again only the `job-done` wake of
-  every review whose stop cancelled a job or left no readable report.
+  to stderr and never changes the publish outcome.
 
-  A product whose manifest version cannot be replaced in place is refused before anything runs. A failure after a
-  successful production deploy and before the publish commit lands rolls back every other write, journals the deploy
-  on the release note and commits that note alone; the re-raised exception carries `DEPLOYED_NOTE`.
+  A product whose manifest version cannot be replaced in place is refused before any review is stopped.
 
   Guarantees:
-    - A failed production deploy changes nothing but the release's `# History`: no included asset, the release's
-      own frontmatter and the manifest keep their bytes.
-    - A refused publish writes nothing: every file keeps its bytes. A release that reads `spec_rebuild_owed: true`,
-      and one whose product declares a `staging` deploy target without a successful staging deploy of the release's
-      current build, are refused.
+    - A refused publish writes nothing: every file keeps its bytes. A release that reads `spec_rebuild_owed: true`
+      or `spec_retest_owed: true` is refused.
     - A release whose product names a manifest whose version cannot be replaced in place is refused before any
-      review is stopped and before any deploy runs; every file keeps its bytes.
+      review is stopped; every file keeps its bytes.
     - A successful publish lands every write — the documents whose review it stopped, the included assets' notes, the
       release note, the manifest and the container notes whose stats region changed — in one commit under the
       publish bot identity, so no intermediate state is ever committed. The owner wake that follows, and anything its
@@ -521,29 +401,23 @@ def publish(repo: Path, release_note: Path, *, today: str | None = None) -> dict
       member whose note reads `spec_design_done: true`, which reads `awaiting-release`.
     - Every document of the release folder still under review has its review stopped before anything else is
       written; a stop that fails refuses the publish and every file keeps its bytes.
-    - A stop that fails, a failed production deploy, and any exception after the stops and before the publish
-      commit has landed give every stopped document, the failing one included, its bytes back and raise again the
-      `job-done` wake of every review whose stop cancelled a job or left no readable report.
+    - A stop that fails, and any exception after the stops and before the publish commit has landed, give every
+      stopped document, the failing one included, its bytes back and raise again the `job-done` wake of every review
+      whose stop cancelled a job or left no readable report.
     - An exception raised while the publish writes, before its commit has landed, also restores every held file —
-      the release note, the members, the manifest and the containers — and is re-raised; the one carve-out is the
-      record of a succeeded production deploy, described next.
-    - A production deploy that succeeded is never lost from the record when the publish then fails: the re-raised
-      exception carries the note `DEPLOYED_NOTE`, and when the failure came before the publish commit landed, the
-      deploy's `# History` line is appended to the restored release note and committed alone. A failure recording
-      that line is only written to stderr and never replaces the exception.
+      the release note, the members, the manifest and the containers — and is re-raised.
     - An exception raised after the publish commit has landed restores no file and raises no wake: the committed
       tree stays as HEAD has it, and the exception is re-raised.
     - `assets` lists only the released members, and only those are counted in the History `published` line.
     - A successful publish wakes the release owner, when the release has one, exactly once and only after the
-      publish commit has landed. A failed production deploy, or a refusal because a review could not be stopped,
-      wakes neither the release owner nor any asset the release carries; it only raises again the `job-done` wake of
-      every review whose stop cancelled a job or left no readable report. A refusal that comes before any review is
-      stopped wakes nobody.
+      publish commit has landed. A refusal because a review could not be stopped wakes neither the release owner nor
+      any asset the release carries; it only raises again the `job-done` wake of every review whose stop cancelled a
+      job or left no readable report. A refusal that comes before any review is stopped wakes nobody.
     - A failure of the owner wake never changes the publish outcome: the release stays published and is reported
       as published.
 
   Args:
-    repo: Repository root — the deploy's working directory, the manifest's and the commit's root.
+    repo: Repository root — the manifest's and the commit's root.
     release_note: The release's status note.
     today: Optional ISO date pinned into the moment stamped beside each released gate, the release's own included.
 
@@ -551,18 +425,15 @@ def publish(repo: Path, release_note: Path, *, today: str | None = None) -> dict
     `{"outcome": "published", "version", "assets", "reapproved", "unbuilt", "cancelled", "manifest"}` on success,
     the four lists holding repo-relative notes: the released members, the members tagged but left awaiting the next
     release because a later approval was not built, the members tagged but left awaiting it because their change
-    was never built, and the cancelled members skipped; `{"outcome": "deploy-failed", "target", "exit_code", "log"}`
-    when the production deploy failed, with only the release's `# History` written and committed;
-    `{"outcome": "refused", "reason"}` when the release reads `spec_cancelled: true`, is already published, any of
-    its `spec_built`, `spec_develop_done`, `spec_tests_passing` or `spec_plan_done` gates is not true, it
-    reads `spec_rebuild_owed: true`, it carries no version, no product covers it, its product declares a `staging`
-    deploy target and the release's current build has no successful last staging deploy, an included note is not on
-    disk,
-    the product's manifest version cannot be replaced in place, or a review in the release folder could not be
-    stopped, the reason then naming that document. A refusal, like a failed deploy, gives every stopped document its
-    bytes back; it wakes neither the release owner nor any member, and raises again only the `job-done` wake of every
-    review whose stop cancelled a job or left no readable report, so a refusal that comes before any review is
-    stopped wakes nobody.
+    was never built, and the cancelled members skipped; `{"outcome": "refused", "reason"}` when the release reads
+    `spec_cancelled: true`, is already published, any of its `spec_built`, `spec_develop_done`, `spec_tests_passing`
+    or `spec_plan_done` gates is not true, it reads `spec_rebuild_owed: true` or `spec_retest_owed: true`, it
+    carries no version, no product covers it, an included note is not on disk, the product's manifest version cannot
+    be replaced in place, or a review in the release folder could not be stopped, the reason then naming that
+    document. A refusal gives every
+    stopped document its bytes back; it wakes neither the release owner nor any member, and raises again only the
+    `job-done` wake of every review whose stop cancelled a job or left no readable report, so a refusal that comes
+    before any review is stopped wakes nobody.
 
   Raises:
     ValueError: If the settings file exists but cannot be read, is not valid JSON, not UTF-8 text or not a JSON
@@ -572,30 +443,26 @@ def publish(repo: Path, release_note: Path, *, today: str | None = None) -> dict
     RuntimeError: If the history verb refuses to journal a line on the release note.
     subprocess.CalledProcessError: If staging or committing the publish fails.
     OSError: If a note or the manifest cannot be read or written.
-    Exception: Any other failure while the deploy runs or the publish writes, raised again once every stopped review
-      and held file is put back.
+    Exception: Any other failure while the publish writes, raised again once every stopped review and held file is
+      put back.
   """
 
   # Contract:
-  # When the production deploy fails, the only file this function writes is the release note, and only its
-  # `# History` section: every included asset's note, the release's frontmatter and the manifest MUST keep their
-  # bytes. When the publish succeeds, every file it writes MUST land in the one commit it makes, in a repository:
-  # the documents whose review it stopped, the included notes, the release note, the manifest and every container
-  # note above the release folder or a written member whose stats region changed; no write of a successful publish
-  # is left for a later commit. The owner wake that follows the commit, and anything the job it starts later
-  # commits, are outside that commit and are not writes of the publish.
+  # When the publish succeeds, every file it writes MUST land in the one commit it makes, in a repository: the
+  # documents whose review it stopped, the included notes, the release note, the manifest and every container note
+  # above the release folder or a written member whose stats region changed; no write of a successful publish is left
+  # for a later commit. The owner wake that follows the commit, and anything the job it starts later commits, are
+  # outside that commit and are not writes of the publish.
 
   # Contract:
   # A refused publish writes nothing: a cancelled, already published, unbuilt (`spec_built`, `spec_develop_done`
   # or `spec_tests_passing` not true, or `spec_plan_done` not true), rebuild-owing (`spec_rebuild_owed: true`),
-  # versionless or uncovered release, a release whose product declares a `staging` deploy target without a
-  # successful staging deploy of the release's current build, a release with an included note missing from disk,
-  # and a release with a review that could not be stopped, keep every byte of every file.
+  # retest-owing (`spec_retest_owed: true`), versionless or uncovered release, a release with an included note
+  # missing from disk, and a release with a review that could not be stopped, keep every byte of every file.
 
   # Contract:
   # A release whose product names a manifest whose version cannot be replaced in place (unknown format, invalid
-  # content, or no single top-level string version) is refused before any review is stopped and before any deploy
-  # runs, so no production deploy ever precedes a publish that would fail on the manifest; every file keeps its
+  # content, or no single top-level string version) is refused before any review is stopped; every file keeps its
   # bytes.
 
   # Contract:
@@ -619,22 +486,14 @@ def publish(repo: Path, release_note: Path, *, today: str | None = None) -> dict
   # stopped documents ride the publish commit; a stop that fails refuses the publish with every file at its bytes.
 
   # Contract:
-  # Reviews stopped by a publish that does not land are put back: a stop that fails, a failed production deploy, or
-  # an exception after the stops and before the publish commit has landed gives every stopped document, the failing
-  # one included, its bytes back and raises again the `job-done` wake of every review whose stop cancelled a job or
-  # left no readable report.
+  # Reviews stopped by a publish that does not land are put back: a stop that fails, or an exception after the stops
+  # and before the publish commit has landed, gives every stopped document, the failing one included, its bytes back
+  # and raises again the `job-done` wake of every review whose stop cancelled a job or left no readable report.
 
   # Contract:
   # An exception raised while the publish writes, before its commit has landed, restores every file it holds — the
   # release note, the members, the manifest and the containers above them — to its bytes from before the call, and
-  # is re-raised. The one carve-out is the record of a succeeded production deploy, which the release note then
-  # carries as described in the next contract.
-
-  # Contract:
-  # A production deploy that succeeded is never lost from the record when the publish then fails: the re-raised
-  # exception carries the note `DEPLOYED_NOTE`, and when the failure came before the publish commit landed, the
-  # deploy's `# History` line is appended to the restored release note and committed alone. A failure recording that
-  # line is only written to stderr and never replaces the exception.
+  # is re-raised.
 
   # Contract:
   # An exception raised after the publish commit has landed restores no file and raises no wake: the committed tree
@@ -650,30 +509,26 @@ def publish(repo: Path, release_note: Path, *, today: str | None = None) -> dict
   # is abandoned and a published one is frozen, so neither is published. A published release carries every member
   # except a cancelled one: an abandoned member ships nothing, takes no version tag and is not counted among the
   # members the release shipped. A release that owes a rebuild is not published either, because its build no
-  # longer matches what it carries; and neither is a release of a product with a staging target whose current
-  # build has no successful last staging deploy, because that build never reached the place it is checked in.
+  # longer matches what it carries. A publish deploys nothing: a built release is published and closed as soon as
+  # its publication is asked for, and where its code then runs is not the release's concern.
   # A release whose manifest version cannot be moved to the release's version is refused before anything is
-  # deployed, so that production is never deployed for a publish that could not land. A production deploy that ran
-  # stays on record in the release's journal even when the publish then fails, so the next publish never deploys
-  # again without a trace.
+  # written, so that no publish starts that could not land.
   # A publish also ends the review of every document in the release folder, so that nothing is still being written
-  # into what ships. A publish that does not land, because it is refused, because its production deploy fails or
-  # because it fails part-way before the publish commit has landed, leaves those reviews exactly as they were, and
-  # every review whose stop cancelled a job, or left no readable report to rule that out, has its wake raised again
-  # so it carries on, once its document is back as it was; a review whose stop plainly cancelled nothing is not
-  # woken. That holds for the review whose own stop failed as well: a refused publish wakes it when its report shows
-  # a cancelled job or cannot be read. A refusal that comes before any review is stopped has none to wake. A failed
-  # production deploy publishes nothing and does not wake the product that owns releases; the same reviews, and only
-  # those, are woken again.
-  # A failure after the publish commit has landed puts nothing back: the
-  # published state stands and the failure is reported.
+  # into what ships. A publish that does not land, because it is refused or because it fails part-way before the
+  # publish commit has landed, leaves those reviews exactly as they were, and every review whose stop cancelled a
+  # job, or left no readable report to rule that out, has its wake raised again so it carries on, once its
+  # document is back as it was; a review whose stop plainly cancelled nothing is not woken. That holds for the review
+  # whose own stop failed as well: a refused publish wakes it when its report shows a cancelled job or cannot be
+  # read. A refusal that comes before any review is stopped has none to wake.
+  # A failure after the publish commit has landed puts nothing back: the published state stands and the failure is
+  # reported.
 
   # Contract:
   # A successful publish wakes the release owner, when the release has one, exactly once and only after the
-  # publish commit has landed. A publish whose production deploy failed, or that was refused because a review could
-  # not be stopped, wakes neither the release owner nor any asset the release carries; the only wakes it raises are
-  # the `job-done` wakes of the reviews whose stop cancelled a job or left no readable report to rule that out. A
-  # refusal that comes before any review is stopped wakes nobody.
+  # publish commit has landed. A publish that was refused because a review could not be stopped wakes neither the
+  # release owner nor any asset the release carries; the only wakes it raises are the `job-done` wakes of the reviews
+  # whose stop cancelled a job or left no readable report to rule that out. A refusal that comes before any review is
+  # stopped wakes nobody.
 
   # Contract:
   # A failure of the owner wake NEVER changes the publish outcome: the release stays published and the result
@@ -702,11 +557,15 @@ def publish(repo: Path, release_note: Path, *, today: str | None = None) -> dict
   if flip_gate.is_true(fm_values, ReleaseKey.REBUILD_OWED):
     return _create_refusal(_MSG_REBUILD_OWED)
 
+  # guard: a release that owes a test run ships a build whose tests no longer stand
+  if flip_gate.is_true(fm_values, ReleaseKey.RETEST_OWED):
+    return _create_refusal(_MSG_RETEST_OWED)
+
   # guard: no version, no tag to put on anything
   if not version:
     return _create_refusal(f"release carries no {ReleaseKey.VERSION}")
 
-  # the product record names the deploy targets and the manifest
+  # the product record names the manifest
   vault = spec_paths.find_settings_root(release_note.resolve().parent)
   _key, record = resolve_product.effective_record_by_path(
       vault, release_note.resolve().relative_to(vault).as_posix())
@@ -715,29 +574,21 @@ def publish(repo: Path, release_note: Path, *, today: str | None = None) -> dict
   if record is None:
     return _create_refusal(_MSG_NO_PRODUCT)
 
-  # the build the release carries, the one its staging deploy must have reached
-  build = str(fm_values.get(ReleaseKey.BUILD, "")).strip().strip("\"'")
-
-  # guard: a build with no successful last staging deploy never reached the target its tests run against
-  if release_deploy.find_target_config(record, ReleaseConfigKey.STAGING) is not None \
-      and not is_staging_deploy_succeeded(text, build):
-    return _create_refusal(f"{_MSG_STAGING_NOT_DEPLOYED} {build}".rstrip())
-
   # the included notes the release names, and those of them no longer on disk
   assets = release_delta.resolve_included_notes(vault, text)
   missing = [ note for note in assets if not note.is_file() ]
 
-  # guard: every included note must be on disk before anything irreversible runs — a renamed or deleted asset
-  # refuses the publish rather than failing it after production has been deployed
+  # guard: every included note must be on disk before anything is written — a renamed or deleted asset refuses the
+  # publish rather than failing it part-way
   if missing:
     return _create_refusal(
         f"included note is missing: {missing[0].resolve().relative_to(repo.resolve()).as_posix()}")
 
-  # the manifest the product names takes the version, so its version field must be replaceable before production
+  # the manifest the product names takes the version, so its version field must be replaceable before anything runs
   release_section = record.get(ReleaseConfigKey.SECTION) or {}
   manifest = release_section.get(ReleaseConfigKey.MANIFEST, "") if isinstance(release_section, dict) else ""
 
-  # guard: a manifest whose version cannot be replaced would fail the publish only after production was deployed
+  # guard: a manifest whose version cannot be replaced would fail the publish only after the reviews were stopped
   if manifest:
     try:
       release_version.render_manifest_version(repo / manifest, version)
@@ -752,33 +603,6 @@ def publish(repo: Path, release_note: Path, *, today: str | None = None) -> dict
   if not halt.stop(_find_all_folder_docs(release_note)):
     halt.rollback()
     return _create_refusal(f"{halt.failed_doc.name if halt.failed_doc else ''}: {halt.failure}")
-
-  # the production deploy comes next: any exception before it ends takes the stopped reviews back
-  lines: list[str] = []
-  # noinspection PyBroadException
-  try:
-    deployed = _deploy_production(repo, release_note, record)
-  # waiver: the rollback boundary catches every exception on purpose, an interrupt included — a stopped review
-  # must never stay stopped over a deploy that did not end, and the exception is re-raised unchanged
-  except BaseException:
-    halt.rollback()
-    raise
-
-  # a product with a production target journals its deploy; a failed one leaves the release unpublished
-  if deployed is not None:
-    result, summary, line = deployed
-
-    # a failed deploy publishes nothing: the stopped reviews are taken back and only its journal line lands
-    if not result.ok:
-      halt.rollback()
-      history_journal.append_to_file(release_note, line, today, repo = repo)
-      release_version.commit_paths(repo, [ release_note ], author = PUBLISH_NAME,
-                                   subject = f"{PUBLISH_NAME}: production deploy of {version} failed")
-      return {
-          _OUTCOME: _OUTCOME_DEPLOY_FAILED, _TARGET: result.target, _EXIT_CODE: result.exit_code,
-          _LOG: summary[_LOG],
-      }
-    lines.append(line)
 
   # every file the publish writes is held, so a failure part-way gives each its bytes back and the stopped reviews
   # their wakes
@@ -822,10 +646,10 @@ def publish(repo: Path, release_note: Path, *, today: str | None = None) -> dict
     released_text = spec_frontmatter.set_scalar(text, Gate.RELEASED, _TRUE)
     released_text = spec_frontmatter.set_scalar(released_text, f"{Gate.RELEASED}{SpecMomentKey.AT_SUFFIX}", moment)
     spec_paths.write_text_atomic(release_note, released_text)
-    lines.append(note_explainers.history_line(release_note, HistoryEvent.PUBLISHED, version = version,
-                                              count = str(len(released))))
-    for line in lines:
-      history_journal.append_to_file(release_note, line, today, repo = repo)
+    history_journal.append_to_file(
+        release_note, note_explainers.history_line(release_note, HistoryEvent.PUBLISHED, version = version,
+                                                   count = str(len(released))),
+        today, repo = repo)
 
     # every container counting the release or a written member reads the new states in the same commit
     written_members = [ *reapproved, *unbuilt, *released ]
@@ -836,17 +660,10 @@ def publish(repo: Path, release_note: Path, *, today: str | None = None) -> dict
                                  subject = f"{PUBLISH_NAME}: {version} published from {release_note.parent.name}")
   # waiver: the rollback boundary catches every exception on purpose, an interrupt included — a write must never
   # outlive a publish commit that did not land, and the exception is re-raised unchanged
-  except BaseException as error:
+  except BaseException:
     # a failure before the publish commit takes every write back; one after it leaves the committed tree alone
-    restored = halt.rollback_uncommitted()
-    if not restored:
+    if not halt.rollback_uncommitted():
       sys.stderr.write(f"{_PUBLISH_LOG}: failed after the publish commit landed, nothing restored\n")
-
-    # a production deploy that ran stays on record, so the next publish never deploys it again unseen
-    if deployed is not None:
-      if restored:
-        _record_deploy(repo, release_note, deployed[2], version, today)
-      error.add_note(DEPLOYED_NOTE)
     raise
 
   # the owner's level coordinator is told once the publish has landed, so it can rehang `Start release` and rewrite
@@ -872,59 +689,6 @@ def publish(repo: Path, release_note: Path, *, today: str | None = None) -> dict
   }
 
 
-def _record_deploy(repo: Path, release_note: Path, line: str, version: str, today: str | None) -> None:
-  """
-  Journal a production deploy whose publish failed, and commit the release note alone.
-
-  Notes:
-    - A failure journaling or committing the line writes one line to stderr and is not raised.
-
-  Args:
-    repo: Repository root.
-    release_note: The release's status note, its bytes as they were before the publish.
-    line: The deploy's `# History` line.
-    version: The version that was deployed.
-    today: Optional ISO date pinned as the line's day group.
-  """
-  # the line lands on the restored note and is committed alone
-  try:
-    history_journal.append_to_file(release_note, line, today, repo = repo)
-    release_version.commit_paths(repo, [ release_note ], author = PUBLISH_NAME,
-                                 subject = f"{PUBLISH_NAME}: production deploy of {version} recorded")
-  # waiver: the publish is already failing — a failure recording its deploy is reported, never raised over it
-  except Exception as error:
-    sys.stderr.write(f"{_PUBLISH_LOG}: recording the production deploy failed: {error}\n")
-
-
-def _deploy_production(repo: Path, release_note: Path,
-                       record: dict) -> tuple[release_deploy.DeployResult, dict, str] | None:
-  """
-  Run the product's production deploy target, when it names one.
-
-  Notes:
-    - Runs the target's command and writes its log under the deploy log directory.
-
-  Args:
-    repo: Repository root.
-    release_note: The release's status note.
-    record: The product record naming the deploy targets.
-
-  Returns:
-    The deploy's result, its JSON summary and the `# History` line it leaves; None when the product names no
-    production target.
-  """
-
-  # guard: a product without a production target has nothing to deploy
-  if release_deploy.find_target_config(record, ReleaseConfigKey.PRODUCTION) is None:
-    return None
-
-  # the target runs once, and its outcome is rendered for the result and the journal
-  result = release_deploy.run_target(repo, record, ReleaseConfigKey.PRODUCTION,
-                                     log_dir = repo / release_deploy.LOG_DIR)
-  summary = release_deploy.to_dict(repo, result)
-  return result, summary, release_deploy.render_history_line(release_note, result, summary[_LOG])
-
-
 def _to_relative(repo: Path, notes: list[Path]) -> list[str]:
   """
   Render notes as repo-relative POSIX paths.
@@ -948,8 +712,7 @@ def main(argv: list[str]) -> int:
 
   Guarantees:
     - An exception raised by the publish is printed as one JSON object `{"outcome": "error", "reason"}` and ends
-      with exit code 2; one that carries the note `DEPLOYED_NOTE` adds `"deployed": true`; a refusal and a failed
-      deploy end with exit code 1, and a publish with 0.
+      with exit code 2; a refusal ends with exit code 1, and a publish with 0.
 
   Notes:
     - Prints the JSON result of `publish` on stdout.
@@ -958,16 +721,14 @@ def main(argv: list[str]) -> int:
     argv: Command-line arguments, excluding the program name.
 
   Returns:
-    Exit code: 0 when published, 1 on a refusal or a failed deploy, 2 when the note does not exist or the publish
-    raised, the latter printing `{"outcome": "error", "reason"}`, plus `"deployed": true` when the production deploy
-    had succeeded before the failure.
+    Exit code: 0 when published, 1 on a refusal, 2 when the note does not exist or the publish raised, the latter
+    printing `{"outcome": "error", "reason"}`.
   """
 
   # Contract:
   # An exception raised by the publish is printed on stdout as the JSON object `{"outcome": "error", "reason"}` and
-  # ends the run with exit code 2, so a caller always reads JSON; an exception that carries the note
-  # `DEPLOYED_NOTE` adds `"deployed": true`, so a caller learns that production was deployed. A refusal or a failed
-  # production deploy ends the run with exit code 1, and only a published release with 0.
+  # ends the run with exit code 2, so a caller always reads JSON. A refusal ends the run with exit code 1, and only a
+  # published release with 0.
 
   # waiver: argparse CLI signature -- program name shown in --help / usage
   parser = argparse.ArgumentParser(prog = "lazycortex-specs release-publish")
@@ -989,10 +750,7 @@ def main(argv: list[str]) -> int:
     result = publish(repo, note, today = args.today)
   # waiver: the CLI boundary — every failure of the publish is reported as an `error` outcome with exit 2
   except Exception as error:
-    failure: dict = { _OUTCOME: _OUTCOME_ERROR, _REASON: f"{type(error).__name__}: {error}" }
-    if DEPLOYED_NOTE in getattr(error, "__notes__", ()):
-      failure[_DEPLOYED] = True
-    print(json.dumps(failure))
+    print(json.dumps({ _OUTCOME: _OUTCOME_ERROR, _REASON: f"{type(error).__name__}: {error}" }))
     return 2
   print(json.dumps(result))
   return 0 if result[_OUTCOME] == _OUTCOME_PUBLISHED else 1

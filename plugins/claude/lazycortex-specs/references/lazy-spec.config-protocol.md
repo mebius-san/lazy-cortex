@@ -46,7 +46,7 @@ There is no `spec.cfg-<product>.md` rule file any more — that form is removed.
 | `dependencies` | no | List of upstream deps (other products or external tools) — see [sources](./lazy-spec.sources-protocol.md) Part 3 |
 | `asset_types` | no | Per-type declarations, merged **key-by-key** over the plugin's shipped spawnable set (`feature`, `change`, `bug`, `content`, `research`, plus `release`, which the product coordinator creates under `releases/` rather than routing spawning it; `references/lazy-spec.asset-types.json` also carries the `catalog` and `product` level entries, which have no `default_path` and spawn nothing), so a product may replace one field of a shipped type without restating the rest, or declare a type of its own. Along a nested product's ancestor chain the same merge runs over each ancestor's declarations in turn, outermost first. Written by `/lazy-spec.add-asset-type`. See below and [layout](./lazy-spec.layout-protocol.md) § Asset types |
 | `guidelines` | no | Extra context files folded into launch-checkbox job dispatch, keyed by dispatched role token plus the wildcard `"*"` — the union along the ancestor chain, outermost first. See below |
-| `release` | no | The product's release section, read where the product owns releases (the outermost product in its chain with a `source`): `release.implementer` names the expert key that leads every build explicitly and wins over any chain; `release.implementer_chain` is an ordered list of expert keys whose first entry registered in `experts` leads the build when no explicit `release.implementer` is set, and replaces the repository's `spec.release.implementer_chain` for this product entirely; with neither key the repository chain applies, and nothing registered means no implementer — `"${LAZYCORTEX_PYTHON:-python3}" <specs-cli> resolve-product release-implementer <key>` prints `{"key", "implementer"}` with the result or `null`; `release.specialists` overrides, per role, the product's specialist list over `spec.release.specialists` (§ Specialists, below); `release.manifest` names the repo-relative file whose version field a published release reads and writes (`plugin.json`, `package.json`, `pyproject.toml`, `manifest.json`); `release.deploy.staging` and `release.deploy.production` each take `{ "command": [<argv>], "url": "<address>" }` — the command `release-deploy` runs from the repo root, the optional address shown beside `Publish`. |
+| `release` | no | The product's release section, read where the product owns releases (the outermost product in its chain with a `source`): `release.implementer` names the expert key that leads every build explicitly and wins over any chain; `release.implementer_chain` is an ordered list of expert keys whose first entry registered in `experts` leads the build when no explicit `release.implementer` is set, and replaces the repository's `spec.release.implementer_chain` for this product entirely; with neither key the repository chain applies, and nothing registered means no implementer — `"${LAZYCORTEX_PYTHON:-python3}" <specs-cli> resolve-product release-implementer <key>` prints `{"key", "implementer"}` with the result or `null`; `release.specialists` overrides, per role, the product's specialist list over `spec.release.specialists` (§ Specialists, below); `release.manifest` names the repo-relative file whose version field a published release reads and writes (`plugin.json`, `package.json`, `pyproject.toml`, `manifest.json`). The tester always works on a local instance it brings up inside its job; deployment is outside this plugin, and the section declares no deploy target. |
 | `mode` | no (default full) | `"spec-only"` marks a product that owns no releases: every asset's ladder is design-only as everywhere, `Start release` never hangs, and `spec_released` flips only on the operator's word. Absence means the ordinary ladder. Written by `/lazy-spec.product-config`'s wizard. `_build_bundle` folds the owning product's whole record — `mode` included — into every coordinator job's `payload["product"]` unconditionally, so no separate settings read is needed to detect the profile. (inherited from the nearest ancestor when absent) |
 
 Example product record:
@@ -79,17 +79,28 @@ The **icon** is the type. It says what a note IS — its asset type, its documen
 
 ### Container colour
 
-Colour is the state axis: an asset's folder takes its colour from its own `spec_state`, and a document from its stage. A container has no state, so the catalog paints containers on a three-tier rule rather than giving every shelf a colour it cannot mean.
+Colour is the state axis: an asset's folder takes its colour from its own `spec_state`, and a document from its stage. A container has no state of its own, so the catalog paints containers on a three-tier rule rather than giving every shelf a colour it cannot mean; an ordinary group folder shows instead the signal of the assets it holds.
 
 | Container | Colour |
 |---|---|
 | Product root (`<spec_path>/<leaf>.md`) | Neutral `#64748b` — `products[<key>].color` overrides it |
-| Ordinary group folder (`changes/`, `bugs/`, any declared type's `default_path`, any ad-hoc folder) | None. The note carries `iconize_icon` and no `iconize_color` at all |
+| Ordinary group folder (`changes/`, `bugs/`, `releases/`, any declared type's `default_path`, any ad-hoc folder) | The signal of what it holds (below). Seeded with `iconize_icon` and no `iconize_color`; an empty collection, or one whose assets signal nothing, stays colourless |
 | Intake shelf — the vault-root request inbox (`requests/requests.md`) and every upstream note (`upstream/upstream.md`, `upstream/<repo-key>/<repo-key>.md`) | Accent `#f0abfc` |
 
 The accent is deliberate and is the one place a colourless-shelf rule is broken: intake is where unprocessed material lands, so those folders have to be findable at a glance in a file explorer full of grey. `#f0abfc` is chosen to sit outside the state palette entirely, so an intake shelf can never be misread as an asset in some state.
 
 A group folder's own type may still declare a `color` — it reaches that type's asset status notes as their seed, never the group folder-note.
+
+**Collection signal.** Every refresh of a group note's `spec:stats` region also writes its `spec_signal` frontmatter key from the assets and releases it counts — the same children the counter counts, nested group folders read through, nested products and cancelled children left out. The most urgent child decides, and the registry paints the folder from the key:
+
+| `spec_signal` | Colour | When |
+|---|---|---|
+| `stopped` | `#fca5a5` | a child is halted (`spec_halted: true`) |
+| `waits-operator` | `#fdba74` | a child's `spec_state` is `waits-operator` |
+| `in-progress` | `#93c5fd` | a child is `draft`, `in-review`, `implementation`, `testing` or `in-release`, or is a release not yet published |
+| `ready` | `#86efac` | every child is `awaiting-release` or `done` (or released) |
+
+A `deferred` child, or one not started, raises nothing but keeps the folder from reading `ready`. With no signal the key is removed. A product's or the catalog's level note never carries the key.
 
 ### `products[<key>].asset_types` — declared asset types
 
@@ -98,7 +109,7 @@ Each key is a type name — the value an asset status folder-note's `spec_asset_
 | Field | Required | Description |
 |---|---|---|
 | `icon` | yes | Iconize identifier painted on the type's folder and on every asset folder of the type (mirrored into the managed `iconize_icon` key) |
-| `color` | no | Iconize colour seeded onto every asset status folder-note of the type, mirrored into the managed `iconize_color` key. It does NOT reach the type's own group folder — an ordinary container carries no colour (§ Container colour) |
+| `color` | no | Iconize colour seeded onto every asset status folder-note of the type, mirrored into the managed `iconize_color` key. It does NOT reach the type's own group folder — an ordinary container takes only the signal of what it holds (§ Container colour) |
 | `playbook` | yes (unless `alias_of`) | Reference key of the playbook `spec.coordinator` loads on every wake of an asset of this type |
 | `alias_of` | no | Names a base type whose playbook this type borrows when it declares none of its own. The folder, icon, colour and start document stay this type's own, aliases never chain, and `release` is never a base |
 | `default_path` | no | Folder name under `<spec_path>/` where assets of this type land unless the caller names another location |

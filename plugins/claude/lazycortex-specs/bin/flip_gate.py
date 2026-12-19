@@ -71,6 +71,9 @@ import spec_locator  # noqa: E402  # pylint: disable=import-error,wrong-import-p
 import spec_paths  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
+from termination_hold import TerminationHold  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
 from spec_keys import (  # noqa: E402  # pylint: disable=import-error,wrong-import-position
     BOOL_FALSE,
     BOOL_TRUE,
@@ -849,6 +852,8 @@ def commit_paths_detail(repo: Path, paths: Iterable[Path | str], *,
     - The icon repaint's own rewrite of a note is taken back the same way when the commit does not land: each
       repainted note gets back the bytes it held before the repaint, which are the bytes the caller had written
       into it, and those stay the caller's to put back.
+    - A SIGTERM arriving during the status query or the commit lets the commit land and raises `WorkerTerminated`
+      after it; when the commit already landed, nothing is taken back, neither the deferred write nor the repaint.
 
   Notes:
     - New files under the paths are registered as intent-to-add only, which stages no content.
@@ -876,6 +881,8 @@ def commit_paths_detail(repo: Path, paths: Iterable[Path | str], *,
     OSError: If git cannot name the top level while a `.git` entry is in sight, so a lookup failure is never read
       as "no repository", or if git cannot be run for the status query or the commit; after a `deferred_write`
       landed, the deferred path is put back first.
+    WorkerTerminated: If a SIGTERM arrived during the status query or the commit; raised after they finish. A
+      commit that landed stays, with the deferred write and the repaint carried by it.
     BaseException: Any other exception raised after a `deferred_write` landed and before the commit landed is
       re-raised unchanged once the deferred path is put back.
   """
@@ -912,6 +919,12 @@ def commit_paths_detail(repo: Path, paths: Iterable[Path | str], *,
   # The icon repaint's own rewrite of a note is taken back the same way when the commit does not land:
   # each repainted note gets back the bytes it held before the repaint, which are the bytes the caller
   # had written into it, and those stay the caller's to put back.
+
+  # Contract:
+  # A SIGTERM arriving during the status query or the commit NEVER interrupts them; the commit lands and
+  # `WorkerTerminated` is raised after it.
+  # When the commit already landed, nothing is taken back: neither the deferred write nor the repaint is rolled
+  # back, because the commit carries them.
 
   # the held-back write's own path joins the commit set, so the write it makes is always carried
   named = [ *paths, *( [ deferred_write[0] ] if deferred_write is not None else [] ) ]
@@ -958,21 +971,29 @@ def commit_paths_detail(repo: Path, paths: Iterable[Path | str], *,
 
   # whatever stops the call between the write and a landed commit leaves nothing written and uncommitted: the
   # held-back write is taken back and the failure travels on as it arrived
+  landed = False
   try:
-    # what the paths carry against the last commit
-    status = subprocess.run([ "git", "status", "--porcelain", "-z", "--", *all_paths ], cwd = str(repo),
-                            check = True, capture_output = True)
+    # a termination asked for while git reads or writes the index waits for git to finish, so git is never killed
+    # holding the index lock and a commit that started lands; the termination is raised right after
+    with TerminationHold.hold():
+      # what the paths carry against the last commit
+      status = subprocess.run([ "git", "status", "--porcelain", "-z", "--", *all_paths ], cwd = str(repo),
+                              check = True, capture_output = True)
 
-    # guard: a run that changed no byte commits nothing
-    if not status.stdout.strip():
-      return False, [], []
+      # guard: a run that changed no byte commits nothing
+      if not status.stdout.strip():
+        return False, [], []
 
-    # the commit, under the given identity and these paths alone, the shared index left to the operator
-    commit_exact(repo, [ *all_paths, *_query_untracked_under(repo, all_paths) ], author_name = author_name,
-                 author_email = author_email, subject = subject)
+      # the commit, under the given identity and these paths alone, the shared index left to the operator
+      commit_exact(repo, [ *all_paths, *_query_untracked_under(repo, all_paths) ], author_name = author_name,
+                   author_email = author_email, subject = subject)
+      landed = True
   # waiver: the rollback boundary catches every exception on purpose, an interrupt included — the write must
   # never outlive a commit that did not land, and the exception is re-raised unchanged
   except BaseException:
+    # guard: a termination held back until the commit landed takes nothing back, the commit carries the write
+    if landed:
+      raise
     for path in repainted:
       if path in unpainted:
         _restore_bytes(repo / path, unpainted[path])
@@ -1025,6 +1046,8 @@ def commit_paths(repo: Path, paths: Iterable[Path | str], *,
       fails during the status query.
     OSError: If git cannot name the top level while a `.git` entry is in sight, so a lookup failure is never read
       as "no repository", or if git cannot be run for the status query or the commit.
+    WorkerTerminated: If a SIGTERM arrived during the status query or the commit; raised after they finish, a
+      commit that landed staying in place.
     BaseException: Any other exception raised after a `deferred_write` landed and before the commit landed is
       re-raised unchanged once the deferred path is put back.
   """
@@ -1073,6 +1096,27 @@ def containers_above(asset_dir: Path) -> list[Path]:
     current = container.parent
   return containers
 
+
+
+def recount_containers(asset_dir: Path, held: dict[Path, bytes]) -> dict[Path, bytes]:
+  """
+  Recount every container note above an asset and report the ones whose content moved.
+
+  Args:
+    asset_dir: The asset folder whose containers are recounted.
+    held: Filled in place with the bytes each changed container note held before the recount, keyed by its path,
+      so a caller still holds every note already rewritten when a later recount raises.
+
+  Returns:
+    The same `held` mapping; a note the recount left unchanged is not named in it.
+  """
+
+  # each container is held before its recount, so a caller whose commit fails can put it back
+  for container in containers_above(asset_dir):
+    before = container.read_bytes()
+    if apply_container_stats(container):
+      held[container] = before
+  return held
 
 def _commit_flip(
     asset_dir: Path, note: Path, gate: str, value: bool, *,
@@ -1472,10 +1516,8 @@ def _commit_halt(
   Mirrors `_commit_flip`'s shape: commit the status folder-note (plus any caller-supplied
   `extra_paths`) by pathspec under the given bot identity, leaving the operator's staged
   entries untouched, skip silently when the
-  asset is not inside a git repository (the unit-test fixture path). Unlike `_commit_flip`, this
-  never refreshes the parent container's stats line — `summary_render.classify` buckets an
-  asset by `spec_cancelled` / `spec_released` / the `GATE_ORDER` booleans only, never
-  `spec_halted`, so a halt cannot move the count it renders.
+  asset is not inside a git repository (the unit-test fixture path). The container notes a halt
+  recounts reach this commit through `extra_paths`.
 
   Args:
     asset_dir: The asset folder; used to resolve the enclosing repo root for the `git` cwd.
@@ -1584,8 +1626,9 @@ def halt_asset(
   Halt an asset pending operator resolution.
 
   Un-halting is a manual operator act, out of scope here — the callout is never auto-removed on
-  a later tick. Mirrors `flip_gate`'s own shape — the mutation is written and committed here,
-  under the given bot identity (default: the `lazy-spec.flip-gate` CLI's own), rather than left for
+  a later tick. Every container note above the asset is recounted, group notes taking the stopped
+  signal, and rides the halt's own commit. Mirrors `flip_gate`'s own shape — the mutation is written and
+  committed here, under the given bot identity (default: the `lazy-spec.flip-gate` CLI's own), rather than left for
   the caller to commit. A caller that owns a different bot identity (e.g. `gate_tick`'s DEAD
   branch) passes it through `author_name` / `author_email` so the produced History line and
   commit both read as that caller's own. The mutation itself is `halt_asset_text`; this wrapper
@@ -1596,6 +1639,10 @@ def halt_asset(
       codebase clears `spec_halted` or its failure callout automatically.
     - A halt whose commit does not land takes the folder-note's write back and the exception propagates
       unchanged, so a retry records the halt again instead of answering `noop` over an uncommitted note.
+
+  Notes:
+    - Rewrites every container note above the asset whose count changed; on a failed commit each of them is put
+      back to the bytes it held before the recount, together with the folder-note.
 
   Args:
     asset_dir: The asset folder holding `<asset_dir.name>.md`.
@@ -1611,9 +1658,10 @@ def halt_asset(
     reason}` when the asset was already halted with this exact failure recorded.
 
   Raises:
-    subprocess.CalledProcessError: If the commit or a git query it makes fails; the note is first put back to the
-      bytes it held before the halt, so the asset stays unhalted.
-    OSError: If git cannot be run; the note is first put back to the bytes it held before the halt.
+    subprocess.CalledProcessError: If the commit or a git query it makes fails; the note and every recounted
+      container note are first put back to the bytes they held before the halt, so the asset stays unhalted.
+    OSError: If git cannot be run; the note and every recounted container note are first put back to the bytes
+      they held before the halt.
   """
 
   # Contract:
@@ -1653,15 +1701,23 @@ def halt_asset(
   before = note.read_bytes()
   spec_paths.write_text_atomic(
       note, fm_text + note_explainers.ensure_explainers(body, note_explainers.lang_for_note(note)))
+  recounted: dict[Path, bytes] = {}
   try:
+    # a halted asset turns every collection above it to the stopped signal, so each recounted container rides
+    # the halt's own commit
+    recount_containers(asset_dir, recounted)
     _commit_halt(
         asset_dir, note, reason,
-        author_name = author_name, author_email = author_email, extra_paths = extra_paths,
+        author_name = author_name, author_email = author_email,
+        extra_paths = [ *(extra_paths or []), *recounted ],
     )
   # waiver: the rollback boundary catches every exception on purpose, an interrupt included — the
-  # halted note must never outlive a commit that did not land, and the exception is re-raised unchanged
+  # halted note and its recounted containers must never outlive a commit that did not land, and the exception is
+  # re-raised unchanged
   except BaseException:
     _restore_bytes(note, before)
+    for container, held in recounted.items():
+      _restore_bytes(container, held)
     raise
   return {FlipResult.STATUS: _HALT_STATUS_HALTED, "reason": reason}
 

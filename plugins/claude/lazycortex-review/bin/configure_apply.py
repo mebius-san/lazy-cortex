@@ -64,7 +64,7 @@ _PROTOCOLS = "protocols"
 _ROUTINES = "routines"
 
 # The class keys a plugin's install seeds and the wizard never asks for, kept from the recorded entry on a replace.
-_KEPT_CLASS_KEYS = (_PROTOCOLS, JobKey.REPORT)
+_KEPT_CLASS_KEYS = (_PROTOCOLS, JobKey.REPORT, JobKey.SOURCE_VERDICTS)
 _WATCH_ROUTINE = "lazy-review.coordinator-watch"
 _PATH_FILTER = "path_filter"
 _REPO_ROOT_WATCH = "."

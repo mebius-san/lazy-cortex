@@ -12,6 +12,9 @@ of a code file while leaving code untouched.  Comment prefix is determined
 by file extension via `_COMMENT_STYLE_MAP`.  `node_for(path)` is the
 factory function that selects the right node class for a given path.
 
+`read_scalar_field`, `carries_curation` and `strip_curation` work on a document's text without a node: they read
+one frontmatter value, tell whether a document carries wiki curation, and remove that curation.
+
 Cross-plugin Python import is forbidden (per the inter-plugin boundary contract),
 so this module re-implements the minimal frontmatter primitives needed
 rather than importing from `lazycortex-core` or `lazycortex-review`.
@@ -69,6 +72,9 @@ _KEY_UNRELATED_TOPICS  = "wiki_unrelated_topics"
 _KEY_PINNED_LINKS      = "wiki_pinned_links"
 _KEY_UNRELATED_LINKS   = "wiki_unrelated_links"
 _KEY_SRC_HASH          = "wiki_src_hash"
+
+# The frontmatter keys a curation writes and a retired node loses; tags and pins belong to others too.
+_CURATION_KEYS = ( _KEY_WIKI_SUMMARY, _KEY_CONNECTORS, _KEY_SRC_HASH )
 
 # Namespace prefix the curator prepends to every topic tag.  Markdown nodes store
 # it verbatim in `tags:`; a code `<wiki>` block stores BARE `<axis>/<value>`
@@ -1191,6 +1197,74 @@ def _drop_see_also_section(text: str) -> str:
   ):
     start_idx = head_idx
   return text[:start_idx] + text[end_idx:]
+
+
+def read_scalar_field(text: str, key: str) -> str | None:
+  """
+  Return the string value of a scalar frontmatter key, or `None`.
+
+  Args:
+    text: Full document text.
+    key: Top-level frontmatter key to look up.
+
+  Returns:
+    The key's value, or `None` when the document has no such key or it carries no scalar value.
+  """
+  return _get_scalar_field(text, key)
+
+
+def carries_curation(text: str) -> bool:
+  """
+  Return whether a markdown document carries what a curator writes into a wiki node.
+
+  Args:
+    text: Full markdown document text.
+
+  Returns:
+    True when the frontmatter holds a summary, connectors or a source hash, or the body holds the See-also
+    section; False otherwise.
+  """
+  # the frontmatter keys a curation writes
+  span = _find_fences(text)
+  if span is not None:
+    open_end, close_start, _ = span
+    block = text[open_end:close_start]
+    if any(_key_block_span(block, key) is not None for key in _CURATION_KEYS):
+      return True
+
+  # the body section a link pass writes
+  return Markers().find_region(text, Markers.SEE_ALSO_MARKER_ID) is not None
+
+
+def strip_curation(text: str) -> str:
+  """
+  Remove what a curator writes into a wiki node, keeping everything else.
+
+  Guarantees:
+    - Only the summary, the connectors, the source hash and the See-also section are removed, plus the
+      frontmatter fences when no key is left between them; the `wiki/*` tags, the pinned topics and every
+      other key and body line stay byte for byte.
+
+  Args:
+    text: Full markdown document text.
+
+  Returns:
+    The document without its curation; a frontmatter left with no keys is dropped with its fences.
+  """
+
+  # Contract:
+  # Only the summary, the connectors, the source hash and the See-also section are removed, plus the
+  # frontmatter fences when no key is left between them. The `wiki/*` tags, the pinned topics and every
+  # other key and body line stay byte for byte: other plugins write them.
+
+  # the curated frontmatter keys go, then a frontmatter they alone filled
+  out = text
+  for key in _CURATION_KEYS:
+    out = _drop_key(out, key)
+  out = _drop_empty_frontmatter(out)
+
+  # the See-also section goes with its heading and owner tag
+  return _drop_see_also_section(out)
 
 
 # ────────────────────────────────────────────────────────────────────────────

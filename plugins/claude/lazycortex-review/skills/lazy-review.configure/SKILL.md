@@ -163,6 +163,8 @@ A class entry may carry an optional `protocols` list — plugin-namespaced refer
 
 A class entry may carry `report: true`: its documents are reports on finished work, and their review is a discussion that closes on one of two decision boxes, `accept` or `fix`, instead of an approve. The main writer answers the operator's remarks in a `#review/discussion` block and returns a `plan_verdict` with every main round (`lazy-review.report-playbook.md`, "Report classes"). Any other value, and an absent key, read as a plain class. The wizard never asks for it: the key is seeded by the plugin that owns the document kind (its install skill). Read-first preserves whatever is on record: `configure-apply` keeps a recorded `report` key on a replace, as it keeps `protocols`.
 
+A class entry may carry `source_verdicts: true`: its validators may answer that the document under review is right and their own document must change, and the review then closes as `sent-to-source` (`lazy-review.doc-review-protocol.md`, "`validation_verdict`"). Any other value, and an absent key, keep every validator to findings against the document itself. The wizard never asks for it either: the plugin that owns the document kind seeds it, and `configure-apply` keeps a recorded value on a replace.
+
 ## Phase 4 — Pick edit_marker_style
 
 If `review.edit_marker_style` is already recorded — reuse it silently (read-first). Otherwise:

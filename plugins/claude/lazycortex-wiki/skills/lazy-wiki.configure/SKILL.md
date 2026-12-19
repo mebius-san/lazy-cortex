@@ -1,11 +1,11 @@
 ---
 name: lazy-wiki.configure
-description: "Use when the user wants to add a wiki scope or change what one covers — paths, axes, exclusions, topics index — or to set up domain specs (`domains`), a foreign-repo mirror (`mirror`), a terms dictionary (`terms`), the structure map (`structure`), or the vault-wide wiki keys (`vault`). Defines coverage only; bootstrapping the plugin is `/lazy-wiki.install`."
+description: "Use when the user wants to add, change or remove a wiki scope — paths, axes, exclusions, topics index — or to set up domain specs (`domains`), a foreign-repo mirror (`mirror`), a terms dictionary (`terms`), the structure map (`structure`), or the vault-wide wiki keys (`vault`). Defines coverage only; bootstrapping the plugin is `/lazy-wiki.install`."
 allowed-tools: Read, Edit, Write, AskUserQuestion, Skill, Bash(python3 *), Bash("${LAZYCORTEX_PYTHON:-python3}" *), Bash(mkdir -p *), Bash(date *), Bash(git rev-parse*), Bash(git ls-files *), Bash(git add -N *), Bash(git commit *), Bash(mv *), Bash(test *), Bash(ls *), Bash(find *), Bash(rm *), Agent
 ---
 # lazy-wiki.configure
 
-Interactive wizard. Creates or edits a scope entry in `lazy.settings.json[wiki.scopes]` for the current repo — or, invoked as `/lazy-wiki.configure domains`, the `wiki.domains` section that drives domain-spec generation (see **Domains branch** below) — or, invoked as `/lazy-wiki.configure mirror`, an existing scope's nested `mirror` block that mirrors a foreign repo's markdown into the vault (see **Mirror branch** below) — or, invoked as `/lazy-wiki.configure terms`, a scope of the `terms` section that drives the terms dictionary (see **Terms branch** below) — or, invoked as `/lazy-wiki.configure structure`, the `structure` section that drives the project-structure map (see **Structure branch** below) — or, invoked as `/lazy-wiki.configure vault`, the repository-wide keys of the `wiki` section itself: the axis vocabulary `wiki.tag_axes` every scope narrows from, and the exclusion list `wiki.exclude` every scope inherits (see **Vault branch** below). Each field is collected one question at a time via `AskUserQuestion`. This wizard only collects **genuine project config that cannot be derived** — scope globs, exclude globs, and classification axes. Every path a file lands at is derived and merely announced: the topics index from the scope's own first glob, and the review-skip filter, terms dictionary, domain dictionary, and domain output directory from shipped defaults. Where a generated file sits is a preference an operator changes in edit mode on the day it matters, and asking it at setup, before there is anything in the tree to place it against, buys an answer nobody is equipped to give yet. There is no install-scope question (the wizard always edits the current repo's `lazy.settings.json`) and no environment probe.
+Interactive wizard. Creates or edits a scope entry in `lazy.settings.json[wiki.scopes]` for the current repo, or removes one from it — or, invoked as `/lazy-wiki.configure domains`, the `wiki.domains` section that drives domain-spec generation (see **Domains branch** below) — or, invoked as `/lazy-wiki.configure mirror`, an existing scope's nested `mirror` block that mirrors a foreign repo's markdown into the vault (see **Mirror branch** below) — or, invoked as `/lazy-wiki.configure terms`, a scope of the `terms` section that drives the terms dictionary (see **Terms branch** below) — or, invoked as `/lazy-wiki.configure structure`, the `structure` section that drives the project-structure map (see **Structure branch** below) — or, invoked as `/lazy-wiki.configure vault`, the repository-wide keys of the `wiki` section itself: the axis vocabulary `wiki.tag_axes` every scope narrows from, and the exclusion list `wiki.exclude` every scope inherits (see **Vault branch** below). Each field is collected one question at a time via `AskUserQuestion`. This wizard only collects **genuine project config that cannot be derived** — scope globs, exclude globs, and classification axes. Every path a file lands at is derived and merely announced: the topics index from the scope's own first glob, and the review-skip filter, terms dictionary, domain dictionary, and domain output directory from shipped defaults. Where a generated file sits is a preference an operator changes in edit mode on the day it matters, and asking it at setup, before there is anything in the tree to place it against, buys an answer nobody is equipped to give yet. There is no install-scope question (the wizard always edits the current repo's `lazy.settings.json`) and no environment probe.
 
 **Read-first.** Re-running for an existing scope `id` (or for an existing `wiki.domains` section) enters edit mode: each persisted value is read first, through the `settings-get` calls of the phases below, and shown as the current value; pressing Enter keeps it untouched. A field is re-asked only to let the operator change it — never to re-collect a value already on record.
 
@@ -13,7 +13,7 @@ Prerequisite: `/lazy-wiki.install` has run (the `wiki` settings section exists).
 
 ## Execution discipline (MANDATORY — read before any action)
 
-This skill has six mutually exclusive branches; exactly one runs per invocation. The **scope branch** (default) has 9 ordered steps plus Report; the **domains branch** (argument `domains`, or the operator asks to configure domain specs) has 5 ordered steps plus Report; the **mirror branch** (argument `mirror`, or the operator asks to mirror a foreign repo into the wiki) has 5 ordered steps plus Report; the **terms branch** (argument `terms`, or the operator asks to set up a terms dictionary) has 8 ordered steps plus Report; the **structure branch** (argument `structure`, or the operator asks to configure the structure map) has 6 ordered steps plus Report; the **vault branch** (argument `vault`, or the operator asks to edit the axis vocabulary, the repository-wide exclusions, or the wiki's own language) has 5 ordered steps plus Report. The executing agent MUST NOT skip, merge, reorder, or silently omit any step of the chosen branch. To make dropped steps structurally impossible:
+This skill has six mutually exclusive branches; exactly one runs per invocation. The **scope branch** (default) has 10 ordered steps plus Report; the **domains branch** (argument `domains`, or the operator asks to configure domain specs) has 5 ordered steps plus Report; the **mirror branch** (argument `mirror`, or the operator asks to mirror a foreign repo into the wiki) has 5 ordered steps plus Report; the **terms branch** (argument `terms`, or the operator asks to set up a terms dictionary) has 8 ordered steps plus Report; the **structure branch** (argument `structure`, or the operator asks to configure the structure map) has 6 ordered steps plus Report; the **vault branch** (argument `vault`, or the operator asks to edit the axis vocabulary, the repository-wide exclusions, or the wiki's own language) has 5 ordered steps plus Report. The executing agent MUST NOT skip, merge, reorder, or silently omit any step of the chosen branch. To make dropped steps structurally impossible:
 
 1. **Before calling any other tool**, decide the branch from the invocation, then write out the step ledger — one line per step of that branch, each marked `pending` — no merging, no abbreviation, no renaming, and no entries from another branch. The scope branch's canonical list (use these titles verbatim; each other branch's list is in its own section below):
    - `Phase 1 — Verify install + load settings`
@@ -25,8 +25,9 @@ This skill has six mutually exclusive branches; exactly one runs per invocation.
    - `Phase 7 — Collect filter`
    - `Phase 8 — Write back`
    - `Phase 9 — Refresh navigation-rule Coverage`
+   - `Phase 10 — Align wiki routines`
    - `Report`
-2. **Re-emit the ledger line for each step — `in_progress` on enter, `completed` on exit.** Outcomes: `verified` / `collected` / `derived` / `skipped-per-user-choice` / `written` / `refreshed` / `unchanged` / `absent` / `report-emitted`.
+2. **Re-emit the ledger line for each step — `in_progress` on enter, `completed` on exit.** Outcomes: `verified` / `collected` / `derived` / `skipped-per-user-choice` / `written` / `removed` / `refreshed` / `unchanged` / `absent` / `aligned` / `report-emitted`.
 3. **Do not reach the Report step until every prior task is `completed`.**
 4. **The Report step is a structural verifier.** Its output MUST contain one line per task above. A missing line is a bug; do not render the report with gaps.
 5. **Orient before the branch's first `AskUserQuestion`.** Print two to four lines naming what the section governs, which artifact it produces and where that artifact lives, and what the values being collected mean — the vocabulary of the questions ahead (`depth_profiles` classes and their three depths, `source_exclude` versus `exclude_paths`, `tag_axes`, a `mirror` block). An operator who has not read this SKILL.md cannot answer a question phrased in its internal vocabulary, and a guessed answer is written to settings as a decision. Say it once per invocation, before the first question; do not repeat it per question.
@@ -50,9 +51,20 @@ AskUserQuestion: header "Scope id", question "Id of the wiki scope to create or 
 
 Validate: must match `^[a-z][a-z0-9_-]*$`. Re-ask until valid.
 
-If an entry already exists at `wiki.scopes[<id>]`, inform the user: *"Scope `<id>` already exists — entering edit mode. Existing values will be shown; press Enter to keep them."* Hold edit-mode flag.
+If an entry already exists at `wiki.scopes[<id>]`, ask whether to edit or remove it:
 
-Outcome: `collected`.
+Context (print before asking):
+- Where: /lazy-wiki.configure · Phase 2 — Collect scope id; target `lazy.settings.json[wiki.scopes][<id>]`
+- Found: scope `<id>` on record with `paths` `<globs>`; scopes on record in all `<count>`
+- Why asking: an existing id is either edited or removed, and only the operator knows which
+- Answers: `edit` — persisted values shown per field, Enter keeps each; `remove` — the entry is deleted in Phase 8, the navigation rule drops it in Phase 9, and the daily `lazy-wiki.doctor-apply` routine then clears the summaries, connectors, See-also sections and the topics index the scope left in its documents; removing the last scope turns the wiki off and Phase 10 removes the wiki routines and the `wiki.curator` expert; not persisted, asked on every run
+AskUserQuestion: header "Scope mode", question "Edit wiki scope `<id>` or remove it from `lazy.settings.json[wiki.scopes]`?", options `edit` / `remove` with the descriptions above.
+
+On `edit`, inform the user: *"Entering edit mode for scope `<id>`. Existing values will be shown; press Enter to keep them."* Hold edit-mode flag. On `remove`, hold remove-mode flag and mark Phases 3–7 `skipped-per-user-choice`.
+
+Hold the number of scopes on record before this run as `<before-count>`.
+
+Outcome: `collected` (suffixed `+remove` in remove mode).
 
 ## Phase 3 — Collect paths globs
 
@@ -136,6 +148,8 @@ Outcome: `derived`.
 
 ## Phase 8 — Write back
 
+**Remove mode.** Delete the entry: `Bash("${LAZYCORTEX_PYTHON:-python3}" <core-cli> settings-set wiki --key 'scopes/<id>' --delete --cwd <settings-root>)`. Leave the scope's documents and topics index alone: the doctor clears them (see Phase 2). Outcome `removed`; skip the rest of this phase.
+
 Build the scope object:
 
 ```json
@@ -158,9 +172,16 @@ Outcome: `written` (suffixed `+index-moved` when the index file was moved).
 
 The `## Coverage` section of the installed `lazy-wiki.navigation` rule is what every session reads to decide whether a question must route through `/lazy-wiki.query`. It is derived from the scope globs collected above, so it goes stale the moment `paths` or `exclude_paths` change.
 
-Run `Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-wiki" render-navigation-rule --in-place --section coverage --commit --subject "chore(wiki): refresh navigation Coverage for scope <id>" --repo <settings-root>)`. The verb finds the installed rule (the repo's `.claude/rules/`, falling back to `~/.claude/rules/`), replaces only the `## Coverage` section with the bullets its `navigation.render_coverage` renders from `wiki.scopes`, and commits the rule when git tracks it. Read the outcome from the `status` of its one-line JSON: `absent` means the rule was never installed (`/lazy-wiki.install` owns that).
+Run `Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-wiki" render-navigation-rule --in-place --section coverage --commit --subject "chore(wiki): refresh navigation Coverage for scope <id>" --repo <settings-root>)`. The verb finds the installed rule (the repo's `.claude/rules/`, falling back to `~/.claude/rules/`), replaces only the `## Coverage` section with the bullets its `navigation.render_coverage` renders from `wiki.scopes`, and commits the rule when git tracks it. With no scope left it drops the `## When to query (MANDATORY)` and `## Coverage` sections instead, and the first scope created later brings them back. Read the outcome from the `status` of its one-line JSON: `absent` means the rule was never installed (`/lazy-wiki.install` owns that).
 
 Outcome: `refreshed`, `unchanged`, or `absent`.
+
+## Phase 10 — Align wiki routines
+
+The wiki routines (`lazy-wiki.scan`, `lazy-wiki.scan-deletes`, `lazy-wiki.relink-weekly`, `lazy-wiki.doctor-apply`, `lazy-wiki.tag-normalize`) and the `wiki.curator` expert run only while the wiki has a scope; `/lazy-wiki.install` aligns them with the scopes on record. Count the scopes on record now with `Bash("${LAZYCORTEX_PYTHON:-python3}" <core-cli> settings-get wiki --key scopes --cwd <settings-root>)`.
+
+- `<before-count>` was 0 and a scope now exists (the first scope was created), or `<before-count>` was above 0 and none is left (the last scope was removed): invoke `Skill(skill: "lazycortex-wiki:lazy-wiki.install")` and take its Step 8 outcome lines into the report. Install registers the routines and the curator for a first scope; after the last scope it removes them, keeping `lazy-wiki.doctor-apply` until the removed scope's leftovers are cleared. Outcome `aligned`.
+- Any other change: the routines already match. Outcome `unchanged`.
 
 ## Domains branch — `/lazy-wiki.configure domains`
 
@@ -721,7 +742,7 @@ Outcome: `written`.
 
 ## Report
 
-One line per task in the canonical list of the branch that ran, with its outcome word. Scope-branch summary line: `scope <id> <created|updated>: paths=<count>, tag_axes=[<axes>], topics_index=<path>, review-skip=<on|off>, folder_note=<value held in the filter>`. Domains-branch summary line: `wiki.domains <created|updated>: code=<count>, dictionary=<path>, output=<path>, language=<code>`. Mirror-branch summary line: `scope <id> mirror <created|updated>: url=<url>, source_paths=<count>, exclude=<count>, mirror_path=<path>`. Terms-branch summary line: `terms scope <id> <created|updated|removed>: paths=<count>, dir=<path>, source_exclude=<count>, routine=<registered|re-registered|unregistered>, sweep=<queued|deferred|no-documents|failed|skipped>`. Structure-branch summary line: `structure <created|updated>: classes=<count>, exclude=<count>, routines=<registered|already-present>`. Vault-branch summary line: `wiki vault updated: tag_axes=[<axes>], exclude=<count>, language=<code | inherited>`.
+One line per task in the canonical list of the branch that ran, with its outcome word. Scope-branch summary line: `scope <id> <created|updated|removed>: paths=<count>, tag_axes=[<axes>], topics_index=<path>, review-skip=<on|off>, folder_note=<value held in the filter>`. Domains-branch summary line: `wiki.domains <created|updated>: code=<count>, dictionary=<path>, output=<path>, language=<code>`. Mirror-branch summary line: `scope <id> mirror <created|updated>: url=<url>, source_paths=<count>, exclude=<count>, mirror_path=<path>`. Terms-branch summary line: `terms scope <id> <created|updated|removed>: paths=<count>, dir=<path>, source_exclude=<count>, routine=<registered|re-registered|unregistered>, sweep=<queued|deferred|no-documents|failed|skipped>`. Structure-branch summary line: `structure <created|updated>: classes=<count>, exclude=<count>, routines=<registered|already-present>`. Vault-branch summary line: `wiki vault updated: tag_axes=[<axes>], exclude=<count>, language=<code | inherited>`.
 
 ## Failure modes
 

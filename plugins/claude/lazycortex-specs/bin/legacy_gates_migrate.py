@@ -14,11 +14,12 @@ import json
 import os
 import re
 import sys
+from functools import partial
 from pathlib import Path
 
 from typing import TYPE_CHECKING
 if TYPE_CHECKING:
-  pass
+  from collections.abc import Callable
 
 
 _BIN = Path(__file__).resolve().parent
@@ -181,7 +182,8 @@ def _migrate_text(text: str, role: str, kind: str) -> str:
       text = spec_frontmatter.drop_key(text, key)
 
   # every walked note loses its retired rows; an asset note other than a release loses the release's own ones too
-  return _drop_retired_rows(text, asset_note = role == SpecValue.ROLE_STATUS and kind != ReleaseKey.ASSET_TYPE)
+  return drop_gate_rows(text, partial(_is_retired, asset_note = role == SpecValue.ROLE_STATUS
+                                      and kind != ReleaseKey.ASSET_TYPE))
 
 
 def _is_retired(label: str, *, asset_note: bool) -> bool:
@@ -212,18 +214,34 @@ def _is_retired(label: str, *, asset_note: bool) -> bool:
   return asset_note and (label in _RETIRED_ON_ASSETS or _TOOL_PLAN_RE.fullmatch(label) is not None)
 
 
-def _drop_retired_rows(text: str, *, asset_note: bool) -> str:
+def drop_gate_rows(text: str, is_doomed: Callable[[str], bool], *, unticked_only: bool = False) -> str:
   """
-  Remove every retired row from a note's `# Gates` section.
+  Remove every row whose label the predicate dooms from a note's `# Gates` section, ticked or not, or unticked only.
+
+  Guarantees:
+    - Only the doomed rows, the gate callouts and group sub-headings they leave empty and the blank line that
+      separated an emptied callout go; every other line keeps its bytes and its order.
+    - A row inside a code fence, or outside `# Gates`, is never removed.
+    - With `unticked_only`, a ticked row is never removed, whatever its label.
+    - A text with no doomed row comes back unchanged.
 
   Args:
     text: The full note text.
-    asset_note: Whether the note is an asset's status note other than a release's.
+    is_doomed: Tells from a row's label whether the row goes.
+    unticked_only: When True, a ticked row stays even when its label is doomed.
 
   Returns:
-    The note text without those rows, without a gate callout or group sub-heading they leave empty, and without the
-    blank line that separated an emptied callout; unchanged when the section carries no such row.
+    The note text without the doomed rows and what they leave empty; unchanged when the section carries no such
+    row.
   """
+
+  # Contract:
+  # Only the doomed rows of `# Gates` outside a code fence, the gate callouts and group sub-headings they leave
+  # empty, and the blank line that separated an emptied callout go; every other line MUST keep its bytes and its
+  # order, and a text with no doomed row MUST come back unchanged. With `unticked_only` a ticked row MUST stay. The
+  # `migrate-release-deploy` and `migrate-release-retest` verbs build their byte-preservation promise on this.
+
+  # the body after the frontmatter, split into lines
   _fm_text, end = spec_frontmatter.block(text)
   lines = text[end:].split(_LF)
 
@@ -240,13 +258,13 @@ def _drop_retired_rows(text: str, *, asset_note: bool) -> str:
               len(lines))
   section, tail = lines[head:stop], lines[stop:]
 
-  # the retired rows outside a fence, by the line each one is read from
+  # the doomed rows outside a fence, by the line each one is read from; a ticked one stays when asked
   doomed = {
       row.line for row in review_rows.parse_gate_rows(section)
-      if prose[head + row.line] and _is_retired(row.label, asset_note = asset_note)
+      if prose[head + row.line] and is_doomed(row.label) and not ( unticked_only and row.ticked )
   }
 
-  # guard: a section without a retired row stays byte for byte
+  # guard: a section without a doomed row stays byte for byte
   if not doomed:
     return text
 

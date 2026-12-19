@@ -72,6 +72,6 @@ YAML comments follow `lazy-data.comment-guidelines.md`: a `#` comment on lines o
 
 ## AI output contract
 
-- A touched file is brought fully clean: every finding `chk-data` reports in it is fixed, whether or not the change introduced it.
+- The whole project is left clean: every finding `chk-data` reports in any file is fixed, or waived with a real reason where its check allows a waiver, whether or not the change opened that file or introduced the finding. Outside a data file that code writes, a finding stays only on the operator's direct order, never on the decision of whoever does the work. A finding in a data file that code writes may stay unfixed: a hand fix is useless there, because the code rewrites the file. The work names that file and the code that writes it.
 - A check is never switched off, narrowed or waived to make a finding go away. A waiver states why the data is right as written.
 - Marker comments already in a file are never removed, reworded or moved.

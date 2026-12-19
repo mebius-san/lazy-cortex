@@ -23,6 +23,9 @@ import flip_gate  # noqa: E402  # pylint: disable=import-error,wrong-import-posi
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
 import spec_paths  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
+from spec_keys import SpecKey, SpecValue  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 
 
 # The environment variables the runtime pins an expert job's commit identity with.
@@ -252,6 +255,35 @@ def _is_own_checkpoint(path: Path, state_dir: Path) -> bool:
   return path.parent == state_dir and path.name.startswith(_OWN_PREFIX) and path.name.endswith(_JSON_SUFFIX)
 
 
+def _is_status_note(note: Path) -> bool:
+  """
+  Tell whether a note is an asset's or a release's status note.
+
+  Args:
+    note: The note the verb commits.
+
+  Returns:
+    True when the note declares the status role; False for any other note and for a note not on disk.
+  """
+  # guard: a note that is not on disk declares nothing
+  if not note.is_file():
+    return False
+  values, _end = flip_gate.parse_frontmatter(spec_paths.read_text(note))
+  return values.get(SpecKey.ROLE) == SpecValue.ROLE_STATUS
+
+
+def _restore(held: dict[Path, bytes]) -> None:
+  """
+  Put every recounted container note back to the bytes it held before the recount.
+
+  Args:
+    held: The bytes each recounted note held, keyed by its path.
+  """
+  # each note gets its earlier bytes back
+  for path, data in held.items():
+    path.write_bytes(data)
+
+
 def _refusal(reason: str) -> dict[str, object]:
   """
   Build the verb's output for a refused commit.
@@ -272,7 +304,12 @@ def main(argv: list[str]) -> int:
 
   The note always leads the commit's pathspec. A path outside the spec content root refuses the commit, unless it is
   one of this plugin's own checkpoint files: a file named `lazy-spec.<name>.json` directly in the tracked state
-  corner `.state/` of the settings root, such as a release's build registry.
+  corner `.state/` of the settings root, such as a release's build registry. When the note is a status note, every
+  container note above it is recounted and joins the commit's paths.
+
+  Notes:
+    - Rewrites every recounted container note whose count changed; a refused or failed commit puts each of them
+      back to the bytes it held before the recount.
 
   Args:
     argv: The command-line arguments after the verb name.
@@ -312,13 +349,25 @@ def main(argv: list[str]) -> int:
                      ensure_ascii = False))
     return _EXIT_REFUSED
 
-  # the commit itself; a refused identity is reported, never raised to the caller
+  # an asset's note may have changed what the collections above it count, so each one is recounted into this commit
+  recounted: dict[Path, bytes] = {}
   try:
+    if _is_status_note(note):
+      flip_gate.recount_containers(note.parent, recounted)
+      paths.extend(container for container in recounted if container not in paths)
+
+    # the commit itself; a refused identity is reported, never raised to the caller
     done = commit_paths(flip_gate.repo_root(note.parent), [ str(path) for path in paths ], subject = args.subject,
                         require_bot = args.require_bot, repaint = args.repaint)
   except CommitRefusedError as refused:
+    _restore(recounted)
     print(json.dumps(_refusal(refused.reason), ensure_ascii = False))
     return _EXIT_REFUSED
+  # waiver: the rollback boundary catches every exception on purpose, an interrupt included — a recounted container
+  # must never outlive a commit that did not land, and the exception is re-raised unchanged
+  except BaseException:
+    _restore(recounted)
+    raise
 
   # one JSON line carries the whole result
   print(json.dumps({

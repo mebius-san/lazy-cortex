@@ -56,6 +56,7 @@ Fields:
 - `path` — optional, only on `create`. The folder under the product root the asset lands in, the same hint `path=` carries on a spawn line; absent, the type's own `default_path` decides. `lazy-spec.asset-creation-playbook.md` passes it to `lazy-spec.create-asset` as `--path` at materialization.
 - `product` — optional, the key of the product the asset belongs to; absent, the product of the document the callout stands in. On a defect of a red test run it is always written: the product whose code carries the defect on `create`, the existing bug's product on `link` / `reopen`.
 - `target` — only on `link` / `reopen`. The existing asset's path token relative to the root of its product (`product`) — a bare slug at the product root.
+- `link` — only on `link` / `reopen`, right after `target`. A wikilink to the existing asset's note, so the reader opens the asset from the document in one click; `target` stays the field the coordinator acts on. On a defect of a red test run it is always written, as the `link` that `bug-candidates` prints for the bug.
 - `description` — a short seed draft in every form. On `create`, this becomes the materialized asset's initial draft content.
 
 Rules:
@@ -72,6 +73,17 @@ Rules:
   > - [ ] <first line, in the report's language>
   > - [ ] <second line, in the report's language>
   > - [ ] <third line, in the report's language>
+  ```
+
+  ```
+  > [!asset-proposal] link
+  > category: bug
+  > product: billing
+  > target: bugs/csv-export-crash
+  > link: [[billing/bugs/csv-export-crash/csv-export-crash]]
+  > description: Same stack trace already tracked here — this run reproduces it again.
+  > - [ ] <first line, in the report's language>
+  > - [ ] <second line, in the report's language>
   ```
 
 - **After materialization**: the coordinator replaces the callout in place with a `[[<path>|<display>]]` wikilink to the resulting (or linked, or reopened) asset.

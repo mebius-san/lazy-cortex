@@ -1,14 +1,12 @@
 {
   "name": "lazycortex-data",
-  "version": "0.2.1",
+  "version": "1.0.0",
   "description": "YAML, JSON and TOML data-file discipline as a plugin: one canon and one chk-data checker for data files, plus the YAML, JSON and TOML language provider for other lazycortex plugins. Installs once per repo via /lazy-data.install.",
   "author": {
     "name": "Mebius-san"
   },
   "dependencies": ["lazycortex-core"],
-  "provides_experts": [
-    "data.code-reviewer"
-  ],
+  "provides_experts": ["data.code-reviewer"],
   "provides_languages": {
     "yaml": {
       "extensions": [".yaml", ".yml"]
@@ -74,9 +72,7 @@
       "docs/guidelines/data/toml_guidelines.md",
       "lazycortex-data:lazy-data.comment-guidelines"
     ],
-    "tester": [
-      "lazycortex-data:lazy-data.checking-guidelines"
-    ],
+    "tester": ["lazycortex-data:lazy-data.checking-guidelines"],
     "debugger": [
       "lazycortex-data:lazy-data.yaml-guidelines",
       "docs/guidelines/data/yaml_guidelines.md",

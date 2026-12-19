@@ -1071,6 +1071,16 @@ def _build_bundle(  # pylint: disable=too-many-locals
   if is_report:
     request[JobKey.REPORT] = True
 
+  # Domain(review.dispatch):
+  # # A validator may send its own document to be fixed
+  # A class may let its validators answer that the document under review is right and their own document must
+  # change instead. Only a validator of such a class is told so, in a field of its own request; a main writer, a
+  # terminal writer and a validator of any other class never are.
+
+  # only a validator of a class that allows it may ask for its own document to be fixed
+  if mode == Bucket.VALIDATION and (class_cfg or {}).get(JobKey.SOURCE_VERDICTS) is True:
+    request[JobKey.MAY_FIX_SOURCE] = True
+
   # the plugin canon is named by absolute path, in resolver order; a dispatch without one carries no field
   if canon_paths:
     request[_GUIDELINES_KEY] = canon_paths

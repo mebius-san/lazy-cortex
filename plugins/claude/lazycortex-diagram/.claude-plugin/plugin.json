@@ -11,7 +11,5 @@
       "label": "Re-render a drifted diagram fence in place against the current contract"
     }
   ],
-  "dependencies": [
-    "lazycortex-core"
-  ]
+  "dependencies": ["lazycortex-core"]
 }

@@ -1,7 +1,7 @@
 ---
 chapter_type: troubleshooting
-summary: Common failure modes across lazycortex-wiki skills — symptoms, likely causes, and fixes.
-last_regen: 2026-12-09
+summary: "Common failure modes across lazycortex-wiki skills — symptoms, likely causes, and fixes."
+last_regen: 2026-12-18
 no_diagram: true
 source_skills:
   - lazy-wiki.install
@@ -14,8 +14,8 @@ source_skills:
   - lazy-wiki.domains
   - lazy-wiki.domain-sync
   - lazy-wiki.knowledge-sweep
-source_sha: b245b9d09f246309925500728dc5ccdb76425b70
-surface_sha: ad3835f9e9659849dae5fd11473140a5e23ee43d7e7a1e72b1562193b366960c
+source_sha: 18987ec8feaf6af4b5a53be1af809338f533c41d
+surface_sha: 7c9deeaed118a78a58cdc15b2b56806d943dd396e55cf9febeaaae762893adea
 ---
 # Troubleshooting
 
@@ -85,9 +85,9 @@ surface_sha: ad3835f9e9659849dae5fd11473140a5e23ee43d7e7a1e72b1562193b366960c
 
 **Symptom**: `/lazy-wiki.install` completes, but nodes never get curated on their own after a commit — the wiki only updates when you run `/lazy-wiki.relink` by hand.
 
-**Likely cause**: Install registers five wiki routines unconditionally, exactly like the curator experts themselves: one that reacts to changed files, one that prunes links to deleted files, one that does a weekly full rescan, one that runs a daily deterministic sanitizer over the wiki CLI's fixable findings, and one that consolidates tag values weekly. What's actually missing is a daemon to fire them: a registered routine only ticks on its own once the project's background daemon is running and supervising this checkout.
+**Likely cause**: One of two things. First, the wiki has no scope yet. Install registers the `wiki.curator` expert and the five wiki routines — one that reacts to changed files, one that prunes links to deleted files, one that does a weekly full rescan, one that runs a daily deterministic sanitizer over the wiki CLI's fixable findings, and one that consolidates tag values weekly — only while at least one scope exists. With no scope the wiki is off: install prints a line saying so, and the scan, prune and relink routines and the curator are not registered (the sanitizer stays only until the leftovers of a removed scope are cleared, or for the domain tree). Second, once a scope exists, the missing piece is a daemon to fire the routines: a registered routine only ticks on its own once the project's background daemon is running and supervising this checkout.
 
-**Fix**: Tick the routines by hand right away with `/lazy-runtime.tick`, or make it durable by setting `daemon.enabled` and `daemon.run_here` by running `/lazy-core.daemon-setup`, which records them in the tracked `lazy.settings.json` and installs a supervisor. Until then, `/lazy-wiki.relink <scope-id>` still brings one scope fully up to date on demand.
+**Fix**: With no scope, run `/lazy-wiki.configure` to add one — creating the first scope runs install for you and registers the routines and the curator; removing the last scope through the same wizard takes them away again. With a scope in place, tick the routines by hand right away with `/lazy-runtime.tick`, or make it durable by setting `daemon.enabled` and `daemon.run_here` by running `/lazy-core.daemon-setup`, which records them in the tracked `lazy.settings.json` and installs a supervisor. Until then, `/lazy-wiki.relink <scope-id>` still brings one scope fully up to date on demand.
 
 ---
 
@@ -241,13 +241,13 @@ surface_sha: ad3835f9e9659849dae5fd11473140a5e23ee43d7e7a1e72b1562193b366960c
 
 ---
 
-## `/lazy-wiki.query` reports "No wiki scopes configured"
+## `/lazy-wiki.query` says the wiki is turned off
 
-**Symptom**: `/lazy-wiki.query "<question>"` exits immediately with "No wiki scopes configured — run `/lazy-wiki.install` and `/lazy-wiki.configure` first."
+**Symptom**: `/lazy-wiki.query "<question>"` answers "The wiki is turned off in this project: no wiki scopes are configured.", recommends nothing, and shows the remaining steps as `skipped-wiki-off`.
 
-**Likely cause**: `lazy.settings.json` is absent or `wiki.scopes` is empty — no scope has been defined for this repository.
+**Likely cause**: `lazy.settings.json` is absent or `wiki.scopes` is empty — no scope is defined for this repository, so the wiki counts as off. This is a state report, not a failure; a project may keep the wiki off on purpose, and when you still need an answer it is given from the sources directly.
 
-**Fix**: Run `/lazy-wiki.install` (if not done), then `/lazy-wiki.configure` to define at least one scope, and re-run the query.
+**Fix**: If you want the wiki, run `/lazy-wiki.install` (if not done), then `/lazy-wiki.configure` to define at least one scope, and re-run the query. Otherwise nothing needs fixing.
 
 ---
 
@@ -261,13 +261,23 @@ surface_sha: ad3835f9e9659849dae5fd11473140a5e23ee43d7e7a1e72b1562193b366960c
 
 ---
 
-## `/lazy-wiki.audit` reports "no wiki scopes configured"
+## `/lazy-wiki.audit` shows almost nothing because no scope is configured
 
-**Symptom**: Running `/lazy-wiki.audit` (without a scope id) outputs "no wiki scopes configured" and stops.
+**Symptom**: Running `/lazy-wiki.audit` (without a scope id) prints no per-scope findings, only a `retired` and a `domains` section at most, and the command exits 0.
 
-**Likely cause**: No scopes have been created yet — `/lazy-wiki.install` ran but `/lazy-wiki.configure` was skipped, so `lazy.settings.json[wiki.scopes]` is empty.
+**Likely cause**: No scopes exist — the wiki is off, or you removed the last scope. An empty scope list is not an error: the audit runs, and only the repo-level `retired` and `domains` sections can carry findings.
 
-**Fix**: Run `/lazy-wiki.configure` to create at least one scope, then re-run `/lazy-wiki.audit`.
+**Fix**: Nothing is broken. If you expected per-scope checks, run `/lazy-wiki.configure` to create a scope, then re-run `/lazy-wiki.audit`.
+
+---
+
+## `/lazy-wiki.audit` reports `retired-node` or `retired-index`
+
+**Symptom**: A whole-repo `/lazy-wiki.audit` run lists `retired-node` findings for documents, or a `retired-index` finding for a topics index, in a repo-level `retired` section, each marked `(fixable)`.
+
+**Likely cause**: You removed a wiki scope. Its documents kept their summaries, tags, connectors and See-also blocks, and its topics index stayed on disk, but no scope covers them any more.
+
+**Fix**: Run `"${LAZYCORTEX_PYTHON:-python3}" <wiki-cli> doctor --apply` without a scope id — naming a scope does not reach these findings. It strips the leftover curation from the documents and deletes the orphaned index, leaving the changes uncommitted in the worktree. The daily `lazy-wiki.doctor-apply` routine does the same with a commit, so you can also wait for it.
 
 ---
 

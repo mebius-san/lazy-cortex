@@ -24,7 +24,7 @@ public names in `__all__`, two blank lines under the imports:
     "PublicName",
   ]
 
-Use the layout the project's `init_export_style` setting names; with
+Use a layout the project's `init_export_style` setting lists; with
 no such setting, keep the layout the package's neighbours use.
 """
 from __future__ import annotations

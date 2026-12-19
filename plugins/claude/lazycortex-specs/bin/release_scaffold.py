@@ -71,6 +71,7 @@ _ENCODING = "utf-8"
 # The bot identity this verb commits under
 SCAFFOLD_NAME = "lazy-spec.release-scaffold"
 _GROUP_NOTE = "group_note"
+_CONTAINERS = "containers"
 _MD_SUFFIX = ".md"
 _SPEC_PATH_KEY = "spec_path"
 
@@ -479,6 +480,9 @@ def scaffold_release(repo: Path, key: str, *, bump: str) -> dict:
     stats_moved = summary_render.apply_container_stats(group_note, products = registry, catalog_guidelines = catalog)
     if (stats_moved or created.get(_GROUP_NOTE)) and group_note not in written:
       written.append(group_note)
+
+  # every container the scaffold itself recounted above the new release rides the same commit
+  written.extend(path for rel in created.get(_CONTAINERS, []) if (path := repo / rel) not in written)
 
   # one commit under this verb's identity, in the checkout the settings root sits in, carries every written path
   release_version.commit_paths(spec_locator.query_repo_root(repo), written, author = SCAFFOLD_NAME,

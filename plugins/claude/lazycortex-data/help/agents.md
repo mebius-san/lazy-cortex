@@ -1,6 +1,6 @@
 ---
 chapter_type: block
-summary: Three dispatched agents judge data files against the canon and write Domain and Contract knowledge blocks into their comments.
+summary: "Three dispatched agents judge data files against the canon and write Domain and Contract knowledge blocks into their comments."
 diagram_spec:
   anchor: "How the agents are reached"
   request: "Flow showing chk-data review writing a manifest and naming the code-reviewer agent, which writes a findings JSON that chk-data review --render prints; and the domain-writer and contract-writer agents each reading the canon, writing a block into a YAML, TOML, JSONC or JSON5 file, then verifying with chk-data and the knowledge-blocks reader"
@@ -8,7 +8,7 @@ source_skills:
   - lazy-data.code-reviewer
   - lazy-data.domain-writer
   - lazy-data.contract-writer
-last_regen: 2026-12-09
+last_regen: 2026-12-17
 source_sha: 6a1cdd31b22edf6a05d34d084bf9fa441609d6cf
 surface_sha: fc43b11d353591f29e91b04dd5ba3134194fb902dab0aa9c2ae05d5703472416
 ---
@@ -27,11 +27,11 @@ Several rules keep a review repeatable:
 - A finding that `chk-data all` would already report is dropped, because the phases ran before the review.
 - Layers override each other from weakest to strongest: the plugin canon, your overlay under `docs/guidelines/data/`, your rules that scope themselves to data files, then `CLAUDE.md`. A later layer narrows, replaces or switches off an item. It never adds one, and a clause your project overrode is never reported.
 - Every finding names a file of the scope, a line number and the checklist item it violates. Values a file holds, such as the text of a message or a number, are outside the canon unless a clause judges them.
-- Severity is `FAIL` for a clause the canon states as mandatory or as needing your approval, `WARN` for any other violation, `INFO` for what is worth knowing. A severity a clause states for itself wins.
+- Severity is `FAIL` for a clause the canon states as mandatory or as needing your approval, and for a waiver whose reason does not make the file right as written where the file could be fixed instead; `WARN` for any other violation, `INFO` for what is worth knowing. A severity a clause states for itself wins.
 
 **`lazy-data.domain-writer` records the rules of your product.** A `Domain(<group>):` block describes a rule the data encodes in plain product language: what a setting means for the product, which values it may take, in which order entries apply, under which condition. It answers "what are the rules?", never "how is the file laid out?". The writer walks the whole file before it writes anything and judges each candidate on one question: does the product impose this rule, or is it technique? Indentation, key order, anchors and aliases are technique and are rejected. A generic list such as log levels or port numbers is rejected too, because it could serve a project about anything. A rule that several places share is written once, where the family declares itself, and each place keeps only what is its own.
 
-The group comes from your project's domain-groups dictionary. Name it in the dispatch with `dictionary=<path>`, or let the agent resolve it from the project's wiki domains setting, falling back to `docs/guidelines/domain-groups.md`. The agent never invents a permanent group. When no listed group fits, or the dictionary is missing, it writes the block under `Domain(unfiled):` and reports a candidate group name with a one-line gloss, so you can decide whether the group should exist. A group name is lowercase with at least two dot-separated segments. Parked blocks are refiled later: a dispatch carrying `refile=true` re-picks the group of blocks that are parked, and `rename=<old-group>-><new-group>` applies a group rename you decided. Refile changes the group in the header line and nothing else.
+The group comes from your project's domain-groups dictionary. Name it in the dispatch with `dictionary=<path>`, or let the agent resolve it from the project's wiki domains setting, falling back to `docs/guidelines/domain-groups.md`. The agent never invents a permanent group. When no listed group fits, or the dictionary is missing, it writes the block under `Domain(unfiled):` and reports a candidate group name with a one-line gloss, so you can decide whether the group should exist. The checker reports every parked block on every run, so parking is a temporary state, never a group, and `/lazy-wiki.knowledge-sweep` refiles parked blocks later. A group name is lowercase with at least two dot-separated segments. Parked blocks are refiled later: a dispatch carrying `refile=true` re-picks the group of blocks that are parked, and `rename=<old-group>-><new-group>` applies a group rename you decided. Refile changes the group in the header line and nothing else.
 
 **`lazy-data.contract-writer` records the promises other code builds on.** A `Contract:` block states what a key, a field, a section or a value promises to the code or files that depend on it, so a plausible edit does not silently break them. Before it writes anything the agent searches the project for the other side: the program that reads the key, the schema or loader that validates the field, the other files that must repeat the value. A promise is written only when something builds on it and a realistic edit, such as a rename, a restructure or a moved entry, could break it. Otherwise the agent declines and says why: `declined-unused`, `declined-unbreakable`, or `declined-domain` when the text is really a product rule (the report names the `Domain` destination). The text says what the other side may rely on, never how the file delivers it.
 

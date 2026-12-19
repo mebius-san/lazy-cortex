@@ -222,6 +222,14 @@ _ERRORS_REPORTED_MAX = 10
 # worker spawn raised; the text of the exception goes under the result's `errors` instead.
 _SPAWN_FAULT_ERROR_TEXT = "a worker spawn raised — that item and every item not yet attempted are owed next tick"
 
+# Seconds a git watch's command worker that outlived its timeout is given, after SIGTERM, to finish the write it is
+# in and exit on its own before it is killed.
+_WORKER_TERM_GRACE_SEC = 10
+
+# How much of a timed-out worker's stderr tail a spawn fault's detail keeps: short enough that the whole detail fits
+# the stored reason's limit, so the stored reason keeps the end of the worker's stderr.
+_FAULT_STDERR_TAIL_CHARS = 200
+
 # The flat sub-keys a composite filter block accepts — reused for the top-level
 # `filter` dict, each `filter.any_of[i]` member, and the any_of/flat-key exclusion check
 _FILTER_COMPOSITE_SUBKEYS = { "frontmatter", "folder_note", "basename" }
@@ -2022,7 +2030,11 @@ def dispatch_git(repo: Path, name: str, cfg: dict) -> dict:
       raises (a timeout, an OS error) does not end the tick before the state
       write: that item and every item not yet attempted are recorded in
       `failed_items` too, the faulted item last, behind the items the fault
-      left unattempted, and the tick then returns the failure.
+      left unattempted, and the tick then returns the failure. The failure
+      detail names the exception class and its own text; for a timeout it
+      names the seconds the worker ran past and the tail of its stderr.
+      A worker that outlives its timeout is first sent SIGTERM and given a
+      grace period to exit on its own before it is killed.
 
   `last_seen_sha` is tracked in `state.json`'s `git_watch.<name>` block. First
   run records the current ref and dispatches nothing (no history backfill).
@@ -2045,7 +2057,11 @@ def dispatch_git(repo: Path, name: str, cfg: dict) -> dict:
       is written even when a fresh item then fails the tick, so an owed item is never dispatched twice because a
       later fresh item failed.
     - When a command worker's spawn fails, `error` of the tick result is fixed text; the exception's own text, which
-      can carry the whole argv, never appears in `error`, and the detail travels under `errors`.
+      can carry the whole argv, never appears in `error`, and the detail travels under `errors`. That detail
+      names the exception class and its own text; for a timeout it names the seconds the worker ran past and the
+      tail of its stderr instead, and it never contains the worker's argv.
+    - A command worker that outlives its timeout is first sent SIGTERM and given a grace period to finish and
+      exit on its own; only a worker still alive after the grace period is killed.
     - When spawning a command worker raises, the tick loses no finished work: items that already
       succeeded are not replayed, items that exited non-zero earlier stay owed, and the item whose
       spawn failed together with every item not yet attempted is owed to the next tick. The failure
@@ -2077,7 +2093,7 @@ def dispatch_git(repo: Path, name: str, cfg: dict) -> dict:
   Notes:
     - Owed retry items are dispatched before fresh items are rendered, so a fresh item that cannot be rendered
       never keeps an owed item waiting.
-    - A spawn that fails puts fixed text in `error`; the failure detail is carried under `errors`.
+    - Blocks while each command worker runs, up to its timeout plus the grace period.
 
   Args:
     repo: Path-like reference to the repository.
@@ -2125,6 +2141,12 @@ def dispatch_git(repo: Path, name: str, cfg: dict) -> dict:
   # Contract:
   # When a command worker's spawn fails, `error` of the tick result is fixed text; the exception's own text,
   # which can carry the whole argv, NEVER appears in `error`, and the detail travels under `errors`.
+  # That detail names the exception class and its own text; for a timeout it names the seconds the worker
+  # ran past and the tail of its stderr instead. The worker's argv NEVER appears in it.
+
+  # Contract:
+  # A command worker that outlives its timeout is first sent SIGTERM and given a grace period to finish
+  # and exit on its own; only a worker still alive after the grace period is killed.
 
   # Contract:
   # A commit whose message carries the `Lazy-Watch: skip` trailer contributes no item to any watch.
@@ -2333,23 +2355,14 @@ def dispatch_git(repo: Path, name: str, cfg: dict) -> dict:
       payload = json.dumps(clean_item, sort_keys = True)
       try:
         # blocking — one process at a time, no parallel spawns
-        proc = subprocess.run(
-          [ *resolved_cmd, payload ],
-          cwd = str(repo),
-          timeout = timeout_sec,
-          capture_output = True,
-          text = True,
-          env = subprocess_env,
-          check = False, encoding = "utf-8",
-          # waiver: stdlib decode-error mode, not a domain constant
-          errors = "replace",
-        )
+        proc = _run_command_worker([ *resolved_cmd, payload ], cwd = repo, timeout_sec = timeout_sec,
+                                   env = subprocess_env)
       except Exception as error:
         # the spawn itself faulted (e.g. TimeoutExpired) rather than the worker reporting a
         # clean non-zero exit — the item and everything after it are owed to the next tick, and
         # the state write below still closes the range, so the work the earlier items of this
         # tick finished is not replayed and the range does not grow tick after tick
-        spawn_fault = str(error)
+        spawn_fault = _describe_spawn_fault(error)
         # waiver: this module's own FAILED_ITEMS entry key, not a reusable domain key
         faulted_entry = { **clean_item, "reason": f"spawn failed: {spawn_fault}"[:_REASON_MAX_CHARS] }
         continue
@@ -2541,6 +2554,75 @@ def _ok(name: str, started: float, **extra: object) -> dict:
     TickResultKey.DURATION_SEC: time.time() - started,
     **extra,
   }
+
+
+def _run_command_worker(argv: list[str], *, cwd: Path, timeout_sec: float,
+                        env: dict[str, str]) -> subprocess.CompletedProcess[str]:
+  """
+  Run one command worker to completion, asking it to stop before killing it once it outlives its timeout.
+
+  A worker still running at `timeout_sec` gets SIGTERM and `_WORKER_TERM_GRACE_SEC` seconds to exit on its own;
+  only a worker still alive after that grace is killed.
+
+  Args:
+    argv: The worker's command line.
+    cwd: The directory the worker runs in.
+    timeout_sec: Seconds the worker may run before it is asked to stop.
+    env: The worker's environment.
+
+  Returns:
+    The finished worker's exit code and captured output.
+
+  Raises:
+    subprocess.TimeoutExpired: When the worker outlived `timeout_sec`; it carries what the worker wrote to its
+      standard output and error before it ended.
+    OSError: When the worker cannot be started.
+  """
+
+  # waiver: stdlib decode-error mode, not a domain constant
+  with subprocess.Popen(argv, cwd = str(cwd), env = env, stdout = subprocess.PIPE, stderr = subprocess.PIPE,
+                        text = True, encoding = "utf-8", errors = "replace") as proc:
+    try:
+      stdout, stderr = proc.communicate(timeout = timeout_sec)
+    except subprocess.TimeoutExpired:
+      # the worker is asked to stop first, so a write it is in the middle of is committed or put back
+      proc.terminate()
+      try:
+        stdout, stderr = proc.communicate(timeout = _WORKER_TERM_GRACE_SEC)
+      except subprocess.TimeoutExpired:
+        # a worker that ignored the request is killed and reaped without draining its pipes: a grandchild that
+        # inherited them would hold them open and block the daemon
+        proc.kill()
+        proc.wait()
+        stdout, stderr = "", ""
+      raise subprocess.TimeoutExpired(argv, timeout_sec, output = stdout, stderr = stderr) from None
+
+  # the worker ended within its timeout
+  return subprocess.CompletedProcess(argv, proc.returncode, stdout, stderr)
+
+
+def _describe_spawn_fault(error: Exception) -> str:
+  """
+  Describe why a command worker's spawn failed, without its command line.
+
+  Args:
+    error: The exception the spawn raised.
+
+  Returns:
+    The exception's class name and its own text; for a timeout, the timeout in seconds and the tail of what the
+    worker wrote to its standard error before it was stopped.
+  """
+  # guard: a timeout's own text is the whole argv, so the detail is built from its parts
+  if isinstance(error, subprocess.TimeoutExpired):
+    tail = (error.stderr if isinstance(error.stderr, str) else "")[-_FAULT_STDERR_TAIL_CHARS:].strip()
+    return f"{type(error).__name__}: worker ran past {error.timeout:g} s; stderr: {tail or '(empty)'}"
+
+  # guard: an OS error's own text names the file it failed on, the worker's argv[0], so only its reason is kept
+  if isinstance(error, OSError) and error.strerror:
+    return f"{type(error).__name__}: [Errno {error.errno}] {error.strerror}"
+
+  # any other fault carries its own text after its class name
+  return f"{type(error).__name__}: {error}"
 
 
 def _err(name: str, started: float, error_kind: str, detail: str) -> dict:

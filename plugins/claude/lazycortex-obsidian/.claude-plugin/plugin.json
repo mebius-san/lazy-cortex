@@ -5,9 +5,7 @@
   "author": {
     "name": "Mebius-san"
   },
-  "dependencies": [
-    "lazycortex-core"
-  ],
+  "dependencies": ["lazycortex-core"],
   "provides_fix_flows": [
     {
       "skill": "lazycortex-obsidian:lazy-obsidian.capture",

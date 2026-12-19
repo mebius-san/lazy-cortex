@@ -677,7 +677,7 @@ class Phase3Pyproject(BaseInstallPhase):
   # Always-deployed checker sections. pch is added only when PyCharm is present —
   # it spins up a headless PyCharm and is meaningless without it, so it is deployed
   # only when the install skill sets the matching env flag (see OPTIONAL_SECTIONS + run()).
-  CHECKER_SECTIONS = ("pcf", "toi", "pytest", "mypy", "protected_access", "pylint", "ruff")
+  CHECKER_SECTIONS = ("pcf", "toi", "pytest", "mypy", "protected_access", "pylint", "ruff", "lazy-python")
   OPTIONAL_SECTIONS = {"pch": "LAZY_PYTHON_ENABLE_PCH"}
 
   # The checker section and key whose list install extends instead of leaving alone
@@ -1014,20 +1014,57 @@ class Phase3Pyproject(BaseInstallPhase):
     """
     Extract a top-level `[tool.<top_name>]` TOML section and all its nested sub-headers verbatim.
 
+    Comment lines directly above a `[...]` header, with no blank line between them and the header,
+    belong to the section that header opens. The extracted block therefore starts with its own
+    leading comment lines and never ends with the leading comment lines of the next section.
+
+    Args:
+      toml_text: Full TOML document to scan.
+      top_name: Name of the top-level tool section to extract, with its nested sub-sections.
+
     Returns:
       The raw text lines of the matched section, stripped of trailing whitespace.
     """
     target_prefix = f"[tool.{top_name}"
+    lines = toml_text.splitlines()
+    leads = cls._map_header_leads(lines)
     out: list[str] = []
     in_section = False
-    for line in toml_text.splitlines():
+    for index, line in enumerate(lines):
+      # a header, or a comment line that leads one, flips in/out by whether that header matches the target prefix
       stripped = line.strip()
-      if stripped.startswith("["):
-        # new section header — flip in/out based on whether it matches the target prefix
-        in_section = stripped.startswith(target_prefix)
+      header = leads.get(index, stripped if stripped.startswith("[") else None)
+      if header is not None:
+        in_section = header.startswith(target_prefix)
       if in_section:
         out.append(line)
     return "\n".join(out).rstrip()
+
+  @staticmethod
+  def _map_header_leads(lines: list[str]) -> dict[int, str]:
+    """
+    Map each comment line that leads a `[...]` header to that header.
+
+    A comment line leads a header when it sits directly above it, with no blank line between
+    the comment run and the header.
+
+    Args:
+      lines: The lines of a TOML document, in source order.
+
+    Returns:
+      A mapping of the index of each such comment line to the stripped header it leads.
+    """
+    # the comment lines directly above a header, with no blank line between, belong to that header
+    leads: dict[int, str] = {}
+    for index, line in enumerate(lines):
+      stripped = line.strip()
+      if not stripped.startswith("["):
+        continue
+      above = index - 1
+      while above >= 0 and lines[above].strip().startswith("#"):
+        leads[above] = stripped
+        above -= 1
+    return leads
 
 
   @classmethod
@@ -1042,14 +1079,17 @@ class Phase3Pyproject(BaseInstallPhase):
 
     Returns:
       An ordered mapping of key name to its raw text, including any multi-line array
-      continuations. A leading comment or blank line ahead of the first key is dropped.
+      continuations. A leading comment or blank line ahead of the first key is dropped. The raw
+      text of the last own key never takes in the leading comment of the next header.
     """
     header = f"[tool.{top_name}]"
+    lines = toml_text.splitlines()
+    leads = cls._map_header_leads(lines)
     out: dict[str, str] = {}
     in_section = False
     current_key: str | None = None
     current_lines: list[str] = []
-    for line in toml_text.splitlines():
+    for index, line in enumerate(lines):
       stripped = line.strip()
       if stripped == header:
         in_section = True
@@ -1059,8 +1099,8 @@ class Phase3Pyproject(BaseInstallPhase):
       if not in_section:
         continue
 
-      # a nested sub-table or the next top-level section ends this section's own keys
-      if stripped.startswith("["):
+      # a nested sub-table or the next top-level section, or the comment that leads it, ends this section's own keys
+      if stripped.startswith("[") or index in leads:
         break
       if match := cls._KEY_LINE.match(line):
         if current_key is not None:

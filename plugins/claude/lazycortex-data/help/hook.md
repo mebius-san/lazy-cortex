@@ -1,6 +1,6 @@
 ---
 chapter_type: block
-summary: A hook that runs the dcf style check on every YAML, JSON or TOML file Claude edits and hands the findings back, without ever blocking the edit.
+summary: "A hook that runs the dcf style check on every YAML, JSON or TOML file Claude edits and hands the findings back, without ever blocking the edit."
 diagram_spec:
   anchor: "How a single edit is handled"
   request: "Decision flow of the PostToolUse hook: an Edit or Write call arrives; stop silently if the daemon allow-list omits the hook, the file is gone, the file is not a data kind, or an exclude glob matches; otherwise run dcf with a time limit; a clean file prints nothing, findings become context for the next turn, a missing checker or unusable settings becomes a one-line notice, an unreadable file or a timeout ends silently. The edit is never blocked."
@@ -8,7 +8,7 @@ source_skills:
   - lazy-data.check-style.sh
   - hooks.json
   - data_check_style_hook.py
-last_regen: 2026-12-03
+last_regen: 2026-12-17
 source_sha: f1f3a777067a0862f3fe2ecb11323951085ebc6c
 surface_sha: 96935959fbaf5776b133ec0c68a5cddf9343ccf998a8f6457a71a5f3b704ce23
 ---
@@ -23,7 +23,7 @@ A data file that Claude has just rewritten is the cheapest moment to catch a dup
 
 **`hooks/lazy-data.check-style.sh`** is the thin entry point the manifest runs. Its one job of its own is the daemon gate: when the environment variable `LAZYCORTEX_HOOKS_ALLOW_LIST` is set and does not name `lazy-data.check-style`, it exits at once, before anything else starts. With the variable unset, the hook runs as described below. After the gate it hands the hook payload to the Python body under the plugin interpreter, so the hook needs no JSON tool and no virtual environment.
 
-**`bin/data_check_style_hook.py`** decides what to do with the edit. It reads which file was written, finds the project, and checks that the file is one the plugin reads: its name ends in `.yaml`, `.yml`, `.json`, `.jsonc`, `.json5`, `.jsonl` or `.toml`, and it does not sit inside a dependency folder, vendored code, a virtual environment or the settings folder of an Obsidian vault or an editor. A file reached through a link is judged by the file the link resolves to. For a file that qualifies, it runs the `dcf` phase of the checker on it and passes the findings back to Claude, reported with paths relative to the project.
+**`bin/data_check_style_hook.py`** decides what to do with the edit. It reads which file was written and finds the project: the directory named by `CLAUDE_PROJECT_DIR`, or, when that is not set, the root of the checkout the session works in. With no project directory at all, the hook does nothing. It then checks that the file is one the plugin reads: its name ends in `.yaml`, `.yml`, `.json`, `.jsonc`, `.json5`, `.jsonl` or `.toml`, and it does not sit inside a dependency folder, vendored code, a virtual environment or the settings folder of an Obsidian vault or an editor. A file reached through a link is judged by the file the link resolves to. For a file that qualifies, it runs the `dcf` phase of the checker on it and passes the findings back to Claude, reported with paths relative to the project.
 
 ## How they work together
 

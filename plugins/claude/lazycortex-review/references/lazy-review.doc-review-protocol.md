@@ -1,10 +1,10 @@
 ---
 name: lazy-review.doc-review-protocol
-version: 16
+version: 17
 routine_protocol_candidate: true
 description: Markdown-document review protocol for lazycortex-review — minimal request/response contract for jobs dispatched to experts via lazycortex-core's expert runtime queue.
 ---
-# doc-review protocol v16
+# doc-review protocol v17
 
 Canonical contract for jobs dispatched to experts by the ``lazycortex-review`` dispatcher (or any other consumer producing doc-review-shaped jobs). The dispatcher enforces ownership-isolation in code (``reapply.py`` + ``body.py``); the agent does NOT need to self-police section boundaries — those are restored by reapply byte-for-byte. The dispatcher classifies each dispatch into a structural ``mode`` (see § Mode rules) that determines what bytes the dispatcher will accept back. Consumer-side state machine, banner vocabulary, finalize behavior, and approve-gesture flow are out of scope for this wire contract — they belong to the consumer that drives the dispatcher.
 
@@ -22,6 +22,7 @@ Canonical contract for jobs dispatched to experts by the ``lazycortex-review`` d
   "decisions":             ["<repo-relative path>", ...],
   "guidelines":            ["<absolute path>", ...],
   "report":                true,
+  "may_fix_source":        true,
   "_target_file":          "<absolute path>",
   "expert":                "<expert name>",
   "section_id":            "<section id>",
@@ -53,6 +54,7 @@ Field notes:
 - ``report`` — present, with the value ``true``, only on a ``mode=main`` dispatch for a report (§ A report's main round); absent on every other dispatch. The field alone tells the writer the document is a report, whatever banner the source carries.
 - ``_target_file`` — the absolute path of the reviewed document in the repository. Present on every dispatch.
 - ``expert``, ``section_id``, ``section``, ``position`` — present on ``mode=validation`` and ``mode=terminal`` dispatches only; the payload is the only place the owned section is named.
+- ``may_fix_source`` — present, as ``true``, only on a ``mode=validation`` dispatch whose document belongs to a class that lets its validators send their own document to be fixed; absent everywhere else (§ ``validation_verdict``).
   - ``expert`` — the dispatch name of the section-owning writer. Always present.
   - ``section_id`` — the id of the owned section. Always present.
   - ``section`` — the H1 title of the owned section. Absent when neither the dispatch nor the class names one; the section's title is then derived from ``section_id`` at landing.
@@ -60,7 +62,7 @@ Field notes:
 
 ## Response shape (``response.json``)
 
-The response envelope — ``outcome`` / ``result`` / ``error`` — is owned by ``lazy-core.expert-runtime-contract``; read it alongside this protocol. This protocol adds ``history_entry`` (see § ``history_entry`` shape) and ``plan_verdict`` (see § ``plan_verdict``) on top of it and declares its own values:
+The response envelope — ``outcome`` / ``result`` / ``error`` — is owned by ``lazy-core.expert-runtime-contract``; read it alongside this protocol. This protocol adds ``history_entry`` (see § ``history_entry`` shape), ``plan_verdict`` (see § ``plan_verdict``) and ``validation_verdict`` (see § ``validation_verdict``) on top of it and declares its own values:
 
 - ``outcome`` — ``edited | empty | error`` for a review-kind dispatch (``mode`` one of ``main`` / ``validation`` / ``terminal``); ``edited | error`` for a repair-kind dispatch (``mode == "repair"`` — a repair produces a parseable file or fails, there is no partial-progress ``empty``); ``summarized | noop | error`` for a history-kind dispatch (``mode == "history"`` — see `mode == "history"`).
 - ``error.category`` — one of the three standard categories the runtime contract defines: ``logical`` (the input was invalid), ``transient`` (a queue or Claude-process crash), ``technical`` (a schema violation). This protocol introduces no categories of its own.
@@ -171,6 +173,16 @@ A report is defined in § A report's main round: the document of a ``mode=main``
 
 The field is **required** there: a response that omits it, or carries any other value, is malformed — nothing of it lands, and the job is retired as failed. On a document that is not a report, and in every other mode, the field is ignored. The dispatcher keeps the verdict of the last landed response and shows it in the report's banner, beside the fix box, until a later response replaces it.
 
+## ``validation_verdict``
+
+A ``mode=validation`` response may say whose document its findings ask to change:
+
+- ``validation_verdict`` — ``fix-document`` when the document under review must change to answer the findings; ``fix-source`` when the document under review is right and the validator's own document — the one its role writes, which its findings measure the document against — must change to take the document's variant in. Absent, it reads as ``fix-document``.
+- ``fix-source`` is accepted only when the request carries ``may_fix_source: true``, the ``outcome`` is ``edited`` and the section holds at least one finding. Any other value, and ``fix-source`` without those, is malformed: nothing of the response lands, and the job is retired as failed. On every other mode the field is ignored.
+- Under ``fix-source`` every finding in the section is a place where the document under review is better than the validator's document: it names that document by its repo-relative path, quotes the variant of the document under review, and says what in the validator's document it replaces or adds to. A finding that asks the document under review to change waits: the section holds only the ``fix-source`` findings, and the document is checked again once the validator's document has changed.
+- A variant the validator's document, its ``# History`` or a decisions registry the request names already records as turned down is never sent again: the verdict is ``fix-document``, and the finding names the record.
+- A ``fix-source`` response ends the review without approval: the document goes to its producer as ``sent-to-source``, and the owner of the validator's document takes the variant in (§ Frontmatter reserved keys, ``review_result``).
+
 ## Language
 
 Review is the one chain with no language of its own. Write every line of prose — the report body, edit-marker rationales, question and concern callouts, the history entry — in **the language of the document under review**, judged from the document's own existing prose, and do not consult any settings key or language-resolving verb for it. A document written in one language whose review annotations arrive in another is the failure this clause prevents.
@@ -209,6 +221,6 @@ No writer mode changes the document's frontmatter: a writer never receives it, a
 - ``review_autorun`` — the operator autorun state, set by `approve and run to the end without stops`: `running` while the review advances on its own, then `clean` (a validator barrier raised no concerns after at least one automatic approve), `cap` (the cycle cap was reached) or `question` (a writer raised a question for the operator) once it stops.
 - ``review_autorun_cycles`` — count of autorun cycles run in this review.
 - ``review_marker_style`` — the edit-marker style pinned to this review cycle at open time. Every consumer of the style (dispatch payload, strip-markup views, finalize's marker fold) reads this key first and falls back to ``review.edit_marker_style`` in settings only when it is absent, so changing the settings value mid-cycle never touches an open review.
-- ``review_result`` — terminal discriminator stamped by finalize as the LAST step (``approved`` | ``approved-with-concerns``), or ``sent-back`` when the cycle ended without approval because the operator ticked task lines tagged ``#review/send-back`` to hand those problems back to the document's producer. All other ``review_*`` keys are stripped at finalize; ``review_result`` is the single key that survives and signals downstream md-scan routines (e.g. consumer apply-gates) that the review has closed. Cleared by the open transition when a doc re-enters the review loop.
+- ``review_result`` — terminal discriminator stamped by finalize as the LAST step (``approved`` | ``approved-with-concerns``), or ``sent-back`` when the cycle ended without approval because the operator ticked task lines tagged ``#review/send-back`` to hand those problems back to the document's producer, ``sent-to-plan`` when a report's fix decision went to a new plan, or ``sent-to-source`` when a validator found the document right and its own document wrong. All other ``review_*`` keys are stripped at finalize; ``review_result`` is the single key that survives and signals downstream md-scan routines (e.g. consumer apply-gates) that the review has closed. Cleared by the open transition when a doc re-enters the review loop.
 
 A stale or contradictory value in any of these keys is not a finding for a writer: no writer round can close it, and the plugin that owns the key refreshes it on its own schedule — the wiki curator, for one, skips documents under review and refreshes their summaries after finalize.

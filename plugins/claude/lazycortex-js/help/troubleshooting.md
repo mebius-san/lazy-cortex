@@ -14,9 +14,9 @@ source_skills:
   - lazy-js.audit
   - lazy-js.check-style
   - lazy-js.install
-last_regen: 2026-12-09
-source_sha: 09fd1b9f4a4d65723f6682fd77f0a35cf9d99f2d
-surface_sha: 833833eaaa076923586e936b65170cff1bd9fea06ca2e4396624819f9cd03612
+last_regen: 2026-12-17
+source_sha: 8ae55fac44fb469fd20e82199c75dde0c035b51d
+surface_sha: 5855e4843e5ac83f4614e9a95bd249c0a35720376e3ce52b7ed4c837945b6838
 ---
 
 # Troubleshooting
@@ -227,11 +227,11 @@ Nothing is broken. The manual pass is mandatory, and a clean `chk-js` does not m
 
 **Likely cause**
 
-The fix would touch a test. The skill never retunes a test to keep the suite green, and never bends correct code to satisfy a test that encodes an outdated contract.
+The fix would either weaken a test with no ground the project's failing-tests rule recognises, or change what a test marked `DO NOT RELAX` or `INSTANT FAIL` asserts. Only those two cases stop to ask. A change that strengthens a test, or leaves its behaviour identical, is applied without a question. A weakening that does rest on a ground the rule names is applied too, and the report names the ground beside the fix. The skill never retunes a test to keep the suite green, and never bends correct code to satisfy a test that encodes an outdated contract.
 
 **Fix**
 
-Decide which side is wrong, the test or the code, and answer the question. The skill names the specific test file.
+Decide which side is wrong, the test or the code, and answer the question. The skill names the specific test file. Answer `edit-test` to apply the fix to that file for this run only, or `keep-test` to leave the test untouched. With `keep-test` the code is fixed only where it broke a contract still in force, and otherwise the issue stays in the remaining-issues list.
 
 ---
 

@@ -9,6 +9,7 @@
 #   [html.hcf] — settings of the hcf phase of chk-html
 # =============================================================================
 
+# settings of the hcf phase of chk-html
 [html.hcf]
 exclude = []
 allowed_languages = ["english"]

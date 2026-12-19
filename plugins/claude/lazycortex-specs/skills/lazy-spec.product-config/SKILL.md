@@ -25,7 +25,7 @@ This skill has 13 ordered steps. The executing agent MUST NOT skip, merge, reord
    - `Step 7 — Guidelines (optional per-role context)`
    - `Step 9 — Asset types (delegate)`
    - `Step 10 — Workflow mode (full vs spec-only)`
-   - `Step 10b — Release (implementer, specialists, manifest, deploy targets)`
+   - `Step 10b — Release (implementer, specialists, manifest)`
    - `Step 11 — Write product record + scaffold folders + folder-notes`
    - `Step 12 — Specialists (after the record is written)`
    - `Step 13 — Verify`
@@ -317,7 +317,7 @@ Capture `<mode>` only when `spec-only` is chosen; absent/`full` writes no key (m
 
 Outcome: `spec-only` or `full` (no key written).
 
-## Step 10b — Release (implementer, specialists, manifest, deploy targets)
+## Step 10b — Release (implementer, specialists, manifest)
 
 Only for a product that owns releases: Step 4 produced a `source` block, no enclosing product declares a `source`, and Step 10 kept `full`. Otherwise outcome `no-releases`, no question. In edit mode default every menu to the record's current `release` values.
 
@@ -369,18 +369,7 @@ Only for a product that owns releases: Step 4 produced a `source` block, no encl
    AskUserQuestion: header "Manifest", question "Which file carries product `<key>`'s version?", one option per candidate plus `none`.
    ```
 
-4. **Deploy targets.** Up to two, `staging` and `production`, each `{ "command": [<argv>], "url": "<address>" }`.
-
-   ```
-   Context (print before asking):
-   - Where: Step 10b — Deploy targets; target `products[<key>].release.deploy.staging` / `.production`
-   - Found: targets on record: <staging: command/url or absent; production: command/url or absent>
-   - Why asking: a built release is deployed to `staging` automatically before its tests and to `production` on `Publish`; only the operator knows the commands and addresses, and a product may have neither
-   - Answers: `none` — no `deploy` key, tests run against a local instance and `Publish` sets `spec_released` at once; `staging only` / `production only` / `both` — for each chosen target, the argv (via "other", space-separated, run from the repo root) and an optional address shown beside `Publish`
-   AskUserQuestion: header "Deploy targets", question "Does product `<key>` deploy anywhere — a staging instance to test against, a production target to publish to, both, or neither?", options `none` / `staging only` / `production only` / `both`.
-   ```
-
-Capture `<release>` = `{ implementer?, implementer_chain?, manifest?, deploy? }` and `<specialists>`; only the keys the operator settled are written — the inherited answer settles neither implementer key, and `keep the derived list` settles no specialist.
+Capture `<release>` = `{ implementer?, implementer_chain?, manifest? }` and `<specialists>`; only the keys the operator settled are written — the inherited answer settles neither implementer key, and `keep the derived list` settles no specialist.
 
 Outcome: `release-configured`, `unchanged`, `no-releases`, or `error` (the implementer could not be resolved), with the specialists sub-outcome `specialists-derived`, `specialists-changed:<N>`, or `specialists-after-write` beside the first two.
 
@@ -395,7 +384,7 @@ Each settings mutation is one keyed write: `settings-set products --key <a>/<b>/
 - `source` — `{ paths }` only when Step 4 produced a source block.
 - `dependencies` — only when Step 5 accepted at least one entry.
 - `mode` — only when Step 10 captured `spec-only`; absent/`full` writes no key.
-- `release` — only when Step 10b settled at least one key: `implementer` or `implementer_chain` when the operator named one, `manifest` and `deploy` when settled; an empty `release` is never written.
+- `release` — only when Step 10b settled at least one key: `implementer` or `implementer_chain` when the operator named one, `manifest` when settled; an empty `release` is never written.
 - `release.specialists.<role>` — one keyed write per role Step 10b changed (only when Step 10b asked the question, after any `release` write; Step 12 writes its own), never the whole list: `"${LAZYCORTEX_PYTHON:-python3}" <core-cli> settings-set products --key <compound-key>/release/specialists/<role> --value '<entry-json or false>'`, or `--delete` for `back to derived`. Roles the operator did not change are never written.
 
 **Create mode**: write the whole record at its own key:

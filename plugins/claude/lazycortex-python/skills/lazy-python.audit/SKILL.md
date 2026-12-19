@@ -37,6 +37,7 @@ This skill has 20 ordered steps, one per check, numbered 1–11, 13–19, 21 and
    - `Check 19 — python.env_source script exists`
    - `Check 21 — Seeded checker settings present`
    - `Check 22 — Per-user command wrappers`
+   - `Check 23 — Venv bytecode prefix file`
 2. **Re-emit the ledger line for each step — `in_progress` on enter, `completed` on exit.** "Completed" means "I executed the step's logic AND captured an outcome word for it" — `PASS` / `INFO` / `WARN` / `FAIL` for the check steps.
 3. **Do not reach the Report block until the ledger shows every prior task `completed`.** A still-`pending` task is a bug — stop and execute it first.
 4. **The Report block is a structural verifier.** Its output MUST contain one line per check above with its severity. A missing line is a bug; do not render the report with gaps.
@@ -259,7 +260,7 @@ Outcome: `PASS` (key not set, or the named script exists) / `WARN` (the settings
 
 ## Check 21: Seeded checker settings present
 
-Verify every checker section install Step 4 merges into `<consumer>/pyproject.toml` carries every key it seeds from the plugin's `templates/pyproject-defaults.toml` — the keys directly under each `[tool.<section>]`, not its nested tables. Only the presence of a key is checked: its value is the project's own, and install never changes one. A key that is absent means the checker runs on its built-in default for it and a later change of the shipped default would reach this project unseen. Check 5 judges only whether six of the sections exist; this check also covers `[tool.protected_access]` and every key inside the sections.
+Verify every checker section install Step 4 merges into `<consumer>/pyproject.toml` carries every key it seeds from the plugin's `templates/pyproject-defaults.toml` — the keys directly under each `[tool.<section>]`, not its nested tables. Only the presence of a key is checked: its value is the project's own, and install never changes one. A key that is absent means the checker runs on its built-in default for it and a later change of the shipped default would reach this project unseen. Check 5 judges only whether six of the sections exist; this check also covers `[tool.protected_access]`, `[tool.lazy-python]` and every key inside the sections.
 
 Run:
 
@@ -281,9 +282,21 @@ Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/audit_checks.py"
 
 Outcome: `PASS` (all three current and executable) / `INFO` (one is missing, differs from the shipped wrapper or is not executable — no action needed; `/lazy-python.install` deploys them).
 
+## Check 23: Venv bytecode prefix file
+
+Verify that every `site-packages` directory of the project venv — `[tool.lazy-python].venv`, else `<consumer>/.venv` — carries the `.pth` file install Step 7.9 and `cfg-py` write, with the shipped content. Without it, a run of the venv's interpreter with `-I`, or from an environment without `PYTHONPYCACHEPREFIX`, writes bytecode next to the code, and the `pyc` phase of `chk-py` fails on it.
+
+Run:
+
+```
+Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/audit_checks.py" check23 ${CLAUDE_PROJECT_DIR})
+```
+
+Outcome: `PASS` (the file is in place, or no venv exists yet — `cfg-py` writes it when it creates one) / `WARN` (the file is missing or differs from the shipped one → run `/lazy-python.install`; a `pyproject.toml` that cannot be read → fix the file by hand).
+
 ## Report
 
-One line per check in the canonical list, with its severity and the repair route that check's own outcome names — the contract's `[<SEVERITY>] <path-or-artifact> — <what is wrong>; <repair route>` shape, laid out as the fixed-width table below so twenty checks read as one block. A missing line is a bug, and a route repeated across several lines stays repeated — there is no trailing recommendations section. The closing line is the contract's summary, its verdict the highest severity present with `INFO` counting as `PASS`.
+One line per check in the canonical list, with its severity and the repair route that check's own outcome names — the contract's `[<SEVERITY>] <path-or-artifact> — <what is wrong>; <repair route>` shape, laid out as the fixed-width table below so twenty-one checks read as one block. A missing line is a bug, and a route repeated across several lines stays repeated — there is no trailing recommendations section. The closing line is the contract's summary, its verdict the highest severity present with `INFO` counting as `PASS`.
 
 ```
 Check  1 — Rules mirror integrity         [<sev>] <message> | <route>
@@ -306,6 +319,7 @@ Check 18 — .venv gitignored               [<sev>] <message> | <route>
 Check 19 — python.env_source script       [<sev>] <message> | <route>
 Check 21 — Seeded checker settings        [<sev>] <message> | <route>
 Check 22 — Per-user command wrappers      [<sev>] <message> | <route>
+Check 23 — Venv bytecode prefix file      [<sev>] <message> | <route>
 
 audit: <PASS|WARN|FAIL> (<n> findings)   pass=<n> info=<n> warn=<n> fail=<n>
 ```

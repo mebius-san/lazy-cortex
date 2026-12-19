@@ -6,13 +6,13 @@ user-invocable: true
 ---
 # Install lazycortex-python
 
-Idempotent and quiet install (plus a log write). Mirrors the four plugin rules into `.claude/rules/`, deploys the `cfg-py` / `chk-py` / `tst-py` wrappers, the plugin locator they run and the mypy plugin shim (`cli/mypy/`) into `cli/`, bootstraps the checker sections of `pyproject.toml` (including `[tool.pch]` when PyCharm is present), scaffolds project-overlay guideline stubs, syncs the scaffold template, records `python.env_source` when the repo ships an env-bootstrap script, lists a project venv kept inside the checkout in `daemon.git.worktree_links` so isolated job worktrees reach it, and brings the project venv — and the venv of the checkout this host's daemon runs in — up to date. Every file it writes follows the File-sync policy below — plugin-owned mirrors are refreshed from the shipped source without asking; consumer-owned config gains what it lacks and asks nothing. It asks the user almost nothing: install scope and `pch` enablement are derived, and it never touches `CLAUDE.md`; the sole extra prompt is disambiguating multiple `env_source` candidates in Step 7. The Python ≥ 3.12 floor is owned by `/lazy-core.install` and not re-probed here. Safe to re-run after every plugin update.
+Idempotent and quiet install (plus a log write). Mirrors the four plugin rules into `.claude/rules/`, deploys the `cfg-py` / `chk-py` / `tst-py` wrappers, the plugin locator they run and the mypy plugin shim (`cli/mypy/`) into `cli/`, bootstraps the checker sections of `pyproject.toml` (including `[tool.pch]` when PyCharm is present), scaffolds project-overlay guideline stubs, syncs the scaffold template, records `python.env_source` when the repo ships an env-bootstrap script, lists a project venv kept inside the checkout in `daemon.git.worktree_links` so isolated job worktrees reach it, brings the project venv — and the venv of the checkout this host's daemon runs in — up to date, and drops a `.pth` file into the project venv that keeps its bytecode out of the working tree. Every file it writes follows the File-sync policy below — plugin-owned mirrors are refreshed from the shipped source without asking; consumer-owned config gains what it lacks and asks nothing. It asks the user almost nothing: install scope and `pch` enablement are derived, and it never touches `CLAUDE.md`; the sole extra prompt is disambiguating multiple `env_source` candidates in Step 7. The Python ≥ 3.12 floor is owned by `/lazy-core.install` and not re-probed here. Safe to re-run after every plugin update.
 
 The PostToolUse check-style hook auto-registers from the plugin's `hooks/hooks.json` when the plugin is enabled — no install step writes to the consumer's settings.json.
 
 ## Execution discipline (MANDATORY — read before any action)
 
-This skill has 12 ordered steps. The executing agent MUST NOT skip, merge, reorder, or silently omit any step. To make dropped steps structurally impossible:
+This skill has 13 ordered steps. The executing agent MUST NOT skip, merge, reorder, or silently omit any step. To make dropped steps structurally impossible:
 
 1. **Before calling any other tool**, write out the step ledger — one line per step below, each marked `pending` — no merging, no abbreviation, no renaming. The canonical list (use these titles verbatim):
    - `Step 1 — Mirror plugin rules into .claude/rules/`
@@ -27,6 +27,7 @@ This skill has 12 ordered steps. The executing agent MUST NOT skip, merge, reord
    - `Step 7.6 — Register the code-reviewer expert`
    - `Step 7.7 — Carry the project venv into job worktrees`
    - `Step 7.8 — Bring the project venv up to date`
+   - `Step 7.9 — Point the project venv's bytecode at the cache`
 2. **Re-emit the ledger line for each step — `in_progress` on enter, `completed` on exit.** "Completed" means "I executed the step's logic AND produced an outcome word for it". No-ops count only if they emit an explicit outcome (`installed`, `unchanged`, `merged`, `refreshed`, `already-present`, …).
 3. **Do not reach the Report step until the ledger shows every prior task `completed` or explicitly `skipped` with an outcome.** A still-`pending` task is a bug — stop and execute it first.
 4. **The Report step is a structural verifier.** Its output MUST contain one line per task above. A missing line is a bug; do not render the report with gaps.
@@ -129,7 +130,7 @@ Outcome: `pch-ready` or `pch-missing-inspect-sh`.
 
 Merges checker sections from `${CLAUDE_PLUGIN_ROOT}/templates/pyproject-defaults.toml` into the consumer's `pyproject.toml` under the **File-sync policy**'s consumer-owned-config half: missing sections are appended and missing sub-keys added (silent); every value the consumer already set stays as it is (consumer wins), and nothing is asked. A repo with no `pyproject.toml` gets one whose `[project]` `name` is derived from the repo directory's name; an existing file is never renamed.
 
-The always-on sections (`pcf`, `toi`, `pytest`, `mypy`, `protected_access`, `pylint`, `ruff`) deploy unconditionally. The `pch` section is **fully derived from `<pycharm_present>`** (Step 3) — no question, no persisted flag. An enabled plugin installs its whole surface, so when PyCharm is here, pch is part of it:
+The always-on sections (`pcf`, `toi`, `pytest`, `mypy`, `protected_access`, `pylint`, `ruff`, `lazy-python`) deploy unconditionally. The `pch` section is **fully derived from `<pycharm_present>`** (Step 3) — no question, no persisted flag. An enabled plugin installs its whole surface, so when PyCharm is here, pch is part of it:
 
 - **`<pycharm_present>` is `True`** (`inspect.sh` found) → deploy `[tool.pch]` too. State `+pch-enabled`.
 - **`<pycharm_present>` is `False`** (no PyCharm on this machine) → leave `[tool.pch]` out; pch is meaningless without PyCharm, and the next run re-derives if PyCharm is installed later. State `+pch-skipped-no-pycharm`.
@@ -280,6 +281,20 @@ Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/install_phases.p
 It prints one JSON receipt: `project` carries `root`, `venv`, `state` (`fresh` / `configured` / `failed`) and `detail`; `daemon` carries `gate`, `checkout`, `venv`, `state` (`fresh` / `configured` / `failed`, or `shared` — the same venv as the project's, `missing` — the gate names a checkout not on disk, `same` — the daemon runs in this checkout, `none` — no daemon checkout on this host) and `detail`. Exit 1 means a refresh failed or the daemon checkout could not be determined; relay every non-empty `detail` verbatim, and never report the step as done on exit 1.
 
 Outcome: `venv-fresh` / `venv-configured` / `venv-refresh-failed` for the project, then `daemon-venv-<state>` for the daemon checkout (`daemon-venv-missing` and `daemon-venv-failed` are `[WARN]` with the `detail`).
+
+## Step 7.9: Point the project venv's bytecode at the cache
+
+Python writes bytecode into `__pycache__/` next to the code unless a bytecode prefix is set, and a call with `-I` ignores `PYTHONPYCACHEPREFIX`. A `.pth` file in the venv's `site-packages` sets the prefix at every start of the venv's interpreter, whatever the environment: when no prefix is set yet, it becomes `${XDG_CACHE_HOME:-$HOME/.cache}/python-bytecode`. A prefix already set is kept. `cfg-py` writes the same file whenever it configures the venv; this step brings it into a venv configured before.
+
+Run:
+
+```
+Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-python" venv-bytecode --cwd <repo-root>)
+```
+
+It prints one JSON object, `{"venv": <path>, "state": <state>}`; exit 2 means the project's `pyproject.toml` could not be read, and its stderr names the cause.
+
+Outcome: `pth-installed` / `pth-unchanged` / `pth-refreshed`, `pth-no-venv` (no venv yet; `cfg-py` writes the file when it creates one), or `pth-failed` on exit 2 (`[WARN]` with the stderr line).
 
 ## Report
 

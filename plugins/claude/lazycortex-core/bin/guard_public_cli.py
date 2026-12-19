@@ -17,7 +17,7 @@ import os
 import subprocess
 
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
-import runtime_state  # pylint: disable=import-error
+from json_canon import write_canonical_json  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 import guard_checks  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
@@ -152,7 +152,7 @@ def write_guard_public(root: Path, *, scopes: list[str] | None, waivers: list[di
   # an unchanged config is left byte for byte as it is
   status = _CREATED if not exists else (_UNCHANGED if merged == data else _UPDATED)
   if status != _UNCHANGED:
-    runtime_state.atomic_write_text(path, json.dumps(merged, indent = 2) + "\n")
+    write_canonical_json(path, merged)
   return { _STATUS: status, _PATH: str(path), _WAIVERS: len(merged[_WAIVERS]), _SCOPES: merged[_SCOPES] }
 
 

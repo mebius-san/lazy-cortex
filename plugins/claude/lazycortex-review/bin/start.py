@@ -206,9 +206,9 @@ def open_review(file_path: Path, *, expert: str | None = None) -> bool:
     - Refreshing the History explainer line touches only the review-owned `# History` section; a
       History example inside a code fence and every other byte of the body stay as they are.
     - The body's line endings, LF or CRLF, are kept.
-    - Opening a document that carries no `review_round` yet, a fresh cycle, clears the verdict recorded for it in
-      the marker sidecar, so the cycle starts without the verdict of the cycle that closed before it; a document
-      that carries a round, in its loop or parked by a stop, keeps its verdict.
+    - Opening a document that carries no `review_round` yet, a fresh cycle, clears the verdicts recorded for it in
+      the marker sidecar, so the cycle starts without the verdicts of the cycle that closed before it; a document
+      that carries a round, in its loop or parked by a stop, keeps its verdicts.
     - Opening clears `review_skip_validation`, `review_autorun`, and `review_autorun_cycles`
       from the frontmatter, so each review cycle starts without the previous cycle's choices.
 
@@ -222,7 +222,7 @@ def open_review(file_path: Path, *, expert: str | None = None) -> bool:
 
   Raises:
     ParseError: If the document has an opening frontmatter fence with no matching closing fence.
-    OSError: If the document cannot be read, or the verdict recorded in the marker sidecar cannot be read or
+    OSError: If the document cannot be read, or the verdicts recorded in the marker sidecar cannot be read or
       cleared.
     RuntimeError: If a settings file is found for the edit-marker style but no core CLI is resolvable.
   """
@@ -246,13 +246,13 @@ def open_review(file_path: Path, *, expert: str | None = None) -> bool:
   new_text, ending = _atomic_io.to_lf(text)
 
   # Contract:
-  # Opening a document that carries no `review_round`, a fresh cycle, clears the verdict recorded for it in the
-  # marker sidecar; a document that carries a round, in its loop or parked by a stop, keeps its verdict.
+  # Opening a document that carries no `review_round`, a fresh cycle, clears the verdicts recorded for it in the
+  # marker sidecar; a document that carries a round, in its loop or parked by a stop, keeps its verdicts.
 
   # a document with no round opens a fresh cycle, which carries no verdict of the cycle that closed before it;
   # a document that has a round is in its loop or parked by a stop, and keeps the verdict of the cycle it is in
   if ReviewKey.ROUND not in _fm.parse(new_text)[0]:
-    _job_markers.clear_verdict(_finalize.query_repo_root_for(file_path), file_path)
+    _job_markers.clear_cycle_verdicts(_finalize.query_repo_root_for(file_path), file_path)
 
   # the document enters its loop, and the keys seeded below are read from the result
   new_text = _fm.set_field(new_text, ReviewKey.ACTIVE, True)

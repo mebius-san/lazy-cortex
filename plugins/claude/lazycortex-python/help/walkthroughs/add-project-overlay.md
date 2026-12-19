@@ -1,7 +1,7 @@
 ---
 chapter_type: walkthrough
 summary: Register a documentation-guideline clause in the project overlay, then confirm lazy-python.docstring-writer honors it in the generated docstring.
-last_regen: 2026-12-11
+last_regen: 2026-12-17
 diagram_spec:
   - anchor: "Registration and dispatch"
     request: "Sequence diagram, registration and dispatch: the user registers an extra_docstring_sections entry (name/style/anchor/ref_exempt) plus optional d2_exempt_marker_attrs / private_name_allowlist in the pyproject.toml [tool.pcf] block, writes the section's content rules in the overlay docs/guidelines/python/documenting_guidelines.md, and dispatches the lazy-python.docstring-writer agent. Participants: user, pyproject.toml [tool.pcf] block, overlay documenting_guidelines.md, docstring-writer agent."
@@ -16,8 +16,8 @@ source_skills:
   - lazy-python.install
   - lazy-python.docstring-writer
   - lazy-python.coding-guidelines
-source_sha: f3c5e847bd04faceb1212f2052d833b1f26a9cab
-surface_sha: 45986cc82c9054f95e79b84674361366cf4e6514a0a13f432a74a813870f4458
+source_sha: f868c71810e559dea3f7a0f6641eeb445aa13e5e
+surface_sha: 4728542663bae1943670f1aa4f45baf568a65f33fb9d937d9ab42b497501a163
 ---
 # Add a project-specific documentation-guideline clause and confirm the docstring writer honors it
 
@@ -58,7 +58,7 @@ The same run also refreshes the plugin's always-loaded rules in `.claude/rules/`
 
 The install also makes the project venv reachable from isolated job worktrees. When your venv lives inside the checkout (the default `.venv/`), install lists it among the paths that every job worktree carries from the checkout, so `chk-py` and `tst-py` keep working inside an expert job that runs in its own worktree. A venv at an absolute path outside the checkout needs nothing. If `[tool.lazy-python].venv` is a relative path that climbs out of the checkout, install reports a warning; make that value absolute and re-run `/lazy-python.install`. You never edit the worktree list by hand — the install records it.
 
-The install's last step also brings the project venv up to date: a fresh venv is left alone, a missing or stale one is configured from `pyproject.toml`, and when this host's daemon runs in another checkout with a different venv, that one is refreshed too. This matters for Step 5 below, because the `chk-py` run the docstring writer performs needs a working venv — a failure here is reported as `venv-refresh-failed`, and the fix is whatever the reported detail names (for example `uv` missing from `PATH`), then a re-run of `/lazy-python.install`.
+A late install step (Step 7.8) also brings the project venv up to date: a fresh venv is left alone, a missing or stale one is configured from `pyproject.toml`, and when this host's daemon runs in another checkout with a different venv, that one is refreshed too. This matters for Step 5 below, because the `chk-py` run the docstring writer performs needs a working venv — a failure here is reported as `venv-refresh-failed`, and the fix is whatever the reported detail names (for example `uv` missing from `PATH`), then a re-run of `/lazy-python.install`.
 
 ### Step 2 — Understand what lazy-python.docstring-writer reads
 

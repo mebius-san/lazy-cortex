@@ -15,7 +15,7 @@ from lazy_settings import find_tracked_local_only  # pylint: disable=import-erro
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 from plugin_locator import query_repo_root  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
-from runtime_state import atomic_write_text  # pylint: disable=import-error
+from json_canon import write_canonical_json  # pylint: disable=import-error
 
 from typing import TYPE_CHECKING
 if TYPE_CHECKING:
@@ -298,7 +298,7 @@ class SettingsLocalizer:
       OSError: If the layer cannot be written.
     """
     path.parent.mkdir(parents = True, exist_ok = True)
-    atomic_write_text(path, json.dumps(doc, indent = 2, sort_keys = False) + "\n")
+    write_canonical_json(path, doc)
 
   @staticmethod
   def _read_value(raw: dict, key_path: tuple[str, ...]) -> object:
