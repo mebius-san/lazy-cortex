@@ -34,6 +34,9 @@ _SECTION = "jscf"
 _HELPER = _BIN / "jscf" / "config-get.cjs"
 _NODE = "node"
 
+# Seconds the settings helper may run before the read counts as failed.
+_HELPER_TIMEOUT_SEC = 30
+
 # Environment variable naming the Node executable to use instead of the one on PATH.
 _NODE_ENV = "LAZYCORTEX_TOOL_NODE"
 
@@ -98,15 +101,19 @@ def _load_table(start: Path) -> dict[str, object]:
     The settings table, every key of the checker's defaults present.
 
   Raises:
-    ConfigReadError: If Node cannot run, or the helper refuses the package file or answers in another shape.
+    ConfigReadError: If Node cannot run, the helper does not answer in time, or it refuses the package file or
+      answers in another shape.
   """
 
   # one helper process reads the settings as the checker reads them
   node = _find_node()
   try:
-    proc = subprocess.run([ node, str(_HELPER), str(start.resolve()) ], capture_output = True, check = False)
+    proc = subprocess.run([ node, str(_HELPER), str(start.resolve()) ], capture_output = True, check = False,
+                          timeout = _HELPER_TIMEOUT_SEC)
   except OSError as error:
     raise ConfigReadError(f"node cannot be started ({node}): {error}") from error
+  except subprocess.TimeoutExpired as error:
+    raise ConfigReadError(f"the settings helper did not answer within {_HELPER_TIMEOUT_SEC} seconds") from error
 
   # the helper answers one JSON object, an error text included when it could not answer
   try:

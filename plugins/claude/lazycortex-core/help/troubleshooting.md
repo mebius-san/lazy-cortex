@@ -1,10 +1,10 @@
 ---
 chapter_type: troubleshooting
 summary: Common failure modes across lazycortex-core skills — symptoms, likely causes, and fixes.
-last_regen: 2026-12-11
+last_regen: 2026-12-20
 diagram_spec:
   anchor: "Diagnostic flowchart"
-  request: "Top-level router for the lazycortex-core troubleshooting entries: one root decision node asking which symptom group the reader is in, branching to ten group nodes and stopping there — no per-entry leaves. The groups are: install-or-setup (Python floor, plugin cache, settings writes, daemon supervisor and run_here map, scaffold registry, generic iteration loops, audit and doctor findings), agent-models (tier routing, scope flags, floor env, duplicate keys, seed data gaps), mcp-or-security (allow-mcp server resolution, mark-public gates, pre-commit hook), git-coordination (staging lock, pathspec discipline), expert-runtime (dispatch payloads, collect and cancel status, preflight validation, spawn timeouts, stream-idle watchdog re-spawns, unpinned models, plugin-path resolution, stale source paths at claim time), routines (register and unregister, name format, protocol offers), daemon-or-runtime (stale daemon, halts and recovery, remote-sync backoff, post-push hook), memory (persona marking, note frontmatter, index and reflect sources, worker import errors), log-clean (log dir resolution, commit recording), and migration (moving off the retired lazycortex-log plugin). Each group node names the section of this page the reader should jump to; the individual entry headings on the page are the leaves and are not repeated in the diagram."
+  request: "Top-level router for the lazycortex-core troubleshooting entries: one root decision node asking which symptom group the reader is in, branching to ten group nodes and stopping there — no per-entry leaves. The groups are: install-or-setup (Python floor, plugin cache, settings writes, daemon supervisor and run_here map, scaffold registry, generic iteration loops, audit and doctor findings), agent-models (tier routing, scope flags, floor env, duplicate keys, seed data gaps), mcp-or-security (allow-mcp server resolution, mark-public gates, pre-commit hook), git-coordination (staging lock, pathspec discipline), expert-runtime (dispatch payloads, collect and cancel status, preflight validation, spawn timeouts, stream-idle watchdog re-spawns, unpinned models, plugin-path resolution, stale source paths at claim time), routines (register and unregister, name format, protocol offers), daemon-or-runtime (stale daemon, halts and recovery, remote-sync backoff, post-push hook), memory (persona marking, note frontmatter, index and reflect sources, worker import errors), log-clean (log dir resolution), and migration (moving off the retired lazycortex-log plugin). Each group node names the section of this page the reader should jump to; the individual entry headings on the page are the leaves and are not repeated in the diagram."
   kind_hint: decision-tree
 source_skills:
   - lazy-core.agent-models
@@ -42,8 +42,8 @@ source_skills:
   - lazy-runtime.preflight
   - lazy-runtime.recover
   - lazy-runtime.tick
-source_sha: 52c04dc2b159dd0de76dc85bc567db0b770e2b68
-surface_sha: 5d9d6ffd1a26694777c2c436bf9710e9d90bd2c5e3fee3665f669410e9240f4d
+source_sha: aba943eba2390adadf328d9e1a85eb47cd0e1f8e
+surface_sha: 2aa4b386c532a617f3585c143b36603457d2ac5dc51e492b287543680bd26563
 ---
 # Troubleshooting
 
@@ -1726,10 +1726,10 @@ Hook error: python3 "${CLAUDE_PLUGIN_ROOT}/lazycortex-log/hooks/lazy-log.commit-
 
 …recover with:
 
-1. `/lazy-core.setup` — strips orphan registrations and adds core's new ones.
+1. `/lazy-core.setup` — its install step strips the orphan registrations from the four standard settings files.
 2. **Restart any open sessions** — Claude Code holds hook registrations in memory; existing sessions keep failing until restarted.
 
-New sessions pick up the consolidated hook from `lazycortex-core` cleanly.
+New sessions start cleanly. Core no longer ships a commit-recorder hook at all: the commit journal it wrote was dropped, and the history agents read the run logs under `.logs/claude/` and git instead. A repository that ran the hook keeps a leftover `.logs/commits.jsonl` and its lock file that nothing reads any more; `/lazy-core.migrate` removes both.
 
 ---
 
@@ -1740,39 +1740,39 @@ New sessions pick up the consolidated hook from `lazycortex-core` cleanly.
 flowchart TD
   symptomGroup{"Which symptom group are you in?"}
 
-  installSetup["Section: install-or-setup - Python floor, plugin cache, settings writes, daemon supervisor and run_here map, scaffold registry, generic iteration loops, audit and doctor findings"]
-  agentModels["Section: agent-models - tier routing, scope flags, floor env, duplicate keys, seed data gaps"]
-  mcpSecurity["Section: mcp-or-security - allow-mcp server resolution, mark-public gates, pre-commit hook"]
-  gitCoordination["Section: git-coordination - staging lock, pathspec discipline"]
-  expertRuntime["Section: expert-runtime - dispatch payloads, collect and cancel status, preflight validation, spawn timeouts, stream-idle watchdog re-spawns, unpinned models, plugin-path resolution, stale source paths at claim time"]
-  routines["Section: routines - register and unregister, name format, protocol offers"]
-  daemonRuntime["Section: daemon-or-runtime - stale daemon, halts and recovery, remote-sync backoff, post-push hook"]
-  memory["Section: memory - persona marking, note frontmatter, index and reflect sources, worker import errors"]
-  logClean["Section: log-clean - log dir resolution, commit recording"]
-  migration["Section: migration - moving off the retired lazycortex-log plugin"]
+  installOrSetup["install-or-setup: jump to the install-or-setup section"]
+  agentModels["agent-models: jump to the agent-models section"]
+  mcpOrSecurity["mcp-or-security: jump to the mcp-or-security section"]
+  gitCoordination["git-coordination: jump to the git-coordination section"]
+  expertRuntime["expert-runtime: jump to the expert-runtime section"]
+  routines["routines: jump to the routines section"]
+  daemonOrRuntime["daemon-or-runtime: jump to the daemon-or-runtime section"]
+  memory["memory: jump to the memory section"]
+  logClean["log-clean: jump to the log-clean section"]
+  migration["migration: jump to the migration section"]
 
-  symptomGroup -->|install or setup| installSetup
-  symptomGroup -->|agent models| agentModels
-  symptomGroup -->|mcp or security| mcpSecurity
-  symptomGroup -->|git coordination| gitCoordination
-  symptomGroup -->|expert runtime| expertRuntime
-  symptomGroup -->|routines| routines
-  symptomGroup -->|daemon or runtime| daemonRuntime
-  symptomGroup -->|memory| memory
-  symptomGroup -->|log clean| logClean
-  symptomGroup -->|migration| migration
+  symptomGroup -->|install or setup| installOrSetup
+  symptomGroup -->|model tiers or flags| agentModels
+  symptomGroup -->|mcp or security gates| mcpOrSecurity
+  symptomGroup -->|staging lock or pathspec| gitCoordination
+  symptomGroup -->|expert jobs or dispatch| expertRuntime
+  symptomGroup -->|routine registration| routines
+  symptomGroup -->|daemon or runtime halt| daemonOrRuntime
+  symptomGroup -->|memory notes or index| memory
+  symptomGroup -->|log directory| logClean
+  symptomGroup -->|retired lazycortex-log| migration
 
   classDef guard fill:#5f4a1e,stroke:#e2a14a,color:#fff
   classDef success fill:#0d4d2a,stroke:#4ae290,color:#fff,stroke-width:2px
 
   class symptomGroup guard
-  class installSetup success
+  class installOrSetup success
   class agentModels success
-  class mcpSecurity success
+  class mcpOrSecurity success
   class gitCoordination success
   class expertRuntime success
   class routines success
-  class daemonRuntime success
+  class daemonOrRuntime success
   class memory success
   class logClean success
   class migration success

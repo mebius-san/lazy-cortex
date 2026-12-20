@@ -1,7 +1,7 @@
 ---
 chapter_type: block
 summary: "Ingest free-form requests and route them into the spec tree: classify, find candidates, attach, spawn, or link via a deterministic worker."
-last_regen: 2026-12-18
+last_regen: 2026-12-20
 diagram_spec:
   anchor: "How the block flows"
   request: "Flow diagram showing the requests block pipeline: the catalog-root routing coordinator orchestrates — it calls lazy-spec.request-classify (returns a class token), then lazy-spec.request-find-candidates (returns a ranked candidate list), then writes only structural routing fields (verb, kind, slug, product/path/targets/drop) into the routing decision — no per-target prose. Show an operator confirmation step whose \"different routing\" answer re-opens the review and loops back to the routing coordinator for a new round, then a single lazy-spec.request-apply node that branches internally into attach (folds the request onto an existing entity's primary doc) or spawn (scaffolds a new entity's folder and status note only, documents seeded later per launch checkbox) — both paths converge into 'doc's own writer builds from source in its review job'."
@@ -10,8 +10,8 @@ source_skills:
   - lazy-spec.catalog-coordinator
   - lazy-spec.request-classify
   - lazy-spec.request-find-candidates
-source_sha: 6cfc6132e902ae6bef7b8be02993bd1ea203205c
-surface_sha: 712ab0ff97fbd87f9ad26b81bde3f221c9892bedd02aa22c200bd1eb783276b1
+source_sha: 270ed5f0f2b6540a4cd6856e70309d135d27c7fd
+surface_sha: 1b5910309b74b59db37a2c93acf60cc0d17336f70d0037574d310aeb3c1f342b
 ---
 # Requests
 
@@ -59,7 +59,7 @@ The routing coordinator never enacts the routing itself. That is `lazy-spec.requ
 
 No document's prose is ever assembled from the routing decision itself. What actually lands in a doc comes from its own writer, once dispatched — an attach target's writer immediately, a spawned asset's writer later, on its own launch checkbox — reading the real request through `spec_source_requests` → `context_from_frontmatter` and building content from it. The seeded frontmatter is a pointer to start from, never a stand-in for the source.
 
-**Attach or change: your choice.** The routing coordinator never decides on its own whether a request attaches to an existing asset or travels through a new change. For every existing asset the request would modify, the routing `[!question]` offers you both options, each with a one-line consequence: `attach` — the asset's own documents are revised from the request: the documents `drop=` names are deleted, the design goes through review again, and no gate is flipped; or `spawn change … targets=<asset>` — a separate change asset carries the request and cascades into that asset once its own design is approved. The coordinator may say which one it recommends and why, but it always offers both, and the option you tick is the one apply runs. Apply does not refuse an attach because the asset looks implemented: under the release ladder, implementation lives in the product's release, never in the asset.
+**Attach or change: your choice.** The routing coordinator never decides on its own whether a request attaches to an existing asset or travels through a new change. For every existing asset the request would modify, the routing `[!question]` offers you both options, each with a one-line consequence: `attach` — the asset's own documents are revised from the request: the documents `drop=` names are deleted, the design goes through review again, and no gate is flipped; or `spawn change … targets=<asset>` — a separate change asset carries the request and cascades into that asset once its own design is approved. The coordinator may say which one it recommends and why, but it always offers both, and the option you tick is the one apply runs. Until you tick, the `routing-decision` block holds no line for that asset at all, not even the recommendation: it carries only settled lines. When you tick, your option's line moves into the block and replaces whatever line the block held for that asset, and the answered question is retired; if the request reaches apply with a ticked question still standing, apply folds the tick in the same way before it reads the block. Apply does not refuse an attach because the asset looks implemented: under the release ladder, implementation lives in the product's release, never in the asset.
 
 **An attach drops the documents you name, and nothing more.** When you attach to an asset that already holds documents written against the design the request revises (a `test-plan.md`, say), the routing coordinator names which of them to remove via the attach line's `drop=` field — drawn from the target type's own playbook, and left absent means dropping nothing at all. When `drop=` names documents, the worker cancels the target's active job, stops review on the named documents, deletes them, and only then applies the attach; the deletions land in the same commit as the attach. No gate is flipped, for any asset type — a released asset's `spec_released` turns off only later, when its re-reviewed design is approved again.
 
@@ -78,6 +78,8 @@ No document's prose is ever assembled from the routing decision itself. What act
 **Correct a wrong class.** There's no pre-set frontmatter shortcut — `request_class` stays `unknown` in the file until the apply worker stamps it post-finalize, and the routing coordinator always calls the classifier itself. If the proposed class is wrong, edit the routing prose in place before ticking the confirm callout's "Apply" option, or tick "I want a different routing" to re-open review and describe the correct class in prose for the next round.
 
 **Override the spawn slug or any of the named fields.** The routing coordinator derives a slug from the request title. If you want it — or `path=`, `product=`, `targets=`, or `drop=` — different, edit the `routing-decision` block before confirming; the apply worker reads back whatever you left there.
+
+**A re-opened request starts clean.** When a request that was already accepted or rejected is opened for review again, it carries the draft mirror tag alone: the accepted or rejected tag it held before is dropped, so the request is never marked with two states at once.
 
 **Disagree with a proposed link.** If the routing coordinator proposes `reference` and you think the request genuinely needs new work, tick "I want a different routing" to re-open review rather than confirming the link — the same mechanism that corrects a wrong class or a wrong target.
 

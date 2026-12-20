@@ -95,7 +95,7 @@ It also gives you an **asynchronous team**. You dispatch a job to a named expert
 Step-by-step walkthroughs, troubleshooting decision-tree, and FAQ for the scenarios above:
 
 - [add-memory-to-expert](https://github.com/mebius-san/lazy-cortex/blob/main/plugins/claude/lazycortex-core/help/walkthroughs/add-memory-to-expert.md) — Opt an existing expert into the memory subsystem, dispatch jobs to accumulate runs, run the first reflect pass, and verify the expert's first durable notes land in .memory/.
-- [make-repo-public](https://github.com/mebius-san/lazy-cortex/blob/main/plugins/claude/lazycortex-core/help/walkthroughs/make-repo-public.md) — Step-by-step guide to making a repo public safely — audit, fix secrets, set your public author identity, create the waiver file, and flip GitHub visibility.
+- [make-repo-public](https://github.com/mebius-san/lazy-cortex/blob/main/plugins/claude/lazycortex-core/help/walkthroughs/make-repo-public.md) — Make a repo public safely and keep it audited: audit, fix secrets, set your public author identity, create the waiver file, flip visibility, re-audit.
 - [setup-expert](https://github.com/mebius-san/lazy-cortex/blob/main/plugins/claude/lazycortex-core/help/walkthroughs/setup-expert.md) — Add a named expert role and dispatch your first async job — keep working while the daemon runs it, then collect the result.
 - [setup-routine](https://github.com/mebius-san/lazy-cortex/blob/main/plugins/claude/lazycortex-core/help/walkthroughs/setup-routine.md) — Register a dot-namespaced periodic routine with the runtime daemon and remove it cleanly when it is no longer needed.
 - [setup-runtime](https://github.com/mebius-san/lazy-cortex/blob/main/plugins/claude/lazycortex-core/help/walkthroughs/setup-runtime.md) — Bootstrap the per-repo runtime daemon, then recover it with /lazy-runtime.recover from any of its halt reasons.
@@ -147,7 +147,6 @@ Step-by-step walkthroughs, troubleshooting decision-tree, and FAQ for the scenar
 | `lazy-guard.check-public` | `Bash`, `mcp__git__git_commit` | PreToolUse hook: warn about PII and infrastructure leaks staged for a public repo (or for the public subtree of a partially-public repo). |
 | `lazy-guard.secrets` | `Bash`, `mcp__git__git_commit` | PreToolUse hook: block any git commit whose staged diff contains a secret. |
 | `lazy-guard.settings` | `Edit\|Write` | PreToolUse hook: guard Claude Code settings files against dangerous changes. |
-| `lazy-log.commit-recorder` | `Bash`, `mcp__git__git_commit` | PostToolUse hook that records every successful git commit to `.logs/commits.jsonl`. |
 
 ## Installation
 

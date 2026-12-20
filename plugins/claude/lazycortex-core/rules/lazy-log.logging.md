@@ -4,7 +4,7 @@ always_loaded: "the opt-in key and the log format must be known on any turn that
 ---
 # Run Logging
 
-A skill, agent, or command writes a run log only when its frontmatter declares `logging: true`. Everything else writes no log and carries no logging section. An artifact opts in when something reads its log mechanically — a caller that verifies the run against it — never for history alone; git and `.logs/commits.jsonl` hold the history.
+A skill, agent, or command writes a run log only when its frontmatter declares `logging: true`. Everything else writes no log and carries no logging section. An artifact opts in when something reads its log mechanically — a caller that verifies the run against it — never for history alone; git holds the history.
 
 An opted-in artifact logs each run to `./.logs/claude/<name>/YYYY-MM-DD_HH-MM-SS.md` in the current working repository — plugin-shipped artifacts log in whichever repo is the cwd.
 

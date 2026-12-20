@@ -416,13 +416,13 @@ MULTI_TICKED_KEY = "question.multi-ticked"
 # quoted line; the one set every reader of a coordinator question recognises it by.
 QUESTION_SIGNATURES = frozenset({ "> — spec.coordinator", "> — spec.catalog-coordinator" })
 # A `[!question]` callout's head line.
-_QUESTION_HEAD_RE = re.compile(r"^>\s*\[!question\]")
+QUESTION_HEAD_RE = re.compile(r"^>\s*\[!question\]")
 # Any callout's head line.
-_ANY_CALLOUT_HEAD_RE = re.compile(r"^>\s*\[!")
+ANY_CALLOUT_HEAD_RE = re.compile(r"^>\s*\[!")
 # An option line of a callout; captures its tick and its text.
-_OPTION_LINE_RE = re.compile(r"^(?P<open>>\s*-\s*\[)(?P<tick>[^\]\n]*)(?P<close>\]\s*)(?P<text>.*)$")
+OPTION_LINE_RE = re.compile(r"^(?P<open>>\s*-\s*\[)(?P<tick>[^\]\n]*)(?P<close>\]\s*)(?P<text>.*)$")
 # The tick character of a ticked option, compared case-insensitively.
-_TICK = "x"
+TICK = "x"
 # A routing option attaching the request to an asset or a level document; captures the repo-relative path.
 _ROUTING_ATTACH_RE = re.compile(r"^attach\s+(\S+)")
 # A routing option spawning a change onto assets; captures the comma-separated targets.
@@ -434,7 +434,7 @@ _NOTE_SUFFIX = ".md"
 # The characters an option's text may be wrapped in, stripped before it is read as a routing line.
 _OPTION_WRAP = "` "
 # The recommendation mark an option may open with, stripped before it is read as a routing line.
-_RECOMMENDATION_MARK = "★"
+RECOMMENDATION_MARK = "★"
 # The product-record key holding a product's repo-relative spec path.
 _SPEC_PATH = "spec_path"
 # The prefix of an asset key whose product cannot be resolved, so it never equals a repo-relative path.
@@ -478,7 +478,7 @@ def _default_product(roots: Mapping[str, str]) -> str | None:
   return min(top or roots, default = None)
 
 
-def _routing_assets(option: str, roots: Mapping[str, str]) -> list[str] | None:
+def routing_assets(option: str, roots: Mapping[str, str]) -> list[str] | None:
   """
   Name the assets a routing option settles, each as one comparable key.
 
@@ -493,7 +493,7 @@ def _routing_assets(option: str, roots: Mapping[str, str]) -> list[str] | None:
     its product and token, so it equals only the same target of the same product. `None` when the option is not an
     attach or a change-spawn routing line.
   """
-  text = option.strip().removeprefix(_RECOMMENDATION_MARK).strip(_OPTION_WRAP)
+  text = option.strip().removeprefix(RECOMMENDATION_MARK).strip(_OPTION_WRAP)
 
   # an attach names its target by a repo-relative path
   if attach := _ROUTING_ATTACH_RE.match(text):
@@ -576,7 +576,7 @@ def ticks_contradict(options: list[str], roots: Mapping[str, str] | None = None)
   # one tick or none is an answer, or no answer yet
   if len(options) < 2:
     return False
-  assets = [ _routing_assets(option, roots or {}) for option in options ]
+  assets = [ routing_assets(option, roots or {}) for option in options ]
 
   # a ticked option that is not a routing line makes every second tick a contradiction
   if any(named is None for named in assets):
@@ -620,20 +620,20 @@ def clear_contradicting_questions(text: str, notice: str, roots: Mapping[str, st
   index = 0
   while index < len(lines):
     # a line that opens no question starts no block worth reading
-    if not _QUESTION_HEAD_RE.match(lines[index].strip()):
+    if not QUESTION_HEAD_RE.match(lines[index].strip()):
       index += 1
       continue
 
     # the block runs over the quoted lines after the head, up to the next callout or the first unquoted line
     end = index + 1
-    while end < len(lines) and lines[end].startswith(">") and not _ANY_CALLOUT_HEAD_RE.match(lines[end].strip()):
+    while end < len(lines) and lines[end].startswith(">") and not ANY_CALLOUT_HEAD_RE.match(lines[end].strip()):
       end += 1
     body = [ line.strip() for line in lines[index + 1:end] if line.strip() != ">" ]
     options = [
-        ( row, match ) for row in range(index + 1, end) if (match := _OPTION_LINE_RE.match(lines[row].strip()))
+        ( row, match ) for row in range(index + 1, end) if (match := OPTION_LINE_RE.match(lines[row].strip()))
     ]
-    # waiver: the named groups of `_OPTION_LINE_RE`, spelled once in the pattern beside it
-    ticked = [ match["text"] for _row, match in options if match["tick"].strip().lower() == _TICK ]
+    # waiver: the named groups of `OPTION_LINE_RE`, spelled once in the pattern beside it
+    ticked = [ match["text"] for _row, match in options if match["tick"].strip().lower() == TICK ]
 
     # an unsigned question, or one whose ticks do not contradict, is left as it is
     if not body or body[-1] not in QUESTION_SIGNATURES or not ticks_contradict(ticked, roots):
@@ -642,7 +642,7 @@ def clear_contradicting_questions(text: str, notice: str, roots: Mapping[str, st
 
     # every option is unticked, and the notice goes under the last one unless it already stands there
     for row, match in options:
-      # waiver: the named groups of `_OPTION_LINE_RE`, spelled once in the pattern beside it
+      # waiver: the named groups of `OPTION_LINE_RE`, spelled once in the pattern beside it
       lines[row] = f"{match['open']} {match['close']}{match['text']}"
     if f"> {notice}" not in body:
       lines.insert(options[-1][0] + 1, f"> {notice}")

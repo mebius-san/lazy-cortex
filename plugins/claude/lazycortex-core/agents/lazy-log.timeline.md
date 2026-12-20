@@ -35,8 +35,7 @@ If no input is given, default to "everything in the last 7 days".
 ## Sources
 
 1. `.logs/claude/**/*.md` (frontmatter `date` and `git_sha`)
-2. `.logs/commits.jsonl` (raw commits)
-3. `git log --all --since "<start>" --until "<end>" --format="%H%x00%cI%x00%s"` for dates outside the log files
+2. `git log --all --since "<start>" --until "<end>" --format="%H%x00%cI%x00%s"` (commits)
 
 ## Process
 
@@ -73,7 +72,7 @@ If no input is given, default to "everything in the last 7 days".
 ### Coverage
 
 - Date range: 2026-04-10 → 2026-04-17 (8 days)
-- Sources searched: run logs, raw commits, git log
+- Sources searched: run logs, git log
 - Total entries: 14 (deduplicated from 23 raw matches)
 ```
 

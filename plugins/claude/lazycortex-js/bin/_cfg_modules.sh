@@ -121,7 +121,8 @@ _require_project_node() {
   local version verdict=0
   version="$("${_lazy_js_node_bin}" -p 'process.versions.node' 2>/dev/null)" || version=""
   [ -n "${version}" ] || return 0
-  "${LAZYCORTEX_PYTHON:-python3}" -I "${_lazy_js_bin}/modules_check.py" "${_project_dir}" \
+  # `-I` drops PYTHONPYCACHEPREFIX, so a set prefix is passed as an option to keep bytecode out of bin/
+  "${LAZYCORTEX_PYTHON:-python3}" -I ${PYTHONPYCACHEPREFIX:+-Xpycache_prefix="${PYTHONPYCACHEPREFIX}"} "${_lazy_js_bin}/modules_check.py" "${_project_dir}" \
     --node-version "${version}" --node-only || verdict=$?
   if [ "${verdict}" -eq 5 ] || [ "${verdict}" -eq 4 ]; then
     return 1
@@ -159,7 +160,8 @@ _modules_has_tools() {
 _modules_spec() {
   local command="$1"
   shift
-  "${LAZYCORTEX_PYTHON:-python3}" -I "${_lazy_js_bin}/modules_spec.py" "${command}" "${_project_dir}" "$@"
+  # `-I` drops PYTHONPYCACHEPREFIX, so a set prefix is passed as an option to keep bytecode out of bin/
+  "${LAZYCORTEX_PYTHON:-python3}" -I ${PYTHONPYCACHEPREFIX:+-Xpycache_prefix="${PYTHONPYCACHEPREFIX}"} "${_lazy_js_bin}/modules_spec.py" "${command}" "${_project_dir}" "$@"
 }
 
 # Succeed when node_modules carries the checker tools AND was set up against the current
@@ -179,11 +181,12 @@ _modules_is_fresh() {
 _modules_check() {
   local version
   version="$("${_lazy_js_node_bin}" -p 'process.versions.node' 2>/dev/null)" || version=""
+  # `-I` drops PYTHONPYCACHEPREFIX, so a set prefix is passed as an option to keep bytecode out of bin/
   if [ -n "${version}" ]; then
-    "${LAZYCORTEX_PYTHON:-python3}" -I "${_lazy_js_bin}/modules_check.py" "${_project_dir}" \
+    "${LAZYCORTEX_PYTHON:-python3}" -I ${PYTHONPYCACHEPREFIX:+-Xpycache_prefix="${PYTHONPYCACHEPREFIX}"} "${_lazy_js_bin}/modules_check.py" "${_project_dir}" \
       --node-version "${version}"
   else
-    "${LAZYCORTEX_PYTHON:-python3}" -I "${_lazy_js_bin}/modules_check.py" "${_project_dir}"
+    "${LAZYCORTEX_PYTHON:-python3}" -I ${PYTHONPYCACHEPREFIX:+-Xpycache_prefix="${PYTHONPYCACHEPREFIX}"} "${_lazy_js_bin}/modules_check.py" "${_project_dir}"
   fi
 }
 

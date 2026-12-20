@@ -34,7 +34,7 @@ from pathlib import Path
 
 from typing import TYPE_CHECKING
 if TYPE_CHECKING:
-  pass
+  from collections.abc import Collection
 
 
 _BIN = Path(__file__).resolve().parent
@@ -98,6 +98,13 @@ _LEFTOVER_CALLOUT_RES = (
     ("decision-candidate", re.compile(r"^>\s*\[!decision-candidate\]", re.MULTILINE)),
     ("open command", re.compile(r"^>\s*\[!todo\][^\n]*#review/command[^\n]*\n(?=>\s*\S)", re.MULTILINE)),
 )
+# A question callout's head line, and a ticked option line inside a callout.
+_QUESTION_HEAD_RE = re.compile(r"^>\s*\[!question\]")
+_TICKED_OPTION_RE = re.compile(r"^>\s*-\s*\[[xX]\]")
+# Any callout's head line, which ends the callout above it.
+_CALLOUT_HEAD_RE = re.compile(r"^>\s*\[!")
+# The leftover kind of a ticked question its terminal writer has not folded yet.
+_UNFOLDED_ANSWER = "unfolded answer"
 _APPROVE_LINE_RE = re.compile(
     r"^>\s*-\s*\[[ x]\]\s*"
     r"(?:approve the whole document"
@@ -460,17 +467,20 @@ def finalize_text(
   return fm_text + body
 
 
-def find_all_leftover_callouts(text: str) -> list[tuple[int, str]]:
+def find_all_leftover_callouts(text: str, terminal_section_ids: Collection[str] = ()) -> list[tuple[int, str]]:
   """
   Report every operator-facing block that must not survive into a finalized document.
 
   Args:
     text: Full document text, frontmatter included.
+    terminal_section_ids: Section-ids of the class's terminal sections, whose ticked questions are answers still
+      owed a fold.
 
   Returns:
     `(line, kind)` pairs, 1-based line numbers in `text`, one per `[!decision-candidate]`
-    callout (answered or not) and per `[!todo] #review/command` callout with a non-empty body,
-    both scanned outside code fences. Empty when the document is clean.
+    callout (answered or not), per `[!todo] #review/command` callout with a non-empty body, and per
+    `[!question]` callout with a ticked option inside a terminal section, all scanned outside code fences.
+    Empty when the document is clean.
   """
   _meta, body = _fm.parse(text)
   fm_lines = text[: len(text) - len(body)].count("\n")
@@ -479,7 +489,59 @@ def find_all_leftover_callouts(text: str) -> list[tuple[int, str]]:
   for kind, pattern in _LEFTOVER_CALLOUT_RES:
     for match in pattern.finditer(scan_body):
       found.append((fm_lines + scan_body.count("\n", 0, match.start()) + 1, kind))
+
+  # a ticked question inside a terminal section is an answer its writer still owes a fold
+  found.extend(
+      ( fm_lines + line, _UNFOLDED_ANSWER ) for line in _find_unfolded_answers(scan_body, set(terminal_section_ids))
+  )
   return sorted(found)
+
+
+def _find_unfolded_answers(body: str, terminal_section_ids: set[str]) -> list[int]:
+  """
+  Find the ticked questions standing inside terminal sections.
+
+  Args:
+    body: Document body with code fences already blanked.
+    terminal_section_ids: Section-ids of the class's terminal sections.
+
+  Returns:
+    The 1-based line numbers, in `body`, of each such question's head line.
+  """
+
+  # Domain(review.lifecycle):
+  # # A ticked question in a terminal section holds finalize
+  # A terminal section is the record of a decision a downstream step acts on after the review closes, and the
+  # operator gives that decision by ticking an option of the terminal writer's question. The tick is not yet the
+  # record: the terminal writer folds it into the section's settled content and retires the question. Finalize strips
+  # every question, so a ticked one still standing would vanish with the operator's answer unread, and the downstream
+  # step would act on whatever the section said before. Finalize therefore refuses while any terminal section still
+  # holds a ticked question; an unticked one, or one outside the terminal sections, does not hold it.
+
+  found: list[int] = []
+  headings = _parser.find_all_h1_headings(body)
+  for index, ( start, _end, _title ) in enumerate(headings):
+    stop = headings[index + 1][0] if index + 1 < len(headings) else len(body)
+    section = body[start:stop]
+    owner = _body.owner_of_section(section.split("\n", 1)[1] if "\n" in section else "")
+
+    # guard: only a section a terminal writer owns holds answers that writer owes
+    if owner is None or owner[1] not in terminal_section_ids:
+      continue
+
+    # each question is read over its quoted lines, up to the next callout or the first unquoted line
+    lines = section.split("\n")
+    first_line = body.count("\n", 0, start) + 1
+    for row, line in enumerate(lines):
+      # guard: a line that opens no question starts no answer
+      if not _QUESTION_HEAD_RE.match(line.strip()):
+        continue
+      end = row + 1
+      while end < len(lines) and lines[end].startswith(">") and not _CALLOUT_HEAD_RE.match(lines[end].strip()):
+        end += 1
+      if any(_TICKED_OPTION_RE.match(quoted.strip()) for quoted in lines[row + 1:end]):
+        found.append(first_line + row)
+  return found
 
 
 def _status_callout_for_finalize(meta: dict, *, with_concerns: bool = False) -> dict | None:
@@ -591,8 +653,8 @@ def finalize_file(repo: Path, file_path: Path, *, commit: bool = True) -> int:
   `approved` and keeps no validation section. A document of a report class also loses its discussion block.
 
   Guarantees:
-    - When the body still carries a decision-candidate or an open operator command, nothing is written and stderr
-      names each such line.
+    - When the body still carries a decision-candidate, an open operator command, or a ticked question inside a
+      terminal section of its class, nothing is written and stderr names each such line.
 
   Notes:
     - Clears the document's runtime job markers when it writes.
@@ -605,12 +667,13 @@ def finalize_file(repo: Path, file_path: Path, *, commit: bool = True) -> int:
 
   Returns:
     Exit code: 0 on success or when already finalized, 2 when the file is not found, 3 when the body still carries
-    a decision-candidate or an open operator command.
+    a decision-candidate, an open operator command, or a ticked question inside a terminal section.
   """
 
   # Contract:
-  # When the body still carries a decision-candidate or an open operator command, the call exits 3 and changes
-  # nothing: the document is not written, its job markers are not cleared and nothing is committed.
+  # When the body still carries a decision-candidate, an open operator command, or a ticked question inside a
+  # terminal section of the document's class, the call exits 3 and changes nothing: the document is not written,
+  # its job markers are not cleared and nothing is committed.
   # The refusal names every such leftover by line and kind on stderr, so the caller can fold them and finalize again.
 
   # guard: nothing to finalize — the named file does not exist
@@ -618,22 +681,23 @@ def finalize_file(repo: Path, file_path: Path, *, commit: bool = True) -> int:
     sys.stderr.write(f"file not found: {file_path}\n")
     return 2
 
-  # the document is read once, as written on disk, for the leftover-callout check below
+  # the document is read once, as written on disk, and its class resolved from its repo's review settings
   original = _atomic_io.read_text(file_path)
+  settings_root = _core_settings.query_settings_root_for(file_path)
+  settings = _load_settings(settings_root)
+  class_cfg = _doc_class.class_for_file(settings, settings_root, file_path)
+  terminal_ids = set(((class_cfg or {}).get(JobKey.EXPERTS) or {}).get(Bucket.TERMINAL) or {})
 
   # guard: a questionnaire the writer never folded must not ship inside an approved document
-  if leftovers := find_all_leftover_callouts(original):
+  if leftovers := find_all_leftover_callouts(original, terminal_ids):
     lines = ", ".join(f"line {line}: {kind}" for line, kind in leftovers)
     sys.stderr.write(LEFTOVER_REFUSAL_TEMPLATE.format(file = file_path, lines = lines))
     # waiver: process exit code, not a domain constant
     return 3
 
-  # work on an LF copy and resolve the document's class from its repo's review settings
+  # work on an LF copy of the document
   lf_text, ending = _atomic_io.to_lf(original)
   meta, body_text = _fm.parse(lf_text)
-  settings_root = _core_settings.query_settings_root_for(file_path)
-  settings = _load_settings(settings_root)
-  class_cfg = _doc_class.class_for_file(settings, settings_root, file_path)
 
   # under the operator's skip-validation choice, each validation section that still carries a concern
   # survives on its own; with none of them raising one the skip is a plain approve

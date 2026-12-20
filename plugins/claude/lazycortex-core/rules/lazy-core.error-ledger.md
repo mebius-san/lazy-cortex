@@ -22,8 +22,10 @@ A failure an exit code cannot express — a skipped item, a partial batch, a ste
 
 ```
 "${LAZYCORTEX_PYTHON:-python3}" <core-cli> error-record --kind plugin_error --cause <stable-id> \
-  --incident <key> --severity error|warn [--detail "<one line>"]
+  --incident <key> [--severity info|warn|error|crit] [--detail "<one line>"]
 ```
+
+`--severity` says how soon the operator must act: `crit` for a stopped daemon or a lost job, `error` for work that failed, `warn` for a failure the work went on past, `info` for one the runtime still handles itself. Without it the level follows the kind and the cause, and a `plugin_error` reads as `warn`.
 
 A later success closes the incident with `error-record --incident <key> --resolve`.
 

@@ -1,7 +1,7 @@
 ---
 chapter_type: walkthrough
-summary: Opt an existing expert into the memory subsystem, dispatch jobs to accumulate runs, run the first reflect pass, and verify the expert's first durable notes land in .memory/.
-last_regen: 2026-12-09
+summary: "Opt an existing expert into the memory subsystem, dispatch jobs to accumulate runs, run the first reflect pass, and verify the expert's first durable notes land in .memory/."
+last_regen: 2026-12-20
 diagram_spec:
   anchor: "How memory grows over time"
   request: "Sequence diagram showing user invoking mark-persona, then dispatching jobs (accumulating run logs), then invoking reflect which reads run logs + existing memory notes and calls lazy-memory.write to produce .memory/<expert>/<slug>.md, committing atomically under the memory-bot identity."
@@ -111,8 +111,11 @@ Expected `status` values:
 | `pending` | The daemon has not yet picked it up — wait a moment and retry. |
 | `done`, `outcome=edited` | The expert wrote at least one note. `result[]` lists the new `.memory/<expert>/<slug>.md` paths. |
 | `done`, `outcome=empty` | Nothing was worth consolidating yet. Dispatch more jobs covering the kind of work you want the expert to remember and re-run `/lazy-memory.reflect`. |
+| `deferred` | The expert left the work undone on purpose and touched nothing. Re-run `/lazy-memory.reflect` later. |
 | `failed` | Something went wrong — check `response.error` (or `response.message`) in the collect output and the run log at `.logs/claude/<expert>/<timestamp>.md`. |
-| `missing` | The job directory was never created or was already collected/cancelled — verify the `job_id` and expert name from Step 3. |
+| `dead` | The runtime killed the job as stuck. The collect output prints the forensic record from the job directory (`dead.json`); fix the cause it names, then dispatch the reflect pass again. |
+| `cancelled` | The job was cancelled and has no result to collect. Dispatch a new reflect pass if you still want one. |
+| `missing` | The job directory does not exist — it was never created or has been removed. Verify the `job_id` and expert name from Step 3. |
 
 ### Step 5 — Verify the memory tree
 
@@ -148,13 +151,13 @@ To check for broader memory-hygiene issues (missing required fields, malformed f
 
 ### Step 6 (optional) — Schedule periodic reflection
 
-To have the daemon consolidate memory automatically without manual triggers, register a weekly routine:
+To have the daemon consolidate memory automatically without manual triggers, register a weekly routine named `lazy-memory.reflect-all` with an interval of 604800 seconds, and give it core's `memory-reflect-all` verb as its command:
 
 ```
-/lazy-routine.register name=lazy-memory.reflect-all command='["lazycortex-core", "memory-reflect-all"]' interval_sec=604800
+/lazy-routine.register name=lazy-memory.reflect-all interval_sec=604800
 ```
 
-This fires every 7 days, dispatching one reflect job per persona-marked expert across the repo. Use `/lazy-routine.unregister name=lazy-memory.reflect-all` to remove it.
+The registration skill asks for the command if you do not pass it. The routine fires every 7 days, dispatching one reflect job per persona-marked expert across the repo and skipping experts that are not persona-marked. Use `/lazy-routine.unregister name=lazy-memory.reflect-all` to remove it.
 
 ## After you're done
 

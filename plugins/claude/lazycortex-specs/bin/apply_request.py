@@ -207,6 +207,12 @@ import iconize_inline  # noqa: E402  # pylint: disable=import-error,wrong-import
 import resolve_product  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
+import note_ops  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
+import routing_fold  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
 import scaffold_asset  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
@@ -427,7 +433,9 @@ class _K:
   # Regex pattern matching an existing status tag to replace.
   STATUS_TAG_PATTERN = r"#status/\S+"
   # Recovery-hint text appended to a rejection callout.
-  REJECT_HINT = "To re-open: clear request_status, clear review_result, restore review_active: true."
+  REJECT_HINT = (
+      "To re-open: set request_status: draft and delete review_result; the request-open routine re-opens the review."
+  )
   # Default rejection reason when routing names no target.
   REJECT_REASON_DEFAULT = "Routing prose named no resolvable target."
   # The git executable name.
@@ -1518,7 +1526,7 @@ class _Attach:
                                       displays = { request_wikilink: request_display })
 
 
-class _FolderNote:
+class FolderNote:
   """
   Folder-note edits — appends the request wikilink to `## Source requests`.
   """
@@ -2211,13 +2219,19 @@ class _Apply:
     Project a repo-relative wikilink target onto its folder-note path, with no existence check.
 
     Args:
-      wikilink_target: Repo-relative path without the `.md` suffix (e.g.
+      wikilink_target: Repo-relative folder-note path, with the `.md` suffix or without it (e.g.
         `Server/products/dashboards/csv-export/csv-export`).
 
     Returns:
       Absolute candidate folder-note path — may or may not exist on disk.
     """
-    return self.repo / Path(wikilink_target + ".md")
+    token = PurePosixPath(wikilink_target)
+
+    # a `.md` token names a folder-note only when the file is named like its folder; any other file keeps the suffix
+    # appended and so resolves to no folder-note
+    if token.suffix == _K.MD_SUFFIX and token.stem == token.parent.name:
+      return self.repo / Path(str(token))
+    return self.repo / Path(wikilink_target + _K.MD_SUFFIX)
 
   def _resolve_attach_folder_note(self, attach_target: str) -> Path:
     """
@@ -2525,7 +2539,7 @@ class _Apply:
       # attribution is the review trigger: a changed source list re-enters the doc into review
       if _Attach.ensure_source_request(primary_path, self.request_wikilink, request_display):
         populated.append(primary_path)
-    _FolderNote.append_source_request(folder_note, self.request_wikilink, request_display)
+    FolderNote.append_source_request(folder_note, self.request_wikilink, request_display)
     return populated
 
   def _open_review(self, doc_path: Path) -> None:
@@ -2789,8 +2803,10 @@ class _Apply:
       print(json.dumps({ _K.OUT_OUTCOME: _K.OUTCOME_SUCCESS, _K.OUT_SKIP: _K.OUTCOME_TERMINAL_SKIP }))
       return 0
 
-    # the `# Routing` section the router wrote is the whole instruction set for this pass
-    body = text[fm_end:]
+    # the `# Routing` section the router wrote is the whole instruction set for this pass; an answer the operator
+    # ticked on its routing question and no writer folded yet is folded first, so the tick decides, never a stale
+    # line of the block
+    body, _folded = routing_fold.fold_routing_answers(text[fm_end:], note_ops.product_roots(self.settings_root))
     cls, spawn_targets, attach_targets, routing_text = _parse_routing(
         body, asset_types.folder_map(self.settings_root),
     )
@@ -2877,7 +2893,7 @@ class _Apply:
           kind, slug, product = spawn_product.get(( kind, slug )),
           path = spawn_paths.get(( kind, slug ), ""))
       resolved_wikilinks.append(str(folder_note.relative_to(self.repo).with_suffix("")))
-      _FolderNote.append_source_request(folder_note, self.request_wikilink, request_display)
+      FolderNote.append_source_request(folder_note, self.request_wikilink, request_display)
       self.spawn_folder_notes.append(folder_note)
 
       # a change spawn may cascade its design onto existing assets via routing's targets= field

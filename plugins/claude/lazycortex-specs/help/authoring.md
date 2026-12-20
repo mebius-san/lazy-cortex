@@ -1,7 +1,7 @@
 ---
 chapter_type: block
 summary: Create spec assets of any type — features, changes, bugs, and operator-declared kinds — record the decisions behind them, and capture raw ideas into the requests inbox.
-last_regen: 2026-12-17
+last_regen: 2026-12-20
 diagram_spec:
   anchor: "How the pieces fit together"
   request: "Flow diagram showing the authoring block's two entry paths: (1) lazy-spec.create-asset as the central scaffold hub, fed by lazy-spec.create-feature / lazy-spec.create-change / lazy-spec.create-bug as thin wrappers and by lazy-spec.create-from-code as a parallel code-scanning path that delegates to it; lazy-spec.add-asset-type as a prerequisite for operator-declared asset types; output is a scaffolded asset folder. (2) lazy-spec.create-request as a separate intake path feeding the vault-wide requests inbox. Use distinct shapes for the wrappers, the code-scan path, the type-declaration prerequisite, the request path, and the two output stores."
@@ -14,8 +14,8 @@ source_skills:
   - lazy-spec.create-from-code
   - lazy-spec.create-request
   - lazy-spec.record-decision
-source_sha: e4f18d4bd21b14b0b6e7514297c96e4e6e4eeb90
-surface_sha: 52156a3fbb9f238d50ae0f57ee28d62caf5d236152730b1b88952b502de72411
+source_sha: f0005e0eb4b78c93d319d94eb4b078c078e77826
+surface_sha: fb04f04e84515edbcb3a9b30c46f32233703d5a5a81098459e218b75f18e7c9e
 ---
 # Authoring spec assets and capturing requests
 
@@ -55,7 +55,7 @@ None of the creation skills in this block draw a diagram as part of scaffolding 
 
 `/lazy-spec.create-request` is a separate intake path that does not produce an asset immediately. Use it when the right asset type, target product, or scope is still unclear, or when stakeholder input arrives that needs routing before work begins. The request lands in the vault-wide `requests/` inbox (not under a product `spec_path`) and the request routing pipeline handles classification, candidate matching, and either attachment to an existing entity or spawn of a new one via `lazy-spec.create-asset --empty`. The authoring block's creation skills and the requests block's routing skills divide intake into two tracks: known and scoped work goes through the creation skills directly; ambiguous or unscoped work goes through `lazy-spec.create-request`.
 
-The `--empty` flag is the handoff mechanism between the two tracks. Any of the creation skills or `lazy-spec.create-asset` directly can be invoked with `--empty` to produce the folder and doc files at their start stages without clarifying questions, prose, or the vision/opt-in-doc widening question — the scaffold seeds only the type's own start doc, even for a type whose vision is otherwise mandatory. The request system's spawn path uses the same scaffold underneath it when it creates an asset from a classified request — see [requests](requests.md) for how the deterministic apply worker seeds the new entity's primary doc afterward.
+The `--empty` flag is the handoff mechanism between the two tracks. Any of the creation skills or `lazy-spec.create-asset` directly can be invoked with `--empty` to produce the folder and doc files at their start stages without clarifying questions, prose, or the vision/opt-in-doc widening question — the scaffold seeds only the type's own start doc, even for a type whose vision is otherwise mandatory. The request system's spawn path uses the same scaffold underneath it when it creates an asset from a classified request. It seeds no prose afterward: the apply step only attributes the request on the new asset's folder-note — see [requests](requests.md). An asset an expert proposes with an `[!asset-proposal]` callout is created through a separate materialisation step, never through `lazy-spec.create-asset`.
 
 ## Where this fits
 

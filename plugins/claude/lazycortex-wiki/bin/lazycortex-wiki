@@ -195,6 +195,8 @@ _SUBCOMMANDS = {
                             "settings into the installed rule (install or in-place refresh).",
   "routine-plan":   "Print which wiki routines and experts the repository's scopes call for, as one JSON line "
                     "(register or unregister each).",
+  "cancel-scope-jobs": "Cancel every unfinished curator job of one scope, printing the cancelled job ids as one JSON "
+                       "line.",
   "core-cli":       "Print the absolute path of the resolved lazycortex-core CLI (exit 1 with an error: line "
                     "when core is unreachable).",
   "knowledge-sweep": "Run one knowledge-sweep verb (scope, inventory, dictionary-apply, refile-headers, commit) "
@@ -826,6 +828,7 @@ class Cli:
   _CMD_MIRROR_SYNC    = "mirror-sync"
   _CMD_CORE_CLI       = "core-cli"
   _CMD_ROUTINE_PLAN   = "routine-plan"
+  _CMD_CANCEL_SCOPE_JOBS = "cancel-scope-jobs"
   _CMD_RENDER_NAVIGATION_RULE = "render-navigation-rule"
   _CMD_KNOWLEDGE_SWEEP = "knowledge-sweep"
 
@@ -980,6 +983,7 @@ class Cli:
 
   # argparse strings for the ensure-scope-config subcommand.
   _ARG_SEED_SCOPE_ID_HELP  = "Id of the configured scope to seed."
+  _ARG_CANCEL_SCOPE_ID_HELP = "Id of the scope whose unfinished curator jobs are cancelled."
   _ARG_FILTER_JSON         = "--filter-json"
   _ARG_FILTER_JSON_DEST    = "filter_json"
   _ARG_FILTER_JSON_HELP    = "JSON object of frontmatter predicates to seed, keyed by frontmatter key."
@@ -1408,6 +1412,8 @@ class Cli:
   # Keys of the one-line JSON outcome a job-dir verb prints.
   _OUT_STATUS   = "status"
   _OUT_PHASE    = "phase"
+  # Key of the cancel-scope-jobs outcome line listing the cancelled job ids.
+  _OUT_CANCELLED = "cancelled"
   _OUT_TOUCHED  = "touched_paths"
   _OUT_COMMIT   = "commit"
   _OUT_REASON   = "reason"
@@ -1531,6 +1537,7 @@ class Cli:
       self._CMD_STRUCTURE_RESOLVE: self._cmd_structure_resolve,
       self._CMD_CORE_CLI: self._cmd_core_cli,
       self._CMD_ROUTINE_PLAN: self._cmd_routine_plan,
+      self._CMD_CANCEL_SCOPE_JOBS: self._cmd_cancel_scope_jobs,
       self._CMD_RENDER_NAVIGATION_RULE: self._cmd_render_navigation_rule,
       self._CMD_KNOWLEDGE_SWEEP: self._cmd_knowledge_sweep,
     }
@@ -1560,6 +1567,10 @@ class Cli:
       elif name == self._CMD_NEIGHBOURS:
         # neighbours takes the node path and the repo
         sub_parser.add_argument(self._ARG_PATH, help = self._ARG_NEIGHBOURS_PATH_HELP)
+        sub_parser.add_argument(self._ARG_REPO, default = None, help = self._ARG_REPO_HELP)
+      elif name == self._CMD_CANCEL_SCOPE_JOBS:
+        # cancel-scope-jobs takes the scope id and the repo
+        sub_parser.add_argument(self._ARG_SCOPE_ID, help = self._ARG_CANCEL_SCOPE_ID_HELP)
         sub_parser.add_argument(self._ARG_REPO, default = None, help = self._ARG_REPO_HELP)
       elif name in (self._CMD_RESOLVE_LANGUAGE, self._CMD_CORE_CLI, self._CMD_ROUTINE_PLAN):
         # resolve-language, core-cli and routine-plan read only the repo
@@ -2157,6 +2168,8 @@ class Cli:
         the expert's prompt.
       - A link node's shortlist that was recomputed is recorded in the job directory under the node's key, so the
         apply checks the node against the very set the expert was shown.
+      - A request whose scope is no longer configured exits 1 with nothing on stdout and the scope named on stderr,
+        so the runtime closes the job at claim, before the expert runs.
 
     Args:
       args: Parsed argument namespace; must carry `.job_dir`, `.job_id`, `.repo` and `.brief_node`, the path of the
@@ -2164,7 +2177,8 @@ class Cli:
 
     Returns:
       Integer exit code: 0 once the part is printed; 1 when the job cannot be found, its request or a node cannot
-      be read, or the job names no such node, with the reason on stderr and nothing on stdout.
+      be read, the job names no such node, or its request names a scope that is no longer configured, with the
+      reason on stderr and nothing on stdout.
     """
 
     # Contract:
@@ -2174,6 +2188,10 @@ class Cli:
     # Contract:
     # A link node's shortlist that was recomputed is recorded in the job directory under the node's key, so the
     # apply checks the node against the very set the expert was shown.
+
+    # Contract:
+    # A request whose scope is no longer configured exits 1 with nothing on stdout and the scope named on stderr,
+    # so the runtime closes the job at claim, before the expert runs.
 
     repo = _wiki_locator.query_settings_root(args.repo)
 
@@ -2191,6 +2209,7 @@ class Cli:
 
       # the job's request and the nodes an earlier run applied already
       request = self._read_json_object(job_dir / self._JOB_REQUEST, what = self._JOB_REQUEST)
+      self._validate_job_scope(repo, request)
       applied_dir = job_dir / self._JOB_APPLIED
       applied = frozenset(os.listdir(applied_dir)) if applied_dir.is_dir() else frozenset()
 
@@ -2219,6 +2238,9 @@ class Cli:
     as it is. An older one-node request reads as a batch of that one node.
 
     Guarantees:
+      - A request whose scope is no longer configured refuses the whole job before anything is written: the answer
+        is an error of category logical that names the scope, every node stays untouched, nothing is committed, and
+        the exit code is 1.
       - Every node of the request gets one outcome: `curated`, `skipped` (its file is gone), or `refused` with a
         category and a reason; a refused node never stops the nodes after it, and a decision naming a node outside
         the request is refused on its own.
@@ -2250,8 +2272,9 @@ class Cli:
       args: Parsed argument namespace; must carry `.job_dir` and `.repo`.
 
     Returns:
-      Integer exit code: 0 when the job answered `curated`; 1 when it answered `error`. The process instead ends
-      with 128 plus the signal number when a termination signal arrived while git committed a node.
+      Integer exit code: 0 when the job answered `curated`; 1 when it answered `error`, a job whose request names a
+      scope that is no longer configured included. The process instead ends with 128 plus the signal number when a
+      termination signal arrived while git committed a node.
     """
 
     # Contract:
@@ -2297,6 +2320,11 @@ class Cli:
     # A decision naming a node outside the request is refused on its own: it appears in the answer as a refused
     # entry, writes nothing, and never stops or holds back the nodes of the request.
 
+    # Contract:
+    # A request whose scope is no longer configured refuses the whole job before anything is written: the answer is
+    # an error of category logical that names the scope, every node stays untouched, nothing is committed, and the
+    # exit code is 1.
+
     # Domain(runtime.jobs):
     # # Nodes of a curation batch share an answer, never a fate
     # Curating several nodes in one job saves the cost of asking, nothing more: each node is still judged,
@@ -2315,6 +2343,7 @@ class Cli:
     # the request names the batch and the result holds the decisions; a job missing either answers as a whole
     try:
       request = self._read_json_object(job_dir / self._JOB_REQUEST, what = self._JOB_REQUEST)
+      self._validate_job_scope(repo, request)
       kind = self._read_job_phase(job_dir)
       decisions = self._read_batch_decisions(job_dir / self._JOB_CURATION)
     except ( _job_response.JobRefusedError, *self._UNEXPECTED_FAILURES ) as caught:
@@ -3401,6 +3430,69 @@ class Cli:
       return 1
     print(cli)
     return 0
+
+
+  def _cmd_cancel_scope_jobs(self, args: argparse.Namespace) -> int:
+    """
+    Cancel every unfinished curator job of one scope and print the cancelled job ids as one JSON line.
+
+    Notes:
+      - Cancels the scope's queued and active jobs; when a cancellation fails, nothing is printed to stdout and the
+        jobs cancelled before the failure stay cancelled.
+
+    Args:
+      args: Parsed arguments; carries `.scope_id` and `.repo`.
+
+    Returns:
+      Integer exit code — 0 with `{"cancelled": [<job ids>]}` on stdout, 1 with the error on stderr when core
+      cannot list or cancel the jobs.
+    """
+    repo = _wiki_locator.query_settings_root(args.repo)
+
+    # core lists and cancels the jobs; a failure of either is reported, never half-printed
+    try:
+      cancelled = _dispatch.CoreDispatch(repo = repo).cancel_scope_jobs(repo = repo, scope_id = args.scope_id)
+    except ( RuntimeError, ValueError ) as error:
+      print(f"{self._CMD_CANCEL_SCOPE_JOBS}: {type(error).__name__}: {error}", file = sys.stderr)
+      return 1
+
+    # the cancelled ids are the verb's whole output
+    print(json.dumps({ self._OUT_CANCELLED: cancelled }))
+    return 0
+
+
+  def _validate_job_scope(self, repo: Path, request: dict) -> None:
+    """
+    Refuse a curator job whose scope is no longer configured.
+
+    A request that names no scope is not refused here.
+
+    Args:
+      repo: Repository root whose settings name the scopes.
+      request: The job's request.
+
+    Raises:
+      JobRefusedError: Logical, when the request names a scope the settings no longer hold.
+    """
+
+    # Domain(wiki.scope):
+    # # Curation of a removed scope never lands
+    # A scope removed from the settings takes the wiki off its documents at once. Curation that was queued for
+    # it before the removal is refused when it starts or when it would write, and writes nothing into those
+    # documents; it ends as an error the operator can see, never as a silent success.
+
+    scope_id = request.get(self._PAYLOAD_SCOPE_ID)
+
+    # guard: a request that names no scope is judged per node, as before
+    if not isinstance(scope_id, str) or not scope_id:
+      return
+
+    # guard: the scope is still configured
+    if scope_id in _scope.ScopeResolver(repo = repo).load_scopes():
+      return
+    raise _job_response.JobRefusedError(
+      category = _job_response.CATEGORY_LOGICAL, reason = f"scope {scope_id} is no longer configured",
+    )
 
 
   def _cmd_routine_plan(self, args: argparse.Namespace) -> int:

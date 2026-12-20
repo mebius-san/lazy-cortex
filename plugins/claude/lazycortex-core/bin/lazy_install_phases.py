@@ -404,7 +404,7 @@ def bootstrap_logs_dir(repo: Path | str) -> str:
   """
   Create `.logs/` and `.runtime/` at the repository root, each self-ignoring.
 
-  `.logs/` holds the runtime journal (daemon output, recall logs, commit-recorder feed).
+  `.logs/` holds the runtime journal (daemon output and run logs).
   `.runtime/` holds non-log daemon state — currently `state.json`, carrying the `last_run`,
   `git_watch`, and `daemon_halted` blocks.
 

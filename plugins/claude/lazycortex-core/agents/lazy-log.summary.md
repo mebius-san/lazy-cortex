@@ -34,9 +34,8 @@ A topic. Examples:
 
 Same as `lazy-log.recall` and `lazy-log.timeline`:
 1. `.logs/claude/**/*.md`
-2. `.logs/commits.jsonl`
-3. `git log --all --grep "<keyword>"` and `git log --all -S "<keyword>"`
-4. Memory files
+2. `git log --all --grep "<keyword>"` and `git log --all -S "<keyword>"`
+3. Memory files
 
 ## Process
 

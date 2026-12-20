@@ -19,8 +19,10 @@ import fnmatch
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.parse
@@ -118,6 +120,8 @@ ENV_CACHE_HOME = "XDG_CACHE_HOME"
 GH_TOKEN_COMMAND = ("gh", "auth", "token")
 GH_TOKEN_TIMEOUT_SEC = 5
 HTTP_TIMEOUT_SEC = 30
+# Mode a newly created file asks for before the umask applies, the one `open` uses
+NEW_FILE_MODE = 0o666
 # Drift line for a plugin whose settings differ from the manifest, formatted with the plugin id `pid`
 DRIFT_SETTINGS_DIFFER = "plugins.{pid}: settings differ"
 # Staleness warning for a plugin whose version moved since capture, formatted with `pid`, `captured`, `installed`
@@ -241,21 +245,50 @@ def write_bytes(path: Path, data: bytes) -> None:
   Guarantees:
     - A reader of `path` never observes a partially written file: the payload lands on a
       sibling temporary file and is renamed into place in one step.
+    - Concurrent writers of one path never share a temporary file: each completes, and the path
+      ends holding one writer's whole payload.
+    - A failed write removes its own temporary file and leaves the path as it was.
 
   Args:
     path: File to write.
     data: Payload to write.
+
+  Raises:
+    OSError: If the payload cannot be written or renamed into place; the error is re-raised
+      after the temporary file is removed.
   """
 
   # Contract:
   # A reader of the target path never observes a partially written file — the payload is written
   # to a sibling temporary file and renamed into place, so the path holds either its previous
-  # content or the complete new content, never a prefix of it.
+  # content or the complete new content, never a prefix of it. Concurrent writers of one path never
+  # share a temporary file: each completes, and the path ends holding one writer's whole payload.
+  # A failed write removes its own temporary file and leaves the path as it was.
 
+  # Decision: a uniquely named temporary file per write, not a fixed `<name>.tmp` — the bundle cache
+  # is shared by every repository on the machine, and parallel installs renamed each other's file away
+
+  # a private, uniquely named sibling is created next to the target
   path.parent.mkdir(parents = True, exist_ok = True)
-  tmp = path.with_name(path.name + VaultPath.TMP_SUFFIX)
-  tmp.write_bytes(data)
-  tmp.replace(path)
+  fd, tmp = tempfile.mkstemp(dir = path.parent, prefix = f".{path.name}.", suffix = VaultPath.TMP_SUFFIX)
+
+  # the file keeps the mode a plain write would give it: the target's own, else the umask default
+  if path.is_file():
+    mode = stat.S_IMODE(path.stat().st_mode)
+  else:
+    umask = os.umask(0)
+    os.umask(umask)
+    mode = NEW_FILE_MODE & ~umask
+
+  # the payload fills the temporary file, takes the mode and is renamed into place; any failure removes it
+  try:
+    with open(fd, "wb") as handle:
+      handle.write(data)
+    os.chmod(tmp, mode)
+    os.replace(tmp, path)
+  except BaseException:
+    os.unlink(tmp)
+    raise
 
 
 def find_all_matching(directory: Path, pattern: str) -> list[Path]:

@@ -350,9 +350,9 @@ def render_document(repo: Path,
     `{status, file, linked, retargeted, skip_unmatched, skip_unmatched_fragments, unsettled}` on `applied` / `noop`,
     with the document's new text under `text` on `applied` only, or `{status, file, reason}` on `refused`.
     `skip_unmatched` lists the named words kept off the document because a fragment of theirs matched no place
-    holding an occurrence to link; `skip_unmatched_fragments` holds, by each such named word, those fragments in the
-    order sent; `unsettled` holds the term lines of the old terms section left standing, as written, in document
-    order.
+    holding any occurrence of the word, even one the link edit never reaches; `skip_unmatched_fragments` holds, by
+    each such named word, those fragments in the order sent; `unsettled` holds the term lines of the old terms
+    section left standing, as written, in document order.
 
   Raises:
     UnicodeDecodeError: If the document is not valid UTF-8.
@@ -947,7 +947,7 @@ class _DocumentEditor:
     linked: The named words of which at least one occurrence was linked.
     retargeted: The link targets, as the plan names them, that were moved onto another term.
     skip_unmatched: For each named word kept off the whole document because a fragment of theirs matched no place
-      holding an occurrence to link, the fragments that matched no such place, in the order sent.
+      holding any occurrence of the word, the fragments that matched no such place, in the order sent.
     unsettled: The term lines of the old terms section left standing, as written, in document order.
   """
 
@@ -1035,15 +1035,16 @@ class _DocumentEditor:
     """
     Find, on a body no edit has touched yet, the places each named word is kept plain in.
 
-    Fragments are located on the body as received, while whether a fragment's place holds an occurrence to link is
-    judged on the body with the batch's rejected links unwrapped.
+    Fragments are located on the body as received, while whether a fragment's place holds an occurrence of the word
+    is judged on the body with the batch's rejected links unwrapped. Any occurrence counts, one the link edit never
+    reaches included.
 
     Args:
       body: Document body, frontmatter removed, as the pass received it.
 
     Returns:
-      Places in the received body by named word, for the words whose every fragment holds an occurrence to link; and
-      by named word, the fragments that have no place holding an occurrence to link.
+      Places in the received body by named word, for the words whose every fragment has a place holding an occurrence
+      of the word; and by named word, the fragments that have no place holding any occurrence of the word.
     """
     mapped = _map_body(body)
     kept: dict[str, list[tuple[int, int]]] = {}
@@ -1051,8 +1052,6 @@ class _DocumentEditor:
 
     # the body with the batch's rejected links unwrapped, where the text an unwrap frees is prose like any other
     freed, unwraps = self._edit_links(body, self._unwrap_rejected)
-    freed_mapped = _map_body(freed)
-    freed_blocked = _find_all_blocked_ranges(freed_mapped)
 
     # each named word's fragments are located in the received body, and judged on the freed one
     for word, fragments in self._skips.items():
@@ -1060,14 +1059,15 @@ class _DocumentEditor:
       # guard: a word not named here, or a blank one, has no place to keep
       if word not in self._words or pattern is None:
         continue
-      uses = _find_all_uses(pattern, freed, freed_mapped, freed_blocked)
+      occurrences = [ match.span() for match in pattern.finditer(freed) ]
       places = [ _find_all_places(mapped, fragment) for fragment in fragments ]
       freed_places = [ _shift_places(group, unwraps, body = body) for group in places ]
 
-      # guard: a fragment holding no use cannot be honoured, so the word is kept off the whole document
+      # guard: a fragment holding no occurrence of the word cannot be honoured, so the word is kept off the whole
+      # document
       if unhonoured := [
         fragment for fragment, group in zip(fragments, freed_places, strict = True)
-        if not any(_is_within(match.span(), group) for match, _ in uses)
+        if not any(_is_within(span, group) for span in occurrences)
       ]:
         kept_off[word] = unhonoured
         continue
@@ -1447,11 +1447,14 @@ class _DocumentEditor:
     # other edits of the same batch, such as a link renamed or retargeted on the line or a longer or other named
     # word linked on the line first, never break a fragment copied from the file, and an occurrence protected at
     # the start stays plain however the line changes around it. A fragment found in several places keeps the word
-    # plain in each of them. An exclusion that cannot be honoured is never guessed at: when a fragment has no place
-    # holding an occurrence that would otherwise be linked, judged on the document after the batch's rejected term
-    # links have been unwrapped into their words (it is misspelled, it is gone, or it stands only where no link is
-    # placed, such as a heading or a code span), the word is kept off the whole document. Nothing of that word is
-    # linked there, and the curator gets the word back as unmatched.
+    # plain in each of them. An exclusion that cannot be honoured is never guessed at. A fragment counts as found
+    # when one of its places holds any occurrence of the word, judged on the document after the batch's rejected
+    # term links have been unwrapped into their words, even an occurrence no link would be placed on: one in a
+    # foreign protected section, a heading, a callout title, a checkbox line, a fenced block, inline code, an HTML
+    # comment or a link that stays. Nothing is linked there anyway, so the request is honoured and the word is
+    # linked elsewhere. Only a fragment that stands nowhere, or whose places hold no occurrence of the word (it is
+    # misspelled, it is gone), keeps the word off the whole document. Nothing of that word is linked there, and
+    # the curator gets the word back as unmatched.
     # The words a rejected link leaves behind are ordinary prose: an occurrence of the named word in them is a use
     # like any other, linked when no fragment protects it and kept plain when a fragment's place holds it. So a
     # fragment copied with the rejected link still standing in it finds its place there.
@@ -1459,7 +1462,8 @@ class _DocumentEditor:
     # its place ends
     # where its last character lands once the link is unwrapped into its words, and the words beyond that point are
     # ordinary prose, linked like any other occurrence. Retargets of the same document are no reason for a rejected
-    # name to take their links, so a link a retarget moves is not unwrapped before the fragments are judged.
+    # name to take their links, so a link a retarget moves is not unwrapped before the fragments are judged. A
+    # fragment holding the word inside such a link is found all the same, because the link stays.
     # Keeping a word off a document keeps only that word unlinked there; the batch's other operations still edit
     # the document. An empty list of fragments is no exclusion.
     # Linking never reflows lines. A named word is a use only where it stands on one line: between its words any run

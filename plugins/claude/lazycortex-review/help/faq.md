@@ -1,7 +1,7 @@
 ---
 chapter_type: faq
 summary: Answers to common questions about installing, configuring, and running the lazycortex-review document-review loop.
-last_regen: 2026-12-17
+last_regen: 2026-12-20
 no_diagram: true
 source_skills:
   - lazy-review.install
@@ -12,8 +12,8 @@ source_skills:
   - lazy-review.stop
   - lazy-review.finalize
   - lazy-review.audit
-source_sha: 01ded9c03e2dfbe64c90c91b412bd5836862fbb9
-surface_sha: ffbec7478f53f44c7082c751fe4b963b30dffa283b1e5acda2502384776e9577
+source_sha: 9b8ec9acb71b5a38ebe4b2365d3c47cc32f9da00
+surface_sha: cfdea06a03ae4394ebe7fa96c1247a4d26bb416379098368dbe889f970e87f5b
 ---
 # Frequently asked questions
 

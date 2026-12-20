@@ -25,7 +25,7 @@ Each plugin addresses one of these pains without forcing you to adopt the others
 
 Core skills, agents, and runtime daemon for Claude Code (expert runtime + agent-model routing + settings management)
 
-34 skills, 7 agents, 2 commands, 12 rules, 6 hooks
+34 skills, 7 agents, 2 commands, 12 rules, 5 hooks
 
 See [`plugins/claude/lazycortex-core/`](plugins/claude/lazycortex-core/) for details.
 

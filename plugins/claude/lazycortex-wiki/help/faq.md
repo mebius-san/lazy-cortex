@@ -1,7 +1,7 @@
 ---
 chapter_type: faq
 summary: "Answers to common questions about setting up and removing scopes, running relinks, mirroring foreign repos, querying the wiki, the terms dictionary, the structure map, the domain-spec tree, the tag-values canon, and the wiki's own writing language."
-last_regen: 2026-12-18
+last_regen: 2026-12-20
 no_diagram: true
 source_skills:
   - lazy-wiki.install
@@ -21,8 +21,8 @@ source_skills:
   - lazy-wiki.structure-curator
   - lazy-wiki.tag-curator
   - lazy-wiki.terms-curator
-source_sha: 18987ec8feaf6af4b5a53be1af809338f533c41d
-surface_sha: 1613afc64768653c4c60cbe491b5be326cac90002bc806376500f5dd87728596
+source_sha: e3762e3495189810135d40e0a11cf563c0716665
+surface_sha: c00bfc65e14efc6ebb600294ad8145b1f1017ed8ec1da01525a9eb8233e18156
 ---
 # Frequently asked questions
 
@@ -50,7 +50,7 @@ The id must match `^[a-z][a-z0-9_-]*$` — lowercase letters, digits, hyphens, a
 
 ## How do I remove a wiki scope, and what happens to its documents?
 
-Run `/lazy-wiki.configure`, enter the scope's id, and answer `remove` when the wizard asks whether to edit or remove it. The wizard deletes the scope's entry, skips the per-field questions, and rewrites the navigation rule's `## Coverage` section without it. It leaves the scope's documents and its topics index alone. The daily `lazy-wiki.doctor-apply` routine then clears what the scope left behind: the summaries, connectors and See-also sections in documents no scope covers any more, and the topics index no scope owns. Without the routine, a whole-repo `/lazy-wiki.audit` reports the same leftovers as `retired-node` and `retired-index` findings, and the doctor repair in the audit question below clears them.
+Run `/lazy-wiki.configure`, enter the scope's id, and answer `remove` when the wizard asks whether to edit or remove it. The wizard deletes the scope's entry, skips the per-field questions, cancels the curator jobs the scope still has in the queue, and rewrites the navigation rule's `## Coverage` section without it. The report names how many queued jobs were cancelled. A job that is already running when you remove the scope is refused by the wiki on its own and writes nothing. The wizard leaves the scope's documents and its topics index alone. The daily `lazy-wiki.doctor-apply` routine then clears what the scope left behind: the summaries, connectors and See-also sections in documents no scope covers any more, and the topics index no scope owns. Without the routine, a whole-repo `/lazy-wiki.audit` reports the same leftovers as `retired-node` and `retired-index` findings, and the doctor repair in the audit question below clears them.
 
 Removing the last scope turns the wiki off. The wizard's final step re-runs install's alignment, which removes the five wiki routines and the `wiki.curator` expert — `lazy-wiki.doctor-apply` stays until the removed scope's leftovers are cleared, or for as long as the domain tree needs it, and `lazy-wiki.tag-normalize` stays for the domain tree. The navigation rule then drops its `## When to query (MANDATORY)` and `## Coverage` sections, and the first scope you create later brings them back.
 

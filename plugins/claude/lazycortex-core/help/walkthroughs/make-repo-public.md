@@ -1,7 +1,7 @@
 ---
 chapter_type: walkthrough
-summary: Step-by-step guide to making a repo public safely — audit, fix secrets, set your public author identity, create the waiver file, and flip GitHub visibility.
-last_regen: 2026-12-09
+summary: "Make a repo public safely and keep it audited: audit, fix secrets, set your public author identity, create the waiver file, flip visibility, re-audit."
+last_regen: 2026-12-20
 diagram_spec:
   anchor: "How the flow works"
   request: "End-to-end participant exchange when /lazy-repo.mark-public runs: user invokes the skill, skill checks git and GitHub visibility (preflight), determines scope (whole-repo vs. subtree), dispatches four parallel security scans (secrets, PII, infra, local paths) via /lazy-guard.check-public, presents unified findings table, loops per FAIL for resolution (encrypt/template/redact) and per WARN for fix/waive/skip, writes .guard-public.json with public_author and accepted waivers activating the pre-commit hook, then in whole-repo mode flips visibility via gh repo edit. Five participants: User, /lazy-repo.mark-public, /lazy-guard.check-public, Security Scan Agents, GitHub."
@@ -110,6 +110,8 @@ The skill reports one outcome line per step, so a step that was skipped shows up
 The `.guard-public.json` file is the ongoing contract for this repo — keep it tracked in git. When a new accepted exception appears after a config change (a new email address, a new author field in a manifest), re-run `/lazy-guard.check-public` and add the waiver through the skill.
 
 Run `/lazy-guard.check-public` again after any major configuration change, after adding a new plugin, or after pulling in a third-party subtree that might introduce new paths or credentials.
+
+Each re-run follows the same shape as the first audit: the report opens with the scanned-file counts and the number of waivers loaded, lists FAIL findings first, then WARN and INFO, and ends with the fix options (encrypt, template-ize, redact, accept with a waiver, or convert a hardcoded path). Waived findings are counted but not listed unless you ask. A waiver that carried an expiry date stops applying after that day, so its finding reappears in the next audit and needs a fresh decision.
 
 ## How the flow works
 

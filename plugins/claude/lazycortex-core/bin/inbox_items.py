@@ -22,8 +22,16 @@ if TYPE_CHECKING:
 
 # Name of the manifest a folder asset carries at its root
 MANIFEST_NAME = ".folder-manifest.json"
-# Name of the inbox subfolder failed items are moved into
+# Name of the inbox subfolder items set aside are moved into
 QUARANTINE_DIR = "_quarantine"
+# Name of the quarantine subfolder failed items are moved into
+ERRORS_DIR = "errors"
+# Name of the quarantine subfolder items already in the domain data are moved into
+DUPLICATES_DIR = "duplicates"
+# Outcome token an expert reports for an item that is already in the domain data
+DUPLICATE_OUTCOME = "duplicate"
+# Seconds a duplicate stays in its quarantine subfolder before the routine deletes it: 30 days
+DUPLICATE_RETENTION_SEC = 30 * 86400.0
 # Protocol every folder job carries beside the routine's own
 INBOX_PROTOCOL = "lazycortex-core:lazy-core.inbox-protocol"
 # Consecutive spawn-level failures after which an item is quarantined
@@ -39,6 +47,8 @@ _STATE_NAME = "lazy-core.inbox.{}.json"
 _WAITING = "waiting"
 # State-file key of the consecutive spawn-failure counters
 _TRANSIENT = "transient"
+# State-file key of the times the duplicates were set aside, by name in their subfolder
+_DUPLICATES = "duplicates"
 # Manifest key of the file list and the keys of one record
 _FILES, _PATH, _SIZE, _SHA = "files", "path", "size", "sha256"
 # Incident key patterns of a hung folder and a quarantined item
@@ -268,12 +278,17 @@ class InboxBook:
   """
   Per-routine bookkeeping of an inbox that survives between ticks.
 
-  Remembers what the routine is waiting on or has given up on, and keeps the operator-facing error incidents
-  for those items in step with the inbox.
+  Remembers what the routine is waiting on, has given up on or has set aside as already done, and keeps the
+  operator-facing error incidents for those items in step with the inbox.
 
   Responsibilities:
     - Persist its state to the routine's state file when `save` is called.
-    - Open error incidents for folders that stay incomplete and for quarantined items, and close them again.
+    - Move failed items into the errors subfolder of the inbox's quarantine and open an error incident for each,
+      and close the incident again once the item leaves that subfolder.
+    - Move items already in the domain data into the duplicates subfolder of the quarantine without any incident,
+      and delete them once their retention has passed.
+    - Move entries of the old quarantine layout, lying directly in the quarantine, into the errors subfolder.
+    - Open error incidents for folders that stay incomplete, and close them again.
 
   Attributes:
     repo: Repository root that holds the runtime state and the error ledger.
@@ -282,6 +297,7 @@ class InboxBook:
     path: The routine's state file.
     waiting: First-sighting time, in Unix seconds, of each incomplete folder, by path.
     transient: Consecutive spawn-failure count of each item, by path.
+    duplicates: Time, in Unix seconds, each duplicate was set aside, by its name in the duplicates subfolder.
   """
 
   def __init__(self, *, repo: Path, routine: str, inbox_dir: Path) -> None:
@@ -303,6 +319,7 @@ class InboxBook:
     self._loaded: dict[str, dict] = self._read_state()
     self.waiting: dict[str, float] = dict(self._loaded[_WAITING])
     self.transient: dict[str, int] = dict(self._loaded[_TRANSIENT])
+    self.duplicates: dict[str, float] = dict(self._loaded[_DUPLICATES])
 
     # the open incidents of this routine, read once on first need
     # opt: assumes nothing but this book opens or closes the routine's inbox incidents during one tick; the
@@ -313,29 +330,35 @@ class InboxBook:
     """
     Read the state file.
 
+    A section of an unexpected shape, and any entry of the wrong type inside a section, is dropped.
+
     Returns:
-      The state, empty in both sections when the file is absent or unreadable.
+      The state, empty in every section when the file is absent or unreadable.
     """
     try:
       data = json.loads(self.path.read_text(encoding = _UTF8))
     except (OSError, ValueError):
       data = {}
 
-    # guard: anything but an object of two mappings reads as an empty state
+    # guard: anything but an object of mappings reads as an empty state
     if not isinstance(data, dict):
       data = {}
     waiting = data.get(_WAITING)
     transient = data.get(_TRANSIENT)
+    duplicates = data.get(_DUPLICATES)
     return {
       _WAITING: { key: float(value) for key, value in waiting.items() if isinstance(value, (int, float)) }
                 if isinstance(waiting, dict) else {},
       _TRANSIENT: { key: value for key, value in transient.items() if isinstance(value, int) }
                   if isinstance(transient, dict) else {},
+      _DUPLICATES: { key: float(value) for key, value in duplicates.items()
+                     if isinstance(value, (int, float)) and not isinstance(value, bool) }
+                   if isinstance(duplicates, dict) else {},
     }
 
   def save(self) -> str | None:
     """
-    Write the state file back when the state changed.
+    Write the state file back when the waiting, spawn-failure and duplicate records changed.
 
     Guarantees:
       - Never raises; a failed write is returned as a reason for the caller to report.
@@ -349,13 +372,13 @@ class InboxBook:
     # result instead of losing the bookkeeping silently or crashing on it.
 
     # guard: an unchanged state is not rewritten
-    if self.waiting == self._loaded[_WAITING] and self.transient == self._loaded[_TRANSIENT]:
+    state = { _WAITING: self.waiting, _TRANSIENT: self.transient, _DUPLICATES: self.duplicates }
+    if state == self._loaded:
       return None
     try:
       self.path.parent.mkdir(parents = True, exist_ok = True)
       tmp = self.path.with_name(self.path.name + _TMP_SUFFIX)
-      tmp.write_text(json.dumps({ _WAITING: self.waiting, _TRANSIENT: self.transient }, indent = 2),
-                     encoding = _UTF8)
+      tmp.write_text(json.dumps(state, indent = 2), encoding = _UTF8)
       tmp.replace(self.path)
     except OSError as error:
       return f"inbox state write failed: {error}"
@@ -394,19 +417,20 @@ class InboxBook:
 
   def quarantine(self, item: Path, *, attempts: int, reason: str) -> bool:
     """
-    Move an item into the quarantine folder and report it.
+    Move a failed item into the errors subfolder of the quarantine and report it.
 
     Guarantees:
-      - An item already held in quarantine is never overwritten or replaced; the new item is kept under a
-        distinct name beside it.
+      - An item already held in the errors subfolder is never overwritten or replaced; the new item is kept under
+        a distinct name beside it.
       - Never raises; returns `False` when the item is already gone or cannot be moved.
 
     Notes:
       - Drops the item's spawn-failure counter only when the item is moved or is already gone; a failed move
         keeps the item and its counter, so a later tick retries the move.
-      - Under a name already taken in the quarantine folder, the item gets a `-2`, `-3`, … suffix.
-      - Opens an error incident named after the quarantined item; `settle` closes it once the name leaves the
-        quarantine folder.
+      - Under a name already taken in the errors subfolder, the item gets a `-2`, `-3`, … suffix.
+      - Opens an `info` incident in the error ledger named after the quarantined item; `settle` closes it once
+        the name leaves the errors subfolder.
+      - The routine never deletes a quarantined item; it waits there for the operator.
 
     Args:
       item: The inbox item.
@@ -418,8 +442,8 @@ class InboxBook:
     """
 
     # Contract:
-    # An item already held in quarantine is never overwritten or replaced; the new item is kept under a
-    # distinct name beside it.
+    # An item already held in the errors subfolder is never overwritten or replaced; the new item is kept
+    # under a distinct name beside it.
 
     # Contract:
     # Quarantining never raises: it returns `False` when the item is already gone or cannot be moved, and
@@ -427,30 +451,22 @@ class InboxBook:
 
     # Domain(runtime.routines):
     # # Inbox quarantine
-    # An item that failed for good is moved aside into a quarantine folder inside its own inbox, whole, so it
-    # stops being picked up while the operator still finds it next to where it came from. The quarantine only
-    # ever accumulates evidence: an item whose name is already taken there is never overwritten, it is kept
-    # beside the earlier one under the same name with a numbered suffix, counting up from two. Moving the item
-    # is also what reports it: the operator is told once, with the item's name, how many attempts were made
-    # and why the last one failed. A quarantined item no longer counts toward the retry limit.
+    # An item that failed for good is moved aside, whole, into the errors folder of the quarantine inside its own
+    # inbox, so it stops being picked up while the operator still finds it next to where it came from. The
+    # errors folder only ever accumulates evidence: an item whose name is already taken there is never
+    # overwritten, it is kept beside the earlier one under the same name with a numbered suffix, counting up
+    # from two. Moving the item is also what reports it: the operator is told once, with the item's name, how
+    # many attempts were made and why the last one failed. A quarantined item no longer counts toward the retry
+    # limit, and the routine never deletes it: it waits there for the operator's decision.
 
     # guard: an item already gone has nothing to quarantine, and its counter goes with it
     if not item.exists() and not item.is_symlink():
       self.reset(item)
       return False
+    target = _move_aside(item, self.inbox_dir / QUARANTINE_DIR / ERRORS_DIR)
 
-    # the first free name under the quarantine folder: the item's own, then `-2`, `-3`, …
-    quarantine_dir = self.inbox_dir / QUARANTINE_DIR
-    target = quarantine_dir / item.name
-    suffix = 2
-    while target.exists() or target.is_symlink():
-      target = quarantine_dir / f"{item.name}-{suffix}"
-      suffix += 1
-    try:
-      quarantine_dir.mkdir(exist_ok = True)
-      shutil.move(str(item), str(target))
-    except OSError:
-      # the item stays where it is with its counter, so the next tick tries the move again
+    # guard: the item stays where it is with its counter, so the next tick tries the move again
+    if target is None:
       return False
 
     # a quarantined item no longer counts toward the spawn-failure limit, and the operator learns of it
@@ -460,11 +476,159 @@ class InboxBook:
       IncidentKey.INCIDENT: incident,
       IncidentKey.PHASE: IncidentPhase.OPENED,
       IncidentKey.KIND: IncidentKind.ROUTINE_ERROR, IncidentKey.CAUSE: _QUARANTINE_CAUSE,
-      IncidentKey.SEVERITY: IncidentSeverity.ERROR, IncidentKey.ROUTINE: self.routine,
+      IncidentKey.SEVERITY: IncidentSeverity.INFO, IncidentKey.ROUTINE: self.routine,
       IncidentKey.DETAIL: " ".join(f"{target.name}: quarantined after {attempts} attempt(s): {reason}".split()),
     })
     self._read_open().add(incident)
     return True
+
+  def set_aside_duplicate(self, item: Path) -> bool:
+    """
+    Move an item that is already in the domain data into the duplicates subfolder of the quarantine.
+
+    Guarantees:
+      - An item already held there is never overwritten or replaced; the new item is kept under a distinct name
+        beside it.
+      - Never raises and never reports to the error ledger; returns `False` when the item is already gone or
+        cannot be moved.
+
+    Notes:
+      - Under a name already taken in the duplicates subfolder, the item gets a `-2`, `-3`, … suffix.
+      - Records when the item was set aside, so `purge_duplicates` deletes it once its retention has passed.
+      - Drops the item's spawn-failure counter when the item is moved or is already gone; a failed move keeps
+        the item and its counter, so a later tick retries the move.
+      - Opens no error incident and the item does not count as a failure.
+
+    Args:
+      item: The inbox item.
+
+    Returns:
+      `True` when the item was moved, `False` when it is gone or could not be moved.
+    """
+
+    # Contract:
+    # An item already held in the duplicates subfolder is never overwritten or replaced; the new item is
+    # kept under a distinct name beside it.
+
+    # Contract:
+    # Setting a duplicate aside never raises and never writes to the error ledger: a duplicate is not a
+    # failure, and a caller treats a `False` from a failed move as an item to retry, not as a crash.
+
+    # Domain(runtime.routines):
+    # # Inbox duplicates
+    # An item the expert reports as already present in the domain data has nothing left to import, yet it is not
+    # a failure either. It is neither drained nor retried: it is moved aside, whole, into the duplicates folder
+    # of the quarantine, apart from the errors folder that holds the failed items, so the operator never
+    # mistakes it for something that needs a decision. Nobody is told of it, and it does not count toward the
+    # retry limit. A name already taken there gets a numbered suffix, counting up from two, as in the errors
+    # folder. A duplicate is kept only for a limited time, after which the routine deletes it.
+
+    # guard: an item already gone has nothing to set aside, and its counter goes with it
+    if not item.exists() and not item.is_symlink():
+      self.reset(item)
+      return False
+    target = _move_aside(item, self.inbox_dir / QUARANTINE_DIR / DUPLICATES_DIR)
+
+    # guard: the item stays where it is with its counter, so the next tick tries the move again
+    if target is None:
+      return False
+
+    # the duplicate is done with, and its retention starts now
+    self.reset(item)
+    self.duplicates[target.name] = time.time()
+    return True
+
+  def relocate_legacy(self) -> None:
+    """
+    Move every entry lying directly in the quarantine folder into its errors subfolder.
+
+    Guarantees:
+      - An entry lying directly in the quarantine folder is never deleted; it is moved into the errors subfolder
+        under its own name whenever that name is free there, so an incident already open about it stays open.
+
+    Notes:
+      - Dot-named entries and the two outcome subfolders stay where they are.
+      - An entry that cannot be moved stays in place and is tried again on the next tick.
+      - The entry keeps its name, so an open incident about it stays open; a taken name gets a `-2`, `-3`, … suffix.
+    """
+
+    # Contract:
+    # An entry lying directly in the quarantine folder is never deleted: it is moved into the errors
+    # subfolder under its own name whenever that name is free there, so an incident already open about it
+    # stays open.
+
+    # Domain(runtime.routines):
+    # # Quarantine before the outcome subfolders
+    # The quarantine used to hold failed items directly, before it was split into an errors folder and a
+    # duplicates folder. Such an item is a failure by nature, so on every tick the routine moves any entry lying
+    # directly in the quarantine into the errors folder, under its own name when that is free. The report about
+    # the item stays as it was, because it is tied to the name and the name does not change. An entry that
+    # cannot be moved waits where it is and is tried again on the next tick.
+
+    quarantine_dir = self.inbox_dir / QUARANTINE_DIR
+
+    # guard: an inbox without a quarantine folder holds nothing to relocate
+    if not quarantine_dir.is_dir() or quarantine_dir.is_symlink():
+      return
+    try:
+      entries = sorted(quarantine_dir.iterdir())
+    except OSError:
+      # an unreadable folder is read again on the next tick
+      return
+
+    # every visible entry but the outcome subfolders is a failed item of the old layout
+    for entry in entries:
+      if entry.name.startswith(".") or (entry.name in ( ERRORS_DIR, DUPLICATES_DIR ) and entry.is_dir()
+                                        and not entry.is_symlink()):
+        continue
+      _move_aside(entry, quarantine_dir / ERRORS_DIR)
+
+  def purge_duplicates(self) -> None:
+    """
+    Delete the duplicates whose retention has passed.
+
+    A duplicate is kept for 30 days after it was set aside.
+
+    Guarantees:
+      - Nothing outside the duplicates subfolder of the quarantine is ever deleted.
+      - A failed item in the errors subfolder is never deleted, however old it is.
+
+    Notes:
+      - Updates the `duplicates` record; `save` persists it.
+      - An entry found there without a recorded time is timed from this tick.
+      - The record of an entry that is gone is dropped.
+      - An entry that cannot be deleted stays, with its record, and is tried again on the next tick.
+    """
+
+    # Contract:
+    # Purging deletes only entries of the duplicates subfolder of the quarantine; a failed item is never deleted
+    # by the routine, however old it is.
+
+    # Domain(runtime.routines):
+    # # Duplicate retention
+    # A duplicate is kept for 30 days after it was set aside, so the operator can still look at it, and is then
+    # deleted by the routine on a later tick. A failed item is never deleted this way, however old: it waits in
+    # the errors folder for the operator's decision. An entry the routine finds among the duplicates without
+    # knowing when it came, for instance one the operator put there by hand, is timed from that moment. An entry
+    # that cannot be deleted stays and is tried again.
+
+    duplicates_dir = self.inbox_dir / QUARANTINE_DIR / DUPLICATES_DIR
+    try:
+      names = { entry.name for entry in duplicates_dir.iterdir() if not entry.name.startswith(".") }
+    except OSError:
+      # no folder, or an unreadable one: nothing is held there this tick
+      names = set()
+
+    # records of entries that are gone are dropped, new entries are timed from now
+    now = time.time()
+    self.duplicates = { name: moved for name, moved in self.duplicates.items() if name in names }
+    for name in sorted(names - set(self.duplicates)):
+      self.duplicates[name] = now
+
+    # an entry past its retention is deleted whole, its record with it
+    for name, moved in sorted(self.duplicates.items()):
+      if now - moved >= DUPLICATE_RETENTION_SEC and _remove_entry(duplicates_dir / name):
+        del self.duplicates[name]
 
   def note_unready(self, folder: Path, reason: str) -> None:
     """
@@ -507,7 +671,8 @@ class InboxBook:
 
     Notes:
       - Closes the incident of a folder that became ready or disappeared, and of a quarantined item that left
-        the quarantine folder.
+        the errors subfolder of the quarantine.
+      - Duplicates never have an incident, so their presence or removal changes nothing.
 
     Args:
       unready: The folders found incomplete on this tick, by path.
@@ -515,21 +680,26 @@ class InboxBook:
 
     # Domain(runtime.routines):
     # # Quarantine incident closing
-    # A quarantined item stays reported as long as it sits in the quarantine folder. Once its name is gone from
-    # there, because the operator deleted it or moved it back into the inbox to be processed again, the operator
-    # has dealt with it and the report closes by itself. Nobody has to acknowledge a quarantined item separately.
+    # A quarantined item stays reported as long as its name is in the errors folder of the quarantine. Once the
+    # name is gone from there, because the operator deleted it or moved it back into the inbox to be processed
+    # again, the operator has dealt with it and the report closes by itself. Nobody has to acknowledge a
+    # quarantined item separately. Only the errors folder counts: a duplicate is never reported, so its
+    # presence or removal opens and closes nothing.
 
     # a folder that became ready or went away stops waiting, and its incident closes
     for key in sorted(set(self.waiting) - unready):
       del self.waiting[key]
       self._resolve(_FOLDER_INCIDENT.format(self.routine, Path(key).name), _FOLDER_RESOLUTION)
 
-    # a quarantined item the operator removed or moved back closes its incident
+    # a quarantined item the operator removed or moved back closes its incident; an item of the old layout
+    # still waiting in the quarantine root for its move into the errors folder is still held
     prefix = _QUARANTINE_INCIDENT.format(self.routine, "")
+    quarantine_dir = self.inbox_dir / QUARANTINE_DIR
     for incident in sorted(self._read_open()):
       if incident.startswith(prefix):
-        held = self.inbox_dir / QUARANTINE_DIR / incident[len(prefix):]
-        if not held.exists() and not held.is_symlink():
+        name = incident[len(prefix):]
+        held = [ quarantine_dir / ERRORS_DIR / name, quarantine_dir / name ]
+        if not any(path.exists() or path.is_symlink() for path in held):
           self._resolve(incident, _QUARANTINE_RESOLUTION)
 
   def _resolve(self, incident: str, resolution: str) -> None:
@@ -565,3 +735,55 @@ class InboxBook:
     self._open = { str(row.get(IncidentKey.INCIDENT)) for row in rows
                    if str(row.get(IncidentKey.INCIDENT, "")).startswith(prefixes) }
     return self._open
+
+
+def _move_aside(item: Path, folder: Path) -> Path | None:
+  """
+  Move an inbox item into a quarantine subfolder under the first free name.
+
+  An entry already in the subfolder is never overwritten; a taken name gets a numbered suffix counting up from
+  two.
+
+  Args:
+    item: The item to move.
+    folder: The subfolder it goes into, created when absent.
+
+  Returns:
+    The item's new path, or `None` when it could not be moved.
+  """
+  # the first free name under the folder: the item's own, then `-2`, `-3`, …
+  target = folder / item.name
+  suffix = 2
+  while target.exists() or target.is_symlink():
+    target = folder / f"{item.name}-{suffix}"
+    suffix += 1
+  try:
+    folder.mkdir(parents = True, exist_ok = True)
+    shutil.move(str(item), str(target))
+  except OSError:
+    return None
+  return target
+
+
+def _remove_entry(entry: Path) -> bool:
+  """
+  Delete a file or a folder whole.
+
+  A folder goes with its content, a symlink is unlinked and never followed, and an entry already absent counts
+  as deleted.
+
+  Args:
+    entry: The entry to delete.
+
+  Returns:
+    `True` when the entry is gone, `False` when it could not be deleted.
+  """
+  try:
+    # a real folder goes whole, anything else is unlinked
+    if entry.is_dir() and not entry.is_symlink():
+      shutil.rmtree(entry)
+    else:
+      entry.unlink(missing_ok = True)
+  except OSError:
+    return False
+  return True

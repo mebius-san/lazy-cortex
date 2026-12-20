@@ -57,7 +57,6 @@ def agent_takes_aspects(agent_path: Path) -> bool:
       lowercase value `false`.
     - Every other case reads as taking aspects: key absent, any other value, an unreadable file,
       no closed frontmatter, or a flag line in the body.
-    - Every caller gets the same verdict for the same file; the key is read nowhere else.
 
   Args:
     agent_path: Path of the agent definition file.
@@ -70,8 +69,6 @@ def agent_takes_aspects(agent_path: Path) -> bool:
   # The verdict is False only when the frontmatter carries the key `aspects` with the literal
   # unquoted lowercase value `false`. Every other case MUST read as True: key absent, any other
   # value, an unreadable file, no closed frontmatter, a flag line in the body.
-  # Every caller gets this verdict from this function alone; the key is NEVER read by another
-  # parser or with a looser value, so the callers cannot disagree.
 
   lines = read_agent_frontmatter(agent_path)
 

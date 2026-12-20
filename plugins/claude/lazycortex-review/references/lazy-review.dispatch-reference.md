@@ -51,7 +51,7 @@ A source left out would leave the writer without that contract, silently, which 
 
 ### One job per section
 
-Section-writer jobs are keyed by `(document, section)`: the verb gives each one dedup key, `<absolute document path>#<section-id>`, so there is one job however many wakes ask for it. A dispatch under a key that already has a live job is not a second job: the verb answers `already-queued` with that job's id and points the marker at it. A job under the key that finished with an `error` outcome is not live: the verb retires it and queues a new job in the same call, so re-dispatching a failed section turn works. Main-writer and repair dispatches carry no dedup key.
+Section-writer jobs are keyed by `(document, section)`: the verb gives each one dedup key, `<absolute document path>#<section-id>`, so there is one job however many wakes ask for it. A dispatch under a key that already has a live job is not a second job: the verb answers `already-queued` with that job's id and points the marker at it. A job under the key that finished with an `error` outcome is not live: the verb retires it and queues a new job in the same call, so re-dispatching a failed section turn works. Main-writer and repair dispatches carry no dedup key, yet hold the turn the same way: while a job of the same expert on the same document, with no section, is in flight or finished and not yet collected (any outcome but `error`), the verb refuses before writing anything, exits 2, and adds `held_job` (that job's id) and `held_status` (`pending` or `done`) to the `error`. A consumed, dead or cancelled job, and a finished job that reported `error`, hold nothing.
 
 ### The dispatch payload
 

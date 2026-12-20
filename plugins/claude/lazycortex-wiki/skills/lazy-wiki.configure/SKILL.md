@@ -57,7 +57,7 @@ Context (print before asking):
 - Where: /lazy-wiki.configure · Phase 2 — Collect scope id; target `lazy.settings.json[wiki.scopes][<id>]`
 - Found: scope `<id>` on record with `paths` `<globs>`; scopes on record in all `<count>`
 - Why asking: an existing id is either edited or removed, and only the operator knows which
-- Answers: `edit` — persisted values shown per field, Enter keeps each; `remove` — the entry is deleted in Phase 8, the navigation rule drops it in Phase 9, and the daily `lazy-wiki.doctor-apply` routine then clears the summaries, connectors, See-also sections and the topics index the scope left in its documents; removing the last scope turns the wiki off and Phase 10 removes the wiki routines and the `wiki.curator` expert; not persisted, asked on every run
+- Answers: `edit` — persisted values shown per field, Enter keeps each; `remove` — the entry is deleted and the scope's queued curator jobs are cancelled in Phase 8, the navigation rule drops it in Phase 9, and the daily `lazy-wiki.doctor-apply` routine then clears the summaries, connectors, See-also sections and the topics index the scope left in its documents; removing the last scope turns the wiki off and Phase 10 removes the wiki routines and the `wiki.curator` expert; not persisted, asked on every run
 AskUserQuestion: header "Scope mode", question "Edit wiki scope `<id>` or remove it from `lazy.settings.json[wiki.scopes]`?", options `edit` / `remove` with the descriptions above.
 
 On `edit`, inform the user: *"Entering edit mode for scope `<id>`. Existing values will be shown; press Enter to keep them."* Hold edit-mode flag. On `remove`, hold remove-mode flag and mark Phases 3–7 `skipped-per-user-choice`.
@@ -148,7 +148,7 @@ Outcome: `derived`.
 
 ## Phase 8 — Write back
 
-**Remove mode.** Delete the entry: `Bash("${LAZYCORTEX_PYTHON:-python3}" <core-cli> settings-set wiki --key 'scopes/<id>' --delete --cwd <settings-root>)`. Leave the scope's documents and topics index alone: the doctor clears them (see Phase 2). Outcome `removed`; skip the rest of this phase.
+**Remove mode.** Delete the entry: `Bash("${LAZYCORTEX_PYTHON:-python3}" <core-cli> settings-set wiki --key 'scopes/<id>' --delete --cwd <settings-root>)`. Then cancel the curator jobs the scope still has in the queue: `Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-wiki" cancel-scope-jobs <id> --repo <settings-root>)`. It prints `{"cancelled": [<job ids>]}`; name the count in the report. A job that is already running when the scope goes is refused by the wiki on its own and writes nothing. Leave the scope's documents and topics index alone: the doctor clears them (see Phase 2). Outcome `removed` (suffixed `+<n>-jobs-cancelled` when any job was cancelled); skip the rest of this phase.
 
 Build the scope object:
 

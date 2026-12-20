@@ -1,7 +1,7 @@
 ---
 chapter_type: walkthrough
 summary: "Adopt lazycortex-python in a repo with pre-existing Python, inventory every drift violation phase by phase (including pcf's language and project-package checks) and clear them until chk-py all passes, then backfill Domain/Contract markers with /lazy-wiki.knowledge-sweep."
-last_regen: 2026-12-17
+last_regen: 2026-12-20
 diagram_spec:
   anchor: "Migration flow"
   request: "Sequence diagram: user invokes /lazy-python.install in a repo with pre-existing Python → install runs its ordered steps fully automatically (mirror rules, deploy cfg-py/chk-py/tst-py wrappers, detect PyCharm, bootstrap pyproject.toml, scaffold overlay, sync scaffold template, record python.env_source with a one-time disambiguation prompt only when multiple bootstrap-script candidates exist, seed agent-model tiers, register the code-reviewer expert, log) → user runs chk-py all -q → the seven-step gate (pcf, toi, cmp, mypy, ruff, pylint, pyc) stops at the first phase that exits non-zero (pcf never does, its findings show only in its summary line), so the user also runs each phase on its own to inventory the existing violations, including pcf's language and project-package findings and any stray __pycache__ directories → user fixes violations in chunks and commits iteratively until chk-py all exits clean → user runs /lazy-wiki.knowledge-sweep (owned by the wiki plugin; the Python plugin supplies the language provider and its writer agents) to grow the domain-groups dictionary from any parked Domain(unfiled) blocks the fixes surfaced and file them under real groups"
@@ -11,8 +11,8 @@ source_skills:
   - chk
   - pcf.py
   - lazy-python.contract-writer
-source_sha: 3d84b359ba7fbecfd95c4f96d1f7d4bc499ef7f3
-surface_sha: 5f100462a67a0c7a1fc65ba19ea6786e61f44b5959d102ddfcdfe7735e86db8d
+source_sha: 9e71ad2a112abfa5e7a58bd4ba2e81589026ea37
+surface_sha: 2fe17beb827c9828ceffbc369b5e2120ee3911e5836eb44c12035ebc7aeaa61a
 ---
 # Adopt the plugin in a repo with pre-existing Python that drifted from the canon
 

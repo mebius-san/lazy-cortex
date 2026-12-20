@@ -1,7 +1,7 @@
 ---
 chapter_type: faq
 summary: FAQ on products, assets, vision/design docs, gates, release specialists and build/test rules, requests, decisions, and lookups.
-last_regen: 2026-12-18
+last_regen: 2026-12-20
 no_diagram: true
 source_skills:
   - lazy-spec.install
@@ -31,8 +31,8 @@ source_skills:
   - lazy-spec.request-classify
   - lazy-spec.request-find-candidates
   - lazy-spec.resolve-dependency
-source_sha: 6cfc6132e902ae6bef7b8be02993bd1ea203205c
-surface_sha: 8856f069db332fdfbd0472fc7002a637c21dc70cd424cb39a8745428b69ab796
+source_sha: 270ed5f0f2b6540a4cd6856e70309d135d27c7fd
+surface_sha: 6f98185aeedfdd9148b50bd869c9ebdb47030b8fe38cb12361489a26b4cfc66d
 ---
 # Frequently asked questions
 
@@ -317,7 +317,15 @@ The vault-root `requests/` folder is the intake inbox. Run `/lazy-spec.create-re
 
 Once the request body is approved during review, `spec.catalog-coordinator` wakes at the terminal group of that review cycle and takes over the routing. That is the sibling persona that runs on the catalog root — the level note sitting above every registered product — rather than on any one asset, because only from there is every product visible at once; `spec.coordinator`, which owns each individual asset's own status folder-note, never receives that wake and never writes into a request's `# Routing` section. The routing coordinator first labels the idea's class, then searches the vault for plausible attach targets — ranking existing features/changes/bugs by how closely their own design or bug doc overlaps the request's wording and title — and always surfaces its proposed routing from that search — spawn a new asset, attach to an existing one, mark an asset that already covers it as the reference (with its reasoning stated in the same block), or a mix — as an explicit `[!question]` confirmation you tick before anything is materialized. You can also edit the proposed routing block directly instead of just accepting or rejecting it.
 
+The option you tick on that routing question is the decision that gets applied. On the coordinator's next wake each ticked line is moved into the request's routing-decision block, replacing any line the block held for the same asset, and the answered question is retired; if you approve the request before that wake, the apply step folds a ticked question it still finds the same way before it reads the block. So a tick is never lost, and the block carries only settled lines. Ticking two options that settle the same asset contradicts itself and applies neither — see the question on contradicting ticks above. A request that was rejected tells you how to re-open it; once re-opened it keeps only the `request/draft` tag, not its earlier accepted or rejected one.
+
 Applying the decision never seeds document prose anywhere. A **spawn** creates only the asset's folder and its status folder-note, carrying the request's attribution — no `vision.md`, no `design.md`, no review opened yet. Every document the asset gets, `vision.md` and `design.md` included, is created later, one launch-checkbox tick at a time: ticking a `Write <doc>` checkbox seeds an empty skeleton at stage `empty`, copies the folder-note's request attribution onto it, and opens review on it. An **attach** works the other way — it stamps the request's attribution onto the existing target's own primary doc (`design.md` for a feature/change, `bug.md` for a bug) and re-opens review on that doc, without touching its existing content. Either way, the request body itself is never copied into any doc, whole or in sections — the doc's own review writer reads the linked request directly from its job context when it drafts the real prose. A **reference** decision writes nothing onto the target at all — it just links the request to the asset that already covers it. The whole pipeline runs without you hand-editing any frontmatter.
+
+---
+
+## An expert proposed a new asset and I accepted it. What does the new asset start with?
+
+When an expert's `[!asset-proposal]` callout asks to create an asset and you accept it, the coordinator makes the asset's folder and its status folder-note and nothing more: no document is seeded and no review is opened. The new note is linked to the document the proposal stood in, its `# Summary` opens with the description the proposal gave, and the new asset's own coordinator is woken right after the commit, even when the asset belongs to another product than the release that raised it, so its first `Write` row appears. From there the asset follows the usual path: each document is launched by ticking its own checkbox. An asset that an earlier version of the plugin left bare is linked and woken by a migration step that `/lazy-core.setup` runs after you update.
 
 ---
 

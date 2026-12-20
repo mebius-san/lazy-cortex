@@ -853,7 +853,6 @@ class HookName:
     CHECK_PUBLIC: The public-repo PII / infrastructure scan hook.
     SECRETS_GUARD: The always-on secret scan hook.
     SETTINGS_GUARD: The settings-file edit guard hook.
-    COMMIT_RECORDER: The commit-log recorder hook.
   """
 
   # The staging-mutex / dirty-index guard hook.
@@ -866,8 +865,6 @@ class HookName:
   SECRETS_GUARD = "lazy-guard.secrets"
   # The settings-file edit guard hook.
   SETTINGS_GUARD = "lazy-guard.settings"
-  # The commit-log recorder hook.
-  COMMIT_RECORDER = "lazy-log.commit-recorder"
 
 
 # ----------------------------------------------------------------------------------------
@@ -934,14 +931,20 @@ class IncidentSeverity:
   Closed-set severity tokens recorded on an error-ledger event's `severity` field.
 
   Attributes:
-    ERROR: An incident that stopped or broke the work it names.
+    INFO: An incident the runtime is still handling on its own.
     WARN: An incident recorded for attention while the work went on.
+    ERROR: An incident that stopped or broke the work it names.
+    CRIT: An incident that stopped the daemon or lost a job.
   """
 
-  # An incident that stopped or broke the work it names.
-  ERROR = "error"
+  # An incident the runtime is still handling on its own.
+  INFO = "info"
   # An incident recorded for attention while the work went on.
   WARN = "warn"
+  # An incident that stopped or broke the work it names.
+  ERROR = "error"
+  # An incident that stopped the daemon or lost a job.
+  CRIT = "crit"
 
 
 # ----------------------------------------------------------------------------------------
@@ -1352,8 +1355,8 @@ class MigrationTerritory:
   # Repo-relative directory prefixes (ending in `/`), exact file paths, file paths at any depth (starting with
   # `**/`), and directories at any depth (starting with `**/` and ending in `/`) of the territory; the bytecode
   # directories hold nothing but what Python rebuilds on its own.
-  PREFIXES = ( ".claude/", "cli/", "docs/domains/", "docs/guidelines/", ".state/", "upstream/", "pyproject.toml",
-               ".obsidian.manifest.json", "project.toml", "**/project.toml", "**/.claude/lazy.settings.json",
+  PREFIXES = ( ".claude/", ".logs/", "cli/", "docs/domains/", "docs/guidelines/", ".state/", "upstream/",
+               "pyproject.toml", ".obsidian.manifest.json", "project.toml", "**/project.toml", "**/.claude/lazy.settings.json",
                "**/__pycache__/" )
   # The start of an entry that names a file path at any depth.
   ANY_DEPTH = "**/"
@@ -1427,6 +1430,7 @@ class SandboxKey:
     ALLOW_READ: The allowlist of paths a confined spawn may read.
     ALLOW_WRITE: The allowlist of paths a confined spawn may write.
     DENY_WRITE: The list of paths a confined spawn may never write, even inside a writable path.
+    EXCLUDED_COMMANDS: The command patterns whose calls run outside the confinement.
   """
 
   # The top-level block that confines an expert spawn.
@@ -1443,6 +1447,8 @@ class SandboxKey:
   ALLOW_WRITE = "allowWrite"
   # The list of paths a confined spawn may never write, even inside a writable path.
   DENY_WRITE = "denyWrite"
+  # The command patterns whose calls run outside the confinement.
+  EXCLUDED_COMMANDS = "excludedCommands"
 
 
 # ----------------------------------------------------------------------------------------
@@ -1796,6 +1802,7 @@ class JobCollectKey:
     CATEGORY: The error category of a failed finished-job entry, absent on a success.
     AGE_SEC: Seconds elapsed since the entry's bundle finished.
     MESSAGE: The error message of a failed finished-job entry, `None` when the response carries none.
+    OUTCOME: The outcome tokens of a finished-job entry, in the order the response declares them.
   """
 
   # The job's classified lifecycle status.
@@ -1818,6 +1825,8 @@ class JobCollectKey:
   AGE_SEC = "age_sec"
   # The error message of a failed finished-job entry, `None` when the response carries none.
   MESSAGE = "message"
+  # The outcome tokens of a finished-job entry, in the order the response declares them.
+  OUTCOME = "outcome"
 
 
 # ----------------------------------------------------------------------------------------

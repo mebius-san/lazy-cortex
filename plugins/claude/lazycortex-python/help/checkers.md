@@ -1,7 +1,7 @@
 ---
 chapter_type: block
 summary: "chk-py runs pcf, toi, cmp, mypy, ruff, pylint and a stray-bytecode check, plus guideline review; tst-py runs pytest; cfg-py builds the shared venv."
-last_regen: 2026-12-17
+last_regen: 2026-12-20
 diagram_spec:
   - anchor: "The chk-py gate"
     request: "Flow diagram: chk-py as the entry point; chk-py all runs the seven-step gate pcf → toi → cmp → mypy → ruff → pylint → pyc in order, pyc being the stray-bytecode check; chk-py also has two standalone subcommands outside the gate, pch (PyCharm inspection) and review (guideline review), each run only on request."
@@ -34,8 +34,8 @@ source_skills:
   - venv_spec.py
   - mypy_protected_access.py
   - mypy-protected-access-shim.py
-source_sha: 3d84b359ba7fbecfd95c4f96d1f7d4bc499ef7f3
-surface_sha: 64cc9ef7abe8592dead25f6090a60fea8c745dd164113d61f7bd82a43dc4d2f1
+source_sha: 123815ffcbed99b844541f8110420a32a15bd25d
+surface_sha: bd263066f415fdae1bf3d6292bd159ef55b3f701be107822a2f6e172b2aaa0af
 ---
 # Python checkers
 

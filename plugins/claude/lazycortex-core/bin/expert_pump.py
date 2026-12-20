@@ -8,6 +8,7 @@ spawn — pump never runs more than one spawn per invocation.
 """
 from __future__ import annotations
 
+import functools
 import json
 import os
 import queue
@@ -75,7 +76,7 @@ import autoupdate_lock  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 from daemon_write_root import DaemonWriteRoot  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
-from sandbox_denial import find_check_denials  # pylint: disable=import-error
+from sandbox_denial import find_check_denials, find_excluded_in_chain  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 import spawn_teardown  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
@@ -84,8 +85,8 @@ from plugin_locator import PluginNotFoundError, plugin_root  # pylint: disable=i
 from constants import (  # pylint: disable=import-error
   JOBS_BASE, PUMP_ROUTINE, BaseMergeKey, ClaudeSettingsFile, ClaudeSettingsKey,
   DaemonKey, EnvVar, GitConfigKey, HaltKey, HaltReason, IncidentActor, IncidentKey, IncidentKind, IncidentPhase,
-  IncidentSeverity, JobArtifact, JobConfigKey, JobErrorCategory, JobFile, JobInputKey, JobInputKind, JobIODir,
-  JobLogOutcome, JobMarker,
+  IncidentSeverity, IncidentState, JobArtifact, JobConfigKey, JobErrorCategory, JobFile, JobInputKey, JobInputKind,
+  JobIODir, JobLogOutcome, JobMarker,
   JobOutcome, JobRequestKey, JobResponseKey, JobStatus, ProjectInstructionFile, RateLimitGuardKey,
   RateLimitRecordKey, RuntimeFile, SessionResultFrame, SettingsFile, SettingsKey, WorkspaceMode,
 )
@@ -108,6 +109,20 @@ _UNCLOSABLE_CAUSE = "job_unclosable"
 _PLUGIN_UNAVAILABLE_CAUSE = "plugin_unavailable"
 # The opening of that warning's detail; the plugins and their reasons follow it.
 _PLUGIN_UNAVAILABLE_DETAIL = "the job runs without plugins the expert lists: "
+# How long a fresh session may stay without its first line of output before the pump asks whether the host holds
+# its launch (seconds). A session prints its first frame within seconds of a normal start.
+_LAUNCH_WINDOW_SEC = 120.0
+# The checkout's incident for an expert binary whose launch the host holds, formatted with the checkout's name.
+_LAUNCH_INCIDENT = "claude-launch:{}"
+# The cause of that incident when the binary carries the macOS quarantine attribute.
+_LAUNCH_QUARANTINED_CAUSE = "claude_launch_quarantined"
+# The resolution of that incident once a session launches again.
+_LAUNCH_RESOLUTION = "launched"
+# The extended attribute macOS sets on a downloaded binary until Gatekeeper lets it run.
+_QUARANTINE_ATTR = "com.apple.quarantine"
+# The tool that reads an extended attribute on macOS, and how long its read may take (seconds).
+_XATTR_TOOL = "xattr"
+_XATTR_TIMEOUT_SEC = 10
 # The text an isolated job's work-tree check returns when the tree itself could not be read, so its state is
 # unknown; the per-job run tells it from a broken commit obligation by this exact text.
 _TREE_CHECK_FAILED = "the worktree could not be read after the run: `git status` exited non-zero"
@@ -124,6 +139,10 @@ _FORBIDDEN_COMMIT_FAILURE = (
 _LEGACY_BUNDLE_FAILURE = (
   "job was queued before its inputs were listed in request.json and never runs; it must be dispatched again"
 )
+# The fault of a declared input a commit removed before the claim.
+_REMOVED_INPUT_FAULT = "{bucket}/: declared path {rel!r} was removed by commit {sha}"
+# The line the pump reports a job cancelled at claim with; the fault follows the job's name.
+_REMOVED_INPUT_NOTE = "{expert}/{job}: {fault} — job cancelled, nothing to do\n"
 # The core plugin's command-line file, beside this module; a job reaches it through `EnvVar.CORE_CLI`.
 _CORE_CLI_FILE = "lazycortex-core"
 # The phrase a path line carries when a link marked for embedding is delivered by name instead; the reason follows.
@@ -300,6 +319,14 @@ _ENVELOPE_RULE = (
   "the contradiction in your summary. A response without `outcome` is rejected, and work "
   "reported as done through any other field is read as a failure."
 )
+# The turn-end requirement every spawn prompt states; a session may end with its turn, losing what it still waits on.
+_TURN_END_RULE = (
+  "Your session may end as soon as your turn ends: a subagent or background task that has not reported by then "
+  "is lost, and so is a response.json you have not yet written. Never end a turn to wait for one — run every "
+  "subagent in the foreground and collect its report in the same turn. A subagent whose reply says it is still "
+  "waiting has ended and will never report again: count its work as not returned. Write response.json before "
+  "your last turn ends, naming in its summary any work that did not return."
+)
 # The marker that opens the correction paragraph a re-spawn receives after a rejection.
 _CORRECTION_MARKER = "CORRECTION"
 
@@ -419,7 +446,8 @@ def _mark_dead(repo: Path, expert: str, jdir: Path, blob: dict) -> int:
   cause = blob.get("likely_cause", "unknown")
   error_ledger.record(repo, {
     IncidentKey.INCIDENT: f"job:{expert}/{jdir.name}", IncidentKey.PHASE: IncidentPhase.OPENED,
-    IncidentKey.KIND: IncidentKind.JOB_DEAD, IncidentKey.CAUSE: cause, IncidentKey.ACTOR: IncidentActor.PUMP,
+    IncidentKey.KIND: IncidentKind.JOB_DEAD, IncidentKey.CAUSE: cause, IncidentKey.SEVERITY: IncidentSeverity.CRIT,
+    IncidentKey.ACTOR: IncidentActor.PUMP,
     IncidentKey.EXPERT: expert, IncidentKey.JOB_ID: jdir.name, IncidentKey.DETAIL: f"job DEAD: {cause}",
     IncidentKey.REFS: { "jdir": str(jdir), "dead_json": str(jdir / JobArtifact.DEAD_JSON) },
   })
@@ -965,6 +993,37 @@ class _SessionTimeLimitError(Exception):
     self.stderr = stderr
 
 
+class _SessionLaunchHeldError(Exception):
+  """
+  Signal that the host held an expert session at its launch and the session was killed.
+
+  Carries the account of what holds the launch and the output the session produced before the kill, so the caller
+  can report the fault and keep the output.
+
+  Attributes:
+    detail: What holds the launch, as the launch probe named it.
+    stdout: Standard output captured up to the kill.
+    stderr: Standard error captured up to the kill.
+  """
+
+  def __init__(self, *, detail: str, stdout: str, stderr: str):
+    """
+    Capture what holds the launch and the output the killed session produced so the caller can report both.
+
+    Args:
+      detail: What holds the launch, as the launch probe named it.
+      stdout: Standard output captured up to the kill.
+      stderr: Standard error captured up to the kill.
+    """
+    # the exception's message is what holds the launch
+    super().__init__(detail)
+
+    # the probe's account and the output so far
+    self.detail = detail
+    self.stdout = stdout
+    self.stderr = stderr
+
+
 class _PumpEnvironmentError(Exception):
   """
   Failure of the checkout itself rather than of the job being processed.
@@ -1208,7 +1267,7 @@ def _record_unclosable(repo: Path, unclosable: list[str]) -> None:
     error_ledger.record(repo, {
       IncidentKey.INCIDENT: f"job:{name}", IncidentKey.PHASE: IncidentPhase.OPENED,
       IncidentKey.KIND: IncidentKind.JOB_ERROR, IncidentKey.CAUSE: _UNCLOSABLE_CAUSE,
-      IncidentKey.ACTOR: IncidentActor.PUMP,
+      IncidentKey.SEVERITY: IncidentSeverity.ERROR, IncidentKey.ACTOR: IncidentActor.PUMP,
       IncidentKey.EXPERT: expert_name, IncidentKey.JOB_ID: job_id,
       IncidentKey.DETAIL: reason,
     })
@@ -2117,23 +2176,31 @@ def _find_sandbox_denial(repo: Path, stdout: str, worktree_dir: Path | None) -> 
   Name the check of a finished run whose writes the sandbox refused, as the text the blocked job reports.
 
   Args:
-    repo: Repository root whose sandbox settings file holds the write allowlist the run had.
+    repo: Repository root whose sandbox settings file holds the write allowlist and excluded commands of the run.
     stdout: The run's stream-json transcript.
     worktree_dir: The job's own worktree, which the run could write as well; None for a job on the checkout.
 
   Returns:
-    One line naming the refused locations and the check that met them, with the operator's remedy; None when the run
-    was not confined (no recorded sandbox file, or the confinement switched off) or no check of the run was refused.
+    One line naming the refused locations and the check that met them, with the remedy that fits the refusal; None
+    when the run was not confined (no recorded sandbox file, or the confinement switched off) or no check of the run
+    was refused.
   """
+
+  # Domain(runtime.job-execution):
+  # # The remedy a refused check is given
+  # A refusal of a call that chained a command the operator excluded from the confinement is cured by running that
+  # command on its own, so the job is told exactly that. Otherwise only a refused place inside the project is one
+  # the operator may grant in the confinement settings; a place outside it belongs to a tool, whose plugin wrapper
+  # moves it into the job's cache directory, and the confinement is never widened for it.
 
   # guard: an unconfined run met no sandbox, so no refusal it printed is the sandbox's
   if not sandbox_scope.is_confining(repo):
     return None
 
-  # the locations the run could write: the recorded allowlist, plus the job's own worktree
-  granted = sandbox_scope.load_granted_write(repo)
-  if worktree_dir is not None:
-    granted.append(str(worktree_dir))
+  # the project is the checkout plus the job's own worktree; the run could write the allowlist and the worktree
+  worktree = [ str(worktree_dir) ] if worktree_dir is not None else []
+  project = [ str(repo), *worktree ]
+  granted = [ *sandbox_scope.load_granted_write(repo), *worktree ]
 
   # guard: no check of the run met a refusal
   denials = find_check_denials(stdout, granted)
@@ -2142,11 +2209,27 @@ def _find_sandbox_denial(repo: Path, stdout: str, worktree_dir: Path | None) -> 
 
   # the refused locations lead, since the incident keeps only the head of the text
   paths = list(dict.fromkeys(path for denial in denials for path in denial.paths))
-  return (f"blocked: the sandbox refused {', '.join(paths)} while the check `{denials[0].command}` ran; a project "
-          f"path goes into sandbox.filesystem.allowRead / allowWrite of the daemon checkout's "
-          f".claude/lazy.settings.local.json, a tool cache is the plugin wrapper's to move into the job's cache "
-          f"directory; once the path is granted, release this blocked job with the core cancel-job verb or "
-          f"/lazy-expert.cancel-job so its pipeline can dispatch the work again")
+  head = f"blocked: the sandbox refused {', '.join(paths)} while the check `{denials[0].command}` ran; "
+  release = ("release this blocked job with the core cancel-job verb or /lazy-expert.cancel-job so its pipeline can "
+             "dispatch the work again")
+
+  # a chained excluded command stayed confined: the job must run it as a call of its own
+  excluded = sandbox_scope.load_excluded_commands(repo)
+  chained = next((found for denial in denials if (found := find_excluded_in_chain(denial.command, excluded))), None)
+  if chained is not None:
+    return (f"{head}`{chained}` matches sandbox.excludedCommands, but an excluded command leaves the sandbox "
+            f"only as a Bash call of its own, never chained with `&&`, `;`, `|` or a newline, so it ran confined; "
+            f"the job must run it alone; {release}")
+
+  # only a place inside the project is the operator's to grant
+  if any(sandbox_scope.is_granted(path, project) for path in paths):
+    return (f"{head}a project path goes into sandbox.filesystem.allowRead / allowWrite of the daemon checkout's "
+            f".claude/lazy.settings.local.json; once the path is granted, {release}")
+
+  # a place outside the project is a tool's, never a grant
+  return (f"{head}a path outside the project is a tool's: the plugin wrapper that runs the tool moves its writes "
+          f"into the job's cache directory, and the sandbox is not widened for it; once the wrapper is fixed, "
+          f"{release}")
 
 
 def _apply_provider_env(jdir: Path, env: dict[str, str], provider: dict, daemon: dict) -> bool:
@@ -3040,6 +3123,51 @@ class _JobInputsError(Exception):
   """
 
 
+class _JobInputRemovedError(Exception):
+  """
+  A claimed job's declared input that a commit removed from the work tree.
+
+  The job has nothing left to act on; the message names the input and the commit.
+  """
+
+
+# waiver: `rel` is the declared path as the job's request carries it, already narrowed to a string by the caller
+def _find_removing_commit(rel: str, work_root: Path) -> str | None:
+  """
+  Find the commit that removed a declared path the work tree no longer holds.
+
+  Args:
+    rel: The declared path, relative to the work tree.
+    work_root: Tree the path is resolved in.
+
+  Returns:
+    The hash of the latest commit reachable from `HEAD` that deleted the path, or None when `HEAD` still tracks
+    it, no commit deleted it, or git cannot answer.
+  """
+  # the lookups run in the work tree; a git that cannot run answers nothing
+  try:
+    # waiver: git CLI vocabulary, not a domain constant
+    tracked = subprocess.run([ "git", "cat-file", "-e", f"HEAD:{rel}" ], cwd = str(work_root),
+                             capture_output = True, check = False)
+
+    # guard: `HEAD` still tracks the path, so its absence is a loss no commit explains
+    if tracked.returncode == 0:
+      return None
+    removed = subprocess.run(
+      # waiver: git CLI vocabulary, not a domain constant
+      [ "git", "log", "-1", "--format=%H", "--diff-filter=D", "HEAD", "--", rel ],
+      cwd = str(work_root), capture_output = True, text = True, check = False, encoding = "utf-8",
+      # waiver: stdlib decode-error mode, not a domain constant
+      errors = "replace",
+    )
+  except OSError:
+    return None
+
+  # a failed lookup or an empty one names no removing commit
+  sha = removed.stdout.strip()
+  return sha if removed.returncode == 0 and sha else None
+
+
 @dataclass(frozen = True)
 class _InputLink:
   """
@@ -3178,8 +3306,10 @@ def _claim_inputs(inputs: list[dict], work_root: Path) -> list[dict]:
     The entries to deliver, in request order; an optional input missing from the working directory is left out.
 
   Raises:
+    _JobInputRemovedError: If a required declared input is missing from the working directory and a commit removed
+      it.
     _JobInputsError: If a required declared input is not a path string, escapes the working directory or does not
-      exist.
+      exist for any reason other than a removing commit.
   """
   # the inputs are checked now, not at dispatch — the expert reads the tree as it stands when it runs
   delivered: list[dict] = []
@@ -3199,11 +3329,66 @@ def _claim_inputs(inputs: list[dict], work_root: Path) -> list[dict]:
       if src.is_relative_to(work_root.resolve()) and not src.exists():
         continue
 
+    # Domain(runtime.job-execution):
+    # # Job cancelled when its input was removed
+    # A job exists for the files it was dispatched over. When a required file it names is gone from the working
+    # tree and the history reachable from the current head holds a commit that deleted it, the operator removed
+    # what the job was for, and nothing is left to do. Such a job is cancelled at claim: it ends marked
+    # cancelled, no error is written, no incident reaches the error ledger, and no session is started for it.
+    # The removal must be provable. A file that the current head still tracks but the tree lacks, a file that
+    # no commit ever deleted, and any case where git cannot answer are losses nobody explains, so the job fails
+    # as a logical error with an incident, as for any other missing input. An optional input never reaches
+    # this rule: its absence only drops it from the job.
+
+    # guard: a required input a commit removed leaves the job nothing to act on — it is cancelled, not failed
+    if (
+      isinstance(rel, str) and (work_root / rel).resolve().is_relative_to(work_root.resolve())
+      and not (work_root / rel).exists() and (sha := _find_removing_commit(rel, work_root)) is not None
+    ):
+      raise _JobInputRemovedError(
+        _REMOVED_INPUT_FAULT.format(bucket = entry[JobInputKey.KIND], rel = rel, sha = sha),
+      )
+
     # guard: the first faulty entry fails the claim
     if (fault := _check_entry(entry[JobInputKey.KIND], rel, work_root)) is not None:
       raise _JobInputsError(fault)
     delivered.append(entry)
   return delivered
+
+
+def _claim_or_close(jdir: Path, expert_name: str, inputs: list[dict], work_root: Path) -> list[dict] | None:
+  """
+  Check a claimed job's declared inputs and close the job when they leave it nothing to run.
+
+  Notes:
+    - A job cancelled for a removed input gets its cancelled marker, loses its ready marker and is reported on
+      stderr; it records no error and raises no incident.
+    - A job failed for any other input fault gets a logical error written into its job directory.
+
+  Args:
+    jdir: Path to the job directory.
+    expert_name: Name of the expert that owns the job.
+    inputs: The job's checked list of links.
+    work_root: The expert's working directory, where declared inputs are read.
+
+  Returns:
+    The entries to deliver, or None when the job was closed: cancelled because a commit removed one of its
+    inputs, or failed as a logical error for any other fault of an input.
+  """
+  # the check itself decides between running, cancelling and failing
+  try:
+    return _claim_inputs(inputs, work_root)
+  except _JobInputRemovedError as error:
+    # the operator removed what the job was for — the job ends cancelled, with no error and no incident
+    (jdir / JobMarker.CANCELLED).touch()
+    (jdir / JobMarker.READY).unlink(missing_ok = True)
+    sys.stderr.write(_REMOVED_INPUT_NOTE.format(expert = expert_name, job = jdir.name, fault = error))
+    return None
+  except _JobInputsError as error:
+    # a declared path vanished or reaches outside the work tree — a logical fault the owning coordinator sorts
+    # out on its next wake
+    _write_error(jdir, JobErrorCategory.LOGICAL, str(error))
+    return None
 
 
 class _ClaimCommandError(Exception):
@@ -3498,7 +3683,9 @@ def _compose_user_prompt(
   `request.json` and left without the runtime's own keys, placed after the protocol and aspect blocks and before
   the source and context blocks; a request that cannot be read as a JSON object stays a path line with a note
   giving the reason. The prompt also lists the job's arguments, names the job's files and where the expert writes
-  its outcome, and carries a no-commit clause when the per-job config forbids commits inside the repository.
+  its outcome, tells the expert its session may end with its turn, so it must not end a turn to wait for subagents
+  or background tasks and must write its outcome before its last turn ends, and carries a no-commit clause when the
+  per-job config forbids commits inside the repository.
 
   Args:
     jdir: Path to the job directory the prompt addresses.
@@ -3588,6 +3775,8 @@ def _compose_user_prompt(
     "per the protocol's response.json schema, then exit. Do not touch DONE — daemon does that.",
     "",
     _ENVELOPE_RULE,
+    "",
+    _TURN_END_RULE,
   ])
 
   # a rejected previous attempt left its reason behind — the re-spawn is told what was
@@ -3905,10 +4094,10 @@ def _filter_dropped_plugins(enabled: dict[str, bool], *, agent_ref: str, plugins
   # own plugin family by default: plugins from other publishers are written for the operator's live sessions and
   # reach a job only when its expert names them. An expert names the plugins its work needs; its job then keeps
   # those, whoever publishes them, the core plugin and its agent's plugin when that belongs to the family, together
-  # with the plugins those depend on, and leaves out every other plugin, the rest of the family included. Which plugins a kept plugin pulls in
-  # follows the rule that a kept plugin keeps its dependencies. The list of plugins belongs to the expert alone: a
-  # job a routine dispatches gets the plugins of the expert it runs for. A plugin the project does not switch on
-  # is never switched on for a job.
+  # with the plugins those depend on, and leaves out every other plugin, the rest of the family included. Which
+  # plugins a kept plugin pulls in follows the rule that a kept plugin keeps its dependencies. The list of plugins
+  # belongs to the expert alone: a job a routine dispatches gets the plugins of the expert it runs for. A plugin
+  # the project does not switch on is never switched on for a job.
 
   # with a list, the listed plugins, the core plugin and a family agent's plugin are kept; an expert without a
   # list keeps the whole family
@@ -4782,10 +4971,11 @@ def _process_one(repo: Path, expert_name: str, jdir: Path) -> None:
   A job's input reaches the expert as the links its request lists: a path line, or a block of the file's text when
   the link is marked to be embedded. A request with no list of links, as in a bundle queued in the old form, closes
   the job as a logical error. A declared input that is missing fails the job unless it is optional, in which case
-  it is left out. A job carrying a computed input has its command run at claim, after the input check and before
-  the spawn, in the working directory and under the job's time limit. A command that cannot be resolved or started,
-  runs past the time limit, exits non-zero, or prints nothing closes the job as a logical error before the claim is
-  written, and nothing is spawned.
+  it is left out. A job whose required declared input a commit removed is cancelled at claim, with no error and no
+  incident, while any other input fault closes it as a logical error. A job carrying a computed input has its
+  command run at claim, after the input check and before the spawn, in the working directory and under the job's
+  time limit. A command that cannot be resolved or started, runs past the time limit, exits non-zero, or prints
+  nothing closes the job as a logical error before the claim is written, and nothing is spawned.
 
   A session stopped at its spend limit is retried while `daemon.budget_max_retries` (none when absent) lasts, then
   closed as a logical error. Neither kind of stop spends the transient-error budget, and the runtime is never
@@ -5155,12 +5345,10 @@ def _process_one(repo: Path, expert_name: str, jdir: Path) -> None:
     # the inputs are checked now, not at dispatch — a job that waited in the queue reads the tree as it
     # stands when it runs, which is what makes the serial queue safe against a stale snapshot
     work_root = worktree_dir or repo
-    try:
-      delivered = _claim_inputs(inputs, work_root)
-    except _JobInputsError as error:
-      # a declared path vanished or reaches outside the work tree — a logical fault the owning coordinator sorts
-      # out on its next wake
-      _write_error(jdir, JobErrorCategory.LOGICAL, str(error))
+    delivered = _claim_or_close(jdir, expert_name, inputs, work_root)
+
+    # guard: the job was closed at the input check — cancelled or failed, as the check decided
+    if delivered is None:
       return
 
     # the session's spend limit, resolved before the claim so a broken limit of the expert closes the job unclaimed
@@ -5299,10 +5487,10 @@ def _process_one(repo: Path, expert_name: str, jdir: Path) -> None:
 
       # the session runs under the idle watchdog and the job's one deadline
       try:
-        returncode, stdout, stderr, stalled, timed_out = _spawn_within_deadline(
+        returncode, stdout, stderr, stalled, timed_out = _run_session(
           # an isolated job's agent works inside its worktree; every other job on the checkout
-          claude_argv, env = env, cwd = worktree_dir or repo, idle_timeout_sec = idle_timeout_sec,
-          deadline = deadline, finished = lambda: _has_finished_response(jdir),
+          repo, expert_name, jdir, claude_argv, env = env, cwd = worktree_dir or repo,
+          idle_timeout_sec = idle_timeout_sec, deadline = deadline, attempts = attempts,
         )
       except OSError as error:
         # with the binary there, the spawn failed over something of this job (an argument list
@@ -5492,8 +5680,9 @@ def _process_one(repo: Path, expert_name: str, jdir: Path) -> None:
           # would only replace that cause with a generic one; the job closes and its own cause is recorded
           if failure == _NO_NEW_COMMITS_FAILURE and _has_own_error(response):
             own_error = response[JobResponseKey.ERROR]
-            _record_job_error(jdir, str(own_error.get(JobResponseKey.CATEGORY, JobErrorCategory.LOGICAL)),
-                              str(own_error.get(JobResponseKey.MESSAGE, "")))
+            own_category = str(own_error.get(JobResponseKey.CATEGORY, JobErrorCategory.LOGICAL))
+            _record_job_error(jdir, own_category, str(own_error.get(JobResponseKey.MESSAGE, "")),
+                              severity = _closed_job_severity(own_category))
             (jdir / JobMarker.DONE).touch()
             return
 
@@ -5772,7 +5961,9 @@ def _spawn_within_deadline(argv: list[str],
                            cwd: Path,
                            idle_timeout_sec: float,
                            deadline: float,
-                           finished: Callable[[], bool] | None = None) -> tuple[int, str, str, bool, bool]:
+                           finished: Callable[[], bool] | None = None,
+                           launch_window_sec: float | None = None,
+                           launch_held: Callable[[], str | None] | None = None) -> tuple[int, str, str, bool, bool]:
   """
   Run one spawn under the idle watchdog and its deadline, reporting a kill at the deadline as a result.
 
@@ -5786,6 +5977,10 @@ def _spawn_within_deadline(argv: list[str],
     idle_timeout_sec: Seconds of stdout silence tolerated before the spawn is treated as stalled.
     deadline: The `time.monotonic()` moment past which the spawn is killed.
     finished: Check asked at each result frame of the session; when it holds, the session is ended there.
+    launch_window_sec: Seconds the spawn may stay without its first stdout line before `launch_held` is asked, or
+      None for no launch check.
+    launch_held: Probe asked once when that window passes in silence, or None for none; an account it returns kills
+      the spawn and ends the run as held, None leaves the spawn running.
 
   Returns:
     Tuple of the exit code (-1 for a spawn killed at its deadline, 0 for one killed there with its answer finished),
@@ -5794,6 +5989,7 @@ def _spawn_within_deadline(argv: list[str],
 
   Raises:
     OSError: When the spawn cannot be started.
+    _SessionLaunchHeldError: When the launch probe found the spawn's launch held; the spawn has been killed.
   """
   # guard: the work before the spawn used up the whole limit — no session is started, the run counts as timed out
   if time.monotonic() >= deadline:
@@ -5803,6 +5999,7 @@ def _spawn_within_deadline(argv: list[str],
   try:
     returncode, stdout, stderr, stalled = _spawn_with_idle_watchdog(
       argv, env = env, cwd = cwd, idle_timeout_sec = idle_timeout_sec, deadline = deadline, finished = finished,
+      launch_window_sec = launch_window_sec, launch_held = launch_held,
     )
   # a session past its limit was killed; its output so far is the run's output, and an answer it had already
   # finished stands as a clean exit
@@ -5813,6 +6010,175 @@ def _spawn_within_deadline(argv: list[str],
 
   # the spawn ended on its own or stalled
   return returncode, stdout, stderr, stalled, False
+
+
+def _run_session(repo: Path, expert_name: str, jdir: Path, argv: list[str], *, env: dict, cwd: Path,
+                 idle_timeout_sec: float, deadline: float, attempts: int) -> tuple[int, str, str, bool, bool]:
+  """
+  Run one session of a claimed job, reporting a launch the host holds as a fault of the environment.
+
+  A session that prints no stdout line within the launch window is checked once for a hold on its launch; a hold
+  is the host's fault, not the job's, so the job goes back to the queue as if it had never been claimed.
+
+  Notes:
+    - On a held launch, opens an error-ledger incident keyed on the checkout, removes the job's claim marker and
+      claim head, and restores the job's attempt count to its value before this claim.
+    - A session that printed output closes an open held-launch incident of the checkout.
+
+  Args:
+    repo: Repository root the job belongs to.
+    expert_name: Name of the expert the job runs for.
+    jdir: Job directory of the claimed job.
+    argv: Full command line for the `claude -p` spawn.
+    env: Environment variables passed to the spawned process.
+    cwd: Working directory the spawn runs inside.
+    idle_timeout_sec: Seconds of stdout silence tolerated before the spawn is treated as stalled.
+    deadline: The `time.monotonic()` moment past which the spawn is killed.
+    attempts: The job's attempt count before this claim.
+
+  Returns:
+    The run as the deadline-bounded spawn reports it: exit code, stdout, stderr, whether it stalled, and whether it
+    was killed at its deadline.
+
+  Raises:
+    OSError: When the spawn cannot be started.
+    _PumpEnvironmentError: When the host held the session at its launch; the job is back in the queue.
+  """
+
+  # Domain(runtime.job-execution):
+  # # A session launch the host holds
+  # The host can hold a fresh expert session at its launch, so that it prints nothing at all. On macOS a freshly
+  # updated expert binary carries the quarantine attribute until it is allowed to run, and the attribute holds
+  # every new session of that binary. A session that prints nothing for its first two minutes may be such a
+  # held one, and the runtime then checks once whether the binary carries the attribute. When it does, the
+  # session is stopped at once, without waiting for the idle window or the session time limit, because every
+  # further session would be held the same way. The fault is the host's, not the job's: the problem is recorded
+  # as one open incident of the checkout in the error ledger, however many sessions it holds, and the job goes
+  # back to the queue with its attempt unspent, as for a missing binary, while the routine that runs jobs fails
+  # for that call. When the binary carries no such attribute, or the host cannot tell, the session is left to
+  # run on as before, under the idle window and the time limit. The first session that prints output again
+  # shows the launch is no longer held, and it closes the incident.
+
+  # the session runs under the launch probe, the idle watchdog and the job's one deadline
+  try:
+    run = _spawn_within_deadline(
+      argv, env = env, cwd = cwd, idle_timeout_sec = idle_timeout_sec, deadline = deadline,
+      finished = lambda: _has_finished_response(jdir), launch_window_sec = _LAUNCH_WINDOW_SEC,
+      # waiver: environment-variable name, not a domain key
+      launch_held = functools.partial(_find_launch_quarantine, argv[0], env.get("PATH")),
+    )
+  except _SessionLaunchHeldError as error:
+    # the host holds every new session of this binary, so the fault is the host's and would fail every job the
+    # same way: the problem goes to the ledger, the claim is undone as for a missing binary, and the job goes
+    # back to the queue
+    _open_launch_incident(repo, expert_name, jdir, error.detail)
+    (jdir / JobMarker.PID).unlink(missing_ok = True)
+    (jdir / JobArtifact.CLAIM_HEAD).unlink(missing_ok = True)
+    (jdir / JobArtifact.ATTEMPTS).write_text(f"{attempts}\n", encoding = "utf-8")
+    raise _PumpEnvironmentError(f"expert session launch held: {error.detail}") from error
+
+  # a session that printed anything has launched, so a held launch recorded earlier is over
+  if run[1]:
+    _close_launch_incident(repo)
+  return run
+
+
+def _find_launch_quarantine(binary: str, path: str | None) -> str | None:
+  """
+  Report whether the expert binary carries the macOS quarantine attribute that holds its launch.
+
+  Notes:
+    - Runs the host's attribute reader as a subprocess, bounded by a timeout.
+
+  Args:
+    binary: The binary the session is spawned with, as it stands first on its command line.
+    path: The `PATH` the binary is looked up on, or None for the process's own.
+
+  Returns:
+    An account naming the resolved binary and the attribute when the binary carries it; None when it does not, when
+    the binary or the attribute reader cannot be found, or when the read fails.
+  """
+  # guard: a binary that cannot be found has nothing to read the attribute from
+  found = shutil.which(binary, path = path)
+  if found is None:
+    return None
+  resolved = os.path.realpath(found)
+
+  # guard: a host without the attribute reader, any host but macOS, has no quarantine to hold a launch
+  reader = shutil.which(_XATTR_TOOL)
+  if reader is None:
+    return None
+
+  # the reader exits zero only when the binary carries the attribute
+  try:
+    run = subprocess.run(
+      # waiver: the `xattr` print flag, not a domain token
+      [ reader, "-p", _QUARANTINE_ATTR, resolved ],
+      capture_output = True, text = True, check = False, timeout = _XATTR_TIMEOUT_SEC,
+      # waiver: stdlib decode-error mode, not a domain constant
+      errors = "replace",
+    )
+  except (OSError, subprocess.SubprocessError):
+    return None
+
+  # guard: the binary carries no quarantine attribute
+  if run.returncode != 0:
+    return None
+  return (
+    f"expert binary {resolved} carries {_QUARANTINE_ATTR}; macOS holds every new session of it at launch until "
+    "the binary is allowed to run"
+  )
+
+
+def _open_launch_incident(repo: Path, expert_name: str, jdir: Path, detail: str) -> None:
+  """
+  Open the checkout's error-ledger incident for an expert session whose launch the host held.
+
+  Repeated held launches of one checkout fold into a single incident.
+
+  Notes:
+    - Appends an opened event to the checkout's error ledger.
+
+  Args:
+    repo: Repository root whose error ledger receives the incident.
+    expert_name: Name of the expert whose session was held.
+    jdir: Job directory of the held session.
+    detail: What holds the launch.
+  """
+  # the incident is keyed on the checkout, so every held launch folds into one
+  error_ledger.record(repo, {
+    IncidentKey.INCIDENT: _LAUNCH_INCIDENT.format(repo.name), IncidentKey.PHASE: IncidentPhase.OPENED,
+    IncidentKey.KIND: IncidentKind.DAEMON_ERROR, IncidentKey.CAUSE: _LAUNCH_QUARANTINED_CAUSE,
+    IncidentKey.SEVERITY: IncidentSeverity.CRIT, IncidentKey.ACTOR: IncidentActor.PUMP,
+    IncidentKey.EXPERT: expert_name, IncidentKey.JOB_ID: jdir.name, IncidentKey.DETAIL: detail,
+  })
+
+
+def _close_launch_incident(repo: Path) -> None:
+  """
+  Close the checkout's held-launch incident when one is open.
+
+  Notes:
+    - Reads the checkout's error ledger and appends a resolved event only when the incident is open.
+    - A ledger that cannot be read leaves the incident as it is and raises nothing.
+
+  Args:
+    repo: Repository root whose error ledger holds the incident.
+  """
+  key = _LAUNCH_INCIDENT.format(repo.name)
+
+  # guard: a ledger that cannot be read leaves the incident as it is, since reporting never breaks the work
+  try:
+    rows = error_ledger.read_incidents(repo, state = IncidentState.OPEN)
+  except (OSError, ValueError):
+    return
+
+  # guard: no open incident, so a session that launched writes nothing
+  if not any(row.get(IncidentKey.INCIDENT) == key for row in rows):
+    return
+
+  # a session launched again, so the incident closes
+  error_ledger.resolve(repo, key, resolution = _LAUNCH_RESOLUTION)
 
 
 def _persist_transcript(jdir: Path, stdout: str) -> None:
@@ -5889,7 +6255,9 @@ def _spawn_with_idle_watchdog(argv: list[str],
                               cwd: Path,
                               idle_timeout_sec: float,
                               deadline: float | None = None,
-                              finished: Callable[[], bool] | None = None) -> tuple[int, str, str, bool]:
+                              finished: Callable[[], bool] | None = None,
+                              launch_window_sec: float | None = None,
+                              launch_held: Callable[[], str | None] | None = None) -> tuple[int, str, str, bool]:
   """
   Run a `claude -p` spawn under an idle-stdout watchdog and an optional deadline.
 
@@ -5897,6 +6265,9 @@ def _spawn_with_idle_watchdog(argv: list[str],
   no stdout output arrives within the idle window. A spawn still running at the deadline is killed the same way
   and reported through `_SessionTimeLimitError` with the output it produced. A spawn at its deadline is always
   reported as the time limit, never as a stall, even when it is also past the idle window.
+
+  A spawn that prints no stdout line within the launch window gets the launch probe asked once; an account from the
+  probe ends the spawn at once, with its process group killed, instead of at the idle window.
 
   Args:
     argv: Full command line for the `claude -p` spawn.
@@ -5906,6 +6277,10 @@ def _spawn_with_idle_watchdog(argv: list[str],
     deadline: The `time.monotonic()` moment past which the spawn is killed, or None for no deadline.
     finished: Check asked at each result frame of the session, or None for none; when it holds, the spawn's
       process group is killed there and the run is reported as a clean exit.
+    launch_window_sec: Seconds the spawn may stay without its first stdout line before `launch_held` is asked, or
+      None for no launch check.
+    launch_held: Probe asked once when the launch window passes with no stdout line, or None for none; an account it
+      returns kills the spawn's process group and ends the run as held, None leaves the spawn running.
 
   Returns:
     Tuple of the process exit code (0 for a session ended at a result frame whose answer was finished), captured
@@ -5913,6 +6288,7 @@ def _spawn_with_idle_watchdog(argv: list[str],
 
   Raises:
     _SessionTimeLimitError: When the spawn is still running at `deadline`; its process group has been killed.
+    _SessionLaunchHeldError: When the launch probe found the spawn's launch held; its process group has been killed.
   """
 
   # Domain(runtime.job-execution):
@@ -5952,6 +6328,8 @@ def _spawn_with_idle_watchdog(argv: list[str],
   eof = { "out": False, "err": False }
   stalled = False
   last_out = time.monotonic()
+  # the launch probe is asked at most once, and only while no stdout line has arrived
+  launch_by = None if launch_window_sec is None or launch_held is None else last_out + launch_window_sec
   try:
     # waiver: "out"/"err" are the two fixed pipe tags used as out_q/eof dict keys — an
     # Enum would only indirect the same two literals already introduced above
@@ -5965,15 +6343,28 @@ def _spawn_with_idle_watchdog(argv: list[str],
         proc.wait()
         raise _SessionTimeLimitError(stdout = "".join(out_parts), stderr = "".join(err_parts))
 
+      # a spawn silent since its start past the launch window may be held by the host: the probe is asked once,
+      # and an account from it ends the spawn at once instead of at the idle window
+      if launch_by is not None and launch_held is not None and not out_parts and time.monotonic() >= launch_by:
+        launch_by = None
+        held = launch_held()
+        if held is not None:
+          _kill_process_group(proc)
+          proc.wait()
+          raise _SessionLaunchHeldError(detail = held, stdout = "".join(out_parts), stderr = "".join(err_parts))
+
       # stdout silent past the idle window while still open is a freeze
       # waiver: see the "out"/"err" waiver above the enclosing while-loop
       if not eof["out"] and idle >= idle_timeout_sec:
         stalled = True
         break
 
-      # the poll wakes for whichever comes first: the idle window, the deadline, or the poll interval
+      # the poll wakes for whichever comes first: the idle window, the deadline, the launch window while the spawn is
+      # still silent, or the poll interval
       remaining = idle_timeout_sec - idle if deadline is None else min(idle_timeout_sec - idle,
                                                                        deadline - time.monotonic())
+      if launch_by is not None:
+        remaining = min(remaining, launch_by - time.monotonic())
       # waiver: 0.05s is a floor so the poll interval never rounds down to a busy-loop
       poll = max(0.05, min(_WATCHDOG_POLL_SEC, remaining))
       try:
@@ -5989,6 +6380,8 @@ def _spawn_with_idle_watchdog(argv: list[str],
       if tag == "out":
         out_parts.append(line)
         last_out = time.monotonic()
+        # a spawn that printed has launched, so the launch window no longer bounds the poll
+        launch_by = None
 
         # a turn that ended with its answer already final ends the session here: whatever it still waits on,
         # background tasks included, goes with its process group
@@ -6474,7 +6867,7 @@ def _write_error(jdir: Path, category: str, message: str, *, budget: tuple[str, 
   until the bundle's transient budget (`daemon.transient_max_retries`) runs out and the job
   closes like any other error. A transient failure that names a budget of its own spends that
   budget instead, and once it runs out the job closes as a logical error. Every path records the
-  ledger incident.
+  ledger incident, at `info` severity while a retry is due.
 
   Notes:
     - Writes `response.json` into the bundle and advances the counter of the retry budget it spends.
@@ -6527,11 +6920,33 @@ def _write_error(jdir: Path, category: str, message: str, *, budget: tuple[str, 
   else:
     (jdir / JobMarker.DONE).touch()
 
-  # every path records the ledger incident
-  _record_job_error(jdir, category, message)
+  # Domain(runtime.incidents):
+  # # Severity of a job failure
+  # A failed job is recorded as an incident whose level depends on whether the failure is final. A failure
+  # with a retry due is `info`: the runtime queues the job again and handles it on its own. A failure that
+  # closes the job is `error`, or `warn` when the sandbox refused the run, because that refusal is a matter
+  # of access settings rather than of the job's work. A transient failure whose retries are spent closes the
+  # job, so it is recorded as `error` like any other closed failure.
+
+  # every path records the ledger incident: a transient failure with a retry due is still the runtime's to handle
+  _record_job_error(jdir, category, message,
+                    severity = IncidentSeverity.INFO if retry else _closed_job_severity(category))
 
 
-def _record_job_error(jdir: Path, category: str, message: str) -> None:
+def _closed_job_severity(category: str) -> str:
+  """
+  Return the severity of the incident a job closed with a failure records.
+
+  Args:
+    category: The failure's error category.
+
+  Returns:
+    `warn` for a run the sandbox refused, `error` for any other closed failure.
+  """
+  return IncidentSeverity.WARN if category == JobErrorCategory.SANDBOX_DENIED else IncidentSeverity.ERROR
+
+
+def _record_job_error(jdir: Path, category: str, message: str, *, severity: str) -> None:
   """
   Open a job-error incident in the error ledger for a job's failure.
 
@@ -6539,12 +6954,14 @@ def _record_job_error(jdir: Path, category: str, message: str) -> None:
     jdir: Path to the job directory the failure belongs to.
     category: Error category, recorded as the incident's cause.
     message: Human-readable failure text; its head is recorded as the incident's detail.
+    severity: The incident's severity.
   """
   # job dirs always live at <repo>/.experts/.jobs/<expert>/<job> — derive the repo root
   # waiver: inline numeric/default literal, not a domain constant
   error_ledger.record(jdir.parents[3], {
     IncidentKey.INCIDENT: f"job:{jdir.parent.name}/{jdir.name}", IncidentKey.PHASE: IncidentPhase.OPENED,
-    IncidentKey.KIND: IncidentKind.JOB_ERROR, IncidentKey.CAUSE: category, IncidentKey.ACTOR: IncidentActor.PUMP,
+    IncidentKey.KIND: IncidentKind.JOB_ERROR, IncidentKey.CAUSE: category, IncidentKey.SEVERITY: severity,
+    IncidentKey.ACTOR: IncidentActor.PUMP,
     IncidentKey.EXPERT: jdir.parent.name, IncidentKey.JOB_ID: jdir.name, IncidentKey.DETAIL: message[:200],
     IncidentKey.REFS: { "jdir": str(jdir), "response": str(jdir / JobFile.RESPONSE) },
   })

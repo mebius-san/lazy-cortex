@@ -89,6 +89,8 @@ _INBOX_DISPATCH_STEP = "job dispatch"
 _INBOX_STATE_FAILED = "inbox: state write failed"
 # The fault reason of an item whose move into quarantine failed
 _QUARANTINE_MOVE_FAILED = "quarantine move failed"
+# The fault reason of a duplicate whose move into the duplicates subfolder failed
+_DUPLICATE_MOVE_FAILED = "duplicate move failed"
 
 
 VALID_GIT_WATCH = {
@@ -1382,14 +1384,16 @@ def dispatch_inbox(repo: Path, name: str, cfg: dict) -> dict:
   An item is a visible file, or a folder matching the routine's `folder_glob` that is complete per its manifest,
   and passes the routine's `filter`. A routine with an expert submits one job per item and settles finished jobs
   against the item they ran on; a routine with a command runs it once per item. An item that fails for good is
-  moved into the inbox's quarantine subfolder, and a failed item never ends the tick for the items after it.
+  moved into the errors subfolder of the inbox's quarantine, an item the expert reports as a duplicate of
+  the domain data is set aside into the duplicates subfolder with no incident, and a failed item never ends
+  the tick for the items after it.
   The per-case rules are in the Guarantees below and in `lazy-core.routine-types-schema.md`, section `inbox`.
 
   Guarantees:
     - An item is a visible regular file in the inbox root or, when the routine declares `folder_glob`, a
       matching folder in the inbox root that is complete per its manifest. An incomplete folder waits in
-      place and is never handed to the consumer; dot-named entries, symlinks and the quarantine subfolder are
-      never items.
+      place and is never handed to the consumer; dot-named entries, symlinks, and the quarantine folder
+      together with everything under it are never items.
     - The inbox item is never copied into a dispatched job; the item at its original path is the
       single source of truth for that unit of work.
     - In the `expert + request` shape, an item is removed, a file unlinked or a folder removed whole, only after
@@ -1397,20 +1401,26 @@ def dispatch_inbox(repo: Path, name: str, cfg: dict) -> dict:
       since the job was dispatched is never removed or moved on the strength of that job, and an item whose
       identity cannot be read is never dispatched.
     - In the `expert + request` shape, a failed job never destroys its item: the item either stays in the
-      inbox, after a fresh transient failure or a deferral, or is moved whole into the inbox's quarantine
-      subfolder, at once after a non-transient failure and after the fifth consecutive stale transient failure.
+      inbox, after a fresh transient failure or a deferral, or is moved whole into the errors subfolder of the
+      inbox's quarantine, at once after a non-transient failure and after the fifth consecutive stale transient
+      failure.
+    - In the `expert + request` shape, a finished job whose outcome carries the token `duplicate` never opens an
+      incident and never drains or retries its item: the item is moved whole into the duplicates subfolder of
+      the inbox's quarantine and the tick stays clean. Only when the item is still in place and cannot be moved
+      does the tick fail, as for any failed item, and the item stays for a later tick.
     - In the `command` shape, the routine never removes the input item itself.
-    - In the `command` shape, a consumer that exits non-zero has its item moved to quarantine and does not fail
-      the tick, unless the item is already gone or cannot be moved. A consumer that cannot be spawned fails
-      the tick and counts against its item; the fifth such failure in a row moves the item to quarantine.
+    - In the `command` shape, a consumer that exits non-zero has its item moved to the errors subfolder of the
+      quarantine and does not fail the tick, unless the item is already gone or cannot be moved. A consumer that
+      cannot be spawned fails the tick and counts against its item; the fifth such failure in a row moves the
+      item to the errors subfolder.
     - An item is dispatched only when it passes the routine's composite `filter`: an absent or empty
       filter accepts every item, declared sub-conditions must all pass, under `any_of` passing any one
       alternative suffices, and a folder is judged by an empty frontmatter.
     - An item that fails — a consumer command that cannot be spawned, a consumer that exits non-zero while its
-      item cannot be quarantined, a job dispatch that raises, or a quarantine move that fails — never stops
-      the items after it in the same tick. The tick result then carries a non-zero `exit` and a fixed-text
-      `error` field with only the number of failed items, so the daemon records a `routine_error`; a tick
-      with a failed item is never reported as clean. Item names never appear in `error`; they are listed
+      item cannot be quarantined, a job dispatch that raises, or a quarantine or duplicate move that fails —
+      never stops the items after it in the same tick. The tick result then carries a non-zero `exit` and a
+      fixed-text `error` field with only the number of failed items, so the daemon records a `routine_error`; a
+      tick with a failed item is never reported as clean. Item names never appear in `error`; they are listed
       under `errors` (path, exit code and reason per item, capped), with the total under `errors_count`.
     - A tick that cannot write the routine's state file never reports as clean: `exit` is `-1`, the failed write
       is listed under `errors` beside any failed item and counted in `errors_count`. A tick that already failed
@@ -1422,7 +1432,12 @@ def dispatch_inbox(repo: Path, name: str, cfg: dict) -> dict:
       directories left inside that folder; a directory still holding real content is left
       untouched. This removal targets only those bookkeeping directories, never an input item.
     - Records its bookkeeping in `.runtime/lazy-core.inbox.<routine>.json` and opens and closes error
-      incidents in the error ledger for hung folders and quarantined items.
+      incidents in the error ledger for hung folders and for items quarantined as failed; a duplicate opens
+      none.
+    - On every tick, moves entries of the old quarantine layout, lying directly in the quarantine, into its
+      errors subfolder, and deletes duplicates set aside 30 or more days ago; a failed item is never deleted.
+    - An item whose finished job reports the outcome `duplicate` is neither drained nor retried and does not
+      count as a failure; it is moved whole into the duplicates subfolder of the quarantine.
     - An item that left the inbox loses its spawn-failure count, so a later item under the same name starts
       from zero.
 
@@ -1444,7 +1459,8 @@ def dispatch_inbox(repo: Path, name: str, cfg: dict) -> dict:
   # An inbox item is a visible regular file in the inbox root or, when the routine declares
   # `folder_glob`, a folder in the inbox root whose name matches one of its masks and that is
   # complete per its manifest. An incomplete folder waits in place and is never handed to the
-  # consumer; dot-named entries, symlinks and the quarantine subfolder are never items.
+  # consumer; dot-named entries, symlinks, and the quarantine folder together with everything under it
+  # are never items.
 
   # Contract:
   # The inbox item is never copied into a dispatched job — the item at its original path is the
@@ -1459,18 +1475,25 @@ def dispatch_inbox(repo: Path, name: str, cfg: dict) -> dict:
   # Contract:
   # In the `expert + request` shape, a failed job NEVER destroys its item: the item either stays in
   # the inbox — after a fresh transient failure or a deferral — or is moved whole into
-  # the inbox's quarantine subfolder, at once after a non-transient failure and after the fifth
-  # consecutive stale transient failure.
+  # the errors subfolder of the inbox's quarantine, at once after a non-transient failure and after
+  # the fifth consecutive stale transient failure.
+
+  # Contract:
+  # In the `expert + request` shape, a finished job whose outcome carries the token `duplicate` never
+  # opens an incident and never drains or retries its item: the item is moved whole into the
+  # duplicates subfolder of the inbox's quarantine and the tick stays clean. Only when the item is
+  # still in place and cannot be moved does the tick fail, as for any failed item, and the item stays
+  # for a later tick.
 
   # Contract:
   # In the `command` shape, the routine NEVER removes the input item itself — the spawned command
   # owns moving or deleting it.
 
   # Contract:
-  # In the `command` shape, a consumer that exits non-zero has its item moved to quarantine and does
-  # not fail the tick, unless the item is already gone or cannot be moved. A consumer that cannot be
-  # spawned fails the tick and counts against its item; the fifth such failure in a row moves the
-  # item to quarantine.
+  # In the `command` shape, a consumer that exits non-zero has its item moved to the errors subfolder
+  # of the quarantine and does not fail the tick, unless the item is already gone or cannot be moved.
+  # A consumer that cannot be spawned fails the tick and counts against its item; the fifth such
+  # failure in a row moves the item to the errors subfolder.
 
   # Contract:
   # An item is dispatched only when it passes the routine's composite `filter`. An absent or empty
@@ -1480,8 +1503,8 @@ def dispatch_inbox(repo: Path, name: str, cfg: dict) -> dict:
 
   # Contract:
   # One item that fails — a consumer command that cannot be spawned, a consumer that exits non-zero
-  # while its item cannot be quarantined, a job dispatch that raises, or a quarantine move that
-  # fails — never stops the items after it in the same tick. The tick result then carries a non-zero
+  # while its item cannot be quarantined, a job dispatch that raises, or a quarantine or duplicate
+  # move that fails — never stops the items after it in the same tick. The tick result then carries a non-zero
   # `exit` and a fixed-text `error` field with only the number of failed items, so the daemon records
   # a `routine_error`; a tick with a failed item is never reported as clean. Item names NEVER appear
   # in `error`, because the daemon classifies that text by substring and a name in it could be read
@@ -1523,8 +1546,12 @@ def dispatch_inbox(repo: Path, name: str, cfg: dict) -> dict:
   # left behind by an agent that touched it must not accumulate there
   _remove_harness_artifacts(inbox_dir)
 
-  # the routine's bookkeeping: waiting folders, spawn-failure counters, quarantine incidents
+  # the routine's bookkeeping: waiting folders, spawn-failure counters, quarantine incidents, duplicate times
   book = inbox_items.InboxBook(repo = repo, routine = name, inbox_dir = inbox_dir)
+
+  # failed items of the old quarantine layout join the errors subfolder, and duplicates past retention go
+  book.relocate_legacy()
+  book.purge_duplicates()
   # waiver: routine-config schema field name, single-source set in SCHEMAS, not a reusable cross-module key
   folder_globs = list(cfg.get("folder_glob") or [])
 
@@ -1815,6 +1842,10 @@ def _reconcile_inbox_job(repo: Path, *, expert: str, done_job: dict, book: inbox
   """
   Settle one finished inbox job against the item it ran on.
 
+  A success drains the item, a failure of the work quarantines it into the errors subfolder, and a duplicate
+  outcome sets it aside into the duplicates subfolder without a failure or a report. A spawn-level fault is
+  retried and a deferral waits.
+
   Args:
     repo: Resolved repository root that hosts the job queue.
     expert: Expert name.
@@ -1823,17 +1854,21 @@ def _reconcile_inbox_job(repo: Path, *, expert: str, done_job: dict, book: inbox
     deferred_window: Seconds a deferred bundle stays parked before its item returns.
 
   Returns:
-    A fault entry when the item had to be quarantined and could not be moved, `None` otherwise.
+    A fault entry when the item had to be quarantined or set aside as a duplicate and could not be moved,
+    `None` otherwise.
   """
 
   # Domain(runtime.routines):
   # # Inbox failure handling and retry aging
   # A failed inbox item is not left in the inbox as a dead letter waiting for triage: what happens to it depends
-  # on the kind of failure. A failure of the work itself moves the item at once into the inbox's quarantine
-  # folder and reports it, so the operator hears of it and the inbox is not clogged by input that cannot be
-  # processed. A spawn-level fault, where the work never actually ran, is retried: once its result is about an
-  # hour old the item is dispatched again, on the assumption that whatever broke the spawn has likely cleared
-  # by then. Such faults are counted per item, in a row; the fifth consecutive one quarantines the item, since a
+  # on the kind of outcome. A failure of the work itself moves the item at once into the errors folder of the
+  # inbox's quarantine and reports it, so the operator hears of it and the inbox is not clogged by input that
+  # cannot be processed. An item the work reports as a duplicate, already present in the domain data with
+  # nothing left to import, is not a failure: it is neither drained nor retried but set aside into the
+  # duplicates folder of the quarantine, with no report and no effect on the failure count. A spawn-level
+  # fault, where the work never actually ran, is retried: once its result is about an hour old the item is
+  # dispatched again, on the assumption that whatever broke the spawn has likely cleared by then. Such faults
+  # are counted per item, in a row; the fifth consecutive one quarantines the item, since a
   # cause that survives five attempts will not clear on its own, and a success clears the count. A deferral,
   # where the work ran but found the input not actionable yet, waits on something outside the system, typically
   # an operator creating a record the work depends on. Its window defaults to a full day and can be widened per
@@ -1877,6 +1912,13 @@ def _reconcile_inbox_job(repo: Path, *, expert: str, done_job: dict, book: inbox
   if not _is_same_file(item, done_job.get(JobCollectKey.DEDUP_FINGERPRINT)):
     expert_runtime.consume_job(repo, expert, job_id)
     book.reset(item)
+    return None
+
+  # a duplicate of what the domain data already holds is set aside, never reported as a failure
+  if status == JobStatus.DONE and inbox_items.DUPLICATE_OUTCOME in done_job.get(JobCollectKey.OUTCOME, []):
+    if not book.set_aside_duplicate(item) and (item.exists() or item.is_symlink()):
+      return { "file": str(item), TickResultKey.EXIT: -1, "stderr_tail": _DUPLICATE_MOVE_FAILED }
+    expert_runtime.consume_job(repo, expert, job_id)
     return None
 
   # success drains the item: a file is unlinked, a folder removed whole

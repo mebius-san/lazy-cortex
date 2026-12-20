@@ -1,7 +1,7 @@
 ---
 chapter_type: block
 summary: "Keep specs aligned with the product's code: sync the whole spec tree, one product or one asset, and gap-scan for capabilities no asset documents."
-last_regen: 2026-12-17
+last_regen: 2026-12-20
 diagram_spec:
   anchor: "How the two skills relate"
   request: "Decision-tree showing when to reach for lazy-spec.sync-with-code vs lazy-spec.coverage — inputs are 'code changed since last sync' and 'looking for capabilities the spec tree never documented'; outputs are document rewrites, created and deleted assets, gate proposals, and gap-candidate reports with proposed category+slug."
@@ -34,7 +34,7 @@ Beyond rewriting, a sync run:
 - **Marks implemented assets done.** After the documents are rewritten, diagrams refreshed and uncovered assets created, an asset whose code implements everything its documents describe is marked done: every stage-bearing document reaches `approved` (a parked one leaves `deferred` for `draft` first; a cancelled one is left alone), its design gate and its released gate close, its note gets a History line recording that the code implements it, and its state reads `done`. This creates no release, opens none and sets no version tag — it records only that the code exists. An asset whose code implements only part of what its documents describe keeps every status it has and is listed in the report as partly implemented. A cancelled asset, an asset you answered `leave` for, and an asset with no status folder-note are never marked (a missing folder-note is scaffolded in the same run, so the next sync marks the asset). If a document refuses its stage change, the reason is reported and that asset's gates are not flipped.
 - **Proposes stage corrections, never release gates.** A release's gates are not proposed by sync: every release gate except `spec_released` is derived, and the release's coordinator closes it. A design-only asset's `spec_released` is closed by sync itself when it marks the asset done, as above. A document whose stage is objectively wrong against the code (missing entirely, or `draft` on a feature that has fully shipped) gets a stage-correction proposal. The change goes through `/lazy-spec.set-stage` after you confirm; the skill never edits frontmatter itself.
 - **Leaves protected and cancelled material alone.** Sections other plugins own (the Sources and See also blocks, and every other protected section) stay byte-for-byte, apart from the one History line the sync adds. A cancelled asset is not reported on and not touched.
-- **Asks only where it must.** Beyond the approved-asset questions below, it asks when the scope argument matches several products or none, and when a folder-note has to be scaffolded for a folder whose asset type cannot be told.
+- **Asks only where it must.** Beyond the approved-asset questions below, it asks when the scope argument matches several products or none, when a folder-note has to be scaffolded for a folder whose asset type cannot be told, and once per proposed stage correction (`confirm` or `skip`).
 - **Runs the spec audit** at the end and reports its findings next to the diff, without fixing them.
 
 An asset that holds an approved document is never touched silently. When the code disagrees with an approved asset, the skill asks once for the whole asset: `update` applies every finding for it and keeps each document's stage, `leave` skips the asset this run (a later `--full` run finds the same drift and asks again).

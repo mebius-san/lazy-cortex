@@ -48,7 +48,7 @@ _LABEL_VALUE_RE = re.compile(r"^[A-Za-z0-9._-]+\Z")
 # The label of an open-incident group naming the expert or routine the incidents came from
 _SOURCE = "source"
 # The labels of an open-incident group, in render order
-_OPEN_INCIDENT_LABELS = ( "repo", "kind", "cause", _SOURCE, "state" )
+_OPEN_INCIDENT_LABELS = ( "repo", "kind", "cause", _SOURCE, "state", "severity" )
 # The label value an open-incident group carries in place of a value outside the label charset
 _UNLABELABLE = "unlabelable"
 # The folded incident states that count as not yet closed
@@ -559,7 +559,7 @@ def init(repo_label: str, version: str, daemon_name: str) -> None:
     # waiver: external Prometheus metric name, not a domain constant
     "lazycortex_runtime_open_incidents",
     # waiver: external Prometheus HELP text, not a domain constant
-    "Error-ledger incidents not yet closed, per group of repo, kind, cause, source and state.",
+    "Error-ledger incidents not yet closed, per group of repo, kind, cause, source, state and severity.",
     _OPEN_INCIDENT_LABELS, empty_ok = ( _SOURCE, ),
   )
   _state[MetricStateKey.OPEN_INCIDENTS_LAST] = _Gauge(
@@ -1493,10 +1493,10 @@ def refresh_open_incidents_from_ledger(repo_root: Path) -> None:
   """
   Republish the open-incident gauges from the error ledger as it stands now.
 
-  Publishes one series per group of not-yet-closed incidents that share repo, kind, cause, source and state, so a
-  dashboard can show the open incidents as a table. `lazycortex_runtime_open_incidents` holds the number of
-  incidents in the group; `lazycortex_runtime_open_incidents_last_event_timestamp` holds the Unix time of the
-  group's newest event. Incidents are folded the way `error-list` folds them.
+  Publishes one series per group of not-yet-closed incidents that share repo, kind, cause, source, state and
+  severity, so a dashboard can show the open incidents as a table. `lazycortex_runtime_open_incidents` holds the
+  number of incidents in the group; `lazycortex_runtime_open_incidents_last_event_timestamp` holds the Unix time
+  of the group's newest event. Incidents are folded the way `error-list` folds them.
 
   Guarantees:
     - Every call replaces the full contents of both gauges with the current ledger's result; a group whose
@@ -1519,10 +1519,12 @@ def refresh_open_incidents_from_ledger(repo_root: Path) -> None:
   # Domain(runtime.incidents):
   # # Open incidents are grouped, one row per group
   # The operator's table of open incidents shows groups, never single incidents. Incidents fall into one group
-  # when they share the repository, the class, the cause, the source and the state. The source is the expert of
-  # a job and the routine of a routine, and it is empty for a daemon halt, which belongs to neither.
-  # Only incidents not yet closed are shown: those still open and those waiting for the operator, and the two
-  # states never share a group. Each group reports how many incidents it holds and when its newest event
+  # when they share the repository, the class, the cause, the source, the state and the severity. The source is
+  # the expert of a job and the routine of a routine, and it is empty for a daemon halt, which belongs to
+  # neither. Only incidents not yet closed are shown: those still open and those waiting for the operator, and
+  # the two states never share a group. Severity splits groups too, so an incident of another level never hides
+  # inside a group of a milder one, and the table colours each row by its level. Each group reports how many
+  # incidents it holds and when its newest event
   # happened, so the table can say how long ago that was. The keys and the details of single incidents stay out
   # of the table; they remain with the terminal listing. An incident whose text falls outside the characters a
   # label may carry is not dropped, as it is when incidents are counted at opening: it is grouped under a
@@ -1554,9 +1556,9 @@ def refresh_open_incidents_from_ledger(repo_root: Path) -> None:
   except (OSError, ValueError):
     rows = []
 
-  # one group per repo, kind, cause, source and state: its incident count and its newest event
-  counts: dict[tuple[str, str, str, str, str], int] = {}
-  newest: dict[tuple[str, str, str, str, str], float] = {}
+  # one group per repo, kind, cause, source, state and severity: its incident count and its newest event
+  counts: dict[tuple[str, str, str, str, str, str], int] = {}
+  newest: dict[tuple[str, str, str, str, str, str], float] = {}
   for row in rows:
     # only incidents not yet closed are on the operator's table
     if row.get(IncidentKey.STATE) not in _UNCLOSED_STATES:
@@ -1564,7 +1566,7 @@ def refresh_open_incidents_from_ledger(repo_root: Path) -> None:
     key = ( _state[MetricStateKey.REPO], _to_incident_label(row.get(IncidentKey.KIND)),
             _to_incident_label(row.get(IncidentKey.CAUSE)),
             _to_incident_label(row.get(IncidentKey.EXPERT) or row.get(IncidentKey.ROUTINE)),
-            str(row.get(IncidentKey.STATE)) )
+            str(row.get(IncidentKey.STATE)), _to_incident_label(row.get(IncidentKey.SEVERITY)) )
     counts[key] = counts.get(key, 0) + 1
     newest[key] = max(newest.get(key, 0.0), _parse_ledger_ts(row.get(_LEDGER_TS)))
 

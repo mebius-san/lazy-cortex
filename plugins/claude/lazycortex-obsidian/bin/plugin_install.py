@@ -364,10 +364,10 @@ def _write_bundle(source: _Source, plugin_dir: Path, plugin_id: str) -> None:
     elif source.resolved is not None:
       vault_manifest.install_resolved(source.resolved, plugin_dir)
   except OSError as error:
-    # put the parked files back, and drop whatever half of the new bundle landed
+    # put the parked files back, and drop whatever half of the new bundle landed; a failed write has
+    # already removed its own temporary file
     for name, backup in zip(BUNDLE_FILES, backups, strict = True):
       target = plugin_dir / name
-      target.with_name(target.name + VaultPath.TMP_SUFFIX).unlink(missing_ok = True)
       if backup.is_file():
         backup.replace(target)
       else:

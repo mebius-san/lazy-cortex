@@ -1269,6 +1269,8 @@ class PluginErrorCause:
       store started empty.
     CASCADE_WAKE_FAILED: A best-effort wake of a change whose cascade waits for a target raised after the approval
       of the target's document had already landed.
+    ASSET_MATERIALIZED_WAKE_FAILED: A best-effort wake of an asset materialized from an expert's proposal raised
+      after the commit that created or attributed it had already landed.
   """
 
   # A best-effort wake of a release owner's level note raised after the change that triggered it had already landed.
@@ -1292,6 +1294,9 @@ class PluginErrorCause:
   # A best-effort wake of a change whose cascade waits for a target raised after the approval of the target's
   # document had already landed.
   CASCADE_WAKE_FAILED = "cascade-wake-failed"
+  # A best-effort wake of an asset materialized from an expert's proposal raised after the commit that created or
+  # attributed it had already landed.
+  ASSET_MATERIALIZED_WAKE_FAILED = "asset-materialized-wake-failed"
 
 
 # ----------------------------------------------------------------------------------------
@@ -1345,6 +1350,9 @@ class CoordinatorTrigger:
     CASCADE_TARGET_APPROVED: A document of a target a change's cascade waits for was approved; raised on the
       change's status note after the target's own wake landed, so the change carries its cascade on. Carries
       `payload["target"]`, the `spec_targets` token naming that target. Synthetic, never derived from `item`.
+    ASSET_MATERIALIZED: An asset was materialized from an expert's proposal, or a materialized asset got the link to
+      the document its proposal stood in; raised on the asset's status note after that commit landed, so the asset
+      hangs its first rows and gets its first brief. Synthetic, never derived from `item`; it launches nothing.
   """
 
   # A non-`@bot.`-authored commit that changed the asset note, or — on a grouped tick — a sibling doc not carrying
@@ -1403,6 +1411,10 @@ class CoordinatorTrigger:
   # the target's own wake landed, so the change carries its cascade on. Carries `payload["target"]`, the
   # `spec_targets` token naming that target. Synthetic, never derived from `item`.
   CASCADE_TARGET_APPROVED = "cascade-target-approved"
+  # An asset was materialized from an expert's proposal, or a materialized asset got the link to the document its
+  # proposal stood in, dispatched onto the asset's status note after that commit landed, so the asset hangs its first
+  # rows and gets its first brief. Synthetic, never derived from `item`; it launches nothing.
+  ASSET_MATERIALIZED = "asset-materialized"
 
 
 

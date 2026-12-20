@@ -76,8 +76,9 @@ if _lazy_py_protected; then
   if [ -n "${_venv_report}" ]; then
     _venv_diag_args+=(--usability "${_venv_report}")
   fi
-  # the guarded expansion passes no argument for an empty list: bash 3.2 under `set -u` rejects a bare empty one
-  "${LAZYCORTEX_PYTHON:-python3}" -I "${_lazy_py_bin}/venv_spec.py" diagnose "${_project_dir}" "${_venv_dir}" \
+  # the guarded expansion passes no argument for an empty list: bash 3.2 under `set -u` rejects a bare empty one;
+  # `-I` drops PYTHONPYCACHEPREFIX, so a set prefix is passed as an option to keep bytecode out of bin/
+  "${LAZYCORTEX_PYTHON:-python3}" -I ${PYTHONPYCACHEPREFIX:+-Xpycache_prefix="${PYTHONPYCACHEPREFIX}"} "${_lazy_py_bin}/venv_spec.py" diagnose "${_project_dir}" "${_venv_dir}" \
     ${_venv_diag_args[@]+"${_venv_diag_args[@]}"} >&2 \
     || echo "[lazy-python] the project venv at ${_venv_dir} cannot be used, and the job stops;" \
       "ask the operator to run /lazy-python.install or cfg-py, then continue or rebuild the job" >&2

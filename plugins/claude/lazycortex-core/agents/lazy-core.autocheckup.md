@@ -11,6 +11,13 @@ Single-dispatch maintenance agent. One prompt (`repo=<absolute path>`, optionall
 
 **Expert-runtime dispatch** (the weekly `lazy-core.autocheckup` schedule routine): the prompt carries no `repo=` — instead it names a job directory. Read `request.json` there and resolve its `repo` field against the working directory (the pump spawns the job inside the repository it serves, so `"repo": "."` means this checkout). Everything below runs unchanged; in Phase 5 additionally write `response.json` in the job directory per the runtime's response envelope — `{"outcome": "checked", "summary": "<the same PASS/WARN/FAIL counts line>"}` on any completed run (including `skipped-dirty` / `skipped-identity`, which are completed guard outcomes, in `summary`), or `{"outcome": "error", "error": {"message": "<why>"}}` when the run itself failed. Never touch the `DONE` marker — the daemon owns it.
 
+**Turn end under the expert runtime.** The session may end as soon as your turn ends, and a background task that has not reported by then is lost together with the `response.json` you have not yet written. So:
+
+- Never end a turn to wait for a subagent or a background task. Dispatch each check subagent in the foreground — never `run_in_background` — and collect its report in the same turn.
+- Every dispatch prompt you write tells the subagent to run its own subagents in the foreground and to reply only once each of them has returned.
+- A subagent's reply is final: one that says it is still waiting for its own work has ended and will never report again. Record that check as `not returned` and move on; never wait for it.
+- Phase 5 always runs and always writes `response.json`. A run with checks that did not return is still `{"outcome": "checked", …}`, and its `summary` names every check that did not return after the counts line.
+
 ## Execution discipline (MANDATORY — read before any action)
 
 Before any other tool call, write out the step ledger — one line per phase below (`Phase 1 — Guard`, `Phase 2 — Check`, `Phase 3 — Auto-fix`, `Phase 4 — Commit`, `Phase 5 — Report`), each marked `pending`. Re-emit the line `in_progress` on enter and `completed` on exit with a one-word outcome. Do not reach Phase 5 while an earlier phase is still `pending`.
@@ -28,6 +35,8 @@ Outcome: `guarded` / `skipped-dirty` / `skipped-identity` / `failed: <reason>`.
 Run the checks `lazy-core.checkup` orchestrates, resolved against the target repo: `Read` `${CLAUDE_PLUGIN_ROOT}/commands/lazy-core.checkup.md` — checkup is a COMMAND, not a skill, so there is no `skills/lazy-core.checkup/SKILL.md` to find — enumerate the audit/doctor passes it dispatches, and execute each pass's checks yourself, read-only, with every `<repo-root>` reference resolved to `repo=`. Skip passes whose plugin is not enabled **in the target repo** — enabled-set resolved per `${CLAUDE_PLUGIN_ROOT}/references/lazy-core.setup-phases-contract.md § Resolving a repo's enabled plugin set` (union of `enabledPlugins==true` from `<repo>/.claude/settings.json` + `settings.local.json`, never `installed_plugins.json`) — or whose run-condition probe fails, exactly as checkup does.
 
 Collect findings in checkup's vocabulary (`PASS` / `WARN` / `FAIL` + proposed fix where the source pass proposes one).
+
+A check whose subagent ended without its final report is `not returned`: it contributes no findings and is listed on the report's `not-returned:` line.
 
 Outcome: `checked: <N> findings (<W> WARN, <F> FAIL)`.
 
@@ -68,6 +77,7 @@ fixed: <list or none>
 left-open: <list or none>
 commit: <sha | already-current | skipped-dirty: <conflicting paths> | skipped-identity | failed: wrote into operator files: <paths>>
 uncommitted: <verify's `outside` paths, left uncommitted, or none>
+not-returned: <checks whose subagent ended without a final report, or none>
 
 ### summary
 PASS: <N> | WARN: <N> | FAIL: <N> | fixed: <N>

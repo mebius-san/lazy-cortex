@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -38,11 +39,19 @@ PLUGIN_ROOT = _BIN.parent
 _SCAFFOLD_MANIFEST_REL = Path("templates") / "python" / "scaffold.entries.json"
 _SCAFFOLD_TEMPLATES_KEY = "templates"
 
-# Name of the verb, shown in its usage text and in front of an error.
-_PROG = "changed-files"
-
 # Suffix of a Python source file.
 _PY_SUFFIX = ".py"
+
+# Opening bytes of a shebang line, and the most of a file's first line read to find one.
+_SHEBANG = b"#!"
+_SHEBANG_READ_LIMIT = 256
+
+# Base name of the launcher a shebang may run the interpreter through, and the prefix of a Python interpreter's name.
+_ENV_LAUNCHER = "env"
+_PY_INTERPRETER_PREFIX = "python"
+
+# Name of the verb, shown in its usage text and in front of an error.
+_PROG = "changed-files"
 
 # The program that tells what changed, the query that tells whether the last commit exists, the listing of the
 # files that differ from a commit and are still there (the commit is appended), the listing of the files the index
@@ -70,6 +79,77 @@ _EXIT_ERROR = 1
 
 
 # ----------------------------------------------------------------------------------------
+def _read_shebang_interpreter(path: str) -> str | None:
+  """
+  Read the name of the interpreter a file's shebang line runs.
+
+  Args:
+    path: File whose first line is read.
+
+  Returns:
+    The base name of the interpreter, past an `env` launcher and its options; None when the file cannot be read,
+    opens with no shebang, or its shebang names no interpreter.
+  """
+  # guard: an unreadable file declares no interpreter
+  try:
+    with open(path, "rb") as handle:
+      head = handle.readline(_SHEBANG_READ_LIMIT)
+  except OSError:
+    return None
+
+  # guard: only a first line that opens with a shebang names an interpreter
+  if not head.startswith(_SHEBANG):
+    return None
+
+  # the interpreter is the first word that is neither the `env` launcher, nor an option, nor a variable assignment
+  for word in os.fsdecode(head[len(_SHEBANG):]).split():
+    name = os.path.basename(word)
+    if name != _ENV_LAUNCHER and not word.startswith("-") and "=" not in word:
+      return name
+  return None
+
+
+def is_python_source(path: str) -> bool:
+  """
+  Tell whether a file is a Python source file.
+
+  Guarantees:
+    - A file whose name ends with `.py` is a Python source.
+    - A file with no extension is a Python source exactly when its first line is a shebang that runs an interpreter
+      named `python…`, directly or through `env`.
+    - A file with any other extension is never a Python source, whatever its first line says.
+
+  Args:
+    path: File to classify, as the caller spelled it.
+
+  Returns:
+    True for a Python source file, False otherwise.
+  """
+
+  # Contract:
+  # A `.py` name is ALWAYS a Python source. A name with no extension is one exactly when the file's first line is a
+  # shebang running an interpreter named `python…`, directly or through `env`; a name with any other extension is
+  # NEVER one, whatever its first line says.
+
+  # Domain(pytool.pipeline-idempotency):
+  # # A script without an extension is Python when its shebang says so
+  # A command-line script often carries no extension, so its name cannot tell which language it is written in. Such
+  # a file counts as Python when its first line asks for a Python interpreter, either directly or through the
+  # environment launcher. A file whose name carries any extension other than the Python one is taken at its name.
+
+  # the name decides whenever it carries an extension
+  name = os.path.basename(path)
+  if name.endswith(_PY_SUFFIX):
+    return True
+  if os.path.splitext(name)[1]:
+    return False
+
+  # without an extension, the shebang tells the language
+  interpreter = _read_shebang_interpreter(path)
+  return interpreter is not None and interpreter.startswith(_PY_INTERPRETER_PREFIX)
+
+
+# ----------------------------------------------------------------------------------------
 class ChangedFilesError(Exception):
   """
   Error for a listing of changed files that cannot be made.
@@ -81,7 +161,8 @@ class ChangedFileLister:
   """
   Lister of the changed Python files of a checkout.
 
-  Tells which of the files that differ from a base are Python sources: the default scope of a review.
+  Tells which of the files that differ from a base are Python sources: the default scope of a review. A Python
+  source is a `.py` file or an extensionless script whose shebang runs a Python interpreter.
   """
 
   def __init__(self, repo: Path) -> None:
@@ -101,10 +182,12 @@ class ChangedFileLister:
 
     Guarantees:
       - Paths are relative to the checkout root, sorted, and each file appears once.
-      - A `.py` file that differs from the base (`HEAD` when none is given) or is untracked and not ignored is
-        listed; a deleted file is left out.
-      - In a repository with no commit yet and no base, every `.py` file the index holds is listed with the
-        untracked ones.
+      - A Python source file that differs from the base (`HEAD` when none is given) or is untracked and not
+        ignored is listed; a deleted file is left out.
+      - A Python source file is a `.py` file, or a file with no extension whose first line is a shebang that runs
+        an interpreter named `python…`, directly or through `env`; a file with any other extension is never listed.
+      - In a repository with no commit yet and no base, every Python source file the index holds is listed with
+        the untracked ones.
       - A Python file the plugin's install deploys into the project, a `cli/` wrapper copy or a scaffold template
         it syncs, is never listed; the exclude globs of the checker settings are not applied.
 
@@ -154,7 +237,8 @@ class ChangedFileLister:
     # the Python sources among them, minus the copies the install run owns
     managed = self.read_managed_mirrors()
     return [ name for name in sorted(names)
-             if name.endswith(_PY_SUFFIX) and name not in managed and (self._repo / name).is_file() ]
+             if name not in managed and (self._repo / name).is_file()
+             and is_python_source(str(self._repo / name)) ]
 
   @staticmethod
   def read_managed_mirrors() -> frozenset[str]:

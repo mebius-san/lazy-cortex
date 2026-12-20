@@ -256,12 +256,13 @@ The ladder is the coordinator's own reasoning; key names, phase tokens and gestu
 
 - **A terminal section is still missing** — its writer produced nothing, or died → hold: keep the phase; the next wake re-dispatches the missing writer. Never clear a barrier whose terminal writer produced nothing.
 - **All present, an unanswered `[!question]` stands** → the operator's turn.
+- **All present, a ticked `[!question]` stands in a terminal section** → the tick is an answer its writer has not folded yet: re-dispatch that terminal writer, as "Selective respawn" says. A ticked question is never read as "no question".
 - **All present, no question** → finalize.
 
 **Finalize.**
 
 - Conditions, all of them: the document is approved; no barrier work is pending; no unanswered question; no `[!decision-candidate]`, answered or not; no `[!todo] #review/command` with an unfinished mini-plan; no approval reset pending; bootstrap has happened.
-- The finalize verb checks the two callout conditions itself and refuses, naming each line. A ticked candidate the writer never folded is that writer's unfinished round: drop `review_approved`, phase `main`, `review_main_done` empty, and re-dispatch the main writer with the fold as the round's input — never delete the callout by hand, never fold it into the writer's body yourself.
+- The finalize verb checks the callout conditions itself and refuses, naming each line: a `[!decision-candidate]`, an open `[!todo] #review/command`, and a ticked `[!question]` inside a terminal section (`unfolded answer`). An unfolded answer is that terminal writer's unfinished round: keep the phase `terminals` and re-dispatch that writer. A ticked candidate the writer never folded is that writer's unfinished round: drop `review_approved`, phase `main`, `review_main_done` empty, and re-dispatch the main writer with the fold as the round's input — never delete the callout by hand, never fold it into the writer's body yourself.
 - Finalize strips the review's ephemeral markup — banner, gesture checkboxes, edit markers (an approve-folded document finalizes unchanged here), system callouts, owned H1 sections — unsets every `review_*` key rather than writing any false, and stamps `review_result`, the one key kept: `approved-with-concerns` when `review_skip_validation` is set and a validation section still holding concerns survives, `approved` otherwise. A finalized document carries no `review_active` at all; an emptied frontmatter block is dropped.
 - Terminal-owned sections survive the strip; the downstream transition that reads them removes them.
 - Validation-owned sections survive only under `review_skip_validation`, and only those still holding concerns. Every preserved section keeps its `#expert/<flat>/<id>` tag.
@@ -293,7 +294,7 @@ The ladder is the coordinator's own reasoning; key names, phase tokens and gestu
 **The postman.** `lazy-review.collect` runs on its own interval, with no scheduling judgement, and lands or commits nothing but a move it makes itself (landing playbook, "A landing the postman made").
 
 - For every document with at least one DONE, unconsumed job whose outcome `collect-job` consumes — `edited` or `empty`, nothing else — and whose coordinator is not busy, it clears `active_job`, raises the `job-done` pending wake, and dispatches the coordinator directly.
-- A coordinator still busy at the sweep: only `active_job` is cleared, no wake raised; the jobs stay DONE for a later sweep.
+- A coordinator still busy at the sweep: nothing changes, no wake raised; `active_job` keeps naming the finished job and the jobs stay DONE for a later sweep or for a `collect-job` in the busy wake.
 - The first move of a job-done wake without `landing` is `collect-job <file>`: it applies every finished payload to the working tree and consumes the jobs; the wake's settle writes go on top, and `commit-doc` lands both as one commit. Never reason about a document that does not yet contain the work.
 
 **A landing that could not finish.** `collect-job` exits non-zero, its summary carries `unfinished`, `unconsumed` or `failed`, or `job_markers.active_job` names a job in a terminal state: read `${CLAUDE_PLUGIN_ROOT}/references/lazy-review.landing-playbook.md` before committing anything; never commit such a landing as complete.
@@ -304,13 +305,15 @@ The ladder is the coordinator's own reasoning; key names, phase tokens and gestu
 
 - An `empty` wake is an ordinary job-done wake whose landing changes no bytes; the ladder reads it like any other.
 - A DONE job reporting `error`, and a died job, are left as found — not landed, not consumed, `active_job` not cleared, no wake raised — so no job-done wake comes (an `error` belongs to the pump's retry ladder until spent).
-- A wake reading an `active_job` in `job_markers` whose job sits in a terminal state: decide — re-dispatch the same turn, escalate to the operator, or drop the turn and clear the marker. Deciding is mandatory: an uncleared marker never wakes on job-done again; a dead job never counts as having spoken.
+- An `active_job` naming a job that is DONE with an outcome other than `error` and not consumed is not stuck: it is finished work waiting to be collected. The wake's first move is `collect-job <file>` before deciding anything, exactly as in a job-done wake, with `--also` for every landed path at `commit-doc`.
+- `dispatch-writer` refuses a main or `--repair` turn while the same expert's job on the document is in flight or finished and uncollected: exit 2 with `held_job` and `held_status`. On `done` run `collect-job <file>` and decide from what landed; on `pending` dispatch nothing for that turn and wait for the job-done wake. Never retry the dispatch.
+- A wake reading an `active_job` in `job_markers` whose job sits in any other terminal state: decide — re-dispatch the same turn, escalate to the operator, or drop the turn and clear the marker. Deciding is mandatory: an uncleared marker never wakes on job-done again; a dead job never counts as having spoken.
 - Read the stuck job's `response.json` before deciding: a job the sandbox blocked is the operator's (`${CLAUDE_PLUGIN_ROOT}/references/lazy-review.landing-playbook.md`).
 - The sandbox-blocked question, recognised by its two options' meanings in any language (the path is granted, run the turn again / drop the turn): the turn is dispatched again only on the operator's tick of the first; a wake that finds it unanswered dispatches nothing for the turn.
 
 **The operator wins over an in-flight pass.** The operator committed to the document after a job was dispatched: discard the pass — consume the stale jobs so they cannot re-fire — and re-plan against what the operator now says. For a main writer `collect-job` does this itself and reports it as a `failed` entry with `stale: true` (`${CLAUDE_PLUGIN_ROOT}/references/lazy-review.landing-playbook.md`, "A stale main answer").
 
-**Selective respawn.** In the terminal phase, an operator commit touched one terminal's owned section: re-dispatch only that terminal. The phase stays `terminals`; the validator barrier does not re-open.
+**Selective respawn.** In the terminal phase, an operator commit touched one terminal's owned section — a tick on its question included: re-dispatch only that terminal. The phase stays `terminals`; the validator barrier does not re-open. Such a wake never goes to finalize: the writer's round folds the tick first, and the finalize verb refuses a terminal section that still holds a ticked question.
 
 **Cancelling.** A turn overtaken by an operator edit or an answer: cancel it with `cancel-job` and clear `active_job` with `mark-job <file> writer --clear` in the same wake.
 

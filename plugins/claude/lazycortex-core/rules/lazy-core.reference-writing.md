@@ -92,7 +92,7 @@ Filenames, paths, slash-commands, and code references mentioned in the body must
 
 Protocols are versioned by filename: incompatible changes ship as a new file (e.g. `lazy-review.doc-review-v2-protocol.md`); the old file stays until consumers migrate. No version number is embedded in the reference key (`<plugin>:<name>`). Schema and contract docs are edited in place for clarifications; for incompatible meta-spec changes, ship a new contract file with a `-v2` suffix.
 
-The `version:` frontmatter field on protocols is the **protocol's own** version (per `lazy-core.expert-protocols-contract.md § 5`), independent of the plugin's `plugin.json` version.
+The `version:` frontmatter field on protocols is the **protocol's own** version (per `lazy-core.expert-protocols-contract.md § 6`), independent of the plugin's `plugin.json` version. It rises by 1 with every change to what the exchange carries, compatible or not.
 
 ## 7. Filename format
 

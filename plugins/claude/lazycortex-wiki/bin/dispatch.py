@@ -178,6 +178,7 @@ class CoreDispatch:
   _CMD_COLLECT   = "collect-job"
   _CMD_CONSUME   = "consume-job"
   _CMD_RETIRE    = "retire-jobs"
+  _CMD_CANCEL    = "cancel-job"
 
   # `list-jobs` flags, the `{expert, job_id}` body keys `collect-job` / `consume-job` read, and the
   # `{expert, dedup_key}` body `retire-jobs` reads.
@@ -193,6 +194,10 @@ class CoreDispatch:
   _ARG_WITH_DEDUP_KEY = "--with-dedup-key"
   _JOB_STATUS         = "status"
   _STATUS_QUEUED      = "queued"
+  # The statuses of a job that has not finished: queued, or claimed and running.
+  _UNFINISHED_STATUSES = frozenset({ _STATUS_QUEUED, "active" })
+  # The `cancel-job` answer field saying whether core cancelled the job.
+  _JOB_CANCELLED       = "cancelled"
 
   # Environment variable name core reads to locate the repo.
   _ENV_REPO_ROOT = "LAZY_REPO_ROOT"
@@ -1032,6 +1037,87 @@ class CoreDispatch:
       held = entry.get(self._JOB_DEDUP_KEY)
       keys.update(key for key in ( held if isinstance(held, list) else [ held ] ) if isinstance(key, str))
     return keys
+
+  # ------------------------------------------------------------------
+  def cancel_scope_jobs(self, *, repo: Path, scope_id: str) -> list[str]:
+    """
+    Cancel every curator job of one scope that has not finished yet.
+
+    Guarantees:
+      - Every curator job that is queued or active and whose request names the scope is cancelled through core.
+        Jobs of other scopes, finished jobs, and jobs whose request cannot be read or names no scope are never
+        cancelled.
+      - The returned ids are those of the cancelled jobs, in the order core lists them.
+
+    Notes:
+      - Each cancellation is a separate call to core; when one fails, the jobs cancelled before it stay cancelled.
+
+    Args:
+      repo: Absolute path to the repository root.
+      scope_id: The scope whose jobs are cancelled.
+
+    Returns:
+      The ids of the cancelled jobs, in the order core lists them.
+
+    Raises:
+      RuntimeError: When a core subprocess exits non-zero.
+      json.JSONDecodeError: When a core subprocess stdout is not valid JSON.
+      UnicodeDecodeError: When a core subprocess stdout is not valid UTF-8 text.
+    """
+
+    # Contract:
+    # Every curator job that is queued or active and whose request names the scope is cancelled through core. Jobs
+    # of other scopes, finished jobs, and jobs whose request cannot be read or names no scope are NEVER cancelled.
+
+    # Contract:
+    # The returned ids are those of the cancelled jobs, in the order core lists them.
+
+    # Domain(wiki.scope):
+    # # A removed scope takes its waiting curation with it
+    # Removing a scope means the wiki stops touching its documents. Curation already waiting in the queue for
+    # that scope, or running at that moment, is called off, so nothing is written into documents that no scope
+    # covers any more. Curation of the other scopes, and curation that has already finished, stays as it is.
+
+    listing = self._run_core([ self._CMD_LIST_JOBS, self._ARG_EXPERT, self.EXPERT_NAME, self._ARG_CWD, str(repo) ],
+                             {}, repo)
+
+    # the scope's unfinished jobs: core lists each with its id, its directory and its status
+    targets = [
+      entry[self._JOB_ID]
+      for entry in ( listing if isinstance(listing, list) else [] )
+      if isinstance(entry, dict) and entry.get(self._JOB_STATUS) in self._UNFINISHED_STATUSES
+      and isinstance(entry.get(self._JOB_ID), str) and isinstance(entry.get(self._JOB_PATH), str)
+      and self._read_request_scope(Path(entry[self._JOB_PATH])) == scope_id
+    ]
+
+    # a job counts as cancelled only when core says so: one that finished meanwhile is left as it ended
+    return [
+      job_id for job_id in targets
+      if self._call_core(self._CMD_CANCEL, { self._JOB_EXPERT: self.EXPERT_NAME, self._JOB_ID: job_id }, repo)
+      .get(self._JOB_CANCELLED) is True
+    ]
+
+  # ------------------------------------------------------------------
+  def _read_request_scope(self, job_dir: Path) -> str | None:
+    """
+    Return the scope a job's request names.
+
+    Args:
+      job_dir: The job's directory.
+
+    Returns:
+      The request's scope id, or `None` when the request is missing, unreadable, not an object or names no scope.
+    """
+
+    # an unreadable request names no scope
+    try:
+      request = json.loads((job_dir / self._BLOCK_REQUEST_FILE).read_text(encoding = _ENCODING))
+    except ( OSError, ValueError ):
+      return None
+
+    # only a string scope id counts
+    scope_id = request.get(self._PAYLOAD_SCOPE_ID) if isinstance(request, dict) else None
+    return scope_id if isinstance(scope_id, str) else None
 
   # ------------------------------------------------------------------
   def query_job_dir(self, *, repo: Path, expert: str, job_id: str) -> Path | None:

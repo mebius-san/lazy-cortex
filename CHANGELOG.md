@@ -4,6 +4,16 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 
 ## lazycortex-core
 
+### 16.0.0 — 2026-12-20 UTC
+
+- **Breaking:** Core no longer keeps a commit journal. The `lazy-log.commit-recorder` hook is gone, and the history agents `lazy-log.recall`, `lazy-log.summary` and `lazy-log.timeline` now read the run logs under `.logs/claude/` and git instead. After updating, `/lazy-core.setup` applies migration step 005, which deletes `.logs/commits.jsonl` and `.logs/commits.jsonl.lock` from your repository. Every other file under `.logs/` stays.
+- Incidents now carry one of four severities: info, warn, error or crit. Every writer sets the severity, and older events get one derived. Open-incident gauges are labelled with it, and the runtime dashboard shows it as a coloured column. An inbox quarantine counts as info, and a failed supervisor unit reload counts as crit.
+- Inbox quarantine now splits into `errors` and `duplicates` subfolders. Duplicates get their own outcome and are purged after 30 days.
+- Expert jobs no longer end a turn while their subagents are still running.
+- A job whose input file a commit removed is now cancelled instead of failed.
+- When a command chain kept an excluded command sandboxed, the job is now told to run that command alone.
+- A session whose launch macOS quarantine holds is now stopped and recorded in the error ledger.
+
 ### 15.1.1 — 2026-12-18 UTC
 
 - An expert's `plugins` list now keeps a listed plugin from any publisher, and reports a plugin its job cannot load instead of failing silently.
@@ -986,6 +996,12 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 
 ## lazycortex-specs
 
+### 21.0.0 — 2026-12-20 UTC
+
+- **Breaking:** Assets that an earlier version created from a `create` proposal as bare status notes are repaired on disk. Each one gets a link to the document its proposal came from, in `spec_source_requests` and `## Source requests`, and its coordinator is woken to fill in `# Summary` and `# Status brief`. Run `/lazy-core.setup` to apply it.
+- An asset made from a `create` proposal now links its source document and opens `# Summary` with the proposal's description. Its coordinator is woken after the commit, also across products, so the asset no longer stays an empty folder.
+- The routing option you tick on a request now becomes the routing-decision line that apply runs. A rejected request re-opens by its hint.
+
 ### 20.0.0 — 2026-12-18 UTC
 
 - **Breaking:** Releases no longer deploy. A product's `release.deploy` and `release.test` settings and the `Deploy staging` gate rows in release notes are removed, because `Publish` deploys nothing and the tester always works on a local instance. `/lazy-core.setup` removes them from `.claude/lazy.settings.json`, from the local overlay `.claude/lazy.settings.local.json` and from release status notes.
@@ -1612,6 +1628,10 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 
 ## lazycortex-obsidian
 
+### 7.1.1 — 2026-12-20 UTC
+
+- Fixed parallel Obsidian plugin installs failing with `FileNotFoundError`. Installs in different repositories shared one temporary file in the bundle cache and removed each other's files. Each write now uses its own temporary file.
+
 ### 7.1.0 — 2026-12-09 UTC
 
 - The icon-map merge is now three-way. It compares your map and the shipped template against a snapshot of the template your map was last merged from. A value only the template changed is taken, and a key the template dropped that you never touched is removed. You are asked only about keys both sides changed. A map with no snapshot yet merges the old two-way way and gets its snapshot once the merged map is in place.
@@ -2064,6 +2084,11 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 
 ## lazycortex-review
 
+### 6.17.10 — 2026-12-20 UTC
+
+- Finalizing a document is now refused while a terminal section still holds a ticked question that its writer has not yet folded in, so answered questions are no longer lost at close-out.
+- A second writer job is no longer dispatched for a document while the same expert's earlier job is still pending or finished but uncollected. The refusal names the held job and its status, which prevents double-dispatched writer turns.
+
 ### 6.17.9 — 2026-12-18 UTC
 
 - A validator of a class that allows it can now say the document under review is right and its own document is wrong. The review then closes as `sent-to-source`, and only the sections of the validators that said so stay. A class turns this on with `source_verdicts: true`. A malformed verdict retires the job with a reason naming the field.
@@ -2424,6 +2449,11 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 - Initial scaffold. Unattended doc-review dispatcher — routes documents to specialist agents (shell or MCP) round-by-round; consumer plugins use the public API (rule + 4 verb skills).
 
 ## lazycortex-observe
+
+### 2.6.0 — 2026-12-20 UTC
+
+- The runtime dashboard now shows a severity column (info, warn, error, crit) in the open-incidents table, and the open-incident gauges carry a severity label.
+- The runtime dashboard now lists every running daemon, paused ones included. Before, a paused daemon exposed no routine metrics and dropped out of every panel.
 
 ### 2.5.1 — 2026-12-10 UTC
 
@@ -2957,6 +2987,12 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 
 ## lazycortex-python
 
+### 10.0.1 — 2026-12-20 UTC
+
+- Extension-less scripts with a Python shebang are now treated as Python files by the review scope and the changed-files detection, so they get checked and reviewed like any `.py` file.
+- The settings helper, the venv import probe and the install refresh calls now run under a timeout. An overrun fails with a clear message instead of hanging.
+- Helper scripts no longer write Python bytecode (`__pycache__`) beside the plugin's own sources.
+
 ### 10.0.0 — 2026-12-17 UTC
 
 - **Breaking:** The update deletes every stray `__pycache__` directory in your project tree. These are directories left by Python runs without a bytecode prefix, and they would now fail `chk-py all`. Bytecode is rebuilt on demand, so no project content is lost. Directories under the venv, `.git`, `node_modules`, git-ignored directories and your exclude paths stay. `/lazy-core.setup` applies this.
@@ -3370,6 +3406,11 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 
 ## lazycortex-wiki
 
+### 5.5.1 — 2026-12-20 UTC
+
+- Removing a wiki scope now cancels its queued curator jobs. Jobs of a removed scope are also refused when claimed and when applied, so they no longer run against a scope that is gone.
+- A terms skip fragment that stands only where no link would be placed no longer refuses the operation. Examples are a foreign protected section, a heading, a code span, or a link that stays.
+
 ### 5.5.0 — 2026-12-17 UTC
 
 - The wiki can now be turned off by removing its last scope. With no scope left, the doctor only cleans up and no longer fails.
@@ -3746,6 +3787,11 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 - Fixed wiki curator commits using the wrong author identity: the agent's commit step now explicitly instructs the curator not to pass `--author`, relying on the `GIT_AUTHOR_NAME`/`GIT_AUTHOR_EMAIL` env vars the pump already sets.
 
 ## lazycortex-js
+
+### 1.2.1 — 2026-12-20 UTC
+
+- Install and settings helpers no longer hang. The settings reader, the venv import probe and the install refresh calls now run under a timeout, and an overrun fails with a clear message.
+- Helper scripts and the checker no longer write Python bytecode (`__pycache__`) beside the plugin's own sources.
 
 ### 1.2.0 — 2026-12-17 UTC
 

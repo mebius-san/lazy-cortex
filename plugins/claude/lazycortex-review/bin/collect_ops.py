@@ -2411,9 +2411,10 @@ def collect_tick(repo: Path) -> dict:
     - A document counted in `continued`, and a document named in `error` because its landing was left uncommitted,
       never gets a wake raised and never gets a coordinator dispatched by the sweep.
     - A document whose coordinator job is still live never gets a wake raised and never gets a coordinator
-      dispatched: only its `active_job` marker is cleared. It is counted in `files` but not in `dispatched`, and its
-      jobs stay DONE, so the first sweep after that coordinator job has finished, died or been cancelled dispatches
-      them. A document whose job-marker sidecar cannot be read at that check is named in `error`, with no wake
+      dispatched, and its `active_job` marker is not cleared: it keeps naming the finished job. It is counted in
+      `files` but not in `dispatched`, and its jobs stay DONE, so the first sweep after that coordinator job has
+      finished, died or been cancelled dispatches them, unless a `collect-job` in the coordinator's wake has landed
+      them first. A document whose job-marker sidecar cannot be read at that check is named in `error`, with no wake
       raised and no coordinator dispatched.
     - A document whose dispatch raises is logged to stderr and named in the summary's `error`. The failed dispatch
       consumes no job: every finished job the sweep did not land stays finished, so a future sweep meets the
@@ -2435,8 +2436,8 @@ def collect_tick(repo: Path) -> dict:
       text, not JSON, or not a JSON object) is named in the summary's `error`, and the sweep never consumes it. The
       document is counted. When no coordinator job is live for it, its wake is raised and it is handed to the
       coordinator as finished work, and the landing that follows retires the bundle and reports it as failed, after
-      which no sweep names it. While a coordinator job is live for it, no wake is raised and nothing is dispatched:
-      only its `active_job` marker is cleared, and the hand-over happens on a later sweep. A `response.json` that
+      which no sweep names it. While a coordinator job is live for it, no wake is raised, nothing is dispatched and
+      its `active_job` marker is left as it is, and the hand-over happens on a later sweep. A `response.json` that
       merely cannot be read right now (reading raises `OSError`) is not handed over and not consumed; such a bundle
       is named in `error` on every sweep.
     - A finished bundle is handed over only when the landing will be able to read it. When a result file that an
@@ -2682,9 +2683,11 @@ def collect_tick(repo: Path) -> dict:
         # the sweep's `error`, and the sweep NEVER consumes it. The document is counted in the sweep's `files`.
         # When no coordinator job is live for the document, its wake is raised and the coordinator is handed
         # the work as finished; the landing that follows retires the bundle and reports it as failed, after
-        # which no sweep names it. While a coordinator job is live for the document, no wake is raised and no
-        # coordinator is dispatched: only the document's `active_job` marker is cleared, and the hand-over
+        # which no sweep names it. While a coordinator job is live for the document, no wake is raised, no
+        # coordinator is dispatched and the document's `active_job` marker is left as it is; the hand-over
         # happens on a later sweep, once that coordinator job has finished, died or been cancelled.
+
+        # Contract:
         # A `response.json` that merely cannot be read right now (reading raises `OSError`) MUST NOT be handed
         # over and MUST NOT be consumed: such a bundle is named in `error` on every sweep.
 
@@ -2745,24 +2748,28 @@ def collect_tick(repo: Path) -> dict:
 
       # Contract:
       # A document whose coordinator job is still live NEVER gets a wake raised and NEVER gets a coordinator
-      # dispatched: only its `active_job` marker is cleared. It is counted in `files` but not in `dispatched`, and
-      # its jobs stay DONE, so the first sweep after that coordinator job has finished, died or been cancelled
-      # dispatches them.
-      # A document whose job-marker sidecar cannot be read at that check (the check raises `OSError`) is named in
-      # `error`, with no wake raised and no coordinator dispatched.
+      # dispatched, and its `active_job` marker is NOT cleared: it keeps naming the finished job. It is counted in
+      # `files` but not in `dispatched`, and its jobs stay DONE, so the first sweep after that coordinator job has
+      # finished, died or been cancelled dispatches them, unless a `collect-job` in the coordinator's wake has
+      # landed them first.
+
+      # Contract:
+      # A document whose job-marker sidecar cannot be read when the sweep checks for a live coordinator job is named
+      # in `error`, with no wake raised and no coordinator dispatched.
 
       # Domain(review.jobs):
       # # A busy coordinator gets no wake
       # While a coordinator is already working on a document, the sweep raises no wake for that document's
-      # finished work and queues no further coordinator; it only clears the writer's in-flight marker.
-      # The finished work stays waiting, and the first sweep after the coordinator finishes, or dies, hands it
-      # over. A wake raised now would outlive the coordinator, which may take the work in its own turn, and
-      # would later fire a second coordinator turn with nothing left to take.
+      # finished work, queues no further coordinator, and leaves the writer's in-flight marker naming the
+      # finished job, so the next wake sees work waiting to be collected and not a free turn: a cleared marker
+      # would let a second job of that writer start while the finished one is still uncollected. The finished work
+      # stays waiting, and the first sweep after the coordinator finishes, or dies, hands it over. A wake raised
+      # now would outlive the coordinator, which may take the work in its own turn, and would later fire a second
+      # coordinator turn with nothing left to take.
 
-      # a busy coordinator keeps the turn: only the writer marker is cleared, and the finished jobs wait for the
-      # sweep after it is done
+      # a busy coordinator keeps the turn: nothing is written, the writer marker keeps naming the finished job,
+      # and the finished jobs wait for the sweep after it is done or for a landing in its wake
       if _coordinator_dispatch.query_live_coordinator(repo, doc):
-        _job_markers.update(repo, doc, { JobMarker.ACTIVE_JOB: None })
         continue
 
       # Contract:

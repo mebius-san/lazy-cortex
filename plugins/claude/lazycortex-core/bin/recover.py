@@ -31,7 +31,7 @@ import runtime_state  # pylint: disable=import-error
 from runtime_daemon import check_working_tree  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 from constants import (  # pylint: disable=import-error
-  HaltKey, HaltReason, IncidentActor, IncidentKey, IncidentKind, IncidentPhase,
+  HaltKey, HaltReason, IncidentActor, IncidentKey, IncidentKind, IncidentPhase, IncidentSeverity,
   IncidentResolution, JobArtifact, JobFile, JobIODir, JobMarker, RecoverMode,
 )
 
@@ -919,7 +919,8 @@ def clear_dead_job(jdir: Path) -> None:
   # waiver: inline numeric literal (parents-index depth), not a domain constant
   error_ledger.record(jdir.parents[3], {
     IncidentKey.INCIDENT: f"job:{jdir.parent.name}/{jdir.name}", IncidentKey.PHASE: IncidentPhase.TRIAGED,
-    IncidentKey.KIND: IncidentKind.JOB_DEAD, IncidentKey.CAUSE: "retry", IncidentKey.ACTOR: IncidentActor.DOCTOR,
+    IncidentKey.KIND: IncidentKind.JOB_DEAD, IncidentKey.CAUSE: "retry", IncidentKey.SEVERITY: IncidentSeverity.CRIT,
+    IncidentKey.ACTOR: IncidentActor.DOCTOR,
     IncidentKey.EXPERT: jdir.parent.name, IncidentKey.JOB_ID: jdir.name,
   })
 
@@ -943,7 +944,7 @@ def permanent_fail(jdir: Path, diagnosis: dict) -> None:
   error_ledger.record(jdir.parents[3], {
     IncidentKey.INCIDENT: f"job:{jdir.parent.name}/{jdir.name}", IncidentKey.PHASE: IncidentPhase.TRIAGED,
     IncidentKey.KIND: IncidentKind.JOB_DEAD, IncidentKey.CAUSE: "permanent_fail",
-    IncidentKey.ACTOR: IncidentActor.DOCTOR,
+    IncidentKey.SEVERITY: IncidentSeverity.CRIT, IncidentKey.ACTOR: IncidentActor.DOCTOR,
     IncidentKey.EXPERT: jdir.parent.name, IncidentKey.JOB_ID: jdir.name,
     IncidentKey.REFS: { "diagnosis_json": str(jdir / JobArtifact.DIAGNOSIS_JSON) },
   })

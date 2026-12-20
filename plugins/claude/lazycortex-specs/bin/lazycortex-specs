@@ -44,6 +44,7 @@ _SUB_NOTE_CHECK = "note-check"
 _SUB_RULE_COPIES = "rule-copies"
 _SUB_NOTE_HISTORY = "note-history"
 _SUB_QUESTION_CLEAR_TICKS = "question-clear-ticks"
+_SUB_ROUTING_FOLD = "routing-fold"
 _SUB_CATALOG_NOTE = "catalog-note"
 _SUB_MARK_JOB = "mark-job"
 _SUB_UPSTREAM_TICK = "upstream-tick"
@@ -110,6 +111,8 @@ _SUB_MIGRATE_DEFECT_CHOICES = "migrate-defect-choices"
 _SUB_MIGRATE_DEFECT_LINKS = "migrate-defect-links"
 _SUB_ATTACHMENT_PLACE = "attachment-place"
 _SUB_MIGRATE_ATTACHMENT_FOLDERS = "migrate-attachment-folders"
+_SUB_MATERIALIZE_PROPOSAL = "materialize-proposal"
+_SUB_MIGRATE_PROPOSAL_SOURCES = "migrate-proposal-sources"
 # waiver: usage string -- help text printed to stderr; not a domain constant
 _USAGE = (
     "usage: lazycortex-specs <subcommand> [args...]\n"
@@ -152,6 +155,8 @@ _USAGE = (
     "                                  append one line under today's day group of `# History` (no commit)\n"
     "  question-clear-ticks <note>    clear the contradicting ticks of the note's own questions, with a line under\n"
     "                                  each saying why (no commit)\n"
+    "  routing-fold <request> [--section-out <file>]\n"
+    "                                  fold the ticked routing answers into the routing-decision block (no commit)\n"
     "  catalog-note backfill (<product> | --root) [--cwd DIR]\n"
     "                                  bring a product's or the catalog root's level note up to schema\n"
     "  mark-job <asset_note> coordinator|active|wake <value>|--clear [--repo DIR]\n"
@@ -360,6 +365,14 @@ _USAGE = (
     "                                  move every flat non-markdown attachment of the catalog into its owner's\n"
     "                                  attachment folder and rewrite the links to it (no commit); --check exits\n"
     "                                  0 when a file would move, 1 when none would\n"
+    "  materialize-proposal <product> <type> <slug> --source <doc> --summary <text> [--path <dir>]\n"
+    "                       [--today YYYY-MM-DD] [--cwd DIR]\n"
+    "                                  create an asset from an expert's proposal: its note alone, linked to the\n"
+    "                                  proposal's document, its summary written; commit, then wake its coordinator\n"
+    "  migrate-proposal-sources [--dry-run | --check] [--cwd DIR]\n"
+    "                                  link every bare asset materialized from a proposal to the document that\n"
+    "                                  links it, commit, then wake their coordinators; --check exits 0 when an\n"
+    "                                  asset would be linked, 1 when none would, 2 on failure\n"
     "  cancel-sweep [--dry-run | --check] [--cwd DIR]\n"
     "                                  apply the cancel cascade to cancelled assets whose documents an earlier\n"
     "                                  version left behind, one commit per asset; --check exits 0 when an asset\n"
@@ -398,6 +411,7 @@ _ROUTES: dict[str, tuple[str, str]] = {
     _SUB_RULE_COPIES: ( "rule_copies", "main" ),
     _SUB_NOTE_HISTORY: ( "note_ops", "main_history" ),
     _SUB_QUESTION_CLEAR_TICKS: ( "note_ops", "main_clear_ticks" ),
+    _SUB_ROUTING_FOLD: ( "routing_fold", _MAIN ),
     _SUB_CATALOG_NOTE: ( "catalog_note", _MAIN ),
     _SUB_MARK_JOB: ( "spec_job_markers", _MAIN ),
     _SUB_UPSTREAM_TICK: ( "upstream_tick", _MAIN ),
@@ -464,6 +478,8 @@ _ROUTES: dict[str, tuple[str, str]] = {
     _SUB_MIGRATE_DEFECT_LINKS: ( "defect_links_migrate", _MAIN ),
     _SUB_ATTACHMENT_PLACE: ( "land_result", "main_attachment_place" ),
     _SUB_MIGRATE_ATTACHMENT_FOLDERS: ( "attachment_folders_migrate", _MAIN ),
+    _SUB_MATERIALIZE_PROPOSAL: ( "proposal_assets", "main_materialize" ),
+    _SUB_MIGRATE_PROPOSAL_SOURCES: ( "proposal_assets", "main_migrate" ),
 }
 
 

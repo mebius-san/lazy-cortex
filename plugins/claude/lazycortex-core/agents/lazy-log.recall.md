@@ -33,9 +33,8 @@ A natural-language query, e.g.:
 ## Sources (in priority order)
 
 1. **`.logs/claude/**/*.md`** — run logs of the artifacts that opt into logging. Each has `git_sha` in frontmatter.
-2. **`.logs/commits.jsonl`** — raw commit metadata, one JSON row per commit (`sha`, `date`, `author`, `branch`, `subject`, `body`, `files`, `insertions`, `deletions`); the commit message is split across `subject` and `body` — search both.
-3. **Git log** — `git log --all --grep "<keywords>" --format="%H %cI %s"` for message search, and `git log --all -S "<keywords>"` for diff content search.
-4. **Memory files** — `~/.claude/projects/<project-key>/memory/*.md`. Project-key format: the project's absolute path with every `/` replaced by `-` (e.g., `/Users/<user>/<path>/<to>/<repo>` → `-Users-<user>-<path>-<to>-<repo>`).
+2. **Git log** — `git log --all --grep "<keywords>" --format="%H %cI %s"` for message search, and `git log --all -S "<keywords>"` for diff content search.
+3. **Memory files** — `~/.claude/projects/<project-key>/memory/*.md`. Project-key format: the project's absolute path with every `/` replaced by `-` (e.g., `/Users/<user>/<path>/<to>/<repo>` → `-Users-<user>-<path>-<to>-<repo>`).
 
 ## Process
 
@@ -46,7 +45,7 @@ A natural-language query, e.g.:
 3. **Rank matches**:
    - Tier 1 (strongest): multiple keywords match on the same line/entry in a run log's `## Actions` or `## Result`
    - Tier 2: single keyword match in functional prose (run log result)
-   - Tier 3: match in commit messages or raw commit metadata
+   - Tier 3: match in commit messages
    - Tier 4: match in git diff content only (no message match)
    - Tier 5: match in memory files
 

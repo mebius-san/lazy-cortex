@@ -1023,7 +1023,8 @@ class Check11Venv:
     Return `True` iff every required tool binary is executable and every required pytest plugin imports.
 
     Returns:
-      `True` when all probes pass, `False` on the first failure.
+      `True` when all probes pass, `False` on the first failure, an import probe that does not finish within
+      `SUBPROCESS_TIMEOUT` included.
     """
     for tool in self.TOOLS:
       bin_path = venv / "bin" / tool
@@ -1035,11 +1036,17 @@ class Check11Venv:
     if not python_bin.exists() or not os.access(python_bin, os.X_OK):
       return False
     import_stmt = f"import {', '.join(self.PLUGINS)}"
-    probe = subprocess.run(
-      [str(python_bin), "-c", import_stmt],
-      capture_output = True,
-      check = False,
-    )
+
+    # guard: a probe that does not finish in time counts as a failed import
+    try:
+      probe = subprocess.run(
+        [str(python_bin), "-c", import_stmt],
+        capture_output = True,
+        check = False,
+        timeout = SUBPROCESS_TIMEOUT,
+      )
+    except subprocess.TimeoutExpired:
+      return False
     return probe.returncode == 0
 
   @staticmethod

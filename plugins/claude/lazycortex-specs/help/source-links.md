@@ -1,7 +1,7 @@
 ---
 chapter_type: block
 summary: "Build root links from spec documents to the product's code files and resolve product dependencies, so every spec link opens the file it names."
-last_regen: 2026-12-17
+last_regen: 2026-12-20
 diagram_spec:
   anchor: "How the two skills compose"
   request: "Show how lazy-spec.source-url and lazy-spec.resolve-dependency work: lazy-spec.source-url takes a repo-relative path, returns a root link [name](/path) for a file or the backticked path for a folder; lazy-spec.resolve-dependency classifies an entry as product or external, reads the product record from lazy.settings.json[products] for a product entry and returns a spec wikilink, and returns the spec_url and dev_url of an external entry as-is. Output is a link or a dep record."
@@ -16,6 +16,8 @@ surface_sha: fbacc766d14ab45991b66e74896152a2ba4258a163a6533201b6488bd477f0e1
 A product's code lives in the same repository as its spec catalog, so a spec document links to code with a plain in-repo link written from the repository root: `[flip_gate.py](/plugins/claude/lazycortex-specs/bin/flip_gate.py)`. Obsidian opens such a link to a code or markdown file directly. The source-links block keeps every emitter on that one form through two small primitives.
 
 `/lazy-spec.source-url` builds the link: give it a repo-relative path without a leading slash (a path ending in `/`, or one that is a directory in the working tree, counts as a folder) and it returns `[<basename>](/<path>)` for a file, or the path in backticks for a folder. `/lazy-spec.resolve-dependency` turns one entry of a product's `dependencies` array — another product, or an external tool — into a record with a spec link and, for an external tool, its source URL.
+
+Neither skill is meant to be typed on its own. Every `spec.*` skill and agent that writes a code link calls `/lazy-spec.source-url`, and `/lazy-spec.product-config` calls `/lazy-spec.resolve-dependency` for each dependency entry. You meet their output in your spec documents and in the wizard's questions.
 
 ## When you'd use this
 

@@ -1,7 +1,7 @@
 ---
 chapter_type: walkthrough
 summary: From a clean checkout to your first dashboard panel — install the runtime daemon with metrics enabled, produce traffic, install the shipper, verify the pipeline.
-last_regen: 2026-12-06
+last_regen: 2026-12-20
 diagram_spec:
   - anchor: "Install and enable metrics"
     request: "Sequence diagram: operator → lazy-core.install installs the runtime layer (.experts/, expert registry, routines), auto-registers any expert candidates found and seeds daemon.enabled=false silently, asking nothing about the daemon; operator then runs lazy-core.daemon-setup, which asks whether to enable the daemon (yes, writes daemon.enabled=true), asks whether this checkout drives it (yes, maps this host to this checkout in run_here), checks the inbox ownership guard, installs the launchd or systemd supervisor, then asks whether to enable the Prometheus metrics endpoint for this checkout, operator says yes, the skill allocates a free port sequentially from 9464, writes enabled+repo_label into the tracked lazy.settings.json and the allocated port into this checkout's gitignored local overlay, and regenerates the scrape-targets file."
@@ -18,8 +18,8 @@ source_skills:
   - lazy-expert.dispatch-job
   - lazy-observe.install
   - lazy-observe.audit
-source_sha: a3a858a536b82e40462fd1e23d64406f23ef511a
-surface_sha: e99a392a4d8edd69acf8ef32f9f8257a41a37f45627f207927f2eaf9ac970ae0
+source_sha: aba943eba2390adadf328d9e1a85eb47cd0e1f8e
+surface_sha: 58e680c22c038acfd4fbfd115446a8d82fb36798d743322e765d24702b7414fa
 ---
 # Ship your first runtime metric to a self-hosted Prometheus stack
 
@@ -37,19 +37,21 @@ You have a fresh checkout. You want runtime metrics from this repo flowing into 
 
 ### Step 1 — Install lazycortex-core, then enable the daemon and metrics
 
-Run `/lazy-core.install` first. It installs the runtime layer whole — `.experts/`, the expert registry, every built-in routine — and asks nothing about a daemon: on a repo with no runtime config yet it seeds `daemon.enabled` as `false` silently. Expert registration asks no questions either: the skill silently registers every candidate it finds carrying `expert_protocol:` frontmatter, plus one built-in candidate it always adds regardless of scan results — `lazy-runtime.doctor`, the runtime doctor expert (dispatched only by its own hourly health-check tick, not something you invoke manually for traffic).
+Run `/lazy-core.install` first. It installs the runtime layer whole — `.experts/`, the expert registry, every built-in routine — and asks nothing about a daemon: on a repo with no runtime config yet it seeds `daemon.enabled` as `false` silently. Expert registration asks no questions either: the skill silently registers every candidate it finds carrying `expert_protocol:` frontmatter, plus two built-in candidates it always adds regardless of scan results — the runtime doctor expert and the autocheckup expert (each is dispatched by its own routine, not something you invoke manually for traffic).
 
-A background daemon — and the metrics endpoint it serves in-process — only come from a deliberate opt-in, and that is a separate skill. Run `/lazy-core.daemon-setup`. It stops with a pointer back to `/lazy-core.install` if the runtime layer is missing, otherwise it walks its steps in order:
+A background daemon — and the metrics endpoint it serves in-process — only come from a deliberate opt-in, and that is a separate skill. Run `/lazy-core.daemon-setup`. It works through seven ordered steps and ends with a report that has one outcome line per step:
 
-1. **Daemon enabled gate.** With `daemon.enabled` at `false` it asks *"Enable a background daemon for this repo?"* Answer yes — the skill flips the flag itself.
-2. **Run-here gate.** It asks *"Drive the daemon from THIS checkout on this machine?"* Answer yes — that records `daemon.run_here` as a hostname-to-checkout map pointing at this machine and this path. The named checkout must be a git-only clone outside Dropbox (for example `~/lazy-runtime/<repo>`); the daemon refuses to start under a Dropbox folder.
-3. **Inbox ownership guard.** A read-only check that no other project on this host drives the same inbox directory. A collision stops the skill before any supervisor is installed; resolve it by pointing the other project's `daemon.run_here` elsewhere, then re-run.
-4. **Supervisor install.** It installs the platform supervisor unit (launchd on macOS, systemd on Linux) for this checkout and starts it.
-5. **Provision metrics.** Because a supervisor now runs here, the skill asks one more question: *"Enable the Prometheus `/metrics` endpoint for this checkout's daemon?"* Answer yes. It allocates a free port sequentially from `9464` (reusing this checkout's already-recorded port on any later re-run), writes `enabled` and a human-readable `repo_label` (default: the folder name) into the tracked `lazy.settings.json`, and stores the actual allocated port only in this checkout's gitignored local overlay — a port free on one machine can be taken on another, so it never travels through git. It also regenerates the host scrape-targets file. The report line for this step reads `metrics-enabled port=<port> label=<label> scrape-targets=<count>` — note the port, you need it next.
+1. **Resolve the repo.** A silent check that you are inside a git repository and that `/lazy-core.install` has already run here. If the runtime layer is missing it stops with a pointer back to `/lazy-core.install`.
+2. **Daemon enabled gate.** With `daemon.enabled` at `false` it asks *"Enable a background daemon for this repo?"* Answer yes — the skill flips the flag itself.
+3. **Run-here gate.** It asks *"Drive the daemon from THIS checkout on this machine?"* Answer yes — that records `daemon.run_here` as a hostname-to-checkout map pointing at this machine and this path. The named checkout must be a git-only clone outside Dropbox (for example `~/lazy-runtime/<repo>`); the daemon refuses to start under a Dropbox folder.
+4. **Inbox ownership guard.** A read-only check that no other project on this host drives the same inbox directory. A collision stops the skill before any supervisor is installed; resolve it by pointing the other project's `daemon.run_here` elsewhere, then re-run.
+5. **Supervisor install.** It installs the platform supervisor unit (launchd on macOS, systemd on Linux) for this checkout and starts it. Once the unit is in place, the same step silently turns off plugin auto-update in this checkout: a daemon job is a Claude Code session, and sessions update plugins on their own at start, so the lock keeps the daemon checkout on the plugin version you rolled out. It asks nothing and writes only the gitignored `.claude/settings.local.json`, so there is nothing to commit for it. The report names it as `autoupdate-locked` (or `autoupdate-already-locked` on a re-run). If the tracked `.claude/settings.json` forces auto-update back on, the report says so and you remove that setting there.
+6. **Provision metrics.** Because a supervisor now runs here, the skill asks one more question: *"Enable the Prometheus `/metrics` endpoint for this checkout's daemon?"* Answer yes. It allocates a free port sequentially from `9464` (reusing this checkout's already-recorded port on any later re-run), writes `enabled` and a human-readable `repo_label` (default: the folder name) into the tracked `lazy.settings.json`, and stores the actual allocated port only in this checkout's gitignored local overlay — a port free on one machine can be taken on another, so it never travels through git. It also regenerates the host scrape-targets file. The report line for this step reads `metrics-enabled port=<port> label=<label> scrape-targets=<count>` — note the port, you need it next.
+7. **Checks inside the daemon sandbox.** The skill runs your installed check and test commands exactly as a daemon job would, confined by this checkout's sandbox, so a missing permission shows up now instead of as a failed job later. It starts a real Claude session, spends model tokens and runs every check and test suite, so it takes minutes. It reports `checks-pass`, `checks-denied` or `checks-failed`; a denied project path is something you grant in this checkout's local settings, and the skill never writes the grant for you. With no language plugin wrappers installed it reports `no-checks`, which is fine for this walkthrough.
 
-Every answer is remembered in the tracked `lazy.settings.json`, so re-running the skill never re-asks a recorded question. The skill ends by reminding you to commit that file — it carries the daemon gates to every clone.
+Every answer is remembered in the tracked `lazy.settings.json`, so re-running the skill never re-asks a recorded question. When any step wrote that tracked file, the report ends with a reminder to commit it — it carries the daemon gates and the metrics design to every clone.
 
-The supervisor was loaded in step 4, before the metrics question was answered, and `metrics.init()` only runs once at process start — so restart the supervisor now to pick up the setting: `launchctl kickstart -k gui/$UID <label from the plist path the report named>` on macOS, or `systemctl --user restart <unit name from the report>` on Linux.
+The supervisor was loaded in step 5, before the metrics question was answered, and `metrics.init()` only runs once at process start — so restart the supervisor once the skill has finished (or while the step 7 checks run) to pick up the setting: `launchctl kickstart -k gui/$UID <label from the plist path the report named>` on macOS, or `systemctl --user restart <unit name from the report>` on Linux.
 
 Verify locally: `curl -fsS http://127.0.0.1:<port>/metrics | head` should show lines starting with `lazycortex_runtime_`. If you see nothing, re-check the daemon-setup report for the metrics step's outcome and the supervisor logs.
 
@@ -61,7 +63,7 @@ The metrics endpoint is up but every counter is zero — nothing has ticked yet.
 /lazy-expert.dispatch-job <expert-name>
 ```
 
-Where `<expert-name>` is the name of the custom expert agent that Step 1's automatic scan registered for you. The pump routine picks up the READY job within `polling_interval_sec` (default 5), runs the expert, records a `lazycortex_runtime_routine_ticks_total{routine="expert-pump",status="ok"}` increment, and writes a tokens record under `.logs/lazy-core/runtime/tokens.jsonl`.
+Where `<expert-name>` is the name of the custom expert agent that Step 1's automatic scan registered for you. The skill refuses an unregistered name, and the payload it submits must carry `kind`, `role` and `request` fields. The pump routine picks up the READY job within `polling_interval_sec` (default 5), runs the expert, records a `lazycortex_runtime_routine_ticks_total{routine="expert-pump",status="ok"}` increment, and writes a tokens record under `.logs/lazy-core/runtime/tokens.jsonl`.
 
 Re-run `curl http://127.0.0.1:<port>/metrics | grep ticks_total` — the counter should now read `1` (or higher).
 

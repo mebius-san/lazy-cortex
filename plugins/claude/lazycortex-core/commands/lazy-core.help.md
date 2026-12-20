@@ -54,7 +54,7 @@ Output the block below verbatim to the user. Do not summarize, rephrase, or add 
 - `lazy-core.autosetup` — non-interactive install-chain executor for one repo (`repo=<path>`, optional `ignore=<prefix>`): applies derivable/recorded install steps, skips question-gated ones with a `needs-interactive` report, refuses only when uncommitted work sits in a file the chain writes, and commits its own writes by explicit path. Built for cross-project rollout loops.
 - `lazy-core.autocheckup` — non-interactive checkup for one repo (`repo=<path>`, optional `ignore=<prefix>`): runs the checkup passes read-only, applies only mechanically derivable fixes, reports everything operator-owned, and commits its own fixes by explicit path under the same dirty-tree guard as autosetup.
 - `lazy-log.bullets` — drafts user-facing changelog bullet blocks from a plugin's commit range.
-- `lazy-log.recall` — searches change history across per-run log files, `.logs/commits.jsonl`, and git log; returns ranked results with git SHAs.
+- `lazy-log.recall` — searches change history across per-run log files and git log; returns ranked results with git SHAs.
 - `lazy-log.summary` — synthesises a multi-source narrative summary for a given topic or time range.
 - `lazy-log.timeline` — produces a chronological view of changes for a date range or topic.
 - `lazy-runtime.doctor` — dispatched hourly by its own routine when something looks stuck: a DEAD-marked job the pump keeps skipping, or a dirty-tree halt older than an hour. Decides retry / permanent-fail / commit on its own. Not for direct use.
@@ -76,7 +76,7 @@ Output the block below verbatim to the user. Do not summarize, rephrase, or add 
 **Documentation:**
 
 - [add-memory-to-expert](https://github.com/mebius-san/lazy-cortex/blob/main/plugins/claude/lazycortex-core/help/walkthroughs/add-memory-to-expert.md) — Opt an existing expert into the memory subsystem, dispatch jobs to accumulate runs, run the first reflect pass, and verify the expert's first durable notes land in .memory/.
-- [make-repo-public](https://github.com/mebius-san/lazy-cortex/blob/main/plugins/claude/lazycortex-core/help/walkthroughs/make-repo-public.md) — Step-by-step guide to making a repo public safely — audit, fix secrets, set your public author identity, create the waiver file, and flip GitHub visibility.
+- [make-repo-public](https://github.com/mebius-san/lazy-cortex/blob/main/plugins/claude/lazycortex-core/help/walkthroughs/make-repo-public.md) — Make a repo public safely and keep it audited: audit, fix secrets, set your public author identity, create the waiver file, flip visibility, re-audit.
 - [setup-expert](https://github.com/mebius-san/lazy-cortex/blob/main/plugins/claude/lazycortex-core/help/walkthroughs/setup-expert.md) — Add a named expert role and dispatch your first async job — keep working while the daemon runs it, then collect the result.
 - [setup-routine](https://github.com/mebius-san/lazy-cortex/blob/main/plugins/claude/lazycortex-core/help/walkthroughs/setup-routine.md) — Register a dot-namespaced periodic routine with the runtime daemon and remove it cleanly when it is no longer needed.
 - [setup-runtime](https://github.com/mebius-san/lazy-cortex/blob/main/plugins/claude/lazycortex-core/help/walkthroughs/setup-runtime.md) — Bootstrap the per-repo runtime daemon, then recover it with /lazy-runtime.recover from any of its halt reasons.

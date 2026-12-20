@@ -31,7 +31,7 @@ The protocol contract is the wire between dispatcher and expert. Anything that l
 
 **One exception — the style protocol.** A reference that carries no `kind` / `mode` enum and no request/response shape at all, but states how the output of *any* job should be written, is a legitimate protocol class despite consisting entirely of markup conventions. The core markdown protocol is the one such set today, split into parts by reader: `lazy-core.markdown-dispatcher-callouts`, `lazy-core.markdown-expert-signals`, `lazy-core.markdown-prose`, `lazy-core.markdown-edit-markers` with its per-style files (`lazy-core.markdown-registry` is read by audits and attached to no job). A part is attached the same way — routine-side or by the dispatch, in `protocols` — because the answer to "which conventions apply here" is a property of the routine's output, not of the agent. The out-of-scope clause above still binds every protocol that does define a `kind`: a wire protocol may not smuggle markup rules in alongside its field shapes.
 
-**Versioning by filename** (§ 6). Incompatible changes ship as a new file with a new name; the old file stays until all consumers migrate.
+**Versioning** (§ 6). The `version:` field rises with every change to the exchange; incompatible changes also ship as a new file with a new name, and the old file stays until all consumers migrate.
 
 ---
 
@@ -320,9 +320,11 @@ The system MUST be correct regardless of whether an individual actor honoured th
 
 ## 6. Versioning
 
-Protocols are versioned **by filename**. There is no version field, no version syntax in reference strings.
+Every protocol file carries an integer `version:` field in its frontmatter: the protocol's own version, independent of the plugin's `plugin.json` version. The reference string carries no version.
 
-- **Backward-compatible changes** (add optional field, add new `kind`, clarify prose): edit the existing file.
+- **Any change to what the exchange carries** (a field, a `kind`, a `mode`, an `outcome` value, a side-effect rule), compatible or not: raise `version:` by 1.
+- **A prose clarification that changes nothing on the wire**: `version:` stays.
+- **Backward-compatible changes** (add optional field, add new `kind`): edit the existing file.
 - **Incompatible changes** (rename a `kind`, remove a field, change `outcome` semantics): create a new file with a new name (e.g. `lazy-review.doc-review-v2-protocol.md`). The old file stays. Consumers migrate by updating routine cfg entries in `lazy.settings.json` to reference the new name.
 
 No version number is embedded in the reference string. Consumers that need the old contract keep referencing the old filename.

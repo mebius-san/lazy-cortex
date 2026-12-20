@@ -318,7 +318,8 @@ elif [ "$cmd" = "eslint" ]; then
 # never by ignoring it. Deliberately NOT part of `all`: one dispatch carries the
 # whole guideline canon, so the phase runs once per unit of work, not per edit.
 elif [ "$cmd" = "review" ]; then
-  "${LAZYCORTEX_PYTHON:-python3}" "$script_dir/js_review.py" "${mods[@]}"
+  # -B: a helper never writes its own bytecode beside the plugin sources, whatever the environment
+  "${LAZYCORTEX_PYTHON:-python3}" -B "$script_dir/js_review.py" "${mods[@]}"
 
 # WebStorm / PyCharm offline code inspections — opt-in per repo via a `"pch"` key in
 # package.json's `"lazy-js"` object. pch spins up a headless IDE (minutes) and needs the IDE
@@ -337,7 +338,8 @@ elif [ "$cmd" = "pch" ]; then
   else
     ensure_modules
     for mod in "${mods[@]}"; do
-      "${LAZYCORTEX_PYTHON:-python3}" "$script_dir/js_pch.py" "$mod"
+      # -B: a helper never writes its own bytecode beside the plugin sources, whatever the environment
+      "${LAZYCORTEX_PYTHON:-python3}" -B "$script_dir/js_pch.py" "$mod"
     done
   fi
 

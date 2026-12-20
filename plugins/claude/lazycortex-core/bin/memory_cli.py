@@ -122,6 +122,14 @@ def is_persona(repo: Path, expert: str) -> bool:
   An expert whose agent declares `aspects: false` is not persona even when its entry lists the
   persona aspect, because the runtime leaves that aspect out of its jobs.
 
+  Guarantees:
+    - An expert whose agent declares `aspects: false` is never persona, even when its entry lists
+      the persona aspect.
+    - An expert whose entry does not list the persona aspect is never persona, whatever its agent
+      declares.
+    - An agent reference that resolves to no file declares nothing, so the entry's aspect list alone
+      decides.
+
   Args:
     repo: Absolute repository root.
     expert: Expert name as registered in `lazy.settings.json[experts]`.
@@ -131,6 +139,20 @@ def is_persona(repo: Path, expert: str) -> bool:
     its entry names takes aspects; an agent reference that resolves to no file leaves the entry's
     aspect list to decide.
   """
+
+  # Contract:
+  # An expert whose agent declares `aspects: false` is NEVER persona, even when its entry lists
+  # the persona aspect.
+
+  # Contract:
+  # An expert whose entry does not list the persona aspect is NEVER persona, whatever its agent
+  # declares.
+
+  # Contract:
+  # An agent reference that resolves to no file declares nothing, so the entry's aspect list alone
+  # decides.
+
+  # look up the registered entry; an unregistered expert has none and is not persona
   entry = lookup_expert(repo, expert) or {}
 
   # guard: an entry that does not list the persona aspect is not persona, whatever its agent declares

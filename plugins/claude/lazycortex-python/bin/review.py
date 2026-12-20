@@ -46,6 +46,7 @@ import python_locator  # noqa: E402  # pylint: disable=import-error,wrong-import
 from python_changed_files import (  # noqa: E402
   ChangedFileLister,
   ChangedFilesError,
+  is_python_source,
 )
 
 
@@ -101,17 +102,20 @@ def list_matching(base: Path, pattern: str) -> list[Path]:
 
 def list_python_tree(base: Path) -> list[Path]:
   """
-  List every Python file under a directory tree.
+  List every Python source file under a directory tree.
+
+  A file counts as Python source by the rule of `is_python_source`: a `.py` file, or an extensionless script
+  whose shebang runs a Python interpreter.
 
   Args:
     base: Directory to walk.
 
   Returns:
-    Sorted paths of the Python files found below it.
+    Sorted paths of the Python source files found below it.
   """
   found: list[Path] = []
   for root, _dirs, names in os.walk(base):
-    found.extend(Path(root) / name for name in names if name.endswith('.py'))
+    found.extend(Path(root) / name for name in names if is_python_source(os.path.join(root, name)))
 
   # os.walk yields directories in arbitrary order — sort so callers see one stable tree
   return sorted(found)
@@ -146,6 +150,9 @@ def run_git(repo: Path, *args: str) -> list[str]:
 def resolve_scope(repo: Path, paths: list[str], base: str | None = None, *, start: Path | None = None) -> list[str]:
   """
   Resolve the set of Python files under review.
+
+  A Python file is a `.py` file or an extensionless script whose shebang runs a Python interpreter; an explicit path
+  to any other file is left out of the scope.
 
   Guarantees:
     - Returns paths deduplicated and sorted, regardless of which scope source produced them.
@@ -197,7 +204,7 @@ def resolve_scope(repo: Path, paths: list[str], base: str | None = None, *, star
       # a directory stands for the Python files below it, a file for itself
       if target.is_dir():
         found.extend(str(found_py.relative_to(repo)) for found_py in list_python_tree(target))
-      elif target.suffix == '.py' and target.is_file():
+      elif target.is_file() and is_python_source(str(target)):
         found.append(str(target.relative_to(repo)))
     return sorted(set(found))
 

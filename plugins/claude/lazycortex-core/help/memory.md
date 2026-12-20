@@ -1,7 +1,7 @@
 ---
 chapter_type: block
 summary: "Per-expert memory tracked in git: consult notes before work, write new ones as a job side-effect, consolidate via reflect passes."
-last_regen: 2026-12-09
+last_regen: 2026-12-20
 diagram_spec:
   anchor: "How the four skills compose"
   request: "Flow diagram showing the four memory skills and how they compose: mark-persona opts an expert in (writes lazy.settings.json experts entry); write is the only blessed note writer (writes .memory/<expert>/ notes, regenerates .tags/); reflect dispatches a kind=reflect job that feeds run logs and existing notes to the expert, which then calls write; index rebuilds .tags/ from note frontmatter as a recovery path. Show .memory/<expert>/ and .memory/.tags/ as shared state that write maintains and reflect reads."
@@ -60,6 +60,8 @@ Four skills make this possible: one to opt an expert in, one to write notes atom
 - **A stale `--consolidate` path.** If a path passed to `--consolidate` no longer exists, `/lazy-memory.write` warns and still writes the note. Check the path, or drop it from the list.
 
 - **Unknown or unmarked expert.** Both `/lazy-memory.write` and `/lazy-memory.reflect` refuse an expert that is not marked persona; run `/lazy-memory.mark-persona <expert>` and retry. `/lazy-memory.mark-persona` itself stops if the expert is not registered at all — check the name, or register the expert via `/lazy-core.install` first.
+
+- **Reindex fails with an import error.** If `/lazy-memory.index` stops because a helper module of `lazycortex-core` is missing, the plugin install is incomplete. Reinstall `lazycortex-core` via `/plugin update` and re-run the skill.
 
 ## Where this fits
 

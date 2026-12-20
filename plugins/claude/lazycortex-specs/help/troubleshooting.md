@@ -1,7 +1,7 @@
 ---
 chapter_type: troubleshooting
 summary: "Common failure modes across lazycortex-specs skills — symptoms, likely causes, and targeted fixes."
-last_regen: 2026-12-17
+last_regen: 2026-12-20
 no_diagram: true
 source_skills:
   - lazy-spec.add-asset-type
@@ -23,8 +23,8 @@ source_skills:
   - lazy-spec.sync-with-code
   - lazy-spec.upstream-run
   - lazy-spec.audit
-source_sha: 01ded9c03e2dfbe64c90c91b412bd5836862fbb9
-surface_sha: b866f18ba860fdf83af0ac34adc3b69d58e117731906bd3c113cfb180d4e2220
+source_sha: 270ed5f0f2b6540a4cd6856e70309d135d27c7fd
+surface_sha: 0bc75e2e8d523e5363ee4b11e3b4ebc61097106b62f3808d24fbe065d96c6801
 ---
 # Troubleshooting
 
@@ -104,7 +104,7 @@ surface_sha: b866f18ba860fdf83af0ac34adc3b69d58e117731906bd3c113cfb180d4e2220
 
 **Likely cause**: Reconcile can rewrite individual managed keys, but it cannot merge across a genuine shape change — the recorded entry's `type` differs from what's shipped now, or it still carries an older shape (e.g. the `expert:` + `request:` pair where the shipped routine now uses `command:`). That only happens on a checkout whose routine was registered before a later plugin release changed the routine's shape.
 
-**Fix**: Pick `merge-shipped` to unregister the old entry and re-register the shipped shape, carrying your operator keys (schedule, branch, etc.) over from the removed entry — this is the normal choice. Pick `keep-local` only if you deliberately want to keep running the old shape; the conflict question resurfaces on every install run until you resolve it one way or the other.
+**Fix**: Pick `merge-shipped` to unregister the old entry and re-register the shipped shape, carrying your operator keys (schedule, branch, etc.) over from the removed entry — this is the normal choice. Pick `keep-local` only if you deliberately want to keep running the old shape; the conflict question resurfaces on every install run until you resolve it one way or the other. For `lazy-spec.coordinator-watch` you can instead run `/lazy-routine.unregister lazy-spec.coordinator-watch` and re-run `/lazy-spec.install`, which registers the shipped shape fresh.
 
 ---
 

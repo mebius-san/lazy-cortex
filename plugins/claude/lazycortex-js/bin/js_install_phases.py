@@ -1814,6 +1814,8 @@ class Phase8ModulesRefresh(BaseInstallPhase):
     ENV_PROJECT_DIR: Name of the environment variable a refresh clears.
     MODULES_NAME: Directory name, at a checkout's root, of its installed modules.
     CFG_ARGV: The shell runner and the configurator's flag a refresh runs it with.
+    CFG_TIMEOUT_SEC: Seconds the configurator may run before its refresh counts as failed.
+    GATE_TIMEOUT_SEC: Seconds the gate verb may run before the daemon section counts as failed.
   """
 
   # Receipt keys: the two sections and their fields
@@ -1838,6 +1840,8 @@ class Phase8ModulesRefresh(BaseInstallPhase):
   MODULES_NAME = "node_modules"
   # The configurator is a bash script run through the shell, never through its exec bit
   CFG_ARGV = ( "bash", str(_BIN / "cfg"), "--if-stale" )
+  # Seconds the configurator (which may install the modules) and the gate verb may run before they count as failed
+  CFG_TIMEOUT_SEC, GATE_TIMEOUT_SEC = 600, 120
 
 
   def _refresh(self, checkout: Path) -> tuple[str, str]:
@@ -1851,7 +1855,8 @@ class Phase8ModulesRefresh(BaseInstallPhase):
       checkout: Root of the checkout whose modules are refreshed.
 
     Returns:
-      The outcome, `fresh`, `configured` or `failed`, and the failure output (empty unless it failed).
+      The outcome, `fresh`, `configured` or `failed`, and the failure output (empty unless it failed). A configurator
+      that does not finish in time is `failed`.
     """
     # cfg resolves its project from the repo-root variable, never from a session's project directory
     env = { key: value for key, value in os.environ.items() if key != self.ENV_PROJECT_DIR }
@@ -1860,9 +1865,11 @@ class Phase8ModulesRefresh(BaseInstallPhase):
     # guard: a cfg that cannot be started is a failed refresh, reported with the reason
     try:
       done = subprocess.run(self.CFG_ARGV, cwd = checkout, env = env, capture_output = True, text = True,
-                            check = False)
+                            check = False, timeout = self.CFG_TIMEOUT_SEC)
     except OSError as error:
       return self.STATE_FAILED, str(error)
+    except subprocess.TimeoutExpired:
+      return self.STATE_FAILED, f"cfg did not finish within {self.CFG_TIMEOUT_SEC} seconds"
 
     # cfg names the outcome on its last stdout line
     answer = done.stdout.strip().splitlines()[-1:]
@@ -1885,7 +1892,7 @@ class Phase8ModulesRefresh(BaseInstallPhase):
 
     Returns:
       The daemon section of the receipt: the gate verdict, the checkout, its modules, the outcome and the
-      failure detail.
+      failure detail. A gate verb that does not answer in time yields a failed section.
     """
     section: dict[str, str | None] = { self.K_GATE: None, self.K_CHECKOUT: None, self.K_MODULES: None,
                                        self.K_STATE: self.STATE_FAILED, self.K_DETAIL: "" }
@@ -1896,10 +1903,13 @@ class Phase8ModulesRefresh(BaseInstallPhase):
                                             sibling_base = PLUGIN_ROOT.parent)
       done = subprocess.run(
           [ sys.executable, str(core / self.CORE_CLI_REL), *self.GATE_ARGV, str(self.consumer_dir) ],
-          capture_output = True, text = True, check = False)
+          capture_output = True, text = True, check = False, timeout = self.GATE_TIMEOUT_SEC)
       gate = json.loads(done.stdout) if done.returncode == 0 else None
     except (js_locator.PluginNotFoundError, OSError, ValueError) as error:
       section[self.K_DETAIL] = str(error)
+      return section
+    except subprocess.TimeoutExpired:
+      section[self.K_DETAIL] = f"the daemon gate verb did not answer within {self.GATE_TIMEOUT_SEC} seconds"
       return section
 
     # guard: a refused or unreadable answer names no checkout; the verb's own output is the report

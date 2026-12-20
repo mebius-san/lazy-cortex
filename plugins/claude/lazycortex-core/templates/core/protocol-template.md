@@ -111,6 +111,6 @@ Protocols may subset to fewer categories; they may not introduce new category na
 Authoring notes (delete before saving):
 
 - Placement: `<plugin>/references/<name>-protocol.md` for new files (suffix declares the type and triggers this template via lazy-core.scaffold).
-- Versioning by filename: incompatible changes ship as a new file (e.g. `<name>-v2-protocol.md`); the old file stays until consumers migrate. No version field, no version syntax in reference strings.
+- Versioning by filename: incompatible changes ship as a new file (e.g. `<name>-v2-protocol.md`); the old file stays until consumers migrate. The `version:` field rises by 1 with every change to what the exchange carries, compatible or not; reference strings carry no version.
 - Contract source of truth: `plugins/claude/lazycortex-core/references/lazy-core.expert-protocols-contract.md`. The clauses above mirror that contract; consult it for the standard job-dir layout (request.json, READY, source/, context/, result/, response.json, DONE).
 -->

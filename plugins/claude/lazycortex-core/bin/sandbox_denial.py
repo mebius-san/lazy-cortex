@@ -50,6 +50,16 @@ _PART_SEPARATOR = ": "
 # quote that closes a path it opens; whitespace may stand there too and opens nothing
 _PATH_OPENERS = { "'": "'", '"': '"', "\u2018": "\u2019", "`": "'", "(": ")" }
 
+# The operators that end one subcommand of a shell call and start the next, `||` before `|` so it is read whole
+_CHAIN_OPERATORS = ( "&&", "||", ";", "|", "\n" )
+# The quote characters inside which a chain operator is text, not a separator
+_QUOTES = ( "'", '"' )
+# The wildcard of a command pattern, matching any run of characters
+_PATTERN_WILDCARD = "*"
+# The endings that make a command pattern match its command with or without arguments: the current ` *` and the
+# legacy `:*`
+_PATTERN_PREFIX_ENDINGS = ( " *", ":*" )
+
 # A command that runs a plugin's check or test wrapper: `chk-<language>` or `tst-<language>`, bare or as `cli/<name>`
 _CHECK_COMMAND = re.compile(r"(?:^|[\s/;&|(])(?:chk|tst)-[a-z0-9]+(?=$|[\s;&|)])")
 
@@ -313,6 +323,111 @@ def is_check_command(command: str) -> bool:
     True when the command runs `chk-<language>` or `tst-<language>`, bare or by a path such as `./cli/chk-py`.
   """
   return _CHECK_COMMAND.search(command) is not None
+
+
+def _split_chain(command: str) -> list[str]:
+  """
+  Split a shell call into the subcommands its chain operators separate.
+
+  Args:
+    command: The command line as issued.
+
+  Returns:
+    The non-blank subcommands, whitespace-stripped, in call order; an operator inside quotes separates nothing.
+  """
+  parts: list[str] = []
+  start = 0
+  index = 0
+  quote = ""
+  while index < len(command):
+    char = command[index]
+
+    # inside quotes only the closing quote matters
+    if quote:
+      quote = "" if char == quote else quote
+      index += 1
+      continue
+    if char in _QUOTES:
+      quote = char
+      index += 1
+      continue
+
+    # an operator ends the current subcommand
+    operator = next((op for op in _CHAIN_OPERATORS if command.startswith(op, index)), None)
+    if operator is None:
+      index += 1
+      continue
+    parts.append(command[start:index])
+    index += len(operator)
+    start = index
+
+  # the tail after the last operator is the last subcommand
+  parts.append(command[start:])
+  return [ part.strip() for part in parts if part.strip() ]
+
+
+def _compile_pattern(pattern: str) -> re.Pattern[str]:
+  """
+  Compile one `excludedCommands` entry into the expression a whole subcommand must match.
+
+  Args:
+    pattern: The entry in the syntax of a `Bash(...)` permission rule.
+
+  Returns:
+    The expression: every `*` matches any run of characters, an entry ending in ` *` or `:*` also matches its bare
+    command, and an entry without a wildcard matches only itself.
+  """
+
+  # a prefix entry matches the command alone or followed by arguments
+  ending = next((end for end in _PATTERN_PREFIX_ENDINGS if pattern.endswith(end)), None)
+  body = pattern[:-len(ending)] if ending is not None else pattern
+  tail = r"(?: .*)?" if ending is not None else ""
+
+  # every other wildcard matches any run of characters, everything else stands for itself
+  return re.compile(".*".join(re.escape(piece) for piece in body.split(_PATTERN_WILDCARD)) + tail, re.DOTALL)
+
+
+def find_excluded_in_chain(command: str, excluded: list[str]) -> str | None:
+  """
+  Find a subcommand an `excludedCommands` entry names inside a call the entry could not take out of the sandbox.
+
+  Guarantees:
+    - A subcommand is returned only when the call chains more than one subcommand with `&&`, `||`, `;`, `|` or a
+      newline; an operator inside single or double quotes separates nothing.
+    - A call holding one subcommand yields None even when an entry matches it.
+    - An entry matches in the syntax of a `Bash(...)` permission rule: `*` matches any run of characters, an entry
+      ending in ` *` or `:*` also matches its bare command, an entry without a wildcard matches only itself.
+
+  Args:
+    command: The command line as issued.
+    excluded: The `excludedCommands` entries of the sandbox the call ran in.
+
+  Returns:
+    The first matching subcommand as written, whitespace-stripped; None when the call is not a chain or no entry
+    matches any of its subcommands.
+  """
+
+  # Contract:
+  # A subcommand is returned only for a call chaining more than one subcommand with `&&`, `||`, `;`,
+  # `|` or a newline outside quotes; a single-command call yields None even when an entry matches it.
+  # Entries match in `Bash(...)` permission-rule syntax: `*` is any run, a ` *` or `:*` ending also
+  # matches the bare command, an entry without a wildcard matches only itself.
+
+  # Domain(runtime.job-execution):
+  # # An excluded command leaves the confinement only when it runs alone
+  # The operator may name commands that run outside the confinement, such as a browser that cannot work inside it.
+  # Such a command leaves the confinement only when it is the whole call: chained with any other command, the whole
+  # chain stays confined and the excluded command meets the same refusals as everything else. A refusal it meets
+  # there is cured by running the command on its own, never by widening the confinement.
+
+  # guard: a call of one subcommand, or no entry at all, cannot hold a chained exclusion
+  parts = _split_chain(command)
+  if len(parts) < 2 or not excluded:
+    return None
+
+  # the first subcommand some entry covers whole
+  patterns = [ _compile_pattern(pattern) for pattern in excluded ]
+  return next((part for part in parts if any(pattern.fullmatch(part) for pattern in patterns)), None)
 
 
 def find_check_denials(stream: str, granted: list[str]) -> list[SandboxDenial]:

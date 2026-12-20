@@ -118,8 +118,8 @@ _FRESH_FRONTMATTER = (
     "---\n"
 )
 
-# The frontmatter list key the request mirror tag is kept under.
-_TAGS_KEY = "tags"
+# The family prefix of the request mirror tags; a request carries exactly one of them.
+_REQUEST_TAG_PREFIX = "request/"
 
 
 def _parse_frontmatter(text: str) -> tuple[dict, int, int]:
@@ -242,28 +242,6 @@ def _unset_field(fm_text: str, key: str) -> str:
   return pat.sub("", fm_text, count = 1)
 
 
-def _ensure_tags_member(fm_text: str, member: str) -> str:
-  """
-  Ensure the `tags:` block contains `- <member>`.
-
-  Creates the block when absent; appends the member when the block exists
-  but does not already include it.
-
-  Args:
-    fm_text: Frontmatter text block to update.
-    member: Tag value to ensure is present in the `tags:` block.
-
-  Returns:
-    The frontmatter text with the given member present in the `tags:` block.
-  """
-  members = spec_frontmatter.read_list(fm_text, _TAGS_KEY)
-
-  # guard: already a member — nothing to write
-  if member in members:
-    return fm_text
-  return spec_frontmatter.write_list(fm_text, _TAGS_KEY, [ *members, member ])
-
-
 def _resolve_review_cli(repo: Path) -> Path:
   """
   Resolve the `lazycortex-review` CLI binary, failing hard when it cannot be found.
@@ -334,7 +312,7 @@ def _repair(text: str, values: dict, fm_end: int) -> str:
 
   Returns:
     The complete file text with the missing request keys filled in, the stale
-    apply-gate discriminator cleared, and the `request/draft` tag ensured.
+    apply-gate discriminator cleared, and `request/draft` left as the only request mirror tag.
   """
   fm_text = text[:fm_end]
 
@@ -348,7 +326,8 @@ def _repair(text: str, values: dict, fm_end: int) -> str:
   # trigger the downstream apply-gate on the next md-scan tick; after a re-open it is stale
   if SpecKey.REVIEW_RESULT in values:
     fm_text = _unset_field(fm_text, SpecKey.REVIEW_RESULT)
-  fm_text = _ensure_tags_member(fm_text, SpecValue.TAG_DRAFT)
+  # a draft carries the draft mirror tag alone: a re-opened request drops its accepted or rejected one
+  fm_text = spec_frontmatter.sweep_tag(fm_text, _REQUEST_TAG_PREFIX, SpecValue.TAG_DRAFT)
 
   # a closing fence at the very end of the file gets its line break, so whatever the review side
   # appends below it starts on a line of its own

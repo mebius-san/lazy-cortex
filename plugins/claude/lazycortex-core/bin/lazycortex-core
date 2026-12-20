@@ -212,7 +212,6 @@ class _Arg:
     KIND_DEFAULT: Default event kind of error-record.
     CAUSE: Cause flag of error-record.
     SEVERITY: Severity flag of error-record.
-    SEVERITY_DEFAULT: Default severity of error-record.
     SEVERITY_CHOICES: Severities error-record accepts.
     DETAIL: Detail flag of error-record.
     EXPERT: Expert flag of error-record.
@@ -282,10 +281,8 @@ class _Arg:
   CAUSE = "--cause"
   # Severity flag of error-record.
   SEVERITY = "--severity"
-  # Default severity of error-record.
-  SEVERITY_DEFAULT = "error"
   # Severities error-record accepts.
-  SEVERITY_CHOICES = [ "error", "warn" ]
+  SEVERITY_CHOICES = [ "info", "warn", "error", "crit" ]
   # Detail flag of error-record.
   DETAIL = "--detail"
   # Expert flag of error-record.
@@ -1360,6 +1357,8 @@ def _cmd_error_record(argv: list[str]) -> int:
 
   Notes:
     - Best-effort: the underlying ledger write never raises.
+    - `--severity` accepts `info`, `warn`, `error` or `crit`; when omitted, the severity follows the event's kind
+      and cause.
 
   Args:
     argv: Argument tail with the incident key and the event flags.
@@ -1375,7 +1374,7 @@ def _cmd_error_record(argv: list[str]) -> int:
   parser.add_argument(_Arg.INCIDENT, required = True)
   parser.add_argument(_Arg.KIND, default = _Arg.KIND_DEFAULT)
   parser.add_argument(_Arg.CAUSE)
-  parser.add_argument(_Arg.SEVERITY, default = _Arg.SEVERITY_DEFAULT, choices = _Arg.SEVERITY_CHOICES)
+  parser.add_argument(_Arg.SEVERITY, choices = _Arg.SEVERITY_CHOICES)
   parser.add_argument(_Arg.DETAIL, default = "")
   parser.add_argument(_Arg.EXPERT)
   parser.add_argument(_Arg.JOB_ID)
@@ -1398,7 +1397,9 @@ def _cmd_error_record(argv: list[str]) -> int:
     error_ledger.record(repo, {
       _Field.ID: event_id,
       _Field.INCIDENT: args.incident, _Field.PHASE: _Token.PHASE_OPENED, _Field.KIND: args.kind,
-      _Field.CAUSE: args.cause, _Field.SEVERITY: args.severity, _Field.DETAIL: args.detail,
+      _Field.CAUSE: args.cause,
+      _Field.SEVERITY: args.severity or error_ledger.derive_severity(args.kind, args.cause),
+      _Field.DETAIL: args.detail,
       _Field.ACTOR: _Token.ACTOR_PLUGIN_CLI,
       _Field.EXPERT: args.expert, _Field.JOB_ID: args.job_id, _Field.ROUTINE: args.routine,
     })

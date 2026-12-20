@@ -49,11 +49,7 @@
   "id": null,
   "title": "Runtime",
   "uid": "lazycortex-runtime",
-  "tags": [
-    "lazycortex",
-    "runtime",
-    "observability"
-  ],
+  "tags": ["lazycortex", "runtime", "observability"],
   "timezone": "browser",
   "schemaVersion": 38,
   "version": 5,
@@ -128,18 +124,14 @@
           "type": "prometheus",
           "uid": "${datasource}"
         },
-        "query": "label_values(lazycortex_runtime_routine_ticks_total, repo)",
+        "query": "label_values(lazycortex_runtime_build_info, repo)",
         "refresh": 2,
         "includeAll": true,
         "multi": true,
         "current": {
           "selected": true,
-          "text": [
-            "All"
-          ],
-          "value": [
-            "$__all"
-          ]
+          "text": ["All"],
+          "value": ["$__all"]
         }
       }
     ]
@@ -602,9 +594,7 @@
         "cellHeight": "sm",
         "footer": {
           "show": false,
-          "reducer": [
-            "sum"
-          ],
+          "reducer": ["sum"],
           "fields": [],
           "countRows": false,
           "enablePagination": false
@@ -648,16 +638,14 @@
         "legend": {
           "displayMode": "table",
           "placement": "bottom",
-          "calcs": [
-            "last"
-          ]
+          "calcs": ["last"]
         }
       }
     },
     {
       "type": "table",
       "title": "Open incidents by group",
-      "description": "One row per group of not-yet-closed error-ledger incidents that share repo, kind, cause, source (the expert of a job, the routine of a routine, empty for a daemon halt) and state. Count is the number of incidents in the group; age is the time since the group's newest event. The 100 freshest groups are shown.",
+      "description": "One row per group of not-yet-closed error-ledger incidents that share repo, kind, cause, source (the expert of a job, the routine of a routine, empty for a daemon halt), state and severity. The row colour shows the severity: info blue, warn yellow, error orange, crit red. Count is the number of incidents in the group; age is the time since the group's newest event. The 100 freshest groups are shown.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -670,14 +658,14 @@
       },
       "targets": [
         {
-          "expr": "sum by (repo, kind, cause, source, state) (lazycortex_runtime_open_incidents{repo=~\"$repo\"})",
+          "expr": "sum by (repo, kind, cause, source, state, severity) (lazycortex_runtime_open_incidents{repo=~\"$repo\"})",
           "legendFormat": "",
           "refId": "A",
           "instant": true,
           "format": "table"
         },
         {
-          "expr": "time() - max by (repo, kind, cause, source, state) (lazycortex_runtime_open_incidents_last_event_timestamp{repo=~\"$repo\"})",
+          "expr": "time() - max by (repo, kind, cause, source, state, severity) (lazycortex_runtime_open_incidents_last_event_timestamp{repo=~\"$repo\"})",
           "legendFormat": "",
           "refId": "B",
           "instant": true,
@@ -723,8 +711,9 @@
               "cause": 2,
               "source": 3,
               "state": 4,
-              "Value #A": 5,
-              "Value #B": 6
+              "severity": 5,
+              "Value #A": 6,
+              "Value #B": 7
             },
             "renameByName": {
               "repo": "Repo",
@@ -732,6 +721,7 @@
               "cause": "Cause",
               "source": "Source",
               "state": "State",
+              "severity": "Severity",
               "Value #A": "Count",
               "Value #B": "Age"
             }
@@ -761,6 +751,48 @@
               {
                 "id": "unit",
                 "value": "dtdurations"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Severity"
+            },
+            "properties": [
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-background",
+                  "mode": "basic",
+                  "applyToRow": true
+                }
+              },
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "info": {
+                        "color": "blue",
+                        "index": 0
+                      },
+                      "warn": {
+                        "color": "yellow",
+                        "index": 1
+                      },
+                      "error": {
+                        "color": "orange",
+                        "index": 2
+                      },
+                      "crit": {
+                        "color": "red",
+                        "index": 3
+                      }
+                    }
+                  }
+                ]
               }
             ]
           }
@@ -1218,9 +1250,7 @@
         "cellHeight": "sm",
         "footer": {
           "show": false,
-          "reducer": [
-            "sum"
-          ],
+          "reducer": ["sum"],
           "fields": [],
           "countRows": false,
           "enablePagination": false
@@ -1691,9 +1721,7 @@
         "cellHeight": "sm",
         "footer": {
           "show": false,
-          "reducer": [
-            "sum"
-          ],
+          "reducer": ["sum"],
           "fields": [],
           "countRows": false,
           "enablePagination": false
@@ -1824,16 +1852,8 @@
         "cellHeight": "sm",
         "footer": {
           "show": true,
-          "reducer": [
-            "sum"
-          ],
-          "fields": [
-            "Input",
-            "Output",
-            "Cache read",
-            "Cache write",
-            "Total"
-          ],
+          "reducer": ["sum"],
+          "fields": ["Input", "Output", "Cache read", "Cache write", "Total"],
           "countRows": false,
           "enablePagination": false
         },
@@ -1876,9 +1896,7 @@
       },
       "options": {
         "reduceOptions": {
-          "calcs": [
-            "lastNotNull"
-          ],
+          "calcs": ["lastNotNull"],
           "fields": "",
           "values": false
         },
@@ -1886,10 +1904,7 @@
         "legend": {
           "displayMode": "table",
           "placement": "right",
-          "values": [
-            "value",
-            "percent"
-          ]
+          "values": ["value", "percent"]
         }
       }
     },
@@ -1923,9 +1938,7 @@
       },
       "options": {
         "reduceOptions": {
-          "calcs": [
-            "lastNotNull"
-          ],
+          "calcs": ["lastNotNull"],
           "fields": "",
           "values": false
         },
@@ -1933,10 +1946,7 @@
         "legend": {
           "displayMode": "table",
           "placement": "right",
-          "values": [
-            "value",
-            "percent"
-          ]
+          "values": ["value", "percent"]
         }
       }
     },
@@ -1970,9 +1980,7 @@
       },
       "options": {
         "reduceOptions": {
-          "calcs": [
-            "lastNotNull"
-          ],
+          "calcs": ["lastNotNull"],
           "fields": "",
           "values": false
         },
@@ -1980,10 +1988,7 @@
         "legend": {
           "displayMode": "table",
           "placement": "right",
-          "values": [
-            "value",
-            "percent"
-          ]
+          "values": ["value", "percent"]
         }
       }
     },
@@ -2017,9 +2022,7 @@
       },
       "options": {
         "reduceOptions": {
-          "calcs": [
-            "lastNotNull"
-          ],
+          "calcs": ["lastNotNull"],
           "fields": "",
           "values": false
         },
@@ -2027,10 +2030,7 @@
         "legend": {
           "displayMode": "table",
           "placement": "right",
-          "values": [
-            "value",
-            "percent"
-          ]
+          "values": ["value", "percent"]
         }
       }
     }

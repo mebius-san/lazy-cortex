@@ -279,8 +279,8 @@ def record(repo: Path, expert: str, jdir: Path, verdict: tuple[list[str], str | 
     error_ledger.record(repo, {
       IncidentKey.INCIDENT: f"halt:{Path(repo).name}", IncidentKey.PHASE: IncidentPhase.OPENED,
       IncidentKey.KIND: IncidentKind.DAEMON_HALT, IncidentKey.CAUSE: HaltReason.FORBIDDEN_COMMIT,
-      IncidentKey.ACTOR: triggered_by, IncidentKey.DETAIL: detail, IncidentKey.EXPERT: expert,
-      IncidentKey.JOB_ID: jdir.name,
+      IncidentKey.SEVERITY: IncidentSeverity.CRIT, IncidentKey.ACTOR: triggered_by, IncidentKey.DETAIL: detail,
+      IncidentKey.EXPERT: expert, IncidentKey.JOB_ID: jdir.name,
     })
   return True
 

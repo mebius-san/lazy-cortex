@@ -60,7 +60,7 @@ from rate_limit_flag import is_date  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 from constants import (  # pylint: disable=import-error
   PUMP_ROUTINE, DaemonKey, EnvVar, GitConfigKey, HaltKey, HaltReason, IncidentActor, IncidentKey, IncidentKind,
-  IncidentPhase, IncidentState, InboxGuardKey, JobConfigKey, PluginFile, RoutineKey, RoutineType,
+  IncidentPhase, IncidentSeverity, IncidentState, InboxGuardKey, JobConfigKey, PluginFile, RoutineKey, RoutineType,
   RuntimeFile, SettingsFile, SettingsKey, StateKey, TickResultKey,
 )
 
@@ -1178,6 +1178,7 @@ def record_halt(repo_root: Path,
   incident = {
     IncidentKey.INCIDENT: f"halt:{repo_root.name}", IncidentKey.PHASE: IncidentPhase.OPENED,
     IncidentKey.KIND: IncidentKind.DAEMON_HALT,
+    IncidentKey.SEVERITY: IncidentSeverity.CRIT,
     IncidentKey.CAUSE: reason, IncidentKey.ACTOR: triggered_by or IncidentActor.DAEMON,
     IncidentKey.DETAIL: detail[:200],
   }
@@ -1335,6 +1336,7 @@ def _filter_valid_routines(repo_root: Path, state: dict, registry: dict) -> dict
       error_ledger.record(repo_root, {
         IncidentKey.INCIDENT: f"routine:{name}", IncidentKey.PHASE: IncidentPhase.OPENED,
         IncidentKey.KIND: IncidentKind.ROUTINE_ERROR,
+        IncidentKey.SEVERITY: IncidentSeverity.ERROR,
         IncidentKey.CAUSE: _classify_routine_error(detail), IncidentKey.ACTOR: IncidentActor.DAEMON,
         IncidentKey.ROUTINE: name, IncidentKey.DETAIL: detail[:200],
       })
@@ -1622,6 +1624,7 @@ def run_iteration(repo_root: Path, *, push: bool = True, only: str | None = None
           error_ledger.record(repo_root, {
             IncidentKey.INCIDENT: f"worktree:sweep/{repo_root.name}", IncidentKey.PHASE: IncidentPhase.OPENED,
             IncidentKey.KIND: IncidentKind.WORKTREE_TASK_ERROR,
+            IncidentKey.SEVERITY: IncidentSeverity.ERROR,
             IncidentKey.CAUSE: "sweep_failed",
             IncidentKey.ACTOR: IncidentActor.DAEMON,
             IncidentKey.DETAIL: str(e)[:200],
@@ -1767,6 +1770,7 @@ def run_iteration(repo_root: Path, *, push: bool = True, only: str | None = None
       error_ledger.record(repo_root, {
         IncidentKey.INCIDENT: f"routine:{name}", IncidentKey.PHASE: IncidentPhase.OPENED,
         IncidentKey.KIND: IncidentKind.ROUTINE_ERROR,
+        IncidentKey.SEVERITY: IncidentSeverity.ERROR,
         IncidentKey.CAUSE: cause, IncidentKey.ACTOR: IncidentActor.DAEMON,
         # the end of the text is kept: a traceback names its cause on its last line
         IncidentKey.ROUTINE: name, IncidentKey.DETAIL: detail[-_ROUTINE_DETAIL_CHARS:],
@@ -2132,8 +2136,7 @@ def _record_metrics_port_conflict(repo_root: Path, port: int, e: OSError) -> Non
     # waiver: closed-set cause token documented in lazy-core.errors functional spec
     IncidentKey.CAUSE: "metrics_port_conflict",
     IncidentKey.ACTOR: IncidentActor.DAEMON,
-    # waiver: severity token of the error-ledger contract
-    IncidentKey.SEVERITY: "warn",
+    IncidentKey.SEVERITY: IncidentSeverity.WARN,
     IncidentKey.DETAIL: f"metrics port {port} already bound (holder: {holder_text}); daemon runs without metrics",
     # waiver: refs sub-key names of the error-ledger contract, not internal keys
     IncidentKey.REFS: { "port": port, "holder": holder, "error": f"{type(e).__name__}: {e}" },
@@ -2456,6 +2459,7 @@ def _gate_dropbox(repo_root: Path) -> None:
   error_ledger.record(repo_root, {
     IncidentKey.INCIDENT: f"daemon:{repo_root.name}", IncidentKey.PHASE: IncidentPhase.OPENED,
     IncidentKey.KIND: IncidentKind.DAEMON_ERROR,
+    IncidentKey.SEVERITY: IncidentSeverity.CRIT,
     # waiver: closed-set cause token documented in lazy-core.state-schema
     IncidentKey.CAUSE: "dropbox_denied",
     IncidentKey.ACTOR: IncidentActor.DAEMON, IncidentKey.DETAIL: detail,
@@ -2518,6 +2522,7 @@ def _gate_run_here(repo_root: Path) -> None:
   error_ledger.record(repo_root, {
     IncidentKey.INCIDENT: f"daemon:{repo_root.name}", IncidentKey.PHASE: IncidentPhase.OPENED,
     IncidentKey.KIND: IncidentKind.DAEMON_ERROR,
+    IncidentKey.SEVERITY: IncidentSeverity.CRIT,
     # waiver: closed-set cause token documented in lazy-core.errors functional spec
     IncidentKey.CAUSE: "run_here_denied",
     IncidentKey.ACTOR: IncidentActor.DAEMON, IncidentKey.DETAIL: detail,
@@ -2701,6 +2706,7 @@ def _record_daemon_error(repo_root: Path, cause: str, e: Exception) -> None:
   error_ledger.record(repo_root, {
     IncidentKey.INCIDENT: f"daemon:{repo_root.name}", IncidentKey.PHASE: IncidentPhase.OPENED,
     IncidentKey.KIND: IncidentKind.DAEMON_ERROR,
+    IncidentKey.SEVERITY: IncidentSeverity.CRIT,
     IncidentKey.CAUSE: cause, IncidentKey.ACTOR: IncidentActor.DAEMON,
     # waiver: reporting the type name of an arbitrary value; type(x).__name__ is the right idiom here —
     # no class-system object
@@ -3641,6 +3647,7 @@ def _rewind_git_watch_cursors(repo_root: Path, base: str) -> list[str]:
       error_ledger.record(repo_root, {
         IncidentKey.INCIDENT: f"routine:{name}", IncidentKey.PHASE: IncidentPhase.OPENED,
         IncidentKey.KIND: IncidentKind.ROUTINE_ERROR,
+        IncidentKey.SEVERITY: IncidentSeverity.ERROR,
         # waiver: closed-set incident cause token, not an internal key
         IncidentKey.CAUSE: "cursor_probe_failed", IncidentKey.ACTOR: IncidentActor.DAEMON,
         IncidentKey.ROUTINE: name,
@@ -3729,7 +3736,7 @@ def _cleanup_runtime_logs(repo_root: Path, max_age: str) -> None:
   Notes:
     - Every `<YYYY-MM-DD>.jsonl` anywhere under `.logs/` is subject to the window, so a plugin that
       writes its own dated journal is retained without registering itself here.
-    - Journals with no date in the name (`tokens.jsonl`, `jobs.jsonl`, `commits.jsonl`) are exempt:
+    - Journals with no date in the name (`tokens.jsonl`, `jobs.jsonl`) are exempt:
       they are append-only ledgers whose age says nothing about which lines are still wanted, and
       operators rotate them.
     - A supervisor capture is trimmed in place rather than deleted. The supervisor holds its file

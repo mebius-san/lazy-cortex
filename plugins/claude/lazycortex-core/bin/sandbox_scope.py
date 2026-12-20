@@ -758,6 +758,21 @@ def load_granted_write(repo: Path | str) -> list[str]:
   return [ _expand(entry) for entry in _get_recorded(_read(settings_path(repo)), SandboxKey.ALLOW_WRITE) ]
 
 
+def load_excluded_commands(repo: Path | str) -> list[str]:
+  """
+  Return the command patterns the recorded sandbox file of a repository takes out of the confinement.
+
+  Args:
+    repo: Repository root whose sandbox settings file is read.
+
+  Returns:
+    Every recorded pattern as a string, in file order; empty when the file is absent, unreadable or records none.
+  """
+  # the patterns sit directly in the sandbox block, beside the switches
+  sandbox = _read(settings_path(repo)).get(SandboxKey.SANDBOX)
+  return _parse_entries(sandbox.get(SandboxKey.EXCLUDED_COMMANDS) if isinstance(sandbox, dict) else None)
+
+
 def is_granted(path: str, granted: list[str]) -> bool:
   """
   Report whether a write allowlist reaches a location, as spelled or as resolved through symlinks.

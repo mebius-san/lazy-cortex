@@ -689,7 +689,7 @@ class SupervisorUnit:
     error_ledger.record(self.root, {
       IncidentKey.INCIDENT: _RELOAD_INCIDENT.format(self.repo_id), IncidentKey.PHASE: IncidentPhase.OPENED,
       IncidentKey.KIND: IncidentKind.DAEMON_ERROR, IncidentKey.CAUSE: _RELOAD_FAILED_CAUSE,
-      IncidentKey.SEVERITY: IncidentSeverity.ERROR, IncidentKey.ACTOR: IncidentActor.SUPERVISOR_UNIT,
+      IncidentKey.SEVERITY: IncidentSeverity.CRIT, IncidentKey.ACTOR: IncidentActor.SUPERVISOR_UNIT,
       IncidentKey.DETAIL: " ".join(reason.split()),
     })
 

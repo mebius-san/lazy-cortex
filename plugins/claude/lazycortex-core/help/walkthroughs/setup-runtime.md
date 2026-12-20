@@ -1,7 +1,7 @@
 ---
 chapter_type: walkthrough
-summary: Bootstrap the per-repo runtime daemon, then recover it with /lazy-runtime.recover from any of its halt reasons.
-last_regen: 2026-12-10
+summary: "Bootstrap the per-repo runtime daemon, then recover it with /lazy-runtime.recover from any of its halt reasons."
+last_regen: 2026-12-20
 diagram_spec:
   - anchor: "Install and daemon setup"
     request: "Sequence diagram: User runs /lazy-core.install, which writes .claude/bin/lazy.runtime.sh + lazy.settings.json[experts] + flat daemon and routines sections with daemon.enabled false and never touches the daemon; then runs /lazy-core.daemon-setup, answers yes to enabling the daemon and to driving it from this checkout, and the skill installs the supervisor unit."
@@ -16,8 +16,8 @@ source_skills:
   - lazy-core.install
   - lazy-core.daemon-setup
   - lazy-runtime.recover
-source_sha: cbeef39e3822a2b60e132e0d2774f80be41353dc
-surface_sha: ba7dbd877b82b55628152ac100ca9974d5adedfe9e0ce68d20ba8219688d18e9
+source_sha: aba943eba2390adadf328d9e1a85eb47cd0e1f8e
+surface_sha: 32a60c52ecc954cf0bc56e3f4dbba6dd27280ac382d8924cfbd772360e28f115
 ---
 # How do I bootstrap the runtime daemon and recover it if it halts?
 
@@ -38,6 +38,8 @@ After completing this walkthrough you have a running runtime daemon that polls f
 ### Step 1 — Install the runtime layer
 
 Run `/lazy-core.install` inside the repo. Install seeds the whole runtime layer unconditionally, on every run — routines, `.experts/`, the expert registry, the spawn sandbox, and the flat `daemon` and `routines` settings sections all land whether or not a background daemon ever runs. Install never touches the daemon: it seeds `daemon.enabled` as `false`, asks no daemon question, and installs no supervisor unit. The one daemon-related thing it does on its own is remove a stray supervisor unit found on a checkout the project does not name as its driver. The install's full sequence — what it writes to `lazy.settings.json`, the expert-discovery scan, the expert-spawn sandbox, the git-guard flags it seeds (`git.enabled`, `git.pathspec_enabled`, `git.mutex_enabled`), and the `.gitattributes` LF line-ending pin it writes on every run — is covered in the **Install, audit, and maintain lazycortex-core** block chapter; work through the steps there before continuing here. Come back once install has finished.
+
+Install also derives the `daemon.git` block for you rather than asking: `base_branch` is the branch the checkout is on, and `remote_sync` is `"pull_push"` when the checkout has an `origin` remote, so the daemon's commits reach other clones. A checkout without `origin` gets `base_branch` alone and never pushes; a hand-tuned block is never overwritten on a re-run. On a detached `HEAD` the block is skipped (`skipped-no-branch`) — check out a branch and re-run install.
 
 If the interpreter that qualified is not `python3`, install records it for this machine and then stops, asking you to restart Claude Code and re-run `/lazy-core.install` — the recorded setting only reaches new sessions.
 

@@ -25,7 +25,9 @@ from pathlib import Path
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 import error_ledger  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
-from job_response import classify_response, is_job_bundle, read_response  # pylint: disable=import-error
+from job_response import (  # pylint: disable=import-error
+  classify_response, is_job_bundle, outcome_tokens, read_response,
+)
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 from lazy_settings import load_section, resolve_agent_model_tier  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
@@ -42,7 +44,7 @@ from seeded_value import check_seeded  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 from constants import (  # pylint: disable=import-error
   BOT_EMAIL_DOMAIN, DEFAULT_TIMEOUT_SEC, JOBS_BASE, PUMP_ROUTINE, ROUTINE_PROTOCOLS_ENV, ROUTINE_PROTOCOLS_SEP,
-  HookName, IncidentActor, IncidentKey, IncidentKind, IncidentPhase, JobCollectKey, JobConfigKey,
+  HookName, IncidentActor, IncidentKey, IncidentKind, IncidentPhase, IncidentSeverity, JobCollectKey, JobConfigKey,
   JobErrorCategory, JobFile, JobInputKey, JobInputKind,
   JobIODir, JobMarker, JobRequestKey, JobResponseKey, JobStatus,
   RepoDir, RoutineKey, RuntimeFile, SettingsFile, SettingsKey, WorkspaceMode,
@@ -1365,8 +1367,7 @@ def _record_unpinned_model(repo: Path, expert: str, agent_ref: str | None, jdir:
     # waiver: closed-set cause literal shared with the routine-error classifier, not a reusable domain key
     IncidentKey.CAUSE: "config_violation",
     IncidentKey.ACTOR: IncidentActor.DISPATCHER,
-    # waiver: severity literal from the error-ledger CLI vocabulary (error|warn), not a domain constant
-    IncidentKey.SEVERITY: "warn",
+    IncidentKey.SEVERITY: IncidentSeverity.WARN,
     IncidentKey.EXPERT: expert,
     IncidentKey.DETAIL: (
       f"dispatch without model pin: expert '{expert}' (agent {agent_ref!r}) inherits the CLI default model"
@@ -2024,8 +2025,9 @@ def completed_dedup_jobs(repo: Path, expert: str) -> list[dict]:
     expert: Expert name as registered in `lazy.settings.json[experts]`.
 
   Returns:
-    A list of `{job_id, dedup_key, dedup_fingerprint, status, category, age_sec, message}` dicts in
-    directory-iteration order; `dedup_key` is returned as written, a string or a list of strings.
+    A list of `{job_id, dedup_key, dedup_fingerprint, status, category, age_sec, message, outcome}` dicts in
+    directory-iteration order; `dedup_key` is returned as written, a string or a list of strings, and `outcome`
+    holds the outcome tokens of the response in declaration order, empty when it declares none.
   """
   out: list[dict] = []
   edir = Path(repo) / JOBS_BASE / expert
@@ -2083,5 +2085,6 @@ def completed_dedup_jobs(repo: Path, expert: str) -> list[dict]:
       JobCollectKey.CATEGORY:  category,
       JobCollectKey.AGE_SEC:   max(0.0, time.time() - (jdir / JobMarker.DONE).stat().st_mtime),
       JobCollectKey.MESSAGE:   message if isinstance(message, str) else None,
+      JobCollectKey.OUTCOME:   outcome_tokens(resp),
     })
   return out

@@ -180,7 +180,8 @@ _venv_python() {
 _venv_spec() {
   local venv="$1" command="$2" python
   python="$(_venv_python "${venv}")" || return 1
-  "${python}" -I "${_lazy_py_bin}/venv_spec.py" "${command}" "${_project_dir}" "${venv}"
+  # `-I` drops PYTHONPYCACHEPREFIX, so a set prefix is passed as an option to keep bytecode out of bin/
+  "${python}" -I ${PYTHONPYCACHEPREFIX:+-Xpycache_prefix="${PYTHONPYCACHEPREFIX}"} "${_lazy_py_bin}/venv_spec.py" "${command}" "${_project_dir}" "${venv}"
 }
 
 # Succeed when the venv carries the checker tools AND was configured against the current
@@ -203,7 +204,8 @@ _venv_check() {
   if ! "${python}" -I -c 'import packaging.requirements' >/dev/null 2>&1; then
     return 2
   fi
-  "${python}" -I "${_lazy_py_bin}/venv_check.py" "${_project_dir}"
+  # `-I` drops PYTHONPYCACHEPREFIX, so a set prefix is passed as an option to keep bytecode out of bin/
+  "${python}" -I ${PYTHONPYCACHEPREFIX:+-Xpycache_prefix="${PYTHONPYCACHEPREFIX}"} "${_lazy_py_bin}/venv_check.py" "${_project_dir}"
 }
 
 # Succeed when the venv can run the checks: it carries the checker tools AND meets every requirement the project
@@ -295,7 +297,7 @@ _cfg_venv() {
   # bytecode: a .pth file sets the venv interpreter's bytecode prefix, so no run of it writes next to the code;
   # a venv with no package directory has no place for it (exit 1), and only a failed write (exit 2) stops here
   pth_status=0
-  "${python}" -I "${_lazy_py_bin}/bytecode_pth.py" write "${venv}" >/dev/null || pth_status=$?
+  "${python}" -I ${PYTHONPYCACHEPREFIX:+-Xpycache_prefix="${PYTHONPYCACHEPREFIX}"} "${_lazy_py_bin}/bytecode_pth.py" write "${venv}" >/dev/null || pth_status=$?
   if [ "${pth_status}" -gt 1 ]; then
     return 1
   fi

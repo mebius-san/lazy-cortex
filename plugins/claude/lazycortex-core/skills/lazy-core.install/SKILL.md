@@ -337,7 +337,7 @@ Report outcome: `git.<key> = <value> (<added|kept-local|failed>)`, or `skipped-u
 
 Create `.logs/` and `.runtime/` at the repo root, each carrying its own self-ignoring `.gitignore` (so a renamed or newly-added service directory never depends on the consumer's tracked root `.gitignore` being revisited), ensure `.gitignore` also lists `.claude/lazy.settings.local.json` (the gitignored personal overlay companion to the tracked `lazy.settings.json`), and seed a default `.lazyignore` at the repo root when one is absent.
 
-- `.logs/` — gitignored runtime journal (daemon output, recall logs, commit-recorder feed).
+- `.logs/` — gitignored runtime journal (daemon output and run logs).
 - `.runtime/` — gitignored non-log daemon state (currently `state.json` carrying `last_run` / `git_watch` / `daemon_halted`).
 - `.claude/lazy.settings.local.json` — gitignored personal-overlay file that `lazy_settings.load_section` deep-merges onto the tracked `lazy.settings.json`. No directory is created — the file is opt-in and materializes only when the consumer adds a local override. The `.gitignore` slot is reserved so accidental commits are impossible.
 - `.lazyignore` — tracked git excludes file carrying the *extra* excludes (on top of `.gitignore`) that every tree-walking routine honours via git's ignore engine: venvs, `node_modules`, `__pycache__`, in-tree worktrees. Seeded from the shipped template only when absent — the consumer's own copy is authoritative and never overwritten.

@@ -22,6 +22,9 @@ import time
 from itertools import chain
 from pathlib import Path
 
+# waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
+from constants import IncidentKind, IncidentSeverity, JobErrorCategory  # pylint: disable=import-error
+
 from typing import TYPE_CHECKING
 if TYPE_CHECKING:
   from collections.abc import Iterator
@@ -90,8 +93,25 @@ _KIND_DAEMON_HALT = "daemon_halt"
 # Cause constants
 _CAUSE_PERMANENT_FAIL = "permanent_fail"
 
-# Default severity
-_SEV_ERROR = "error"
+# Cause of the incident that moves an inbox item into quarantine
+_CAUSE_INBOX_QUARANTINED = "inbox_item_quarantined"
+# Severity a cause sets whatever the kind of its incident; checked before the kind
+_SEVERITY_BY_CAUSE = {
+  _CAUSE_INBOX_QUARANTINED: IncidentSeverity.INFO,
+  JobErrorCategory.TRANSIENT: IncidentSeverity.INFO,
+  JobErrorCategory.SANDBOX_DENIED: IncidentSeverity.WARN,
+}
+# Severity of an incident by its kind, when its cause sets none
+_SEVERITY_BY_KIND = {
+  IncidentKind.DAEMON_HALT: IncidentSeverity.CRIT,
+  IncidentKind.JOB_DEAD: IncidentSeverity.CRIT,
+  IncidentKind.DAEMON_ERROR: IncidentSeverity.CRIT,
+  IncidentKind.JOB_ERROR: IncidentSeverity.ERROR,
+  IncidentKind.ROUTINE_ERROR: IncidentSeverity.ERROR,
+  IncidentKind.WORKTREE_TASK_ERROR: IncidentSeverity.ERROR,
+  IncidentKind.PLUGIN_ERROR: IncidentSeverity.WARN,
+  IncidentKind.UNPINNED_MODEL: IncidentSeverity.WARN,
+}
 
 # Snapshot field
 _SNAP_OPEN = "open"
@@ -120,7 +140,7 @@ _RES_GONE = "gone"
 # The journal itself is the persistent memory, so the guard survives process restarts.
 _DEDUP_WINDOW_SEC = 3600
 _TAIL_READ_BYTES = 4096
-_DEDUP_KEYS = (_F_INCIDENT, _F_PHASE, _F_KIND, _F_CAUSE, _F_DETAIL)
+_DEDUP_KEYS = (_F_INCIDENT, _F_PHASE, _F_KIND, _F_CAUSE, _F_SEVERITY, _F_DETAIL)
 # limit: the first 10 and last 40 events per incident are the forensics headroom; raise either count if that pinches
 # Number of an incident's earliest events retention always keeps
 _CAP_HEAD = 10
@@ -143,6 +163,38 @@ def _ulid() -> str:
     out.append(_CROCKFORD[value & ((1 << _ULID_BASE_BITS) - 1)])
     value >>= _ULID_BASE_BITS
   return "".join(reversed(out))
+
+
+def derive_severity(kind: str | None, cause: str | None) -> str:
+  """
+  Return the severity an incident of the given kind and cause carries when no level was set for it.
+
+  Args:
+    kind: The incident's kind, or `None` when it has none.
+    cause: The incident's cause, or `None` when it has none.
+
+  Returns:
+    One of `info`, `warn`, `error` or `crit`.
+  """
+
+  # Domain(runtime.incidents):
+  # # Incident severity
+  # Every incident carries one of four levels: `info`, `warn`, `error` and `crit`. They tell the operator
+  # what needs a fix now and what can wait. A cause is checked first and sets the level whatever the class
+  # of the incident: a quarantined inbox item and a transient failure are `info`, a run the sandbox refused
+  # is `warn`. Without such a cause the class decides. A stopped daemon, a failed daemon and a dead job are
+  # `crit`. A failed job, a failed routine and a failed worktree task are `error`. A report from a plugin
+  # and a dispatch with no pinned model are `warn`. Any other class is `error`. A writer that knows more
+  # sets the level itself: a transient job failure whose retries are spent is `error`, and a writer may
+  # lower a failure the work went on past to `warn`. An event written before levels existed reads with the level that
+  # these rules give it.
+
+  # a cause that sets the level wins over the class
+  if (by_cause := _SEVERITY_BY_CAUSE.get(cause or "")) is not None:
+    return by_cause
+
+  # otherwise the class decides, and an unknown class reads as a plain error
+  return _SEVERITY_BY_KIND.get(kind or "", IncidentSeverity.ERROR)
 
 
 def new_id() -> str:
@@ -186,8 +238,11 @@ def record(repo: Path, event: dict) -> None:  # type: ignore[type-arg]
       returns normally.
     - Each event lands in the journal as one complete line; concurrent writers never produce a
       torn line.
-    - A repeat of the immediately preceding event (same incident, phase, kind, cause, and detail)
-      within a short window is dropped rather than appended.
+    - A repeat of the immediately preceding event (same incident, phase, kind, cause, severity, and
+      detail) within a short window is dropped rather than appended.
+    - An event that carries a kind and no severity is written with the severity its kind and cause call
+      for, except a closing (`resolved`) event, which is written without one so the incident keeps
+      reading the severity its earlier events recorded; a severity the event names is kept as given.
 
   Notes:
     - A missing `id` or `ts` is filled in before the event is written, and an overlong `detail` is
@@ -209,6 +264,11 @@ def record(repo: Path, event: dict) -> None:  # type: ignore[type-arg]
     stamped = dict(event)
     stamped.setdefault(_F_ID, _ulid())
     stamped.setdefault(_F_TS, time.strftime(_TS_FMT, time.gmtime()))
+
+    # guard: an event with a class and no level gets the level its class and cause call for; a closing event
+    # keeps none, so the incident goes on reading the level its earlier events recorded
+    if stamped.get(_F_KIND) and not stamped.get(_F_SEVERITY) and stamped.get(_F_PHASE) != _PH_RESOLVED:
+      stamped[_F_SEVERITY] = derive_severity(stamped.get(_F_KIND), stamped.get(_F_CAUSE))
 
     # Decision: an overlong detail keeps its end, not its beginning — a traceback names its cause
     # on its last line, so the head is the part that carries the least.
@@ -236,14 +296,14 @@ def record(repo: Path, event: dict) -> None:  # type: ignore[type-arg]
     # # Crash-loop dedupe window
     # The journal is an incident's persistent memory, so a process that crashes and restarts must
     # still see its own recent history instead of starting blind. A new event that repeats the same
-    # incident, phase, kind, cause, and detail as the journal's immediately preceding entry, within a
+    # incident, phase, kind, cause, severity, and detail as the journal's immediately preceding entry, within a
     # bounded window, adds no new fold signal and is dropped rather than recorded — otherwise a tight
     # crash loop floods the journal with copies of the same failure instead of leaving one entry the
     # operator can act on.
 
     # Contract:
-    # A repeat of the immediately preceding event (same incident, phase, kind, cause, and
-    # detail) within a short window is dropped rather than appended.
+    # A repeat of the immediately preceding event (same incident, phase, kind, cause, severity,
+    # and detail) within a short window is dropped rather than appended.
 
     # a repeat of the last journal line within the dedupe window adds no fold signal and is dropped
     if (prev is not None
@@ -435,6 +495,11 @@ def read_incidents(repo: Path, *,
   """
   Fold the journal (+ snapshot) into one row per incident, newest first.
 
+  Guarantees:
+    - A row carries the last severity any of the incident's events recorded, so a closed incident keeps its
+      level; only when none of its events has one is the severity derived from the incident's kind and the
+      last cause its events recorded.
+
   Notes:
     - Memory scales with the incident count, not the total number of events in the journal.
 
@@ -455,6 +520,8 @@ def read_incidents(repo: Path, *,
   last_by_incident: dict[str, dict] = {}  # type: ignore[type-arg]
   counts: dict[str, int] = {}
   kinds: dict[str, str] = {}
+  causes: dict[str, str] = {}
+  severities: dict[str, str] = {}
   for event in chain(_read_snapshot(repo).get(_SNAP_OPEN, []), _iter_journal(repo)):
     inc = event.get(_F_INCIDENT)
     if inc:
@@ -464,6 +531,12 @@ def read_incidents(repo: Path, *,
       # a closing event names no class of its own, so the incident keeps the class its events last carried
       if event.get(_F_KIND):
         kinds[inc] = event.get(_F_KIND)
+
+      # likewise the incident keeps the cause and the level its events last recorded
+      if event.get(_F_CAUSE):
+        causes[inc] = event.get(_F_CAUSE)
+      if event.get(_F_SEVERITY):
+        severities[inc] = event.get(_F_SEVERITY)
   out = []
   for inc, last in last_by_incident.items():
     fold = _fold_state([ last ])
@@ -482,7 +555,7 @@ def read_incidents(repo: Path, *,
       _F_ID: last_id,
       _F_INCIDENT: inc, _F_STATE: fold,
       _F_KIND: last.get(_F_KIND) or kinds.get(inc), _F_CAUSE: last.get(_F_CAUSE),
-      _F_SEVERITY: last.get(_F_SEVERITY, _SEV_ERROR),
+      _F_SEVERITY: severities.get(inc) or derive_severity(kinds.get(inc), causes.get(inc)),
       _F_EXPERT: last.get(_F_EXPERT), _F_JOB_ID: last.get(_F_JOB_ID),
       _F_ROUTINE: last.get(_F_ROUTINE), _F_DETAIL: last.get(_F_DETAIL, ""),
       _F_TS: last.get(_F_TS), "events": counts[inc],

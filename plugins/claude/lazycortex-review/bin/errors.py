@@ -58,21 +58,34 @@ class DispatchRefusalError(LazyReviewError):
 
   Attributes:
     marker_restored: Whether the document's job marker was put back after a refusal that came after it was written.
+    held_job: The id of the job of the same writer on the same document that still holds the turn, or `None` when the
+      refusal is not about a held turn.
+    held_status: The state of that holding job, `pending` or `done`, or `None` when the refusal is not about a held
+      turn.
   """
 
-  def __init__(self, message: str, *, marker_restored: bool | None = None) -> None:
+  def __init__(
+      self, message: str, *, marker_restored: bool | None = None,
+      held_job: str | None = None, held_status: str | None = None,
+  ) -> None:
     """
-    Create the refusal with a message and what became of the document's job marker.
+    Create the refusal with a message, what became of the document's job marker and the job that holds the turn.
 
     Args:
       message: Human-readable description of the refusal.
       marker_restored: Whether the job marker was put back, or `None` when it was never written.
+      held_job: The id of the job that still holds the turn, or `None` when no job holds it.
+      held_status: The state of the holding job, `pending` or `done`, or `None` when no job holds the turn.
     """
     # the base exception carries the message
     super().__init__(message)
 
     # what became of the job marker, for a caller that must know whether the document still names a job
     self.marker_restored = marker_restored
+
+    # the job that still holds the turn, for a caller that must collect it or wait for it
+    self.held_job = held_job
+    self.held_status = held_status
 
 
 class DispatchQueueError(LazyReviewError):

@@ -216,6 +216,7 @@ _TRIGGER_SLICES: dict[str, tuple[str, ...]] = {
     CoordinatorTrigger.TICK_PENDING: (),
     CoordinatorTrigger.STATE_RECHECK: (),
     CoordinatorTrigger.CASCADE_TARGET_APPROVED: (),
+    CoordinatorTrigger.ASSET_MATERIALIZED: (),
 }
 
 
@@ -245,8 +246,8 @@ _RECHECK_ERROR = "error"
 _RECHECK_EXIT_FAILED = 2
 # The dispatch answers the `recheck-state` verb exits 0 on: a queued recheck, or one the note has no use for.
 _RECHECK_ACCEPTED = frozenset({ TickAction.DISPATCHED, TickAction.NOOP })
-# Prefix of the error-ledger incident key a failed release-owner or release-member wake opens, followed by the
-# woken note's path
+# Prefix of the error-ledger incident key a failed release-owner, release-member or materialized-asset wake opens,
+# followed by the woken note's path
 _WAKE_INCIDENT_PREFIX = "spec-wake:"
 # Prefix of the error-ledger incident key a failed lookup of the changes waiting for a target opens, followed by the
 # target's folder path; kept apart from the release-start wake's key on the same folder
@@ -1936,6 +1937,48 @@ def wake_release_members(repo_root: Path, members: list[Path], *, today: str | N
     error_report.resolve_marked(repo_root, incident)
 
 
+def wake_materialized_assets(repo_root: Path, notes: list[Path], *, today: str | None) -> None:
+  """
+  Wake the coordinator of every asset just materialized from an expert's proposal, or just linked to its proposal.
+
+  Notes:
+    - The caller invokes this only after its own commit has landed, never before.
+    - Each wake is best-effort on its own: a failure is reported as a warning to the core error ledger, one
+      incident per note, and never stops the next note or reaches the caller; a successful wake closes that
+      note's incident.
+
+  Args:
+    repo_root: The repository root the notes live under.
+    notes: The status notes of the materialized assets, in the order they are woken.
+    today: Optional ISO date forwarded into each note's own `# History` line.
+  """
+
+  # Domain(spec.lifecycle):
+  # # A materialized asset is woken once it exists
+  # An asset born from an expert's proposal is created by the coordinator, not by the operator, so its creation
+  # wakes nobody on its own, and the asset would stay a bare note: no first rows, no brief, nothing that ever
+  # starts its first document. Once the asset exists, and again once an older one gets the link to the document
+  # its proposal stood in, its own coordinator is told, so it hangs the asset's first rows and writes its first
+  # brief, whichever product the asset belongs to. Telling one asset is independent of telling the next: a failure
+  # is noted and never stops the others, and never undoes the change that created the asset.
+
+  # one wake per note, each with its own incident, so one broken asset never strands the rest
+  for note in notes:
+    incident = f"{_WAKE_INCIDENT_PREFIX}{_to_rel_path(repo_root, note)}"
+    try:
+      coordinator_dispatch(note, {}, today = today, asset_materialized = True)
+    # waiver: best-effort boundary — the materializing commit has landed, so a failed wake is reported, not raised
+    except Exception as error:
+      error_report.report_marked_warning(
+          repo_root, cause = PluginErrorCause.ASSET_MATERIALIZED_WAKE_FAILED, incident = incident,
+          detail = f"{CoordinatorTrigger.ASSET_MATERIALIZED}: {error}",
+      )
+      continue
+
+    # a wake that went through proves an earlier failure of the same asset cleared
+    error_report.resolve_marked(repo_root, incident)
+
+
 def _dispatch_asset_approved(level_note: Path, asset_dir: Path, today: str | None) -> None:
   """
   Dispatch the `ASSET_APPROVED` job on the level note, naming the asset folder relative to the owner's root.
@@ -2912,7 +2955,8 @@ def coordinator_dispatch(asset_note: Path,  # pylint: disable=too-many-branches
                          release_member: bool = False,
                          swept_wake: bool = False,
                          state_recheck: bool = False,
-                         cascade_target: str | None = None) -> dict:
+                         cascade_target: str | None = None,
+                         asset_materialized: bool = False) -> dict:
   """
   Detect operator activity on one coordinated folder-note and dispatch its expert when it wakes.
 
@@ -3102,12 +3146,17 @@ def coordinator_dispatch(asset_note: Path,  # pylint: disable=too-many-branches
       `CoordinatorTrigger.CASCADE_TARGET_APPROVED` (honoring the halt override), and a change busy with a job keeps
       the wake as a declined one; the token rides in `payload["target"]` and `item` is `{}` on this path. None for
       every ordinary tick.
+    asset_materialized: True when this call is the wake raised on an asset materialized from an expert's proposal,
+      after the commit that created it, or that linked it to the document its proposal stood in, landed. Accepted
+      only by the status note of an asset that is neither a release nor a level note — any other note refuses it;
+      trigger resolution short-circuits to `CoordinatorTrigger.ASSET_MATERIALIZED` (honoring the halt override), and
+      an asset busy with a job keeps the wake as a declined one; `item` is `{}` on this path.
 
   Returns:
     `{"action": "refused", "reason"}` when `release_start` names a note that is not a release, or
     `release_published` names a note that is not a level note, or `release_member` names a release or a level
     note, or `state_recheck` names a note that is not an asset's status note, or `cascade_target` names a note
-    that is not a change;
+    that is not a change, or `asset_materialized` names a release or a level note;
     `{"action": "noop"}`; `{"action": "dispatch-stale", "trigger", "job_id"}` when the dispatch
     matched an already-finished bundle — the trigger is retired, not retried, since the
     git-watch routine's own cursor has already advanced past this item regardless (N2); or
@@ -3214,6 +3263,13 @@ def coordinator_dispatch(asset_note: Path,  # pylint: disable=too-many-branches
     return {
         TickAction.ACTION: TickAction.REFUSED,
         TickAction.REASON: f"release-member on a note that is not an asset a release carries: {asset_note.name}",
+    }
+
+  # guard: a materialized-asset wake belongs to the status note of an ordinary asset and to nothing else
+  if asset_materialized and (is_level or asset_type == ReleaseKey.ASSET_TYPE):
+    return {
+        TickAction.ACTION: TickAction.REFUSED,
+        TickAction.REASON: f"asset-materialized on a note that is not an ordinary asset: {asset_note.name}",
     }
 
   # guard: a cascade wake belongs to the status note of a change and to nothing else
@@ -3344,11 +3400,11 @@ def coordinator_dispatch(asset_note: Path,  # pylint: disable=too-many-branches
       doc_landed = level_doc is not None and level_doc.name in review_rows.find_all_hanging_write_docs(body) \
           and not _is_member_signal_eligible(level_doc)
 
-      # a release-member wake carries no item to judge, and the release's repaint it reports is real, so a busy
-      # member always keeps it as a declined wake to redeem once the running job finishes
+      # a release-member or materialized-asset wake carries no item to judge, and the change it reports is real, so
+      # a busy asset always keeps it as a declined wake to redeem once the running job finishes
       if (
           markers.get(JobMarker.PENDING_WAKE) is None
-          and (release_member or cascade_target is not None or doc_landed or _has_group_wake(
+          and (release_member or asset_materialized or cascade_target is not None or doc_landed or _has_group_wake(
               frontmatter, body, wake_members, raised_lags = raised_lags,
               operator_signal = operator_signal, basenames = doc_basenames,
               roots = note_ops.product_roots(repo_root),
@@ -3480,6 +3536,9 @@ def coordinator_dispatch(asset_note: Path,  # pylint: disable=too-many-branches
   elif release_member:
     # halt silences the release's member wake the same way; `item` is empty on this synthetic path
     trigger = None if flip_gate.is_true(frontmatter, SpecHaltKey.HALTED) else CoordinatorTrigger.RELEASE_MEMBER
+  elif asset_materialized:
+    # halt silences the materialized-asset wake the same way; `item` is empty on this synthetic path
+    trigger = None if flip_gate.is_true(frontmatter, SpecHaltKey.HALTED) else CoordinatorTrigger.ASSET_MATERIALIZED
   elif state_recheck:
     # halt silences the recheck the same way; `item` is empty on this synthetic path
     trigger = None if flip_gate.is_true(frontmatter, SpecHaltKey.HALTED) else CoordinatorTrigger.STATE_RECHECK

@@ -19,7 +19,8 @@ The response envelope belongs to the expert-runtime contract. The values `outcom
 
 - a success outcome — the item is handled; the routine then removes it from the inbox (a file is deleted, a folder is deleted whole) unless the expert already moved it away;
 - `deferred` — the item is not actionable yet; the expert leaves it exactly as it found it, and the routine offers it again later;
-- `error` — the work failed. A `transient` error (the work could not start) is retried; any other error moves the item into the inbox's `_quarantine/` folder at once, where the operator finds it.
+- `duplicate` — the item is already in the domain data and there is nothing to import; the expert leaves it exactly as it found it, and the routine moves it into the inbox's `_quarantine/duplicates/` folder. A duplicate is not a failure: nothing is reported, and the routine deletes it from there 30 days later;
+- `error` — the work failed. A `transient` error (the work could not start) is retried; any other error moves the item into the inbox's `_quarantine/errors/` folder at once, where the operator finds it.
 
 No extra fields.
 
@@ -35,8 +36,8 @@ A folder asset carries a manifest at its root, `.folder-manifest.json`: a JSON o
 ## Side-effect rules
 
 - The expert MAY move or delete the item, or a file of a folder asset, only as its last action on success.
-- The expert MUST NOT change the item on any failure or deferral: it is the only copy left to process again.
-- The expert MUST NOT write into the inbox's `_quarantine/` folder or touch any other inbox item.
+- The expert MUST NOT change the item on any failure, deferral or duplicate: it is the only copy left to process again, and the routine moves a duplicate itself.
+- The expert MUST NOT write into the inbox's `_quarantine/` folder or any folder in it, or touch any other inbox item.
 
 ## Error categories
 

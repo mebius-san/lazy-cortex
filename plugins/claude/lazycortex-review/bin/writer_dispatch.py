@@ -3,7 +3,8 @@
 One call builds the whole core `dispatch-job` bundle for one expert turn on one review document: the request
 payload, the source view, the context files, the result file, the protocols, and the dedup key of a section
 writer. The document's `active_job` runtime marker is written before the job is queued through the core CLI, so
-the job's completion wakes the coordinator.
+the job's completion wakes the coordinator. A main or repair turn is refused while a job of the same expert on the
+same document still holds that turn.
 
 The module also exposes the two body views a writer is handed: the body with its edit markup untouched, and the
 body with the markup resolved.
@@ -177,6 +178,18 @@ _STATUS_QUEUED = "already-queued"
 
 # The output field saying whether the document's job marker was put back after a failure that followed its write.
 _MARKER_RESTORED = "marker_restored"
+
+# The output fields of a refusal naming the job that still holds the turn, and that job's state.
+_HELD_JOB = "held_job"
+_HELD_STATUS = "held_status"
+
+# The refusal of a main or repair turn that a job of the same writer on the same document still holds, filled with
+# the job id and what the caller does about it.
+_HELD_TEMPLATE = "job {job_id} of {expert} on this document is {status}; {action}"
+_HELD_ACTIONS = {
+    JobStatus.DONE: "collect it with collect-job before dispatching this turn again",
+    JobStatus.PENDING: "wait for it to finish; its completion wakes the coordinator",
+}
 
 # The verb's exit codes: queued, the queue call failed, the request was refused.
 _EXIT_OK = 0
@@ -1155,7 +1168,8 @@ def _build_bundle(  # pylint: disable=too-many-locals
   # # One job per owned section
   # A section writer's job is identified by the document and the section together, so however
   # many wakes ask for the same section there is one job. A main writer's turn and a repair
-  # carry no such identity: each dispatch of theirs is a new job.
+  # carry no such key; they keep their one job at a time another way: while an earlier job of the
+  # same writer on the same document still holds the turn, a new request for it is refused.
 
   # only a section writer's job is keyed, by its document and section
   if section_id is not None:
@@ -1203,6 +1217,58 @@ def _is_failed_job(repo: Path, expert: str, job_id: str) -> bool:
   except (OSError, ValueError):
     return False
   return isinstance(response, dict) and response.get(JobKey.OUTCOME) == Outcome.ERROR
+
+
+def _find_held_turn(repo: Path, expert: str, file_path: Path) -> tuple[str, str] | None:
+  """
+  Find the job of a writer that still holds its turn on a document.
+
+  Only a job with no section counts, and only while it is in flight or finished and not yet collected. A finished
+  job that reported an error, a consumed, dead or cancelled job, and a bundle that cannot be read hold nothing.
+
+  Args:
+    repo: The repository root.
+    expert: The expert whose queue is searched.
+    file_path: The review document.
+
+  Returns:
+    The holding job's id and state, `pending` or `done`, or `None` when no job holds the turn.
+  """
+  queue = repo / JobFile.EXPERTS_DIR / JobFile.JOBS_DIR / expert
+
+  # guard: a writer with no queue holds no turn
+  if not queue.is_dir():
+    return None
+
+  # a queue that cannot be listed holds nothing this dispatch can name
+  try:
+    bundles = sorted(queue.iterdir())
+  except OSError:
+    return None
+  target = file_path.resolve()
+  for jdir in bundles:
+    # the per-bundle boundary: a bundle that cannot be read holds no turn and never stops the scan
+    try:
+      # only a job in flight, or finished and not collected, holds the turn
+      status = _collect_ops.read_job_status(jdir) if jdir.is_dir() else None
+      if status not in ( JobStatus.PENDING, JobStatus.DONE ):
+        continue
+
+      # only a job on the same document with no section is the same turn
+      request = json.loads((jdir / JobFile.REQUEST).read_text(encoding = "utf-8"))
+      named = request.get(JobKey.TARGET_FILE) if isinstance(request, dict) else None
+      if not isinstance(named, str) or not named.strip() or request.get(JobKey.SECTION_ID) is not None:
+        continue
+      if named != str(file_path) and Path(named).resolve() != target:
+        continue
+
+      # a finished job that failed has no answer to collect, so it holds nothing
+      if status == JobStatus.DONE and _is_failed_job(repo, expert, jdir.name):
+        continue
+    except (OSError, ValueError, RuntimeError):
+      continue
+    return jdir.name, str(status)
+  return None
 
 
 def _queue(repo: Path, expert: str, bundle: dict) -> dict:
@@ -1347,6 +1413,13 @@ def dispatch_writer(
   CLI.
 
   Guarantees:
+    - A dispatch with no `section_id`, a main writer's or a repair, is refused with `DispatchRefusalError` while the
+      same expert holds the turn on the same document: a job of that expert on that document with no section that is
+      pending, or done and not yet collected. The refusal comes before anything is written: `marker_restored` is
+      `None`, no job is queued, the `active_job` marker is unchanged and core is never called. A job that finished
+      with an `error` outcome, and a consumed, dead or cancelled job, hold nothing, and a job bundle that cannot be
+      read never holds the turn. The refusal carries `held_job`, the id of the holding job, and `held_status`,
+      `pending` or `done`, and its message names that job.
     - A request refused before the document's `active_job` marker is written leaves no trace: `DispatchRefusalError`
       is raised with `marker_restored` of `None`, no job is queued, nothing is written, and the marker holds the
       value it held before the call. A refusal after the marker was written, because the section is held by a
@@ -1388,9 +1461,10 @@ def dispatch_writer(
   Raises:
     DispatchRefusalError: If the request is invalid, or the dispatch cannot be prepared: an unreadable document,
       unreachable settings, a context verb the review class declares that cannot run or gives no answer, or a job
-      marker that cannot be written; its `marker_restored` is `None`. Also when the
-      section is held by a failed job that core refuses to retire; the marker is put back first, and
-      `marker_restored` says whether that succeeded.
+      marker that cannot be written; its `marker_restored` is `None`. Also when a main or repair turn is
+      still held by a pending or uncollected job of the same expert on the document; `held_job` and `held_status`
+      name that job and `marker_restored` is `None`. Also when the section is held by a failed job that core
+      refuses to retire; the marker is put back first, and `marker_restored` says whether that succeeded.
     DispatchQueueError: If the queue call fails; `marker_restored` says whether the job marker was put back (a
       failed restore is also reported on stderr). Also if core reports the queue call as successful but its answer
       cannot be used; the marker is kept, `marker_restored` is `False`, and the job may be queued.
@@ -1421,6 +1495,35 @@ def dispatch_writer(
   # `DispatchQueueError` is raised with `marker_restored` of `False`, and the job may or may not stand in the
   # queue. This holds as well when the unusable answer comes from the second queue call made after a failed job
   # was retired.
+
+  # Contract:
+  # A dispatch with no `section_id`, a main writer's or a repair, MUST be refused with `DispatchRefusalError` while
+  # the same expert holds the turn on the same document: a job of that expert on that document with no section that
+  # is in flight (`pending`), or finished and not yet collected (`done`). The refusal comes before anything is
+  # written: `marker_restored` is `None`, no job is queued, the `active_job` marker is unchanged, and core is never
+  # called.
+  # A finished job whose response reports an `error` outcome holds nothing, and neither does a consumed, dead or
+  # cancelled job. A job bundle that cannot be read never holds the turn and never stops the dispatch.
+  # The refusal carries `held_job`, the id of the holding job, and `held_status`, `pending` or `done`, and its
+  # message names that job.
+
+  # Domain(review.dispatch):
+  # # A writer's turn on a document is one job at a time
+  # A main writer's turn and a repair carry no section key, yet each is still one job at a time on its
+  # document. While a job of the same writer on the same document, with no section, is running, or has
+  # finished and nobody has collected its answer, a new request for that turn is refused and names that job:
+  # a finished one is collected first, a running one is waited for. A job that finished by reporting an error,
+  # and one consumed, dead or cancelled, holds nothing.
+
+  # a main or repair turn still held by a job of the same writer is refused before anything is written
+  if section_id is None and (held := _find_held_turn(repo, expert, file_path)) is not None:
+    held_job, held_status = held
+    raise DispatchRefusalError(
+        _HELD_TEMPLATE.format(
+            job_id = held_job, expert = expert, status = held_status, action = _HELD_ACTIONS[held_status],
+        ),
+        held_job = held_job, held_status = held_status,
+    )
 
   # every check runs here, before anything is written; whatever stops the build stops it as a refusal
   try:
@@ -1519,8 +1622,15 @@ def main(argv: list[str]) -> int:
   Prints one JSON object on stdout: the dispatch report on success, or `{"error": ...}` on failure. A queue failure
   and a refusal that came after the document's job marker was written add `"marker_restored"`, `true` when the
   marker was put back and `false` when it was not: either it could not be put back, or it was kept because core
-  reported a queue call as successful with an answer that cannot be used, so the job may be queued. A refusal before
-  the marker was written, and every other failure, print `{"error": ...}` alone.
+  reported a queue call as successful with an answer that cannot be used, so the job may be queued. A refusal
+  because the same expert still holds the turn on the document adds `"held_job"`, the id of the holding job, and
+  `"held_status"`, `pending` or `done`. A refusal before the marker was written, and every other failure, print
+  `{"error": ...}` alone, apart from those two keys.
+
+  Guarantees:
+    - A request refused because the same expert still holds the turn on the document prints `held_job` and
+      `held_status` beside `error` in the one JSON object and exits 2. No other output carries either key, so the
+      coordinator tells a held turn from every other refusal by the presence of `held_job`.
 
   Args:
     argv: Command-line arguments: the document, the expert, then optional section, context, repair and repo flags;
@@ -1532,6 +1642,12 @@ def main(argv: list[str]) -> int:
     which), 2 when the request was refused, including a failure while
     preparing the dispatch and a late refusal that came after the job marker was written.
   """
+
+  # Contract:
+  # A request refused because the same expert still holds the turn on the document prints `held_job` and
+  # `held_status` beside `error` in the one JSON object and exits 2. No other output carries either key, so the
+  # coordinator tells a held turn from every other refusal by the presence of `held_job`.
+
   # the verb's arguments: the document and the expert
   parser = argparse.ArgumentParser(prog = _PROG)
   parser.add_argument(_ARG_FILE)
@@ -1557,7 +1673,8 @@ def main(argv: list[str]) -> int:
   # the request was refused; a refusal that came after the marker was written says what became of the marker
   except DispatchRefusalError as error:
     marker = {} if error.marker_restored is None else { _MARKER_RESTORED: error.marker_restored }
-    print(json.dumps({ JobKey.ERROR: str(error), **marker }))
+    held = {} if error.held_job is None else { _HELD_JOB: error.held_job, _HELD_STATUS: error.held_status }
+    print(json.dumps({ JobKey.ERROR: str(error), **marker, **held }))
     return _EXIT_REFUSED
   # the queue call failed after the marker was written; the output says what became of the marker
   except DispatchQueueError as error:

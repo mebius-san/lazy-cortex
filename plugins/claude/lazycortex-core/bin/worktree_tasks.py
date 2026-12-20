@@ -21,7 +21,9 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 import error_ledger  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
-from constants import IncidentActor, IncidentKey, IncidentKind, IncidentPhase  # pylint: disable=import-error
+from constants import (  # pylint: disable=import-error
+  IncidentActor, IncidentKey, IncidentKind, IncidentPhase, IncidentSeverity,
+)
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 from lazy_install_phases import ensure_self_ignoring_dir  # pylint: disable=import-error
 
@@ -1788,7 +1790,7 @@ class WorktreeTaskManager:
     error_ledger.record(self._repo, {
       IncidentKey.INCIDENT: f"worktree:sweep-locked/{self._repo.name}/{worktree.name}",
       IncidentKey.PHASE: IncidentPhase.OPENED,
-      IncidentKey.KIND: IncidentKind.WORKTREE_TASK_ERROR,
+      IncidentKey.KIND: IncidentKind.WORKTREE_TASK_ERROR, IncidentKey.SEVERITY: IncidentSeverity.ERROR,
       # waiver: error-ledger cause token, not an internal key
       IncidentKey.CAUSE: "sweep_locked",
       IncidentKey.ACTOR: IncidentActor.DAEMON,

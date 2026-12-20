@@ -1120,15 +1120,15 @@ def _is_in_territory(glob: str, spec_root: str | None, terms: tuple[str, ...] | 
 
   # Domain(install.reconciliation):
   # # A migration step writes only what the plugins own in a consumer repository
-  # A step may touch the Claude configuration tree, the generated domain-document tree, the project guideline
-  # tree whose files the plugins' installs scaffold, the tracked state corner, the project's Python tool
-  # configuration file, the project settings file at the root and in every nested subproject, the Claude
-  # settings file of every nested subproject, the spec catalog, and every Python bytecode directory wherever it
-  # sits, since it holds nothing Python does not rebuild on its own. Through the terms token only,
-  # it may also touch each terms scope's dictionary: its legacy dictionary file, the term files in its
-  # dictionary directory, and the documents the scope serves. A path written literally that names a
-  # dictionary is still outside. Anything else, the consumer's own code above all, is outside; so is any
-  # path that is absolute or climbs out through a parent reference.
+  # A step may touch the Claude configuration tree, the plugins' runtime journal directory, the generated
+  # domain-document tree, the project guideline tree whose files the plugins' installs scaffold, the tracked state
+  # corner, the project's Python tool configuration file, the project settings file at the root and in every nested
+  # subproject, the Claude settings file of every nested subproject, the spec catalog, and every Python bytecode
+  # directory wherever it sits, since it holds nothing Python does not rebuild on its own. Through the terms token
+  # only, it may also touch each terms scope's dictionary: its legacy dictionary file, the term files in its
+  # dictionary directory, and the documents the scope serves. A path written literally that names a dictionary is
+  # still outside. Anything else, the consumer's own code above all, is outside; so is any path that is absolute or
+  # climbs out through a parent reference.
 
   # the terms token is inside exactly while the terms settings grant territory, its globs being checked for
   # safety when they were read

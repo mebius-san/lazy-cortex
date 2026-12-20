@@ -17,9 +17,9 @@ source_skills:
   - jscf.cjs
   - modules_check.py
   - modules_spec.py
-last_regen: 2026-12-09
-source_sha: 93690bdb804595dc980233957a339c1b182d4726
-surface_sha: b5b641672b668c79b0eddf0855644684a6ecbc9cc4eb3032385fed97dff96eef
+last_regen: 2026-12-20
+source_sha: 9e71ad2a112abfa5e7a58bd4ba2e81589026ea37
+surface_sha: 3c6e24eff0338d15269acb9b69976523a7c5f68a37c53a1ca9e91542d3cf424a
 ---
 # Checkers: one gate for format, syntax, types, lint and tests
 
