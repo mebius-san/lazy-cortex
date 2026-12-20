@@ -10,7 +10,7 @@ Install `mermaid-popup`, the click-to-zoom vault plugin for diagram fences emitt
 
 | Artifact | Target | Source |
 |---|---|---|
-| `mermaid-popup` plugin | `<vault>/.obsidian/plugins/mermaid-popup/` | Obsidian community registry, installed by the `plugin-install` verb (its `overrides` field reports the `templates/obsidian/plugin-settings.json` block) |
+| `mermaid-popup` plugin | `<vault>/plugins/mermaid-popup/` | Obsidian community registry, installed by the `plugin-install` verb (its `overrides` field reports the `templates/obsidian/plugin-settings.json` block) |
 
 This skill also declares — but does not install — the two CSS snippets that fit diagrams to the editor column:
 
@@ -38,8 +38,8 @@ This skill has 4 ordered steps. The executing agent MUST NOT skip, merge, reorde
 
 ## Step 1 — Locate repo root and vault
 
-- Repo root: `git rev-parse --show-toplevel` (fall back to cwd and WARN if not in a git repo).
-- Vault: `<repo_root>/.obsidian`. If `.obsidian/` does not exist, abort with: "No Obsidian vault found at `<repo-root>/.obsidian/`. Initialize Obsidian first, then re-run."
+- Repo root (`<repo-root>`): `git rev-parse --show-toplevel` (fall back to cwd and WARN if not in a git repo).
+- Obsidian config directory (`<vault>`): `<vault>` is `<repo-root>/.obsidian`. The `plugin-install` verb and every `<vault>/…` path below take it; the verb refuses `<repo-root>` itself. If `<vault>` does not exist, abort with: "No Obsidian vault found at `<repo-root>/.obsidian/`. Initialize Obsidian first, then re-run."
 
 Outcome: `asserted (vault=<path>)` or `[FAIL] no-vault`.
 

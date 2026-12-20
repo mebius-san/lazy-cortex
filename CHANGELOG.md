@@ -1628,6 +1628,10 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 
 ## lazycortex-obsidian
 
+### 7.1.2 — 2026-12-20 UTC
+
+- Fixed plugin installation and snippet enabling in the diagram and iconize install skills: they now pass the vault's `.obsidian` folder as `--vault`, so the Obsidian CLI targets the right vault.
+
 ### 7.1.1 — 2026-12-20 UTC
 
 - Fixed parallel Obsidian plugin installs failing with `FileNotFoundError`. Installs in different repositories shared one temporary file in the bundle cache and removed each other's files. Each write now uses its own temporary file.

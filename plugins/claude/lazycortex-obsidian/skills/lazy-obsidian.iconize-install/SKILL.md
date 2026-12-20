@@ -56,12 +56,13 @@ The plugin no longer scaffolds a vault-local protocol doc. The single canonical 
 - Repo root (`<repo-root>`):
   - **Headless dispatch** — if the invoking prompt carries `repo=<abs>` (a `repo=`-targeted run, e.g. from `lazy-core.autosetup` / `lazy-obsidian.install`), `<repo-root>` **is** that path. Do **not** run `git rev-parse` — a dispatched agent's Bash cwd is the coordinator's repo, not the target, so cwd-derived roots mutate the wrong repo.
   - **Interactive** — no `repo=` in the prompt: `<repo-root>` = `git rev-parse --show-toplevel` (cwd is the vault the operator is standing in).
-- Vault (`<vault>`): walk from `<repo-root>` looking for `.obsidian/` (usually `<repo-root>` itself). If none found, abort with a message telling the user to initialize Obsidian first.
+- Obsidian config directory (`<vault>`): `<vault>` is `<repo-root>/.obsidian`. The `plugin-install` verb and every `<vault>/…` path below take it; the verb refuses `<repo-root>` itself. If `<repo-root>/.obsidian/` does not exist, abort with a message telling the user to initialize Obsidian first.
+- Vault root for the `iconize_sync.py` worker: the worker takes the vault root, not the config directory, so every worker call passes `--vault <repo-root>`.
 - Core CLI (`<core-cli>`): the core plugin's `bin/lazycortex-core` file, resolved once, before the first call. Ask this plugin's own locator for the core plugin's root: `Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/obsidian_locator.py" root lazycortex-core --start <repo-root> --sibling-base "${CLAUDE_PLUGIN_ROOT}/..")` prints it — the `$LAZYCORTEX_PLUGIN_DIRS` entry, the dev-vault sibling, or last the install recorded for this repo or for the whole user (never another project's, never a walk of `~/.claude/plugins/cache/`) — and `<core-cli>` is `<printed root>/bin/lazycortex-core`. A non-zero exit means core is not installed: abort with the `error: …` line it printed, which names every stage searched. Hold the absolute path and run every verb as `Bash("${LAZYCORTEX_PYTHON:-python3}" <core-cli> <verb> …)`: the file carries no exec bit and is not on `PATH`.
 
 Every write this skill makes itself into `<repo-root>/.claude/` goes through a `<core-cli>` verb, never `mkdir` / `cp` / `mv` / `Write` / `Edit` on the target, so a background install is not denied a write into a protected path. Content the skill computes itself (a merge result) is written with `Write` to `<repo-root>/.runtime/install-stage/<basename>` and landed with `file-sync --copy-diverged`.
 
-Every mutating command below MUST target `<repo-root>` / `<vault>` explicitly (`--vault <vault>`, `git -C <repo-root>`, absolute `<repo-root>/…` paths) — never a cwd-relative path or a cwd walk-up. Only the Claude-run hook entrypoint (PostToolUse) is allowed to resolve the vault from cwd, because there cwd is guaranteed to be the repo.
+Every mutating command below MUST target `<repo-root>` / `<vault>` explicitly (`--vault` with the value Step 1 names for that program, `git -C <repo-root>`, absolute `<repo-root>/…` paths) — never a cwd-relative path or a cwd walk-up. Only the Claude-run hook entrypoint (PostToolUse) is allowed to resolve the vault from cwd, because there cwd is guaranteed to be the repo.
 
 ## Step 1.5 — Install/update hard-dependency plugins
 
@@ -139,7 +140,7 @@ The icon-map uses a bilateral version handshake (`schema_version` + optional `mi
 
 This step is quiet by default: it writes, merges, and migrates the icon-map silently and prompts **only** on a genuine per-key value conflict (the same key carries different values in the authored file and the shipped template, and we can't tell which should survive). Adding shipped keys, keeping authored keys, and applying a schema transform are all non-contradicting operations done silently. "Conflict" ≠ "bytes differ".
 
-Retrieve `SCHEMA_VERSION`, `SUPPORTED_SCHEMA`, and `HOOK_VERSION` from the worker: `"${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/iconize_sync.py" --vault <vault> check-versions`.
+Retrieve `SCHEMA_VERSION`, `SUPPORTED_SCHEMA`, and `HOOK_VERSION` from the worker: `"${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/iconize_sync.py" --vault <repo-root> check-versions`.
 
 ### Decision matrix
 
@@ -296,7 +297,7 @@ tick and dispatches nothing for history, so every note committed before this mom
 whatever icon it has forever:
 
 ```
-"${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/iconize_sync.py" --vault <vault> reconcile
+"${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/iconize_sync.py" --vault <repo-root> reconcile
 ```
 
 Commit the paths it reports. Outcome: **backfilled-<count>** / **backfill-clean**.
@@ -329,20 +330,20 @@ Idempotent: re-running reports **already-ignored** every time after the first wr
 
 Plugin-shipped iconize registries (`plugins/claude/<plugin>/references/<ns>.iconize-registry.json`, see `${CLAUDE_PLUGIN_ROOT}/references/lazy-obsidian.iconize-registry-contract.md`) are **never merged into the icon-map** — the worker discovers and composes them live on every run. This step only shows the operator which registries the worker will see from here.
 
-Enumerate them the way the worker does: walk each root in `$LAZYCORTEX_PLUGIN_DIRS` (when set — dev trees only), else `<vault>/plugins/claude/*` (dev-vault fallback), plus — for every plugin those roots do not already name — the `installPath` of its highest-version record in `~/.claude/plugins/installed_plugins.json` among the records made for this repo or for the whole user (consumer install; another project's record never counts, and the plugin cache is never walked across versions) for `references/*.iconize-registry.json`, and list `<plugin>: <registry filename> (<N> matchers)` per hit. An empty result is normal on a vault with no registry-shipping plugins installed.
+Enumerate them the way the worker does: walk each root in `$LAZYCORTEX_PLUGIN_DIRS` (when set — dev trees only), else `<repo-root>/plugins/claude/*` (dev-vault fallback), plus — for every plugin those roots do not already name — the `installPath` of its highest-version record in `~/.claude/plugins/installed_plugins.json` among the records made for this repo or for the whole user (consumer install; another project's record never counts, and the plugin cache is never walked across versions) for `references/*.iconize-registry.json`, and list `<plugin>: <registry filename> (<N> matchers)` per hit. An empty result is normal on a vault with no registry-shipping plugins installed.
 
 Outcome: **registries-visible-<count>** / **no-registries**.
 
 ## Step 5 — Verify
 
-Run the worker's `--vault <vault> check-versions`. Expect exit 0. Report shape includes:
+Run the worker's `--vault <repo-root> check-versions`. Expect exit 0. Report shape includes:
 
 - `icon_map_schema.status` — `ok` / `incompatible` / `missing`.
 - `icon_map_schema.declared`, `icon_map_schema.min_hook_version` — echo.
 
 An `incompatible` status surfaces as a drift finding; re-run Step 2.7 to resolve.
 
-Then run `--vault <vault> --dry-run reconcile` and print the plan so the user can see what a full sweep would do. Do not apply.
+Then run `--vault <repo-root> --dry-run reconcile` and print the plan so the user can see what a full sweep would do. Do not apply.
 
 ## Step 6 — Report
 

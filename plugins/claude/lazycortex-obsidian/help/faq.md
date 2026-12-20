@@ -1,7 +1,7 @@
 ---
 chapter_type: faq
 summary: Answers to common questions about vault setup, Iconize, diagram render glue, the vault manifest, plugin updates, and tag pages for lazycortex-obsidian.
-last_regen: 2026-12-09
+last_regen: 2026-12-20
 no_diagram: true
 source_skills:
   - lazy-obsidian.install
@@ -14,8 +14,8 @@ source_skills:
   - lazy-obsidian.audit
   - lazy-obsidian.capture
   - lazy-obsidian.deploy
-source_sha: 7d3f93d5ad059c31841ffd5021da7f5d4a64dcf1
-surface_sha: 692ad5c6bf44ab579f0bf69e7d54a47ce90b790b96acb3e3f7466dbc7118be00
+source_sha: 2dca0ca2831364f11500b80bdfbfec9ba205843f
+surface_sha: f19cfe49c6953c4f24acc2f46edbade2fae33a8a97e67a20b5827090a8235eca
 ---
 # Frequently asked questions
 

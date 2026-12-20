@@ -1,7 +1,7 @@
 ---
 chapter_type: block
 summary: Scaffold, configure, and run the iconize-sync system to keep Obsidian file and folder icons in sync with your vault's frontmatter-driven icon registry.
-last_regen: 2026-12-09
+last_regen: 2026-12-20
 diagram_spec:
   anchor: "How the three skills fit together"
   request: "Flow diagram showing the three-skill iconize block: iconize-install scaffolds plugins + icon-map + hooks; iconize-config edits the icon-map registry; iconize-sync runs the worker to write iconize_icon/iconize_color into note frontmatter; Iconize plugin and iconize-reloader plugin then paint icons on screen from frontmatter and data.json respectively."
@@ -10,8 +10,8 @@ source_skills:
   - lazy-obsidian.iconize-install
   - lazy-obsidian.iconize-config
   - lazy-obsidian.iconize-sync
-source_sha: a6ca2683be3d989147a080bcdddb9f2e71bf658e
-surface_sha: 299f10c9f226bbb45806441b0aac324ce3a420d75370d78514e602656d3b1fc7
+source_sha: 2dca0ca2831364f11500b80bdfbfec9ba205843f
+surface_sha: a52e01581d858fdb9be25872a97c6a773686bae5a669fd49ecc9526ba69ce7d6
 ---
 # Iconize — frontmatter-driven icon management for Obsidian vaults
 

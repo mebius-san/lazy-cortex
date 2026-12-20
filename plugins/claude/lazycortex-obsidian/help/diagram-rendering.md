@@ -1,12 +1,12 @@
 ---
 chapter_type: block
 summary: Install click-to-zoom for mermaid diagram fences in Obsidian; fit-CSS lives in the shared install step, not here.
-last_regen: 2026-11-25
+last_regen: 2026-12-20
 no_diagram: true
 source_skills:
   - lazy-obsidian.diagram-install
-source_sha: 88d47d0ab4a4435e3073f0c0cd294cb8c976cd21
-surface_sha: 2ee8f91c32e00405f49cbb853d9f8db37d1027e065f604341af6e8be4ae25047
+source_sha: 2dca0ca2831364f11500b80bdfbfec9ba205843f
+surface_sha: 4a81947bc8e8e2f50fd7f6c879eb5c141c14b021412c86d0445a4872a3241ada
 ---
 # Diagram rendering
 

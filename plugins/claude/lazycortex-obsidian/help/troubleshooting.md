@@ -1,7 +1,7 @@
 ---
 chapter_type: troubleshooting
 summary: Symptoms, likely causes, and fixes for lazycortex-obsidian — install, iconize, diagram render, plugin updates, tag pages, and vault manifest capture/deploy.
-last_regen: 2026-12-09
+last_regen: 2026-12-20
 diagram_spec:
   anchor: "Diagnostic flowchart"
   request: "Decision tree branching first on which skill aborted or misbehaved (install / iconize-install / iconize-config / iconize-sync / diagram-install / update-plugin / gen-tag-pages); each branch then splits on the specific symptom; each leaf names the troubleshooting entry that resolves it"
@@ -16,8 +16,8 @@ source_skills:
   - lazy-obsidian.audit
   - lazy-obsidian.capture
   - lazy-obsidian.deploy
-source_sha: 7d3f93d5ad059c31841ffd5021da7f5d4a64dcf1
-surface_sha: 692ad5c6bf44ab579f0bf69e7d54a47ce90b790b96acb3e3f7466dbc7118be00
+source_sha: 2dca0ca2831364f11500b80bdfbfec9ba205843f
+surface_sha: f19cfe49c6953c4f24acc2f46edbade2fae33a8a97e67a20b5827090a8235eca
 ---
 # Troubleshooting
 
@@ -195,7 +195,7 @@ surface_sha: 692ad5c6bf44ab579f0bf69e7d54a47ce90b790b96acb3e3f7466dbc7118be00
 
 **Symptom**: The skill is refused with "`<path>` is not a JSON array; cannot register `<id>` safely."
 
-**Likely cause**: The vault's `<vault>/.obsidian/community-plugins.json` was corrupted — likely by a partial write during an Obsidian crash or a manual edit that introduced invalid JSON. The same refusal can surface from `/lazy-obsidian.install`, `/lazy-obsidian.iconize-install` and `/lazy-obsidian.diagram-install`, which run the same plugin-install step.
+**Likely cause**: The vault's `<repo-root>/.obsidian/community-plugins.json` was corrupted — likely by a partial write during an Obsidian crash or a manual edit that introduced invalid JSON. The same refusal can surface from `/lazy-obsidian.install`, `/lazy-obsidian.iconize-install` and `/lazy-obsidian.diagram-install`, which run the same plugin-install step.
 
 **Fix**: Open Obsidian once to let it rewrite the file, or fix the JSON manually (the file is a plain array of plugin id strings, e.g. `["dataview", "obsidian-icon-folder"]`). Then re-run the skill. The refusal comes before any write, so the vault is unchanged.
 
