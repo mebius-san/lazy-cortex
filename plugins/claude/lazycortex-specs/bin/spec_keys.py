@@ -1259,7 +1259,7 @@ class PluginErrorCause:
       ahead without the repaint.
     LANDING_REFUSED: A finished job's result could not be put in the asset folder; the asset was halted.
     RELEASE_MEMBER_WAKE_FAILED: A best-effort wake of an asset a release carries raised after the release's own
-      scaffold, refresh or publish commit had already landed.
+      scaffold, refresh, publish, cancel or un-cancel commit had already landed.
     RELEASE_START_WAKE_FAILED: A best-effort wake of an open release raised after the approval of a document of
       one of its members had already landed.
     UPSTREAM_SYNC_FAILED: The sync of one upstream unit's source reported an error; the unit was left as it was.
@@ -1271,6 +1271,16 @@ class PluginErrorCause:
       of the target's document had already landed.
     ASSET_MATERIALIZED_WAKE_FAILED: A best-effort wake of an asset materialized from an expert's proposal raised
       after the commit that created or attributed it had already landed.
+    COHERENCE_APPLY_FAILED: A finished coherence check's result could not be applied; its conflicts were not hung
+      and the asset went on.
+    UNCANCEL_STAMP_DROP_FAILED: The cancellation's stamp could not be dropped from an un-cancelled asset's last job
+      after the un-cancel landed.
+    UNCANCEL_WAKE_FAILED: A best-effort wake of an un-cancelled asset's own coordinator raised after the un-cancel
+      had already landed.
+    REVIEW_REWAKE_FAILED: A review whose job a rolled-back stop cancelled could not be woken again, so it waits
+      without a job.
+    CANCELLED_JOB_STATE_UNREADABLE: The state of a job whose cancel failed could not be read, so its cancel-failure
+      incident was left open unchecked.
   """
 
   # A best-effort wake of a release owner's level note raised after the change that triggered it had already landed.
@@ -1279,8 +1289,8 @@ class PluginErrorCause:
   ICON_REPAINT_FAILED = "icon-repaint-failed"
   # A finished job's result could not be put in the asset folder; the asset was halted.
   LANDING_REFUSED = "landing-refused"
-  # A best-effort wake of an asset a release carries raised after the release's own scaffold, refresh or publish
-  # commit had already landed.
+  # A best-effort wake of an asset a release carries raised after the release's own scaffold, refresh, publish,
+  # cancel or un-cancel commit had already landed.
   RELEASE_MEMBER_WAKE_FAILED = "release-member-wake-failed"
   # A best-effort wake of an open release raised after the approval of a document of one of its members had already
   # landed.
@@ -1297,6 +1307,16 @@ class PluginErrorCause:
   # A best-effort wake of an asset materialized from an expert's proposal raised after the commit that created or
   # attributed it had already landed.
   ASSET_MATERIALIZED_WAKE_FAILED = "asset-materialized-wake-failed"
+  # A finished coherence check's result could not be applied; its conflicts were not hung and the asset went on.
+  COHERENCE_APPLY_FAILED = "coherence-apply-failed"
+  # The cancellation's stamp could not be dropped from an un-cancelled asset's last job after the un-cancel landed.
+  UNCANCEL_STAMP_DROP_FAILED = "uncancel-stamp-drop-failed"
+  # A best-effort wake of an un-cancelled asset's own coordinator raised after the un-cancel had already landed.
+  UNCANCEL_WAKE_FAILED = "uncancel-wake-failed"
+  # A review whose job a rolled-back stop cancelled could not be woken again, so it waits without a job.
+  REVIEW_REWAKE_FAILED = "review-rewake-failed"
+  # The state of a job whose cancel failed could not be read, so its cancel-failure incident was left open unchecked.
+  CANCELLED_JOB_STATE_UNREADABLE = "cancelled-job-state-unreadable"
 
 
 # ----------------------------------------------------------------------------------------
@@ -1593,6 +1613,10 @@ class SpecCascadeKey:
       longer pending dispatch — most having completed their designer/tester pair, plus any
       unresolvable token `gate_tick`'s Step 0.7 gave up on (see `TickAction.CASCADE_TARGET_SKIPPED`)
       so it does not block every later target forever.
+    DESIGN_DIGEST: The `spec_cascade_design_digest` digest of the change's `design.md` content the current cascade
+      round carries into the targets.
+    ROUND_AT: The `spec_cascade_round_at` moment the change's `design.md` was approved with that content; a target
+      counts as folded only once its own `design.md` is approved after it.
   """
 
   # The `spec_cascade_done` flag set once every declared target is accounted for in `TARGETS_DONE` — either folded by
@@ -1602,6 +1626,12 @@ class SpecCascadeKey:
   # having completed their designer/tester pair, plus any unresolvable token `gate_tick`'s Step 0.7 gave up on (see
   # `TickAction.CASCADE_TARGET_SKIPPED`) so it does not block every later target forever.
   TARGETS_DONE = "spec_cascade_targets_done"
+  # The `spec_cascade_design_digest` digest of the change's `design.md` content the current cascade round carries
+  # into the targets.
+  DESIGN_DIGEST = "spec_cascade_design_digest"
+  # The `spec_cascade_round_at` moment the change's `design.md` was approved with that content; a target counts as
+  # folded only once its own `design.md` is approved after it.
+  ROUND_AT = "spec_cascade_round_at"
 
 
 # ----------------------------------------------------------------------------------------

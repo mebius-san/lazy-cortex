@@ -140,8 +140,7 @@ def is_raised() -> bool:
   Report whether a rate-limit window of the caller's own account is currently closed on this host.
 
   Fail-open: an unreadable or malformed record, or one with an unusable reset time, never blocks the
-  call — it is reported on stderr and skipped, matching the guarantee `rate_limit_flag.read_live_records` gives
-  every other reader.
+  call — it is reported on stderr and skipped, and nothing is written to any error ledger.
 
   Guarantees:
     - Never raises: an unreadable or malformed record, or one whose reset time is present but not a

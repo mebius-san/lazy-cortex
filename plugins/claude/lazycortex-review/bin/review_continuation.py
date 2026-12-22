@@ -73,14 +73,19 @@ import operator_text as _operator_text  # noqa: E402  # pylint: disable=import-e
 import parser as _parser  # noqa: E402  # pylint: disable=wrong-import-position,deprecated-module,import-error
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
+import review_error_report as _error_report  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
 # pylint: disable-next=import-error,wrong-import-position
-from errors import DispatchQueueError, DispatchRefusalError, JobConsumeError, ParseError  # noqa: E402
+from errors import (  # noqa: E402
+    DispatchQueueError, DispatchRefusalError, JobConsumeError, ParseError, SettingsReadError,
+)
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
 # pylint: disable-next=import-error,wrong-import-position
 from keys import (  # noqa: E402
     DEFAULT_AUTORUN_MAX_CYCLES, AutorunState, Bucket, ContinuationKind, HandoverKind, JobFile, JobKey, JobMarker,
-    Outcome, Paths, Phase, ReviewKey,
+    Outcome, Paths, Phase, PluginErrorCause, PluginErrorIncident, ReviewKey,
 )
 
 
@@ -92,6 +97,22 @@ _NAME_SEP = "."
 
 # How undecodable bytes of git's output are read: replaced, never fatal.
 _DECODE_ERRORS = "replace"
+
+# ----------------------------------------------------------------------------------------
+class OperatorSpanRecord(NamedTuple):
+  """
+  The operator's commits since the review's last own commit, with the document as that commit left it.
+
+  Attributes:
+    base_text: The document's text at the review's newest own commit, or `None` when the span cannot be read.
+    operator_commits: The operator's commits of the span, oldest first.
+    reason: Why the span cannot be read, or `None` when it can.
+  """
+
+  base_text: str | None
+  operator_commits: tuple[_doc_history.RevisionRecord, ...]
+  reason: HandoverKind | None
+
 
 # ----------------------------------------------------------------------------------------
 def _read_worktree_reason(repo: Path, rel: str) -> HandoverKind | None:
@@ -291,24 +312,43 @@ def _read_history_reason(repo: Path, rel: str, settings: dict) -> HandoverKind |
     another system identity when its commit is not a bookkeeping commit and went beyond what it owns. A reason may
     also be given where every commit is passable; `None` is never given where a listed commit was not passed over.
   """
+  return _walk_history(repo, rel, settings, keeps_operator = False).reason
+
+
+def _walk_history(repo: Path, rel: str, settings: dict, *, keeps_operator: bool) -> OperatorSpanRecord:
+  """
+  Walk the document's history back to the review's newest own commit.
+
+  Args:
+    repo: Repository root.
+    rel: The document's current path relative to `repo`.
+    settings: Settings-shaped dict with the `experts`, `routines` and `review` sections.
+    keeps_operator: Whether an operator's commit is collected and passed, instead of ending the walk with
+      `OPERATOR_COMMIT`.
+
+  Returns:
+    The span: the document at the review's newest own commit, the operator's commits collected, and the reason the
+    span cannot be read, as `_read_history_reason` names it.
+  """
   # guard: a history git cannot give is never a silent operator
   try:
     records = _doc_history.read_revisions(repo, rel)
   except RuntimeError:
-    return HandoverKind.HISTORY_UNREADABLE
+    return OperatorSpanRecord(None, (), HandoverKind.HISTORY_UNREADABLE)
 
   # guard: renames git cannot list leave every commit of the window in doubt
   if (rename_shas := _read_rename_shas(repo, rel)) is None:
-    return HandoverKind.HISTORY_UNREADABLE
+    return OperatorSpanRecord(None, (), HandoverKind.HISTORY_UNREADABLE)
 
   # newest first, every commit up to the review's newest own commit is the window
   bot_emails = _coordinator_dispatch.collect_bot_emails(settings)
   boundary_emails = _coordinator_dispatch.collect_boundary_emails(settings)
   judged: set[str] = set()
+  operator: list[_doc_history.RevisionRecord] = []
   for record in records:
     # a rename in the review's newest own commit or after it is a history not read as plain changes, whoever made it
     if record.sha in rename_shas:
-      return HandoverKind.HISTORY_UNREADABLE
+      return OperatorSpanRecord(None, (), HandoverKind.HISTORY_UNREADABLE)
 
     # the review's newest own commit closes the window: everything older the review has already answered
     # the walk is ordered by date and never lists a merge commit, so the span is listed again by ancestry: a
@@ -316,7 +356,9 @@ def _read_history_reason(repo: Path, rel: str, settings: dict) -> HandoverKind |
     # span git cannot list is no better
     if _coordinator_dispatch.is_bot_email(record.author_email, boundary_emails):
       span_shas = _read_span_shas(repo, record.sha, rel)
-      return None if span_shas is not None and span_shas <= judged else HandoverKind.HISTORY_UNREADABLE
+      if span_shas is None or not span_shas <= judged:
+        return OperatorSpanRecord(None, (), HandoverKind.HISTORY_UNREADABLE)
+      return OperatorSpanRecord(record.text, tuple(reversed(operator)), None)
 
     # every commit that gets past this point without a reason has been judged and passed over
     judged.add(record.sha)
@@ -327,14 +369,58 @@ def _read_history_reason(repo: Path, rel: str, settings: dict) -> HandoverKind |
 
     # a commit under any address the system does not answer for is the operator's, whatever it changed
     if not _coordinator_dispatch.is_bot_email(record.author_email, bot_emails):
-      return HandoverKind.OPERATOR_COMMIT
+      if not keeps_operator:
+        return OperatorSpanRecord(None, (), HandoverKind.OPERATOR_COMMIT)
+      operator.append(record)
+      continue
 
     # another system identity is passed over only inside what it owns
     if (reason := _read_bot_commit_reason(record, settings)) is not None:
-      return reason
+      return OperatorSpanRecord(None, (), reason)
 
   # the window reached the document's first commit: the review never answered this text
-  return HandoverKind.OPERATOR_COMMIT
+  return OperatorSpanRecord(None, (), HandoverKind.OPERATOR_COMMIT)
+
+
+def read_operator_span(repo: Path, doc: Path, settings: dict) -> OperatorSpanRecord:
+  """
+  Read what the operator committed since the review's last own commit, and the document as the review left it.
+
+  Writes nothing. A document whose span cannot be told apart is answered with a reason, never as a span.
+
+  Guarantees:
+    - Writes nothing, neither to the document nor to the repository.
+    - The span carries `reason` `None` only when the document is committed and unchanged in the working tree and
+      every commit after the review's newest own commit was judged.
+
+  Args:
+    repo: Repository root.
+    doc: The review document, inside `repo`.
+    settings: Settings-shaped dict with the `experts`, `routines` and `review` sections.
+
+  Returns:
+    The span with `reason` `None` when the document is committed and unchanged in the working tree and every commit
+    after the review's newest own commit was judged: bookkeeping commits and commits of another system identity
+    that stayed inside what it owns are passed over, the operator's commits are collected oldest first. Otherwise
+    a span with the reason and no text.
+  """
+
+  # Contract:
+  # This function writes nothing: it never changes the document, the working tree or the repository history.
+  # The returned span carries a `reason` of `None` only when the document is committed, clean in the working tree,
+  # and every commit after the review's newest own commit was judged. In every other case the span carries a reason
+  # and no text.
+
+  # guard: a document outside the repository has no history in it
+  try:
+    rel = str(doc.resolve().relative_to(repo.resolve()))
+  except (OSError, ValueError):
+    return OperatorSpanRecord(None, (), HandoverKind.HISTORY_UNREADABLE)
+
+  # guard: an edit nobody committed cannot be judged
+  if (reason := _read_worktree_reason(repo, rel)) is not None:
+    return OperatorSpanRecord(None, (), reason)
+  return _walk_history(repo, rel, settings, keeps_operator = True)
 
 
 def read_operator_window(repo: Path, doc: Path, settings: dict) -> HandoverKind | None:
@@ -497,7 +583,7 @@ class _Subject:
 
 
 # ----------------------------------------------------------------------------------------
-class _Wire:
+class Wire:
   """
   Field names of the records this module reads and writes.
 
@@ -614,6 +700,9 @@ _HINT_SEP = "+"
 # The quote characters a frontmatter string value may be wrapped in.
 _QUOTES = "\"'"
 
+# The literal a boolean frontmatter key reads when it is set.
+_TRUE = "true"
+
 # The continuations a main writer's finished job leads to.
 _MAIN_CASES = frozenset({
     ContinuationKind.NEXT_MAIN, ContinuationKind.LAST_MAIN, ContinuationKind.AUTORUN_APPROVE,
@@ -677,7 +766,7 @@ def _read_json_strict(path: Path) -> dict | None:
   return data if isinstance(data, dict) else None
 
 
-def _read_text_key(frontmatter: dict, key: str) -> str | None:
+def read_text_key(frontmatter: dict, key: str) -> str | None:
   """
   Read a string key of a document report's frontmatter.
 
@@ -692,7 +781,7 @@ def _read_text_key(frontmatter: dict, key: str) -> str | None:
   return str(frontmatter.get(key) or "").strip().strip(_QUOTES) or None
 
 
-def _read_count_key(frontmatter: dict, key: str) -> int | None:
+def read_count_key(frontmatter: dict, key: str) -> int | None:
   """
   Read a counter key of a document report's frontmatter.
 
@@ -711,7 +800,7 @@ def _read_count_key(frontmatter: dict, key: str) -> int | None:
   return value
 
 
-def _read_chain(class_cfg: dict, frontmatter: dict) -> list[str]:
+def read_chain(class_cfg: dict, frontmatter: dict) -> list[str]:
   """
   List the main writers of a document in the order they take their turns.
 
@@ -723,13 +812,13 @@ def _read_chain(class_cfg: dict, frontmatter: dict) -> list[str]:
     The single writer the document names for itself, else the main writers of the class.
   """
   # a writer the document names for itself replaces the main list of the class entirely
-  if (override := _read_text_key(frontmatter, ReviewKey.EXPERT)) is not None:
+  if (override := read_text_key(frontmatter, ReviewKey.EXPERT)) is not None:
     return [ override ]
   entries = (class_cfg.get(JobKey.EXPERTS) or {}).get(Phase.MAIN) or []
   return [ str(entry[JobKey.NAME]) for entry in entries if isinstance(entry, dict) and entry.get(JobKey.NAME) ]
 
 
-def _read_section_writers(class_cfg: dict, bucket: str) -> dict[str, str]:
+def read_section_writers(class_cfg: dict, bucket: str) -> dict[str, str]:
   """
   List the section writers a class declares in one bucket.
 
@@ -762,7 +851,7 @@ def _has_standing_question(text: str) -> bool:
   return _QUESTION_RE.search(_parser.strip_code_fences(text)) is not None
 
 
-def _has_history_line(text: str) -> bool:
+def has_history_line(text: str) -> bool:
   """
   Report whether a document's history section holds at least one line.
 
@@ -792,13 +881,13 @@ def _read_gesture_reason(report: dict, text: str) -> HandoverKind | None:
   """
   # each gesture the operator can leave in the document, paired with the reason it gives
   checks = (
-      ( bool(report[_Wire.UNKNOWN_KEYS]), HandoverKind.UNKNOWN_KEYS ),
+      ( bool(report[Wire.UNKNOWN_KEYS]), HandoverKind.UNKNOWN_KEYS ),
       ( _note_ops.has_open_command(text), HandoverKind.OPEN_COMMAND ),
-      ( bool(report[_Wire.TICKED_OPTIONS] or report[_Wire.MULTI_TICKED] or report[_Wire.BOTH_TICKED]),
+      ( bool(report[Wire.TICKED_OPTIONS] or report[Wire.MULTI_TICKED] or report[Wire.BOTH_TICKED]),
         HandoverKind.TICKED_ANSWER ),
-      ( any(gesture[_Wire.TICKED] for gesture in report[_Wire.BANNER][_Wire.GESTURES]),
+      ( any(gesture[Wire.TICKED] for gesture in report[Wire.BANNER][Wire.GESTURES]),
         HandoverKind.BANNER_GESTURE ),
-      ( any(item[_Wire.TICKED] for item in report[_Wire.SEND_BACK]), HandoverKind.SEND_BACK ),
+      ( any(item[Wire.TICKED] for item in report[Wire.SEND_BACK]), HandoverKind.SEND_BACK ),
   )
   return next(( reason for is_found, reason in checks if is_found ), None)
 
@@ -850,7 +939,7 @@ def _match_main(frontmatter: dict, text: str, class_cfg: dict, job_dirs: Sequenc
   # guard: a job that cannot be read, or is no main writer's, is not the job of a main round
   if request is None or response is None or results is None or request.get(JobKey.MODE) != Phase.MAIN:
     return CaseMatchRecord(None, HandoverKind.JOB_SHAPE)
-  chain = _read_chain(class_cfg, frontmatter)
+  chain = read_chain(class_cfg, frontmatter)
   outcome = response.get(JobKey.OUTCOME)
 
   # guard: a writer outside the chain, or an outcome that lands nothing, has no place in the round
@@ -861,7 +950,7 @@ def _match_main(frontmatter: dict, text: str, class_cfg: dict, job_dirs: Sequenc
   # guard: an edit's history line is taken verbatim, so it has to be one non-empty line
   if outcome == Outcome.EDITED and (not isinstance(entry, str) or not entry.strip() or len(entry.splitlines()) != 1):
     return CaseMatchRecord(None, HandoverKind.HISTORY_ENTRY_SHAPE)
-  done = _note_ops.parse_main_done(_read_text_key(frontmatter, ReviewKey.MAIN_DONE))
+  done = _note_ops.parse_main_done(read_text_key(frontmatter, ReviewKey.MAIN_DONE))
   flat = _parser.flatten_expert_name(jdir.parent.name)
 
   # guard: a writer already counted in the round is no turn the chain expects
@@ -870,7 +959,7 @@ def _match_main(frontmatter: dict, text: str, class_cfg: dict, job_dirs: Sequenc
 
   # the round's state after this landing decides the move
   is_pending = any(_parser.flatten_expert_name(name) not in ( *done, flat ) for name in chain)
-  autorun = _read_text_key(frontmatter, ReviewKey.AUTORUN)
+  autorun = read_text_key(frontmatter, ReviewKey.AUTORUN)
   case: ContinuationKind | None = None
   if is_pending and autorun in ( None, AutorunState.RUNNING ):
     case = ContinuationKind.NEXT_MAIN
@@ -965,7 +1054,7 @@ def _match_barrier(
   Returns:
     The continuation that fits, or the reason none does.
   """
-  validators = _read_section_writers(class_cfg, Bucket.VALIDATION)
+  validators = read_section_writers(class_cfg, Bucket.VALIDATION)
   landing: set[str] = set()
   is_clean = True
   for jdir in job_dirs:
@@ -1005,10 +1094,10 @@ def _match_barrier(
 
   # guard: a class with terminal writers, and a document the operator still owes an answer, stay with the
   # coordinator
-  if _read_section_writers(class_cfg, Bucket.TERMINAL) or _has_standing_question(text):
+  if read_section_writers(class_cfg, Bucket.TERMINAL) or _has_standing_question(text):
     return CaseMatchRecord(None, HandoverKind.NO_CASE)
-  autorun = _read_text_key(frontmatter, ReviewKey.AUTORUN)
-  cycles = _read_count_key(frontmatter, ReviewKey.AUTORUN_CYCLES)
+  autorun = read_text_key(frontmatter, ReviewKey.AUTORUN)
+  cycles = read_count_key(frontmatter, ReviewKey.AUTORUN_CYCLES)
 
   # guard: an autorun counter nothing can be counted from is a state no continuation is written for
   if cycles is None:
@@ -1023,7 +1112,7 @@ def _match_barrier(
     return CaseMatchRecord(None, HandoverKind.NO_CASE)
 
   # guard: the closing writes no history line, so it closes only a document whose history already holds one
-  if not _has_history_line(text):
+  if not has_history_line(text):
     return CaseMatchRecord(None, HandoverKind.HISTORY_EMPTY)
   return CaseMatchRecord(ContinuationKind.CLEAN_FINALIZE, None)
 
@@ -1087,9 +1176,9 @@ def match_case(repo: Path, doc: Path, job_dirs: Sequence[Path], settings: dict) 
     return CaseMatchRecord(None, HandoverKind.PARSE_FAILED)
 
   # guard: a document whose structure does not read gives nothing to decide from
-  if report[_Wire.PARSE_FAILED]:
+  if report[Wire.PARSE_FAILED]:
     return CaseMatchRecord(None, HandoverKind.PARSE_FAILED)
-  frontmatter = report[_Wire.FRONTMATTER]
+  frontmatter = report[Wire.FRONTMATTER]
 
   # guard: a document outside the review loop takes no move
   if frontmatter.get(ReviewKey.ACTIVE) is not True:
@@ -1114,9 +1203,9 @@ def match_case(repo: Path, doc: Path, job_dirs: Sequence[Path], settings: dict) 
     return CaseMatchRecord(None, reason)
 
   # guard: a class without validators, and a review told to skip them, have no barrier a move could lead to
-  if not _read_section_writers(class_cfg, Bucket.VALIDATION) or frontmatter.get(ReviewKey.SKIP_VALIDATION) is True:
+  if not read_section_writers(class_cfg, Bucket.VALIDATION) or frontmatter.get(ReviewKey.SKIP_VALIDATION) is True:
     return CaseMatchRecord(None, HandoverKind.NO_CASE)
-  phase = _read_text_key(frontmatter, ReviewKey.PHASE)
+  phase = read_text_key(frontmatter, ReviewKey.PHASE)
   is_approved = frontmatter.get(ReviewKey.APPROVED) is True
 
   # the phase names the round the finished jobs belong to
@@ -1248,7 +1337,7 @@ class _Turn:
       `None` when the summary reports every matched job landed and none failed; otherwise the reason.
     """
     # guard: a landing that could not be finished or taken back is not touched again, not even read
-    if self._summary.get(_Wire.UNFINISHED) or self._summary.get(_Wire.UNCONSUMED):
+    if self._summary.get(Wire.UNFINISHED) or self._summary.get(Wire.UNCONSUMED):
       return HandoverKind.LANDING_UNFINISHED
 
     # the text right after the landing is what every later failure goes back to; a landed document that cannot be
@@ -1258,14 +1347,14 @@ class _Turn:
     except (OSError, ValueError) as error:
       sys.stderr.write(f"collect-tick: {self._doc}: landed text not read: {type(error).__name__}: {error}\n")
       return HandoverKind.ERROR
-    failed = self._summary.get(_Wire.FAILED) or []
+    failed = self._summary.get(Wire.FAILED) or []
 
     # guard: an answer the operator overtook was discarded, and says so
-    if any(entry.get(_Wire.STALE) for entry in failed):
+    if any(entry.get(Wire.STALE) for entry in failed):
       return HandoverKind.STALE_ANSWER
 
     # guard: a job that was retired, held back or not met did not land as matched
-    if failed or self._summary.get(_Wire.COLLECTED) != len(self._job_dirs):
+    if failed or self._summary.get(Wire.COLLECTED) != len(self._job_dirs):
       return HandoverKind.LANDING_FAILED
     return None
 
@@ -1281,11 +1370,11 @@ class _Turn:
     """
     # guard: such a landing is never committed; the dirty working tree stops the daemon, as it does for a wake
     if reason is HandoverKind.LANDING_UNFINISHED:
-      return _build_model_record(reason, is_unfinished = True)
+      return build_model_record(reason, is_unfinished = True)
 
     # guard: a landing that took nothing and retired nothing changed nothing, so the plain wake still fits
-    if not self._summary.get(_Wire.COLLECTED) and not self._summary.get(_Wire.FAILED):
-      return _build_model_record(reason)
+    if not self._summary.get(Wire.COLLECTED) and not self._summary.get(Wire.FAILED):
+      return build_model_record(reason)
     return self._hand_over(reason)
 
   def _hand_over(self, reason: HandoverKind) -> dict:
@@ -1315,17 +1404,17 @@ class _Turn:
         _atomic_io.write_text_atomic(self._doc, self._kept_text)
       _commit_doc.commit_doc(
           self._repo, self._doc, _Subject.HANDOVER.format(expert = experts),
-          extra_paths = tuple(self._summary.get(_Wire.LANDED) or ()),
+          extra_paths = tuple(self._summary.get(Wire.LANDED) or ()),
       )
     # waiver: whatever stops the put-back or the handover commit, the tree is left as it is and nothing is retried
     except Exception as error:  # pylint: disable=broad-exception-caught
       sys.stderr.write(f"collect-tick: {self._doc}: handover failed: {type(error).__name__}: {error}\n")
-      return _build_model_record(HandoverKind.LANDING_UNFINISHED, is_unfinished = True)
+      return build_model_record(HandoverKind.LANDING_UNFINISHED, is_unfinished = True)
 
     # the wake names the landing, so the coordinator does not look for jobs that are already taken
     landing = {
         **self._summary, JobKey.JOBS: [ _job_ref(jdir) for jdir in self._job_dirs ],
-        **({ _Wire.DISPATCHED: self._dispatched } if self._dispatched else {}),
+        **({ Wire.DISPATCHED: self._dispatched } if self._dispatched else {}),
     }
     try:
       _job_markers.update(self._repo, self._doc, { JobMarker.PENDING_WAKE: JobMarker.JOB_DONE })
@@ -1335,8 +1424,8 @@ class _Turn:
     # waiver: the landing is committed, so a wake that cannot be queued here falls back to the plain wake
     except Exception as error:  # pylint: disable=broad-exception-caught
       sys.stderr.write(f"collect-tick: {self._doc}: handover wake failed: {type(error).__name__}: {error}\n")
-      return _build_model_record(reason)
-    return _build_model_record(reason, is_handed_over = answer.get(_Wire.ACTION) == _Wire.ACTION_DISPATCHED)
+      return build_model_record(reason)
+    return build_model_record(reason, is_handed_over = answer.get(Wire.ACTION) == Wire.ACTION_DISPATCHED)
 
   def _dispatch(self, expert: str, section_id: str | None, written: str) -> None:
     """
@@ -1400,13 +1489,13 @@ class _Turn:
     """
     result = _commit_doc.commit_doc(
         self._repo, self._doc, subject,
-        extra_paths = tuple(self._summary.get(_Wire.LANDED) or ()), history = history,
+        extra_paths = tuple(self._summary.get(Wire.LANDED) or ()), history = history,
     )
 
     # guard: a move that committed nothing was not made
-    if not result.get(_Wire.COMMITTED):
+    if not result.get(Wire.COMMITTED):
       raise _MoveRefusedError(HandoverKind.ERROR)
-    return str(result[_Wire.SHA])
+    return str(result[Wire.SHA])
 
   def _paint(self) -> None:
     """
@@ -1433,9 +1522,9 @@ class _Turn:
     report = _note_ops.build_report(_atomic_io.to_lf(text)[0], report = False)
 
     # guard: a landing that broke the document's structure is the coordinator's to repair
-    if report[_Wire.PARSE_FAILED]:
+    if report[Wire.PARSE_FAILED]:
       raise _MoveRefusedError(HandoverKind.PARSE_FAILED)
-    return text, report[_Wire.FRONTMATTER]
+    return text, report[Wire.FRONTMATTER]
 
   def _move_main(self, case: ContinuationKind, entry: str | None) -> dict:
     """
@@ -1452,7 +1541,7 @@ class _Turn:
       _MoveRefusedError: When the landed document no longer fits the move, or a step of the move is refused.
     """
     text, frontmatter = self._read_landed()
-    autorun = _read_text_key(frontmatter, ReviewKey.AUTORUN)
+    autorun = read_text_key(frontmatter, ReviewKey.AUTORUN)
 
     # guard: a question the landing brought stops a running autorun
     if autorun == AutorunState.RUNNING and _has_standing_question(_atomic_io.to_lf(text)[0]):
@@ -1470,10 +1559,10 @@ class _Turn:
     # the landed writer joins the round's list and the round advances
     expert = self._job_dirs[0].parent.name
     done = [
-        *_note_ops.parse_main_done(_read_text_key(frontmatter, ReviewKey.MAIN_DONE)),
+        *_note_ops.parse_main_done(read_text_key(frontmatter, ReviewKey.MAIN_DONE)),
         _parser.flatten_expert_name(expert),
     ]
-    round_no = (_read_count_key(frontmatter, ReviewKey.ROUND) or 0) + 1
+    round_no = (read_count_key(frontmatter, ReviewKey.ROUND) or 0) + 1
     changes: dict[str, object] = {
         ReviewKey.MAIN_DONE: _note_ops.serialize_main_done(done), ReviewKey.ROUND: round_no,
     }
@@ -1481,7 +1570,7 @@ class _Turn:
 
     # the case decides the rest of the keys, the writers to ask and the commit's subject
     if case is ContinuationKind.NEXT_MAIN:
-      chain = _read_chain(self._class_cfg, frontmatter)
+      chain = read_chain(self._class_cfg, frontmatter)
       pending = next(name for name in chain if _parser.flatten_expert_name(name) not in done)
       writers.append(( pending, None ))
       subject = _Subject.NEXT_MAIN.format(expert = expert, round = round_no, next = pending)
@@ -1489,7 +1578,7 @@ class _Turn:
       changes[ReviewKey.PHASE] = Bucket.AWAITING_OPERATOR
       subject = _Subject.LAST_MAIN.format(expert = expert, round = round_no)
     else:
-      cycles = _read_count_key(frontmatter, ReviewKey.AUTORUN_CYCLES) or 0
+      cycles = read_count_key(frontmatter, ReviewKey.AUTORUN_CYCLES) or 0
       cap = self._read_cap()
       if cycles >= cap:
         changes.update({ ReviewKey.AUTORUN: AutorunState.CAP, ReviewKey.PHASE: Bucket.AWAITING_OPERATOR })
@@ -1500,7 +1589,7 @@ class _Turn:
         })
         writers.extend(
             ( name, section_id )
-            for section_id, name in _read_section_writers(self._class_cfg, Bucket.VALIDATION).items()
+            for section_id, name in read_section_writers(self._class_cfg, Bucket.VALIDATION).items()
         )
         subject = _Subject.AUTORUN_APPROVE.format(expert = expert, cycle = cycles + 1, cap = cap)
 
@@ -1513,7 +1602,7 @@ class _Turn:
     for name, section_id in writers:
       self._dispatch(name, section_id, written)
     self._paint()
-    return _build_mechanical_record(case, self._commit(subject, ( entry, ) if entry else ()))
+    return build_mechanical_record(case, self._commit(subject, ( entry, ) if entry else ()))
 
   def _read_cap(self) -> int:
     """
@@ -1547,7 +1636,7 @@ class _Turn:
     # guard: a finding the landing brought is read by the coordinator
     if _writer_dispatch.collect_concerns(self._class_cfg, _fm.parse(_atomic_io.to_lf(text)[0])[1]):
       raise _MoveRefusedError(HandoverKind.VALIDATOR_CONCERNS)
-    is_running = _read_text_key(frontmatter, ReviewKey.AUTORUN) == AutorunState.RUNNING
+    is_running = read_text_key(frontmatter, ReviewKey.AUTORUN) == AutorunState.RUNNING
 
     # Domain(review.lifecycle):
     # # A clean validator barrier closes the review or stops the autorun
@@ -1566,7 +1655,7 @@ class _Turn:
           **({ ReviewKey.AUTORUN: AutorunState.CLEAN } if is_running else {}),
       })
       self._paint()
-      return _build_mechanical_record(case, self._commit(_Subject.CLEAN_STOP))
+      return build_mechanical_record(case, self._commit(_Subject.CLEAN_STOP))
 
     # the keys of the finished barrier go off and that state is committed before the finalize
     written = self._write_keys(text, {
@@ -1589,10 +1678,10 @@ class _Turn:
     # guard: a refused finalize changed nothing; the coordinator folds what stands in its way
     if code != 0:
       raise _MoveRefusedError(HandoverKind.FINALIZE_REFUSED)
-    return _build_mechanical_record(case, _read_head(self._repo))
+    return build_mechanical_record(case, read_head(self._repo))
 
 
-def _read_head(repo: Path) -> str:
+def read_head(repo: Path) -> str:
   """
   Read the sha of the repository's newest commit.
 
@@ -1613,7 +1702,7 @@ def _read_head(repo: Path) -> str:
   return proc.stdout.decode(errors = _DECODE_ERRORS).strip() if proc.returncode == 0 else ""
 
 
-def _build_mechanical_record(case: ContinuationKind, sha: str) -> dict:
+def build_mechanical_record(case: ContinuationKind, sha: str) -> dict:
   """
   Build the result record of a move the postman made itself.
 
@@ -1624,10 +1713,10 @@ def _build_mechanical_record(case: ContinuationKind, sha: str) -> dict:
   Returns:
     The result record.
   """
-  return { _Wire.PATH: _Wire.MECHANICAL, _Wire.CASE: case.value, _Wire.SHA: sha }
+  return { Wire.PATH: Wire.MECHANICAL, Wire.CASE: case.value, Wire.SHA: sha }
 
 
-def _build_model_record(
+def build_model_record(
     reason: HandoverKind, *, is_handed_over: bool = False, is_unfinished: bool = False,
 ) -> dict:
   """
@@ -1642,8 +1731,8 @@ def _build_model_record(
     The result record.
   """
   return {
-      _Wire.PATH: _Wire.MODEL, JobKey.REASON: reason.value,
-      _Wire.HANDED_OVER: is_handed_over, _Wire.UNFINISHED: is_unfinished,
+      Wire.PATH: Wire.MODEL, JobKey.REASON: reason.value,
+      Wire.HANDED_OVER: is_handed_over, Wire.UNFINISHED: is_unfinished,
   }
 
 
@@ -1694,6 +1783,79 @@ def run_main_case(
 
   # one turn serves the document: it lands the job and makes the move
   return _Turn(repo, doc, job_dirs, settings).run_main(case)
+
+
+def close_command_round(repo: Path, doc: Path, text: str) -> str | None:
+  """
+  Close the main round a finished operator command ran in.
+
+  Marks every writer of the chain as heard and passes the turn to the operator, unless a running autorun keeps the
+  phase for its automatic approve.
+
+  Guarantees:
+    - The returned text carries `review_main_done` set to every chain writer, flattened, in chain order.
+    - The returned text carries `review_phase: awaiting-operator`, unless `review_autorun` is `running`, where the
+      phase stays as it was.
+    - Only `review_main_done` and `review_phase` differ from the given text; `review_round` is never changed.
+    - Whenever the round is not the command's to close, the result is `None` and no exception is raised.
+
+  Args:
+    repo: Repository root.
+    doc: The review document.
+    text: Full document text with LF line endings, the command already removed.
+
+  Returns:
+    The document text with the round closed, or `None` when the document's class cannot be read, the class is a
+    report or absent, the document is approved, its phase is not `main`, or a writer job is in flight or its job
+    markers cannot be read.
+  """
+
+  # Contract:
+  # The result is `None`, never an exception, whenever the round is not the command's to close: the document's
+  # class cannot be read, it is a report class or has no class, the document is approved, its phase is not `main`,
+  # a writer job is in flight, or the job markers cannot be read. Otherwise the result differs from the given text
+  # only in `review_main_done` and `review_phase`, and never in `review_round`.
+
+  # Domain(review.lifecycle):
+  # # A finished command closes its round
+  # An operator's command is the work of the main round it runs in: once it is done, that round has nothing left
+  # to ask of the main writers. Every writer of the chain counts as heard and the turn passes to the operator, in
+  # the same commit that takes the finished command off the document. Under a running autorun the round is counted
+  # as heard and the automatic approve takes the turn instead. A report's command is a remark its writer answers,
+  # an approved document has no main round, and a round with a writer job still in flight closes by that job's
+  # landing; none of them is closed here.
+
+  # guard: a document whose class cannot be read has no chain to count
+  try:
+    settings_root = _core_settings.query_settings_root_for(doc)
+    settings = _core_settings.read_merged_sections(settings_root, JobKey.REVIEW)
+    class_cfg = _doc_class.class_for_file(settings, settings_root, doc)
+  except (SettingsReadError, RuntimeError):
+    return None
+
+  # guard: a report's command is a remark, and a document outside every class has no chain
+  if class_cfg is None or class_cfg.get(JobKey.REPORT) is True:
+    return None
+  frontmatter = _fm.parse(text)[0]
+
+  # guard: only an open main round of an unapproved document is the command's to close
+  is_approved = read_text_key(frontmatter, ReviewKey.APPROVED) == _TRUE
+  if is_approved or read_text_key(frontmatter, ReviewKey.PHASE) != Phase.MAIN:
+    return None
+
+  # guard: a writer job still in flight closes the round by its own landing
+  try:
+    if _job_markers.read_checked(repo, doc).get(JobMarker.ACTIVE_JOB):
+      return None
+  except OSError:
+    return None
+
+  # the whole chain is heard; the operator takes the turn unless a running autorun approves
+  done = [ _parser.flatten_expert_name(name) for name in read_chain(class_cfg, frontmatter) ]
+  closed = _note_ops.set_key(text, ReviewKey.MAIN_DONE, _note_ops.serialize_main_done(done))
+  if read_text_key(frontmatter, ReviewKey.AUTORUN) == AutorunState.RUNNING:
+    return closed
+  return _note_ops.set_key(closed, ReviewKey.PHASE, Bucket.AWAITING_OPERATOR)
 
 
 def run_barrier_case(
@@ -1751,27 +1913,38 @@ def run_barrier_case(
   return _Turn(repo, doc, job_dirs, settings).run_barrier(case)
 
 
-def _write_journal(repo: Path, record: dict) -> None:
+def write_journal(repo: Path, record: dict) -> None:
   """
   Append one decision to the journal of continuation decisions.
 
   Notes:
-    - A journal that cannot be written is reported by one stderr line and never stops the work.
+    - A journal that cannot be written is traced on stderr and reported to the core error ledger as a warning
+      incident, and never stops the work.
+    - A later successful write closes that incident.
 
   Args:
     repo: Repository root.
     record: The decision to record.
   """
   now = datetime.now(UTC)
+  incident = f"{PluginErrorIncident.CONTINUATION_JOURNAL}:{PluginErrorIncident.JOURNAL_SUBJECT}"
 
-  # reporting never breaks the work: a journal that cannot be written costs one stderr line
+  # the journal never breaks the work: a journal that cannot be written is traced and reported to the error ledger
   try:
     folder = repo / Paths.CONTINUATIONS_LOG
     folder.mkdir(parents = True, exist_ok = True)
     with (folder / f"{now.date().isoformat()}.jsonl").open(_APPEND_MODE, encoding = _ENCODING) as handle:
-      handle.write(json.dumps({ _Wire.TS: now.isoformat(), **record }, ensure_ascii = False) + "\n")
+      handle.write(json.dumps({ Wire.TS: now.isoformat(), **record }, ensure_ascii = False) + "\n")
   except OSError as error:
-    sys.stderr.write(f"collect-tick: continuation journal not written: {type(error).__name__}: {error}\n")
+    detail = f"continuation journal not written: {type(error).__name__}: {error}"
+    sys.stderr.write(f"collect-tick: {detail}\n")
+    _error_report.report_marked_warning(
+        repo, cause = PluginErrorCause.CONTINUATION_JOURNAL_UNWRITTEN, incident = incident, detail = detail,
+    )
+    return
+
+  # a written journal closes the incident an earlier failed write opened
+  _error_report.resolve_marked(repo, incident)
 
 
 def continue_job_done(repo: Path, doc: Path, job_dirs: Sequence[Path]) -> dict:
@@ -1790,7 +1963,9 @@ def continue_job_done(repo: Path, doc: Path, job_dirs: Sequence[Path]) -> dict:
 
   Notes:
     - Appends one line per decision to the journal under `keys.Paths.CONTINUATIONS_LOG`; a journal that cannot be
-      written is reported on stderr and never stops the work.
+      written is traced on stderr, reported to the error ledger as a warning incident and never stops the work.
+    - A continuation that raises hands the turn to the coordinator and is also reported to the error ledger as a
+      warning incident for the document; a continuation that answers normally closes an earlier such incident.
 
   Args:
     repo: Repository root.
@@ -1823,30 +1998,38 @@ def continue_job_done(repo: Path, doc: Path, job_dirs: Sequence[Path]) -> dict:
   _job_markers.read_checked(repo, doc)
 
   # whatever fails before a landing leaves the document untouched, so the plain wake still fits
+  incident = _error_report.build_incident(PluginErrorIncident.CONTINUATION, repo, doc)
   try:
     settings = _coordinator_dispatch.load_settings(_core_settings.query_settings_root_for(doc))
     match = match_case(repo, doc, job_dirs, settings)
     if match.case is None:
-      result = _build_model_record(match.reason or HandoverKind.NO_CASE)
+      result = build_model_record(match.reason or HandoverKind.NO_CASE)
     elif match.case in _MAIN_CASES:
       result = run_main_case(repo, doc, job_dirs, match.case, settings)
     else:
       result = run_barrier_case(repo, doc, job_dirs, match.case, settings)
   # waiver: a failure of the continuation itself must never lose the wake, whatever raised it
   except Exception as error:  # pylint: disable=broad-exception-caught
-    sys.stderr.write(f"collect-tick: {doc}: continuation not made: {type(error).__name__}: {error}\n")
-    result = _build_model_record(HandoverKind.ERROR)
+    detail = f"{doc}: continuation not made: {type(error).__name__}: {error}"
+    sys.stderr.write(f"collect-tick: {detail}\n")
+    _error_report.report_marked_warning(
+        repo, cause = PluginErrorCause.CONTINUATION_FAILED, incident = incident, detail = detail,
+    )
+    result = build_model_record(HandoverKind.ERROR)
+  else:
+    # a continuation that ran to its answer closes the incident an earlier failure on the document opened
+    _error_report.resolve_marked(repo, incident)
 
   # one journal line per decision
-  _write_journal(repo, {
-      _Wire.DOC: _read_rel(repo, doc), JobKey.JOBS: [ _job_ref(jdir) for jdir in job_dirs ],
-      **{ key: value for key, value in result.items() if key != _Wire.UNFINISHED },
-      _Wire.HANDED_OVER: bool(result.get(_Wire.HANDED_OVER)),
+  write_journal(repo, {
+      Wire.DOC: read_rel(repo, doc), JobKey.JOBS: [ _job_ref(jdir) for jdir in job_dirs ],
+      **{ key: value for key, value in result.items() if key != Wire.UNFINISHED },
+      Wire.HANDED_OVER: bool(result.get(Wire.HANDED_OVER)),
   })
   return result
 
 
-def _read_rel(repo: Path, doc: Path) -> str:
+def read_rel(repo: Path, doc: Path) -> str:
   """
   Name a document relative to the repository.
 

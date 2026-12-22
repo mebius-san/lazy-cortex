@@ -56,12 +56,14 @@ from worktree_tasks import WorktreeTaskManager  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 from code_fingerprint import CodeFingerprint  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
+import rate_limit_flag  # pylint: disable=import-error
+# waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 from rate_limit_flag import is_date  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 from constants import (  # pylint: disable=import-error
   PUMP_ROUTINE, DaemonKey, EnvVar, GitConfigKey, HaltKey, HaltReason, IncidentActor, IncidentKey, IncidentKind,
-  IncidentPhase, IncidentSeverity, IncidentState, InboxGuardKey, JobConfigKey, PluginFile, RoutineKey, RoutineType,
-  RuntimeFile, SettingsFile, SettingsKey, StateKey, TickResultKey,
+  IncidentPhase, IncidentResolution, IncidentSeverity, IncidentState, InboxGuardKey, JobConfigKey, PluginFile,
+  RoutineKey, RoutineType, RuntimeFile, SettingsFile, SettingsKey, StateKey, TickResultKey,
 )
 
 from typing import TYPE_CHECKING
@@ -122,6 +124,30 @@ _ROUTINE_DETAIL_CHARS = 200
 
 # The pause between daemon passes when `daemon.polling_interval_sec` is absent or unusable
 _DEFAULT_POLLING_INTERVAL_SEC = 5.0
+
+# Causes of the daemon's own `daemon_error` incidents, each closed by the success of the step that failed
+# An exception the iteration, the authorisation re-check or the publish judgement survived
+_CAUSE_INTERNAL_EXCEPTION = "internal_exception"
+# A startup step that raised before the loop began
+_CAUSE_STARTUP_EXCEPTION = "startup_exception"
+# A failure of the loop tail between two passes
+_CAUSE_LOOP_TAIL_EXCEPTION = "loop_tail_exception"
+# A failure of the hourly housekeeping
+_CAUSE_CLEANUP_FAILED = "cleanup_failed"
+# A failure to pin the daemon's git-hook filter
+_CAUSE_HOOK_FILTER_EXCEPTION = "hook_filter_exception"
+# An unusable polling interval the daemon replaced with its default
+_CAUSE_POLLING_INTERVAL_INVALID = "polling_interval_invalid"
+# A metrics port another process already holds
+_CAUSE_METRICS_PORT_CONFLICT = "metrics_port_conflict"
+# A checkout refused because it lies inside a Dropbox folder
+_CAUSE_DROPBOX_DENIED = "dropbox_denied"
+# A machine or checkout `daemon.run_here` does not authorise
+_CAUSE_RUN_HERE_DENIED = "run_here_denied"
+# Incident-key prefix of a worktree-sweep failure
+_SWEEP_INCIDENT_PREFIX = "worktree:sweep/"
+# Incident-key prefix of a routine failure
+_ROUTINE_INCIDENT_PREFIX = "routine:"
 # A tick faster than this with no work done is treated as quiet (not log-worthy).
 _QUIET_TICK_MAX_SEC = 1.5
 # Dirty-tree halt messages truncate the path list to this many lines.
@@ -148,17 +174,24 @@ PLUGIN_CACHE_REL = ".claude/plugins/cache"
 # waits on it
 _STOP_EVENT = threading.Event()
 
+# limit: the open daemon-error causes are read from the ledger once per process and then tracked in memory, so a
+# cause another process (a manual tick) opens is closed only after this daemon restarts; read the ledger per pass if
+# that ever matters
+# The open daemon-error causes of each repository this process drives, read once from the ledger and kept current
+# by every record and close this process makes.
+# waiver: module-level mutable state, one per process by design — every daemon guard records through one entry point
+_OPEN_DAEMON_CAUSES: dict[Path, set[str]] = {}
+# The daemon-error causes recorded during the current pass of each repository, which a later step of that pass never
+# closes.
+# waiver: module-level mutable state, one per process by design — the loop clears it at the start of every pass
+_PASS_DAEMON_CAUSES: dict[Path, set[str]] = {}
+
 # The variable every spawn reads its OAuth token from, and the marker recording which value the daemon
 # itself exported there — a SHA-256 digest, never the token, so it survives an in-place restart safely
 # waiver: Claude Code's own environment-variable name, not a domain key
 _OAUTH_TOKEN_ENV = "CLAUDE_CODE_OAUTH_TOKEN"
 _TOKEN_MARK_ENV = EnvVar.DAEMON_TOKEN_MARK
 
-# The stderr line for a schedule routine whose cron expression could not be evaluated in a scheduling
-# pass; the routine is skipped for that pass and the others still run.
-_SCHEDULE_FAULT_TEMPLATE = (
-  "[daemon] routine '{name}': schedule not evaluated, skipped for this pass: {error}\n"
-)
 
 LOOP_DETECT_THRESHOLD = 5
 """
@@ -466,6 +499,8 @@ def _init_metrics_if_enabled(repo_root: Path) -> None:
     - When the configured port is already bound, the daemon records a `metrics_port_conflict`
       incident naming the current holder and keeps running without metrics — a taken port must
       never restart-loop the dispatch engine.
+    - A `metrics_port_conflict` incident left by an earlier start is closed as `auto_recovered` when metrics are
+      disabled or the port binds.
 
   Args:
     repo_root: Absolute path to the repository the daemon is driving.
@@ -474,8 +509,9 @@ def _init_metrics_if_enabled(repo_root: Path) -> None:
   daemon = load_section(settings_path, SettingsKey.DAEMON)
   metrics_cfg = daemon.get(DaemonKey.METRICS, {})
 
-  # guard: metrics opt-in not set
+  # guard: metrics opt-in not set — no port is wanted, so an earlier conflict no longer matters
   if not metrics_cfg.get(DaemonKey.ENABLED):
+    _settle_daemon_cause(repo_root, _CAUSE_METRICS_PORT_CONFLICT)
     return
   repo_label = metrics.resolve_repo_label(repo_root, metrics_cfg.get(DaemonKey.REPO_LABEL))
   metrics.init(
@@ -493,6 +529,10 @@ def _init_metrics_if_enabled(repo_root: Path) -> None:
     )
   except OSError as e:
     _record_metrics_port_conflict(repo_root, port, e)
+    return
+
+  # the port was bound, so an earlier conflict is over
+  _settle_daemon_cause(repo_root, _CAUSE_METRICS_PORT_CONFLICT)
 
 
 def compute_sleep(time_until_next: float, polling_interval_sec: float) -> float:
@@ -514,19 +554,23 @@ def due_routines(now: float,
                  registry: dict,
                  last_run: dict,
                  *,
+                 repo_root: Path,
                  system_stuck: bool = False) -> list[tuple[str, dict]]:
   """
   Return routines that are eligible to run right now, sorted by ascending priority.
 
   Guarantees:
     - Routines tied on priority are returned in the registry's own insertion order.
-    - One routine whose schedule cannot be evaluated never stops the others: it is reported on stderr and skipped
-      for that pass, and the other due routines are still returned.
+    - One routine whose schedule cannot be evaluated never stops the others: it is recorded in the error ledger as
+      a broken routine entry, under the incident the registry validator opens for one, and skipped for that pass,
+      and the other due routines are still returned.
 
   Args:
     now: Current wall-clock timestamp in seconds since the epoch.
     registry: Routine registry as loaded from `lazy.settings.json[routines]`, keyed by routine name.
     last_run: Mapping of routine name to its last successful run timestamp.
+    repo_root: Absolute path to the repository whose error ledger receives the routine entries that cannot be
+      evaluated.
     system_stuck: When true, the daemon is halted or the working tree is dirty; only routines marked
       with `ignore_halt: true`, plus the built-in expert pump, survive the filter so recovery
       routines and the jobs they dispatch can still run.
@@ -562,9 +606,9 @@ def due_routines(now: float,
         if is_schedule_due(name, cfg, now, last_run.get(name, 0)):
           out.append((name, cfg))
       except cron.CronError as error:
-        # one routine's schedule that cannot be evaluated is that routine's own fault: it is
-        # reported and stepped over for this pass, and the routines after it are still judged
-        sys.stderr.write(_SCHEDULE_FAULT_TEMPLATE.format(name = name, error = error))
+        # one routine's schedule that cannot be evaluated is that routine's own fault: it is recorded as
+        # the broken entry it is and stepped over for this pass, and the routines after it are still judged
+        _record_routine_config_invalid(repo_root, name, str(error))
     # waiver: inline numeric/default literal, not a domain constant
     elif now - last_run.get(name, 0) >= cfg.get(RoutineKey.INTERVAL_SEC, 5):
       out.append((name, cfg))
@@ -574,8 +618,9 @@ def due_routines(now: float,
   # overdue a routine is never decides a priority tie.
 
   # Contract:
-  # One routine whose schedule cannot be evaluated NEVER stops the others: it is reported on stderr and
-  # skipped for that pass, and the other due routines are still returned.
+  # One routine whose schedule cannot be evaluated NEVER stops the others: it is recorded in the error ledger
+  # as the broken routine entry it is, under the same incident the registry validator opens for a broken
+  # entry, and skipped for that pass, and the other due routines are still returned.
 
   # sort the eligible routines by ascending priority
   # waiver: inline numeric/default literal, not a domain constant
@@ -1329,17 +1374,10 @@ def _filter_valid_routines(repo_root: Path, state: dict, registry: dict) -> dict
     except RoutineConfigError as error:
       # the schema message names the offending field, and is what the operator ultimately reads
       message = str(error)[:200]
-      detail = f"{HaltReason.ROUTINE_CONFIG_INVALID}: {message}"
 
       # the per-routine incident is what `/error-list` and the doctor read; the halt below is one
       # repo-wide event and cannot carry attribution for a second broken entry
-      error_ledger.record(repo_root, {
-        IncidentKey.INCIDENT: f"routine:{name}", IncidentKey.PHASE: IncidentPhase.OPENED,
-        IncidentKey.KIND: IncidentKind.ROUTINE_ERROR,
-        IncidentKey.SEVERITY: IncidentSeverity.ERROR,
-        IncidentKey.CAUSE: _classify_routine_error(detail), IncidentKey.ACTOR: IncidentActor.DAEMON,
-        IncidentKey.ROUTINE: name, IncidentKey.DETAIL: detail[:200],
-      })
+      _record_routine_config_invalid(repo_root, name, message)
 
       # logs the tick result under this routine's name, which is also what carries the metric label —
       # every broken entry increments the error counter, only the first writes the halt block
@@ -1347,6 +1385,25 @@ def _filter_valid_routines(repo_root: Path, state: dict, registry: dict) -> dict
 
   # the caller schedules against the survivors alone
   return valid
+
+
+def _record_routine_config_invalid(repo_root: Path, name: str, message: str) -> None:
+  """
+  Open the incident of a routine whose registry entry cannot be used.
+
+  Args:
+    repo_root: Absolute path to the repository the daemon is driving.
+    name: Name of the broken routine.
+    message: What makes the entry unusable, naming the offending field or expression.
+  """
+  detail = f"{HaltReason.ROUTINE_CONFIG_INVALID}: {message}"
+  error_ledger.record(repo_root, {
+    IncidentKey.INCIDENT: f"routine:{name}", IncidentKey.PHASE: IncidentPhase.OPENED,
+    IncidentKey.KIND: IncidentKind.ROUTINE_ERROR,
+    IncidentKey.SEVERITY: IncidentSeverity.ERROR,
+    IncidentKey.CAUSE: _classify_routine_error(detail), IncidentKey.ACTOR: IncidentActor.DAEMON,
+    IncidentKey.ROUTINE: name, IncidentKey.DETAIL: detail[:200],
+  })
 
 
 def _open_incident_keys(repo_root: Path) -> set[str]:
@@ -1457,6 +1514,10 @@ def run_iteration(repo_root: Path, *, push: bool = True, only: str | None = None
       succeeded or not. A failure of the worktree sweep is recorded as a `worktree_task_error` incident with
       cause `sweep_failed`; any other cleanup failure is recorded as a `daemon_error` incident with cause
       `cleanup_failed`.
+    - The hourly cleanup closes, as `auto_recovered`, the `worktree:sweep/<repo>` incident after a sweep that came
+      through and the `cleanup_failed` incident after a cleanup that came through. It also closes, as
+      `unregistered`, every waiting `routine:<name>` incident whose routine is no longer in the registry, an
+      operator-escalated one included; a routine still registered, even with a broken entry, keeps its incident.
 
   Notes:
     - A `routine_error` incident's `detail` keeps the end of the routine's failure text.
@@ -1576,6 +1637,9 @@ def run_iteration(repo_root: Path, *, push: bool = True, only: str | None = None
   registry = load_section(settings_path, SettingsKey.ROUTINES)
   registry.pop(SettingsKey.VERSION, None)
 
+  # every registered routine, a broken entry included, keeps its incidents; the hourly cleanup closes the rest
+  registered = set(registry)
+
   # a malformed entry is filtered out before any scheduling decision reads it, and halts the daemon;
   # re-read the halt from the mutated state so this iteration's stuck-system filter sees it
   registry = _filter_valid_routines(repo_root, state, registry)
@@ -1622,19 +1686,31 @@ def run_iteration(repo_root: Path, *, push: bool = True, only: str | None = None
         # an orphan-sweep failure lands in the ledger and never crashes the iteration
         except Exception as e:
           error_ledger.record(repo_root, {
-            IncidentKey.INCIDENT: f"worktree:sweep/{repo_root.name}", IncidentKey.PHASE: IncidentPhase.OPENED,
+            IncidentKey.INCIDENT: f"{_SWEEP_INCIDENT_PREFIX}{repo_root.name}",
+            IncidentKey.PHASE: IncidentPhase.OPENED,
             IncidentKey.KIND: IncidentKind.WORKTREE_TASK_ERROR,
             IncidentKey.SEVERITY: IncidentSeverity.ERROR,
             IncidentKey.CAUSE: "sweep_failed",
             IncidentKey.ACTOR: IncidentActor.DAEMON,
             IncidentKey.DETAIL: str(e)[:200],
           })
+        # a sweep that came through closes the incident an earlier failed sweep opened
+        else:
+          error_ledger.resolve_if_open(
+            repo_root, f"{_SWEEP_INCIDENT_PREFIX}{repo_root.name}", resolution = IncidentResolution.AUTO_RECOVERED,
+            kind = IncidentKind.WORKTREE_TASK_ERROR, actor = IncidentActor.DAEMON,
+          )
+
+      # a routine that left the registry never ticks again, so its incidents are closed here
+      _close_unregistered_routines(repo_root, registered)
       _maybe_prune_errors(repo_root)
     # waiver: the cleanup's own boundary catches every failure type on purpose — it reads operator
     # settings and old files, and none of their faults is a reason to skip the routines
     except Exception as e:  # pylint: disable=broad-exception-caught
-      # waiver: daemon error/trigger token, not an internal key
-      _record_daemon_error(repo_root, "cleanup_failed", e)
+      _record_daemon_error(repo_root, _CAUSE_CLEANUP_FAILED, e)
+    # a cleanup that came through closes the incident an earlier failed one opened
+    else:
+      _settle_daemon_cause(repo_root, _CAUSE_CLEANUP_FAILED)
     runtime_state.update(repo_root, lambda s: s.__setitem__(StateKey.LAST_CLEANUP_AT, time.time()))
 
   # the pre-iteration git step brings the tree current before any routine runs — skipped
@@ -1707,7 +1783,7 @@ def run_iteration(repo_root: Path, *, push: bool = True, only: str | None = None
   # select the routines whose interval has elapsed, with the stuck-system filter applied
   now = time.time()
   halted_this_iter = False
-  due = due_routines(now, registry, last_run, system_stuck = system_stuck)
+  due = due_routines(now, registry, last_run, repo_root = repo_root, system_stuck = system_stuck)
 
   # one incident-journal pass per iteration instead of one per clean tick: the pass is O(journal
   # length), so reading it per tick would scale every routine's cost with the retention window
@@ -1743,8 +1819,7 @@ def run_iteration(repo_root: Path, *, push: bool = True, only: str | None = None
     # waiver: bookkeeping reaches the journal, the metrics and the disk gauges; whatever any of
     # them raises must not end the iteration
     except Exception as e:  # pylint: disable=broad-exception-caught
-      # waiver: daemon error/trigger token, not an internal key
-      _record_daemon_error(repo_root, "internal_exception", e)
+      _record_daemon_error(repo_root, _CAUSE_INTERNAL_EXCEPTION, e)
 
     # Contract:
     # A halt a routine wrote in its own process keeps its writer's incident and moves the halt
@@ -1760,8 +1835,7 @@ def run_iteration(repo_root: Path, *, push: bool = True, only: str | None = None
       _count_pending_halt(repo_root)
     # waiver: the count reads and rewrites the runtime state; whatever that raises must not end the pass
     except Exception as e:  # pylint: disable=broad-exception-caught
-      # waiver: daemon error/trigger token, not an internal key
-      _record_daemon_error(repo_root, "internal_exception", e)
+      _record_daemon_error(repo_root, _CAUSE_INTERNAL_EXCEPTION, e)
 
     # a failed routine tick (any type) lands in the error ledger
     if result.get(TickResultKey.EXIT, 0) != 0 or result.get(TickResultKey.ERROR):
@@ -1792,8 +1866,7 @@ def run_iteration(repo_root: Path, *, push: bool = True, only: str | None = None
         _resolve_routine_incident(repo_root, name, open_incidents)
       # waiver: closing the incident writes the ledger and the state; whatever that raises must not end the pass
       except Exception as e:  # pylint: disable=broad-exception-caught
-        # waiver: daemon error/trigger token, not an internal key
-        _record_daemon_error(repo_root, "internal_exception", e)
+        _record_daemon_error(repo_root, _CAUSE_INTERNAL_EXCEPTION, e)
 
     # a `last_run` that cannot be written leaves this routine due again next pass, and never
     # keeps the routines after it from running in this one
@@ -1801,8 +1874,7 @@ def run_iteration(repo_root: Path, *, push: bool = True, only: str | None = None
       _advance_last_run(repo_root, name)
     # waiver: the stamp rewrites the runtime state; whatever that raises must not end the pass
     except Exception as e:  # pylint: disable=broad-exception-caught
-      # waiver: daemon error/trigger token, not an internal key
-      _record_daemon_error(repo_root, "internal_exception", e)
+      _record_daemon_error(repo_root, _CAUSE_INTERNAL_EXCEPTION, e)
 
     # tree was clean at iteration start; any dirt now is the routine's own output that didn't make
     # it into a commit — that's a contract violation and the daemon halts so the operator can
@@ -1905,8 +1977,7 @@ def _is_publish_held(repo_root: Path, head_before: str | None, *, triggered_by: 
     return running or commit_guard.is_held(repo_root)
   # waiver: whatever the judgement raises leaves it unmade, and an unmade judgement must hold the publish
   except Exception as error:  # pylint: disable=broad-exception-caught
-    # waiver: daemon error/trigger token, not an internal key
-    _record_daemon_error(repo_root, "internal_exception", error)
+    _record_daemon_error(repo_root, _CAUSE_INTERNAL_EXCEPTION, error)
     return True
 
 
@@ -2124,17 +2195,18 @@ def _record_metrics_port_conflict(repo_root: Path, port: int, e: OSError) -> Non
   """
   holder = None
   try:
-    holder = daemon_registry.find_holder(port)
+    holder = daemon_registry.find_holder(port, repo = repo_root)
   # waiver: broad except — holder identification is best-effort; a probe failure must not mask the conflict record
   except Exception:  # pylint: disable=broad-except
     holder = None
   # waiver: human-readable fallback token for an unidentified port holder
   holder_text = json.dumps(holder) if holder else "unknown"
+  _note_daemon_cause(repo_root, _CAUSE_METRICS_PORT_CONFLICT)
   error_ledger.record(repo_root, {
-    IncidentKey.INCIDENT: f"daemon:{repo_root.name}", IncidentKey.PHASE: IncidentPhase.OPENED,
+    IncidentKey.INCIDENT: _daemon_incident_key(repo_root, _CAUSE_METRICS_PORT_CONFLICT),
+    IncidentKey.PHASE: IncidentPhase.OPENED,
     IncidentKey.KIND: IncidentKind.DAEMON_ERROR,
-    # waiver: closed-set cause token documented in lazy-core.errors functional spec
-    IncidentKey.CAUSE: "metrics_port_conflict",
+    IncidentKey.CAUSE: _CAUSE_METRICS_PORT_CONFLICT,
     IncidentKey.ACTOR: IncidentActor.DAEMON,
     IncidentKey.SEVERITY: IncidentSeverity.WARN,
     IncidentKey.DETAIL: f"metrics port {port} already bound (holder: {holder_text}); daemon runs without metrics",
@@ -2247,6 +2319,89 @@ def resolve_daemon_token(settings_path: Path, *, env_file: Path | None = None) -
   return var
 
 
+def record_rate_limit_account(repo_root: Path) -> None:
+  """
+  Record in the runtime state the account identity the daemon's pump spends under.
+
+  Guarantees:
+    - The recorded identity is the one the rate-limit flag reader resolves under the token the daemon has exported,
+      which is the identity the pump reads its records under.
+
+  Notes:
+    - Writes `state.json` only when the identity differs from the one already recorded.
+    - Call it after the daemon's token is exported.
+
+  Args:
+    repo_root: Repository root whose `state.json` receives the identity.
+  """
+
+  # Contract:
+  # The recorded `rate_limit_account` equals the identity `rate_limit_flag.read_account_identity()` resolves
+  # under the token the daemon has exported at the time of the call, so it is the identity the daemon's pump
+  # reads its flag records under. The call MUST follow the token export.
+
+  # the pump inherits the token exported a moment ago, so this process resolves the same identity it does;
+  # the state is written only when the identity changed, never on every pass
+  account = rate_limit_flag.read_account_identity()
+  if runtime_state.load(repo_root).get(StateKey.RATE_LIMIT_ACCOUNT) != account:
+    runtime_state.update(repo_root, lambda state: state.__setitem__(StateKey.RATE_LIMIT_ACCOUNT, account))
+
+
+def wait_out_halt(repo_root: Path, total_sec: float, polling_sec: float, halted_since: float | None) -> None:
+  """
+  Wait while a halt stands, ending early once it is lifted or replaced on disk or the daemon is told to stop.
+
+  Guarantees:
+    - Returns within one slice of `polling_sec` after the halt block is removed or carries a different
+      `halted_since`.
+    - Returns at once when the stop event is set.
+    - Never waits longer than `total_sec` in total.
+
+  Notes:
+    - Blocks the calling thread for at most `total_sec`.
+
+  Args:
+    repo_root: Repository root whose `state.json` carries the halt block.
+    total_sec: The longest the wait lasts while the halt stands.
+    polling_sec: The longest single slice between two reads of the halt block.
+    halted_since: The `halted_since` stamp of the halt the wait belongs to.
+  """
+
+  # Domain(runtime.incidents):
+  # # A waiting halt is re-read every polling interval
+  # A halted daemon that waits toward the reopening of a window does not trust what it knew when the wait began.
+  # Once per polling interval it reads its halt again from disk. An operator's resume, or a replacement halt
+  # raised in the meantime, therefore takes effect within one polling interval, not after the full wait
+  # toward the window's reopening.
+
+  # Contract:
+  # The wait ends within one slice of at most `polling_sec` after the halt block on disk is removed or carries a
+  # different `halted_since`, so an operator's resume lands within one polling interval.
+
+  # Contract:
+  # The wait ends at once when the stop event is set, whatever the halt wants.
+
+  # Contract:
+  # The wait NEVER lasts longer than `total_sec` in total.
+
+  remaining = total_sec
+  while remaining > 0:
+    # a stop signal ends the wait at once, whatever the halt wanted
+    step = min(polling_sec, remaining)
+    if _STOP_EVENT.wait(step):
+      return
+    remaining -= step
+
+    # a halt lifted by the operator, or replaced by another, ends the wait at the end of this slice; the wait
+    # sits outside the loop's guard, so a state file that cannot be read counts as the halt still standing
+    try:
+      halt = runtime_state.get_halted(repo_root)
+    except OSError:
+      continue
+    if halt is None or halt.get(HaltKey.HALTED_SINCE) != halted_since:
+      return
+
+
 def _refresh_daemon_token(repo_root: Path, settings_path: Path) -> None:
   """
   Re-resolve the daemon's token between iterations, keeping the previous one when that fails.
@@ -2259,6 +2414,7 @@ def _refresh_daemon_token(repo_root: Path, settings_path: Path) -> None:
   # the journal names the reason, which carries the variable name only, never its value
   try:
     resolve_daemon_token(settings_path)
+    record_rate_limit_account(repo_root)
   # waiver: broad except — a failed refresh of any kind must keep the loop and the previous token alive
   except (SystemExit, Exception) as e:  # pylint: disable=broad-except
     _log_routine_result(repo_root, {
@@ -2337,6 +2493,10 @@ def _refresh_hook_filter(repo_root: Path, settings_path: Path, applied: list[str
   """
   Sync the git hook filter, recording a failure instead of raising it.
 
+  Notes:
+    - A failure is recorded as a `daemon_error` incident with cause `hook_filter_exception`; a filter pinned
+      afterwards closes that incident as `auto_recovered`.
+
   Args:
     repo_root: Absolute path to the repository.
     settings_path: The repository's `lazy.settings.json` path.
@@ -2352,7 +2512,7 @@ def _refresh_hook_filter(repo_root: Path, settings_path: Path, applied: list[str
   # rest of the runtime. The unpinned start is loud instead: journal line plus a ledger incident.
 
   try:
-    return _sync_hook_filter(repo_root, settings_path, applied)
+    pinned = _sync_hook_filter(repo_root, settings_path, applied)
   # waiver: broad except — the hook filter is best-effort; any failure is journalled and recorded
   except Exception as e:  # pylint: disable=broad-except
     _log_routine_result(repo_root, {
@@ -2360,9 +2520,12 @@ def _refresh_hook_filter(repo_root: Path, settings_path: Path, applied: list[str
       TickResultKey.NAME: "_hook_filter", TickResultKey.EXIT: -1, TickResultKey.DURATION_SEC: 0.0,
       TickResultKey.ERROR: f"hook filter not pinned: {e}",
     })
-    # waiver: daemon error/trigger token, not an internal key
-    _record_daemon_error(repo_root, "hook_filter_exception", e)
+    _record_daemon_error(repo_root, _CAUSE_HOOK_FILTER_EXCEPTION, e)
     return applied
+
+  # a filter pinned again closes the incident an earlier failure opened
+  _settle_daemon_cause(repo_root, _CAUSE_HOOK_FILTER_EXCEPTION)
+  return pinned
 
 
 def _env_file_value(env_file: Path, var: str) -> str:
@@ -2456,12 +2619,13 @@ def _gate_dropbox(repo_root: Path) -> None:
     return
 
   # reported like the run_here refusal, and likewise without a halt block in the synced `.runtime/`
+  _note_daemon_cause(repo_root, _CAUSE_DROPBOX_DENIED)
   error_ledger.record(repo_root, {
-    IncidentKey.INCIDENT: f"daemon:{repo_root.name}", IncidentKey.PHASE: IncidentPhase.OPENED,
+    IncidentKey.INCIDENT: _daemon_incident_key(repo_root, _CAUSE_DROPBOX_DENIED),
+    IncidentKey.PHASE: IncidentPhase.OPENED,
     IncidentKey.KIND: IncidentKind.DAEMON_ERROR,
     IncidentKey.SEVERITY: IncidentSeverity.CRIT,
-    # waiver: closed-set cause token documented in lazy-core.state-schema
-    IncidentKey.CAUSE: "dropbox_denied",
+    IncidentKey.CAUSE: _CAUSE_DROPBOX_DENIED,
     IncidentKey.ACTOR: IncidentActor.DAEMON, IncidentKey.DETAIL: detail,
   })
   print(f"lazycortex daemon refuses to start: {detail}", file = sys.stderr)
@@ -2519,12 +2683,13 @@ def _gate_run_here(repo_root: Path) -> None:
 
   # the refusal is reported and then final — a halt block would sit in `.runtime/`, which a synced
   # checkout shares with the machine that legitimately owns the daemon
+  _note_daemon_cause(repo_root, _CAUSE_RUN_HERE_DENIED)
   error_ledger.record(repo_root, {
-    IncidentKey.INCIDENT: f"daemon:{repo_root.name}", IncidentKey.PHASE: IncidentPhase.OPENED,
+    IncidentKey.INCIDENT: _daemon_incident_key(repo_root, _CAUSE_RUN_HERE_DENIED),
+    IncidentKey.PHASE: IncidentPhase.OPENED,
     IncidentKey.KIND: IncidentKind.DAEMON_ERROR,
     IncidentKey.SEVERITY: IncidentSeverity.CRIT,
-    # waiver: closed-set cause token documented in lazy-core.errors functional spec
-    IncidentKey.CAUSE: "run_here_denied",
+    IncidentKey.CAUSE: _CAUSE_RUN_HERE_DENIED,
     IncidentKey.ACTOR: IncidentActor.DAEMON, IncidentKey.DETAIL: detail,
   })
   print(f"lazycortex daemon refuses to start: {detail}", file = sys.stderr)
@@ -2640,8 +2805,7 @@ def _regate_run_here(repo_root: Path) -> None:
     _gate_run_here(repo_root)
   # waiver: broad except — only an explicit refusal (SystemExit) may stop the daemon here
   except Exception as e:  # pylint: disable=broad-except
-    # waiver: daemon error/trigger token, not an internal key
-    _record_daemon_error(repo_root, "internal_exception", e)
+    _record_daemon_error(repo_root, _CAUSE_INTERNAL_EXCEPTION, e)
 
 
 # waiver: `object` is the honest type here — the value is whatever JSON the operator typed into
@@ -2655,18 +2819,24 @@ def _resolve_polling_interval(repo_root: Path, value: object, reported: set[str]
       number the daemon's wait accepts) yields the default and is reported once for each distinct value the
       caller's `reported` set has not seen: on stderr, and as a `daemon_error` incident with cause
       `polling_interval_invalid` in the error ledger of `repo_root`.
+    - An absent or usable value closes an earlier `polling_interval_invalid` incident as `auto_recovered` and empties
+      the caller's `reported` set, so an unusable value set again later is reported and recorded anew.
 
   Args:
     repo_root: Repository root whose error ledger receives the incident for an unusable value.
     value: The raw `daemon.polling_interval_sec` setting, or None when it is absent.
-    reported: The unusable values already reported, owned by the caller and extended here.
+    reported: The unusable values already reported, owned by the caller; extended for each unusable value
+      reported and emptied when the value is absent or usable.
 
   Returns:
     The interval in seconds, always a positive finite number the daemon's wait accepts; the default when the value
     is absent or unusable.
   """
-  # guard: the setting is absent — the default applies and there is nothing to report
+  # guard: the setting is absent — the default applies, nothing is reported, and an earlier report is settled and
+  # forgotten
   if value is None:
+    reported.clear()
+    _settle_daemon_cause(repo_root, _CAUSE_POLLING_INTERVAL_INVALID)
     return _DEFAULT_POLLING_INTERVAL_SEC
 
   # guard: only a real positive number the wait accepts is an interval — a string, a boolean, a not-a-number,
@@ -2684,10 +2854,125 @@ def _resolve_polling_interval(repo_root: Path, value: object, reported: set[str]
       sys.stderr.write(f"[daemon] {message}\n")
 
       # the ledger is the failure channel: a setting the daemon had to ignore is recorded there
-      # waiver: one-off cause token of the daemon_error contract, not a reusable internal key
-      _record_daemon_error(repo_root, "polling_interval_invalid", ValueError(message))
+      _record_daemon_error(repo_root, _CAUSE_POLLING_INTERVAL_INVALID, ValueError(message))
     return _DEFAULT_POLLING_INTERVAL_SEC
+
+  # a usable value settles the incident an earlier unusable one opened, and the same mistake made again is
+  # reported anew
+  reported.clear()
+  _settle_daemon_cause(repo_root, _CAUSE_POLLING_INTERVAL_INVALID)
   return float(value)
+
+
+def _daemon_incident_key(repo_root: Path, cause: str) -> str:
+  """
+  Build the key of the daemon's own incident for one cause.
+
+  Args:
+    repo_root: Repository root the daemon is driving.
+    cause: The incident's cause.
+
+  Returns:
+    The key `daemon:<repo>/<cause>`.
+  """
+  return f"daemon:{repo_root.name}/{cause}"
+
+
+def _open_daemon_causes(repo_root: Path) -> set[str]:
+  """
+  Return the causes of the daemon's own incidents still open for a repository.
+
+  Args:
+    repo_root: Repository root the daemon is driving.
+
+  Returns:
+    The live set this process keeps current; read from the ledger on first use.
+  """
+  # opt: the set is read once per process and kept current by every record and close made through this module;
+  # a close made elsewhere is caught by the journal check at settle time
+  if repo_root not in _OPEN_DAEMON_CAUSES:
+    prefix = _daemon_incident_key(repo_root, "")
+    _OPEN_DAEMON_CAUSES[repo_root] = {
+      key[len(prefix):] for key in _open_incident_keys(repo_root) if key.startswith(prefix)
+    }
+  return _OPEN_DAEMON_CAUSES[repo_root]
+
+
+def _note_daemon_cause(repo_root: Path, cause: str) -> None:
+  """
+  Remember that a daemon-error cause was just recorded, in the open set and in the current pass.
+
+  Args:
+    repo_root: Repository root the daemon is driving.
+    cause: The cause being recorded.
+  """
+  # a set not read yet picks the new incident up from the ledger when it is first read
+  if repo_root in _OPEN_DAEMON_CAUSES:
+    _OPEN_DAEMON_CAUSES[repo_root].add(cause)
+  _PASS_DAEMON_CAUSES.setdefault(repo_root, set()).add(cause)
+
+
+def _settle_daemon_cause(repo_root: Path, cause: str) -> None:
+  """
+  Close the daemon's own incident of one cause after the step that failed has succeeded.
+
+  Notes:
+    - Writes nothing when the incident is not open.
+
+  Args:
+    repo_root: Repository root the daemon is driving.
+    cause: The cause whose step succeeded.
+  """
+
+  # Domain(runtime.incidents):
+  # # The daemon's own failures close on recovery
+  # Each kind of failure the daemon survives is its own incident, so closing one never hides another. The incident
+  # closes when the step that failed succeeds again: a pass that raised nothing, a startup that came through, a
+  # housekeeping round that finished, a hook filter that was pinned, a polling interval that is usable again, a
+  # metrics port that was bound or is no longer wanted. A failure recorded earlier in the same pass keeps its
+  # incident open, since that pass has not proved the step works.
+
+  open_causes = _open_daemon_causes(repo_root)
+
+  # guard: nothing open for this cause — a closing event would invent an incident
+  if cause not in open_causes:
+    return
+
+  # the journal has the last word: an incident the operator closed by hand meanwhile is not closed a second time
+  error_ledger.resolve_if_open(
+    repo_root, _daemon_incident_key(repo_root, cause), resolution = IncidentResolution.AUTO_RECOVERED,
+    kind = IncidentKind.DAEMON_ERROR, actor = IncidentActor.DAEMON,
+  )
+  open_causes.discard(cause)
+
+
+def _close_unregistered_routines(repo_root: Path, registered: set[str]) -> None:
+  """
+  Close every waiting routine incident whose routine is no longer in the registry.
+
+  Args:
+    repo_root: Repository root the daemon is driving.
+    registered: Names of every routine in the registry, valid or not.
+  """
+
+  # Domain(runtime.incidents):
+  # # A removed routine takes its incidents with it
+  # A routine incident closes on the routine's next clean tick. A routine that was removed or renamed never ticks
+  # again, so its incident is closed when the routine is no longer registered, an operator-escalated one included.
+  # A routine still registered keeps its incident, even when its entry is broken, since fixing the entry is what
+  # closes it.
+
+  for row in ( error_ledger.read_incidents(repo_root, state = IncidentState.OPEN)
+               + error_ledger.read_incidents(repo_root, state = IncidentState.NEEDS_OPERATOR) ):
+    key = str(row.get(IncidentKey.INCIDENT) or "")
+
+    # guard: only a routine incident whose routine left the registry
+    if not key.startswith(_ROUTINE_INCIDENT_PREFIX) or key[len(_ROUTINE_INCIDENT_PREFIX):] in registered:
+      continue
+    error_ledger.resolve(
+      repo_root, key, resolution = IncidentResolution.UNREGISTERED,
+      kind = IncidentKind.ROUTINE_ERROR, actor = IncidentActor.DAEMON, routine = key[len(_ROUTINE_INCIDENT_PREFIX):],
+    )
 
 
 def _record_daemon_error(repo_root: Path, cause: str, e: Exception) -> None:
@@ -2695,16 +2980,18 @@ def _record_daemon_error(repo_root: Path, cause: str, e: Exception) -> None:
   Record a `daemon_error` incident for an exception the daemon survived.
 
   Every daemon guard (iteration, startup, loop tail) reports through this one entry point, so the incident shape is
-  uniform: `incident=daemon:<repo>`, `kind=daemon_error`, `actor=daemon`.
+  uniform: `incident=daemon:<repo>/<cause>`, `kind=daemon_error`, `actor=daemon`. Each cause is its own incident, so
+  recording or closing one never touches another.
 
   Args:
     repo_root: Repository root the daemon is driving.
-    cause: Closed-set cause; one of `internal_exception` / `startup_exception` / `loop_tail_exception` /
-      `cleanup_failed` / `hook_filter_exception` / `polling_interval_invalid`.
+    cause: Closed-set cause naming the incident; one of `internal_exception` / `startup_exception` /
+      `loop_tail_exception` / `cleanup_failed` / `hook_filter_exception` / `polling_interval_invalid`.
     e: The caught exception whose type and message land in `detail`.
   """
+  _note_daemon_cause(repo_root, cause)
   error_ledger.record(repo_root, {
-    IncidentKey.INCIDENT: f"daemon:{repo_root.name}", IncidentKey.PHASE: IncidentPhase.OPENED,
+    IncidentKey.INCIDENT: _daemon_incident_key(repo_root, cause), IncidentKey.PHASE: IncidentPhase.OPENED,
     IncidentKey.KIND: IncidentKind.DAEMON_ERROR,
     IncidentKey.SEVERITY: IncidentSeverity.CRIT,
     IncidentKey.CAUSE: cause, IncidentKey.ACTOR: IncidentActor.DAEMON,
@@ -2723,6 +3010,10 @@ def _run_iteration_guarded(repo_root: Path) -> None:
   An exception raised anywhere in the iteration never stops the daemon process; it is always recorded in the
   error ledger.
 
+  Notes:
+    - A pass that raised nothing and recorded no `internal_exception` closes an earlier `internal_exception`
+      incident as `auto_recovered`.
+
   Args:
     repo_root: Repository root the daemon is driving.
   """
@@ -2730,8 +3021,12 @@ def _run_iteration_guarded(repo_root: Path) -> None:
     run_iteration(repo_root)
   # the daemon must never die silently on an internal exception
   except Exception as e:
-    # waiver: daemon error/trigger token, not an internal key
-    _record_daemon_error(repo_root, "internal_exception", e)
+    _record_daemon_error(repo_root, _CAUSE_INTERNAL_EXCEPTION, e)
+    return
+
+  # a pass that raised nothing and survived no exception proves the daemon works again
+  if _CAUSE_INTERNAL_EXCEPTION not in _PASS_DAEMON_CAUSES.get(repo_root, set()):
+    _settle_daemon_cause(repo_root, _CAUSE_INTERNAL_EXCEPTION)
 
 
 def run(repo_root: Path) -> None:
@@ -2773,12 +3068,15 @@ def run(repo_root: Path) -> None:
       before the repository is driven again. A failure to read the settings file during that
       re-check is not treated as a lost authorisation — the daemon keeps running under the
       authorisation already granted and records a `daemon_error` incident instead.
+    - Each `daemon_error` incident is keyed `daemon:<repo>/<cause>`, one per cause, and closes as `auto_recovered`
+      when its step succeeds again: `dropbox_denied` and `run_here_denied` once their gates pass,
+      `startup_exception` once startup came through, and `loop_tail_exception` after a loop tail that came through.
     - Every pass ends by publishing the on-disk halt state and the disk-derived gauges, so a halt
       a worker raised in its own process reaches the dashboard on the pass that announces it.
     - When the daemon is halted, the loop sleeps for the polling interval directly to avoid a tight
       CPU loop driven by stale `last_run` timestamps — except a `rate_limit` halt, which instead
       sleeps `min(max(resets_at - now, polling_interval_sec), 3600)` so it wakes close to its own
-      window reopening.
+      window reopening; any halted pass ends its sleep within one polling interval once the halt is lifted.
     - The signal handlers set a stop flag that ends the loop after the current iteration completes.
     - When the daemon's own loaded source changes (detected by a stable two-read fingerprint), or a
       newer version of the plugin appears in the plugin cache, the process restarts at the iteration
@@ -2828,12 +3126,14 @@ def run(repo_root: Path) -> None:
     # a checkout inside a Dropbox folder receives bytes from other machines outside git — refused
     # before any other gate, whatever run_here grants
     _gate_dropbox(repo_root)
+    _settle_daemon_cause(repo_root, _CAUSE_DROPBOX_DENIED)
 
     # the gate is the only thing standing between this checkout and a second daemon driving it from
     # elsewhere, so it is answered before the metrics port is claimed. Inside the startup guard because
     # it reads the settings file: an unparseable one must land in the ledger like any other startup
     # failure, rather than killing the process with a bare traceback
     _gate_run_here(repo_root)
+    _settle_daemon_cause(repo_root, _CAUSE_RUN_HERE_DENIED)
 
     # Contract:
     # `resolve_daemon_token` MUST resolve and export the daemon's token before any spawn-capable
@@ -2844,6 +3144,7 @@ def run(repo_root: Path) -> None:
     # under the machine's ambient login, so the token resolves (and exports) before any
     # spawn-capable machinery comes up
     resolve_daemon_token(settings_path)
+    record_rate_limit_account(repo_root)
 
     # the hook filter is pinned before anything else touches git: from here on every git call this
     # process makes — and every one its routines make — reads hooks from the vetted directory only
@@ -2863,9 +3164,11 @@ def run(repo_root: Path) -> None:
     # supervisor's restart policy turns it into a silent crash loop.
     _halt_on_inbox_collision(repo_root)
   except Exception as e:
-    # waiver: daemon error/trigger token, not an internal key
-    _record_daemon_error(repo_root, "startup_exception", e)
+    _record_daemon_error(repo_root, _CAUSE_STARTUP_EXCEPTION, e)
     raise
+
+  # a startup that came through settles the incident an earlier failed one opened
+  _settle_daemon_cause(repo_root, _CAUSE_STARTUP_EXCEPTION)
 
   # halt-announce cursor: the halted_since value already reported, None while running
   announced_halt_since = None
@@ -2878,6 +3181,8 @@ def run(repo_root: Path) -> None:
 
   # keep serving ticks until a stop is requested; nothing below may take the process down
   while not _STOP_EVENT.is_set():
+    # every pass starts with no failure of its own recorded
+    _PASS_DAEMON_CAUSES.pop(repo_root, None)
 
     # Contract:
     # `daemon.run_here` authorisation is re-checked at the start of every pass; losing it stops
@@ -2912,6 +3217,8 @@ def run(repo_root: Path) -> None:
     _run_iteration_guarded(repo_root)
     # the loop tail is guarded too: a failure there lands in the ledger and falls back to a safe sleep
     sleep_s: float = 5.0   # safe default when the tail blows up
+    # the halt the pass ends under, when its sleep must end as soon as that halt is lifted
+    waited_halt: dict | None = None
     try:
       # restart boundary — after the iteration completed and any commit landed. Two independent
       # triggers: the loaded daemon source no longer matches disk (source checkout), or a newer
@@ -3017,10 +3324,11 @@ def run(repo_root: Path) -> None:
         # → tight CPU loop. Sleep the polling floor directly so a halted daemon idles cleanly until
         # the operator runs /lazy-runtime.recover.
         sleep_s = polling
+        waited_halt = tail_halt
 
         # A rate-limit halt sleeps toward its own reopening instead: on `polling_interval_sec: 5` a
         # seven-day window would otherwise cost ~250k wakeups of pure git sync. The hourly cap keeps
-        # manual resume, config edits, and self-update lagging by at most an hour.
+        # config edits and self-update lagging by at most an hour; a manual resume ends the wait sooner.
         if tail_halt.get(HaltKey.REASON) == HaltReason.RATE_LIMIT:
           resets = tail_halt.get(HaltKey.RESETS_AT)
           # sleep toward a reset that names a date, never below the polling floor nor past the hourly cap
@@ -3035,19 +3343,25 @@ def run(repo_root: Path) -> None:
           time_until_next_due(time.time(), registry, last_run),
           polling,
         )
+
+      # a tail that came through settles the incident an earlier failed tail opened
+      _settle_daemon_cause(repo_root, _CAUSE_LOOP_TAIL_EXCEPTION)
     # waiver: explicit SystemExit re-raise documents/guards propagation ahead of the broad `except Exception` below
     except SystemExit:  # pylint: disable=try-except-raise
       # _restart_in_place raises SystemExit under a supervisor; it propagates so the supervisor relaunches
       raise
     # a loop-tail exception lands in the ledger and the loop falls back to the safe-default sleep
     except Exception as e:
-      # waiver: daemon error/trigger token, not an internal key
-      _record_daemon_error(repo_root, "loop_tail_exception", e)
+      _record_daemon_error(repo_root, _CAUSE_LOOP_TAIL_EXCEPTION, e)
 
     # The wait sits outside the guard, so every iteration idles exactly once whether or not its
     # tail succeeded. Waiting on the stop event rather than sleeping keeps shutdown immediate: a
     # signal sets the event and the wait returns at once, however long the halt wanted to idle.
-    _STOP_EVENT.wait(sleep_s)
+    # A halted pass waits in polling slices instead, so an operator's resume lands within one slice.
+    if waited_halt is not None:
+      wait_out_halt(repo_root, sleep_s, polling, waited_halt.get(HaltKey.HALTED_SINCE))
+    else:
+      _STOP_EVENT.wait(sleep_s)
 
 
 def _git_halt_reason(error: Exception) -> str:

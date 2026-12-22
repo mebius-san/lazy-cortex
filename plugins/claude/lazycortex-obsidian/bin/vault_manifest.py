@@ -44,6 +44,10 @@ import obsidian_locator  # noqa: E402  # pylint: disable=import-error,wrong-impo
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
 # pylint: disable-next=import-error,wrong-import-position
+from obsidian_json_canon import render_canonical_json  # noqa: E402
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
+# pylint: disable-next=import-error,wrong-import-position
 from vault_keys import (  # noqa: E402
   AppearanceKey, BundleKey, BundleSourceKind, CachePath, CommandKind, Encoding, Http, IconizeKey,
   ManifestKey, PluginKey, ReportKey, SnippetKey, SnippetSourceKind, TemplatePath, ThemeKey,
@@ -72,13 +76,17 @@ APPEARANCE_DEVICE_KEYS = { AppearanceKey.ZOOM_FACTOR }
 
 # Plugins whose settings file mixes settings with derived state restored by its own writer:
 # only the listed top-level keys are captured, every other key is dropped. Iconize's per-path
-# icon entries are rebuilt by iconize-reloader from note frontmatter, and its recently used
-# icons are the operator's personal state on each device; only its settings and rules travel.
+# icon entries are rebuilt by iconize-reloader from note frontmatter; only its settings and rules travel.
 PLUGIN_DATA_KEEP = { IconizeKey.PLUGIN_ID: frozenset({ IconizeKey.SETTINGS, IconizeKey.RULES }) }
+
+# Personal per-device keys dropped from inside a kept block: Iconize keeps its recently used
+# icons, the operator's personal state on each device, inside its settings block.
+PLUGIN_DATA_DROP = { IconizeKey.PLUGIN_ID: { IconizeKey.SETTINGS: frozenset({ IconizeKey.RECENT_ICONS }) } }
 
 # Dotted manifest paths of the personal state an older capture recorded and the strip verb removes
 PERSONAL_BOOKMARKS_PATH = f"{ManifestKey.CONFIG}.{VaultPath.BOOKMARKS}"
-PERSONAL_RECENT_ICONS_PATH = f"{ManifestKey.PLUGINS}.{IconizeKey.PLUGIN_ID}.{IconizeKey.RECENT_ICONS}"
+PERSONAL_RECENT_ICONS_PATH = (f"{ManifestKey.PLUGINS}.{IconizeKey.PLUGIN_ID}.{PluginKey.DATA}."
+                              f"{IconizeKey.SETTINGS}.{IconizeKey.RECENT_ICONS}")
 
 # Key names whose string value is a credential by the name alone. A bare `token` is
 # deliberately absent: plugins use it for syntax-highlighting classes and other harmless
@@ -214,27 +222,41 @@ def load_json(path: Path) -> Any:  # waiver: arbitrary JSON payload — Obsidian
 
 
 def dump_json(path: Path,
-              obj: Any,  # waiver: arbitrary JSON payload — Obsidian config shape is not ours
-              *,
-              trailing_newline: bool = False) -> None:
+              obj: Any) -> None:  # waiver: arbitrary JSON payload — Obsidian config shape is not ours
   """
-  Write an object as indented JSON, atomically.
+  Write an object as indented JSON in Obsidian's own layout, atomically.
 
   Args:
     path: File to write; parent directories are created.
     obj: Value to serialize.
-    trailing_newline: Whether to end the file with a newline.
   """
 
-  # Decision: the trailing newline is opt-in, not always appended — Obsidian writes its own config with a
-  # serializer that ends at the closing brace, so a trailing newline there makes every vault re-dirty the
-  # file on next launch; only the manifest, a repo file and not Obsidian's, asks for it.
+  # Decision: Obsidian's config is written in Obsidian's layout, not the canonical one, and with no trailing
+  # newline — Obsidian rewrites these files with its own serializer, so any other layout makes every vault
+  # re-dirty the file on next launch; only the manifest, a repo file and not Obsidian's, takes the canon.
 
   # serialize the object and write it atomically, creating the directory first
   path.parent.mkdir(parents = True, exist_ok = True)
-  text = json.dumps(obj, indent = 2, ensure_ascii = False)
-  if trailing_newline:
-    text += "\n"
+  write_bytes(path, json.dumps(obj, indent = 2, ensure_ascii = False).encode(Encoding.UTF8))
+
+
+def dump_manifest(path: Path, manifest: object) -> None:
+  """
+  Write the vault manifest in the canonical JSON layout, atomically.
+
+  Args:
+    path: Manifest file to write; parent directories are created.
+    manifest: Manifest data to serialize.
+
+  Raises:
+    TypeError: If an object key is not a string, or a value cannot be represented in JSON.
+  """
+
+  # render first, so data that cannot be written leaves the file and its directory untouched
+  text = render_canonical_json(manifest, ensure_ascii = False)
+
+  # write it atomically, creating the directory first
+  path.parent.mkdir(parents = True, exist_ok = True)
   write_bytes(path, text.encode(Encoding.UTF8))
 
 
@@ -992,7 +1014,7 @@ def capture(root: Path) -> dict:  # waiver: report envelope of mixed shapes
     WorkerError: When the repo root has no config directory to capture.
   """
   manifest = build_manifest(root)
-  dump_json(root / VaultPath.MANIFEST, manifest, trailing_newline = True)
+  dump_manifest(root / VaultPath.MANIFEST, manifest)
 
   # report what the manifest now carries
   return {
@@ -1153,8 +1175,10 @@ def _filter_plugin_data(pid: str,
     data: The plugin's settings payload, of whatever shape the plugin writes.
 
   Returns:
-    The payload limited to its kept top-level keys for a plugin that mixes settings with
-    derived or personal state, or the payload unchanged for any other plugin.
+    For a plugin that mixes settings with derived or personal state, a new object limited to
+    its kept top-level keys, with the personal keys inside the kept blocks removed and the
+    source payload left intact. The payload itself for any other plugin, or when it is not
+    an object.
   """
 
   # a plugin with no keep-set keeps its settings whole
@@ -1164,7 +1188,15 @@ def _filter_plugin_data(pid: str,
   # guard: a payload that is not an object has no top-level keys to keep
   if not isinstance(data, dict):
     return data
-  return { key: value for key, value in data.items() if key in keep }
+
+  # keep only the listed top-level blocks
+  kept = { key: value for key, value in data.items() if key in keep }
+
+  # drop the personal keys inside each kept block into a fresh copy, so the source payload stays intact
+  for block, personal in PLUGIN_DATA_DROP.get(pid, {}).items():
+    if isinstance(inner := kept.get(block), dict):
+      kept[block] = { key: value for key, value in inner.items() if key not in personal }
+  return kept
 
 
 def _filter_portable(manifest: dict) -> dict:  # waiver: manifest of mixed JSON shapes
@@ -1362,9 +1394,9 @@ def deploy(root: Path) -> dict:  # waiver: report envelope of mixed shapes
   Guarantees:
     - A plugin id reaches the enablement file only when this run wrote that plugin's bundle
       into the vault; every skipped plugin is named in the report's error list instead.
-    - Never writes a top-level config file or a plugin settings key that capture leaves out, even
-      when an older manifest still carries it; a bookmarks file already in the vault is neither
-      written nor removed.
+    - Never takes a top-level config file or a plugin settings key that capture leaves out from the
+      manifest, even when an older manifest still carries it; a bookmarks file already in the vault
+      is neither written nor removed, and a personal plugin settings key keeps the device's own value.
 
   Notes:
     - Creates the vault's config directory when it is missing and overwrites the files it writes there.
@@ -1394,9 +1426,10 @@ def deploy(root: Path) -> dict:  # waiver: report envelope of mixed shapes
   vault.mkdir(parents = True, exist_ok = True)
 
   # Contract:
-  # Deploy never writes a top-level config file or a plugin settings key that capture leaves out,
-  # even when an older manifest still carries it; a bookmarks file already in the vault is
-  # neither written nor removed.
+  # Deploy never takes a top-level config file or a plugin settings key that capture leaves out
+  # from the manifest, even when an older manifest still carries it; a bookmarks file already in
+  # the vault is neither written nor removed, and a personal plugin settings key keeps the
+  # device's own value.
 
   # unpack the sections deploy writes, never what an older capture recorded and capture now leaves out
   errors: list[str] = []
@@ -1483,6 +1516,9 @@ def _deploy_plugins(vault: Path, plugins: dict, errors: list[str]) -> list[dict]
   """
   Install every plugin in the manifest and lay its captured settings back down.
 
+  A device's personal settings keys, such as Iconize's recently used icons, survive the
+  write: the captured payload never overwrites the device's own values of those keys.
+
   Args:
     vault: The vault's config directory.
     plugins: The manifest's plugin map.
@@ -1521,11 +1557,45 @@ def _deploy_plugins(vault: Path, plugins: dict, errors: list[str]) -> list[dict]
       installed.append({ PluginKey.ID: pid, BundleKey.SOURCE: resolved[BundleKey.SOURCE],
                          BundleKey.VERSION: resolved[BundleKey.VERSION] })
 
-    # captured settings land after the bundle, so the plugin reads them on first launch
+    # captured settings land after the bundle, so the plugin reads them on first launch,
+    # carrying over the personal keys the device's own settings file already holds
     data = entry.get(PluginKey.DATA)
     if data is not None:
-      dump_json(destination / VaultPath.PLUGIN_DATA, data)
+      live = load_json(destination / VaultPath.PLUGIN_DATA)
+      dump_json(destination / VaultPath.PLUGIN_DATA, _merge_personal(pid, data, live))
   return installed
+
+
+def _merge_personal(pid: str,
+                    data: Any,
+                    live: Any) -> Any:  # waiver: arbitrary JSON payload — plugin settings shape is not ours
+  """
+  Carry a device's personal plugin settings over into a captured settings payload.
+
+  Personal keys are the per-device values a capture leaves out, so the payload never holds
+  them and the device's own file stays their only source.
+
+  Args:
+    pid: Plugin id the payload belongs to.
+    data: The captured settings payload about to be written.
+    live: The plugin's settings file as the device holds it now, or None when there is none.
+
+  Returns:
+    A copy of the payload with each personal key the live file holds put back into its block,
+    or the payload unchanged when either side is not an object.
+  """
+
+  # guard: only an object payload over an object live file has personal keys to carry
+  if not isinstance(data, dict) or not isinstance(live, dict):
+    return data
+
+  # put each personal key the device holds back into a fresh copy of its block
+  merged = dict(data)
+  for block, personal in PLUGIN_DATA_DROP.get(pid, {}).items():
+    inner, held = merged.get(block), live.get(block)
+    if isinstance(inner, dict) and isinstance(held, dict):
+      merged[block] = { **inner, **{ key: held[key] for key in personal if key in held } }
+  return merged
 
 
 def install_bundled(bundled: Path, destination: Path) -> str:
@@ -1698,12 +1768,12 @@ def delete_personal_state(root: Path) -> dict:  # waiver: report envelope of mix
   # remove exactly the two entries in place, so every other key keeps its value and its order
   if isinstance(config := manifest.get(ManifestKey.CONFIG), dict):
     config.pop(VaultPath.BOOKMARKS, None)
-  if (iconize := _find_iconize_data(manifest)) is not None:
+  if (iconize := _find_iconize_settings(manifest)) is not None:
     iconize.pop(IconizeKey.RECENT_ICONS, None)
 
   # a clean manifest is never rewritten, so a repeated run leaves its bytes alone
   if stripped:
-    dump_json(path, manifest, trailing_newline = True)
+    dump_manifest(path, manifest)
 
   # report what was removed, an empty list meaning the manifest was already clean
   return {
@@ -1753,25 +1823,26 @@ def _find_all_personal(manifest: dict) -> list[str]:  # waiver: manifest of mixe
   # bookmarks sit in the config map as a whole file; recent icons inside Iconize's settings
   if VaultPath.BOOKMARKS in (manifest.get(ManifestKey.CONFIG) or {}):
     found.append(PERSONAL_BOOKMARKS_PATH)
-  if IconizeKey.RECENT_ICONS in (_find_iconize_data(manifest) or {}):
+  if IconizeKey.RECENT_ICONS in (_find_iconize_settings(manifest) or {}):
     found.append(PERSONAL_RECENT_ICONS_PATH)
   return found
 
 
-def _find_iconize_data(manifest: dict) -> dict | None:  # waiver: manifest of mixed JSON shapes
+def _find_iconize_settings(manifest: dict) -> dict | None:  # waiver: manifest of mixed JSON shapes
   """
-  Find Iconize's captured settings payload inside a manifest.
+  Find the settings block of Iconize's captured payload inside a manifest.
 
   Args:
     manifest: The manifest as read from the repo.
 
   Returns:
-    The payload object itself, so an edit to it edits the manifest, or None when the manifest
-    carries no Iconize entry or no object payload for it.
+    The settings block itself, so an edit to it edits the manifest, or None when the manifest
+    carries no Iconize entry, no object payload for it, or no object settings block in it.
   """
   entry = (manifest.get(ManifestKey.PLUGINS) or {}).get(IconizeKey.PLUGIN_ID)
   data = entry.get(PluginKey.DATA) if isinstance(entry, dict) else None
-  return data if isinstance(data, dict) else None
+  settings = data.get(IconizeKey.SETTINGS) if isinstance(data, dict) else None
+  return settings if isinstance(settings, dict) else None
 
 
 # ----------------------------------------------------------------------------------------

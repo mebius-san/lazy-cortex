@@ -39,7 +39,7 @@ This skill has 4 ordered steps. The executing agent MUST NOT skip, merge, reorde
 
 3. A non-zero exit ends the plan: the outcome is `failed: <reason>` when stdout carries `{"status": "error", "reason": ...}`, and `failed: <stderr>` when stdout carries no JSON (an argument error prints its usage on stderr). Phase 2 and Phase 3 take the outcome `skipped`, and the run goes to Phase 4.
 4. Otherwise the output is `{"plugins": {<plugin>: {...}}}`. Per plugin keep:
-   - `applicable` — the steps to run, already in run order; each entry carries `path` (the absolute step file), `number`, `slug`, `since`, and `writes` (repo-relative globs, the spec root and the `{terms}` token already expanded);
+   - `applicable` — the steps to run, already in run order; each entry carries `path` (the absolute step file), `number`, `slug`, `since`, `writes` (repo-relative globs, the spec root and the `{terms}` token already expanded), and `wake` (true when the step's commit must wake the git watch routines);
    - `skipped` — steps left out, with `reason` (`stamped`, `superseded`, `not-applicable`, the last with a `detail` such as `no-spec-territory` when the repository has no spec catalog, or `no-terms-territory` when it has no usable terms dictionary settings); they are not run and not listed in the report;
    - `invalid` — step files, stamps, or conditions that could not be read or judged, with `reason`;
    - `installed_version` — the version the installed plugin records, or null.
@@ -123,7 +123,13 @@ Then per step:
      Bash(git -C "<repo-root>" commit -m "chore(migrate): <plugin> <NNN>-<slug>" -m "Lazy-Watch: skip" -- "<path>" "<path>" …)
      ```
 
-   The second paragraph is the `Lazy-Watch: skip` trailer, which keeps the commit out of every git routine's watch. A commit that exits zero makes the outcome `applied`. A commit the git guard or a hook refuses is `failed: commit-refused: <message>`, quoted verbatim, and the step is rolled back: every new inside path registered above leaves the index first, all of them in one call, none when no inside path is new: `Bash(git -C "<repo-root>" restore --staged -- "<path>" "<path>" …)`, then every inside path is undone exactly as item 7 undoes a failed step's paths. A before-snapshot path is never touched. The plugin's later steps are `blocked` as after any failure, the step is offered again on the next run, and the refusal is never rephrased around or bypassed.
+   The second paragraph is the `Lazy-Watch: skip` trailer, which keeps the commit out of every git routine's watch. A step whose plan entry carries `wake: true` is committed without it, so the routines that watch the paths it changed wake on the commit:
+
+     ```
+     Bash(git -C "<repo-root>" commit -m "chore(migrate): <plugin> <NNN>-<slug>" -- "<path>" "<path>" …)
+     ```
+
+   A commit that exits zero makes the outcome `applied`. A commit the git guard or a hook refuses is `failed: commit-refused: <message>`, quoted verbatim, and the step is rolled back: every new inside path registered above leaves the index first, all of them in one call, none when no inside path is new: `Bash(git -C "<repo-root>" restore --staged -- "<path>" "<path>" …)`, then every inside path is undone exactly as item 7 undoes a failed step's paths. A before-snapshot path is never touched. The plugin's later steps are `blocked` as after any failure, the step is offered again on the next run, and the refusal is never rephrased around or bypassed.
 
 Outcome: `install-chain: <committed | none | skipped | failed: <reason>>; applied: <A>, not-applicable: <N>, failed: <F>, blocked: <B>`, or `skipped` when Phase 1 ended `up-to-date` or `failed`.
 

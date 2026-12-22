@@ -156,7 +156,7 @@ Outcome: `PASS` (current and executable) / `INFO` (missing, different from the s
 
 ## Check 23: Checker settings valid
 
-The `check23` verb below loads the `hcf` checker settings table at the consumer root the way `chk-html` loads it and verifies every key: `exclude` and `allowed_languages` are lists of strings, every language is a known one, `max_line_length` is a positive integer. A missing file, table or key is valid and means the default.
+The `check23` verb below loads the `hcf` checker settings table at the consumer root the way `chk-html` loads it and verifies every key: `exclude`, `allowed_languages` and `spec_link_paths` are lists of strings, every language is a known one, `max_line_length` is a positive integer. A missing file, table or key is valid and means the default.
 
 ```
 Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/html_audit_checks.py" check23 ${CLAUDE_PROJECT_DIR})

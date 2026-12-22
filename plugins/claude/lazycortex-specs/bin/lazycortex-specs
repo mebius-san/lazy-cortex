@@ -76,6 +76,7 @@ _SUB_PROMOTE_APPROVED = "promote-approved"
 _SUB_SYNC_STATE = "sync-state"
 _SUB_BUILD_REGISTRY = "build-registry"
 _SUB_REPORT_REJECT = "report-reject"
+_SUB_SOURCE_SECTIONS = "source-sections"
 _SUB_REFRESH_SOURCES = "refresh-sources"
 _SUB_DRIVE_GESTURE = "drive-gesture"
 _SUB_SPEC_CHECK = "spec-check"
@@ -113,6 +114,7 @@ _SUB_ATTACHMENT_PLACE = "attachment-place"
 _SUB_MIGRATE_ATTACHMENT_FOLDERS = "migrate-attachment-folders"
 _SUB_MATERIALIZE_PROPOSAL = "materialize-proposal"
 _SUB_MIGRATE_PROPOSAL_SOURCES = "migrate-proposal-sources"
+_SUB_MIGRATE_PRODUCT_SIGNALS = "migrate-product-signals"
 # waiver: usage string -- help text printed to stderr; not a domain constant
 _USAGE = (
     "usage: lazycortex-specs <subcommand> [args...]\n"
@@ -258,6 +260,9 @@ _USAGE = (
     "  report-reject <release-note> --build <k> [--to-plan]\n"
     "                                  close a build that is not accepted: drop the report's discussion, end\n"
     "                                  its entry with the verdict line, record it rejected (no commit)\n"
+    "  source-sections <plan> [--repo DIR]\n"
+    "                                  list a plan's validation sections and the documents each names to change\n"
+    "                                  (read-only)\n"
     "  refresh-sources <doc> [--set-docs <target> ...] [--today YYYY-MM-DD]\n"
     "                                  re-project a document's # Sources from its spec_source_* lists (no commit)\n"
     "  drive-gesture menu <note> | tick <note> <label> | answer <note> --question N --option M\n"
@@ -373,6 +378,9 @@ _USAGE = (
     "                                  link every bare asset materialized from a proposal to the document that\n"
     "                                  links it, commit, then wake their coordinators; --check exits 0 when an\n"
     "                                  asset would be linked, 1 when none would, 2 on failure\n"
+    "  migrate-product-signals [--dry-run | --check] [--cwd DIR]\n"
+    "                                  set or remove the waits-operator signal on every product note; --check\n"
+    "                                  exits 0 when a note would change, 1 when none would, 2 on failure\n"
     "  cancel-sweep [--dry-run | --check] [--cwd DIR]\n"
     "                                  apply the cancel cascade to cancelled assets whose documents an earlier\n"
     "                                  version left behind, one commit per asset; --check exits 0 when an asset\n"
@@ -442,6 +450,7 @@ _ROUTES: dict[str, tuple[str, str]] = {
     _SUB_SYNC_STATE: ( "sync_state", _MAIN ),
     _SUB_BUILD_REGISTRY: ( "build_registry", _MAIN ),
     _SUB_REPORT_REJECT: ( "report_reject", _MAIN ),
+    _SUB_SOURCE_SECTIONS: ( "source_sections", _MAIN ),
     _SUB_REFRESH_SOURCES: ( "sources_refresh", _MAIN ),
     _SUB_DRIVE_GESTURE: ( "drive_gestures", _MAIN ),
     _SUB_SPEC_CHECK: ( "spec_check", _MAIN ),
@@ -480,6 +489,7 @@ _ROUTES: dict[str, tuple[str, str]] = {
     _SUB_MIGRATE_ATTACHMENT_FOLDERS: ( "attachment_folders_migrate", _MAIN ),
     _SUB_MATERIALIZE_PROPOSAL: ( "proposal_assets", "main_materialize" ),
     _SUB_MIGRATE_PROPOSAL_SOURCES: ( "proposal_assets", "main_migrate" ),
+    _SUB_MIGRATE_PRODUCT_SIGNALS: ( "product_signal_migrate", _MAIN ),
 }
 
 

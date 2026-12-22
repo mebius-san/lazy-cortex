@@ -1,5 +1,5 @@
 ---
-description: Markdown shapes of the operator <-> dispatcher channel — callouts, question callouts with checkbox options, recommendation markers, command callouts with their mini-plan, history sections, and the coordinator's and review writers' registry rows.
+description: Markdown shapes of the operator <-> dispatcher channel — callouts, agent callout signatures, question callouts with checkbox options, recommendation markers, command callouts with their mini-plan, history sections, and the coordinator's and review writers' registry rows.
 routine_protocol_candidate: true
 ---
 # Markdown: dispatcher callouts
@@ -33,6 +33,8 @@ Wrong (title hard-wrapped across two `>` lines):
 ```
 > [!info] Pick the target. If none is ticked at
 > finalize, the request is rejected.
+>
+> — experts.designer
 ```
 
 Right:
@@ -44,7 +46,18 @@ Right:
 >
 > - [ ] ★ Optimise against miss-cost — broadcasts ON by default.
 > - [ ] Optimise against noise-cost — broadcasts OFF by default.
+>
+> — experts.designer
 ```
+
+## Agent callout signatures
+
+- **Signed callouts**: every `[!question]`, `[!decision-candidate]`, `[!asset-proposal]`, `[!note]`, `[!info]` and `[!attention]` an agent writes, whatever its tag, carries a signature.
+- **Unsigned blocks**: operator blocks — a `[!todo]` command, a `# Coordinator commands` section — the review banner and every other callout type carry none.
+- **Shape**: the block ends with a blank quoted line `>`, then `> — <expert name>` as its last quoted line: an em dash (U+2014), one space, the name.
+- **The name**: the expert's registry name, the one its job prompt carries on the `- expert name:` line (`experts.designer`, `review.coordinator`). A coordinator signs with its own registry name: `review.coordinator`, `spec.coordinator`, `spec.catalog-coordinator`.
+- **Readers**: review's `parse-note` lists every agent callout with its signer (`agent_callouts[].signer`, `null` when unsigned), and the review audit reports an unsigned one as `callout-unsigned` `WARN`. A move about an unsigned callout is left to the review coordinator's model.
+- **Spec coordinators' questions**: code compares their signature line verbatim (`note_ops.QUESTION_SIGNATURES`); a ticked block without it wakes no one.
 
 ## Question callouts with discrete answers
 
@@ -60,6 +73,8 @@ Structure:
 > - [ ] <option> — <explanation>
 > - [ ] <option> — <explanation>
 > - [ ] other — my answer in prose below
+>
+> — <expert name>
 ```
 
 - **One option per row**: never pack two options into one row with "and / or".
@@ -76,7 +91,7 @@ Structure:
 
 - **Review writer or review coordinator**: `[!question] #review/question` inside the document under review.
 - **Spec coordinator** (`spec.coordinator`, `spec.catalog-coordinator`): a `[!question]` with no `#review/*` tag. The coordinator of an asset drops it on the asset's folder-note (`lazy-spec.coordination-playbook.md` § 11); the catalog coordinator drops its routing question into the `# Routing` section of the request it routes. Review's code ignores an untagged question, which is what keeps it out of the review loop.
-- **Spec coordinator's signature**: the block ends with a blank quoted line (`>`) and then the coordinator's own attribution as its last quoted line — `> — spec.coordinator` or `> — spec.catalog-coordinator`, exactly. Code compares the line verbatim (`note_ops.QUESTION_SIGNATURES`); a ticked block without it wakes no one.
+- **Signature**: every question callout is signed (§ Agent callout signatures); a spec coordinator's last quoted line is `> — spec.coordinator` or `> — spec.catalog-coordinator`, exactly.
 
 ```
 > [!question] Which asset does this request belong to?
@@ -121,18 +136,21 @@ Everywhere else — enumerating alternatives in prose, listing steps, sketching 
 
 ## Command callouts
 
-`[!todo] #review/command` is the free-text channel into the review loop, the reverse direction of a question callout. Wire form:
+A `[!todo]` callout with a non-empty body is the free-text channel into the review loop, the reverse direction of a question callout. Wire form:
 
 ```
-> [!todo] <short imperative, or blank> #review/command
+> [!todo] <short imperative, or blank>
 > free-text instruction to the coordinator
 ```
+
+- **Known by its type**: the `[!todo]` type alone marks a command; no tag is written, and a `#review/command` tag left on an older command changes nothing.
+- **Never signed**: the block is the operator's, even when the spec coordinator writes it.
 
 - **Not a checkbox**: `- [ ]` is reserved for an ask-the-operator gesture, and this callout is the opposite direction.
 - **The mini-plan**: a command the coordinator unfolds becomes a numbered mini-plan written into the **same callout**, below the instruction:
 
   ```
-  > [!todo] <short imperative, or blank> #review/command
+  > [!todo] <short imperative, or blank>
   > free-text instruction to the coordinator
   >
   > 1. ✓ <step already done>
@@ -178,10 +196,10 @@ The rows of the roles this part draws; every other role is in `lazy-core.markdow
 
 | Role | Type + tag | Author | Mandatory elements |
 |---|---|---|---|
-| Operator question with answer options | `[!question] #review/question` | expert, or the review coordinator | at least one `- [ ]` option row |
-| Operator command | `[!todo] #review/command` | operator, or the spec coordinator | instruction in the body; the mini-plan below it while the command runs |
+| Operator question with answer options | `[!question] #review/question` | expert, or the review coordinator | at least one `- [ ]` option row; the author's signature |
+| Operator command | `[!todo]`, no tag | operator, or the spec coordinator | instruction in the body; the mini-plan below it while the command runs; no signature |
 | Send-back item | task line `- [ ] <problem> #review/send-back` in the body, outside any fence and callout | expert producing a report | one line per open problem |
-| Non-system commentary | `[!note]`, `[!info]` | expert | — |
+| Non-system commentary | `[!note]`, `[!info]` | expert | the author's signature |
 | Discussion block of a report; removed when the report's review closes | H1 section, `#review/discussion` its first non-empty line | main writer of a report class | heading in the document's language, block at the end of the report |
 
 There is no concern callout: a `[!attention]` carrying a `#review/concern` tag is outside the closed `#review/*` set and fails the review audit.
@@ -191,7 +209,7 @@ There is no concern callout: a `[!attention]` carrying a `#review/concern` tag i
 | Role | Type + tag | Author | Mandatory elements |
 |---|---|---|---|
 | Operator question with answer options | `[!question]` with `- [ ]` options, no `#review/*` tag | `spec.coordinator`, `spec.catalog-coordinator` | a blank `>` line, then `> — spec.coordinator` or `> — spec.catalog-coordinator` as the block's last quoted line |
-| Notice to the operator | `[!attention]` | coordinator | the target it is about, and a link to it; when it is used is the asset-type playbooks' |
+| Notice to the operator | `[!attention]` | coordinator | the target it is about, and a link to it; the coordinator's signature; when it is used is the asset-type playbooks' |
 | Status brief | `# Status brief`, `#protected/spec/status-brief` its first content line | coordinator | the explainer line under the tag; the brief below it |
 | Operator rules | `# Coordinator rules`, `#protected/spec/coordinator-rules` its first content line | operator | — |
 | Operator commands | `# Coordinator commands`, `#protected/spec/coordinator-commands` its first content line | operator; the coordinator writes the mini-plan into it | the mini-plan's progress marks while the command runs |

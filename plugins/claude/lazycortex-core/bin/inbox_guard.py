@@ -106,7 +106,7 @@ def check_inbox_collision(repo: Path | str, platform: str | None = None) -> list
   if not mine:
     return []
   findings: list[dict] = []
-  for row in enumerate_local_daemons(platform):
+  for row in enumerate_local_daemons(platform, repo = repo):
     other = Path(str(row[RegistryRow.REPO_ROOT])).resolve()
 
     # guard: this checkout's own supervisor unit is not a second daemon

@@ -72,7 +72,7 @@ _LOGGING_MODULE = "logging"
 # Name tokens that say a variable or collection holds failures: `failed`, `errors`, `unresolved`, `domain_error`
 _FAILURE_TOKENS = frozenset({
   "err", "error", "errors", "fail", "fails", "failed", "failing", "failure", "failures", "skip", "skips", "skipped",
-  "problem", "problems", "broken", "unresolved",
+  "problem", "problems", "broken", "unresolved", "unreadable", "undecodable", "unusable",
 })
 # Name tokens of a success flag; set to `False` it is an explicit failure marker: `ok`, `is_ok`, `success`
 _OK_TOKENS = frozenset({ "ok", "success", "succeeded", "healthy" })
@@ -128,10 +128,28 @@ _SH_BACKTICK = "`"
 _PY_SUFFIX = ".py"
 # Name of a plugin's bin directory
 _BIN_DIR = "bin"
+# Nodes inside a function whose statements belong to a scope of their own, not to the function
+_NESTED_SCOPE_NODES = ( ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef )
 # Nodes inside a handler whose statements belong to a construct of their own, not to the handler
 _OWN_SCOPE_NODES = ( ast.ExceptHandler, ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef )
 # Text encoding every scanned file is read in
 _ENCODING = "utf-8"
+# Outcome tokens that name a failed piece of work: a response's `error` outcome, a job's `failed` status
+_ERROR_OUTCOMES = frozenset({ "error", "failed" })
+# Attribute names of an enum member that holds such a token: `JobOutcome.ERROR`, `JobStatus.FAILED`
+_ERROR_OUTCOME_ATTRS = frozenset({ "ERROR", "FAILED" })
+# Keys under which a result mapping carries its failure: `result["error"]`
+_ERROR_KEYS = frozenset({ "error", "errors" })
+# Attribute names of a constant holding such a key: `result[JobKey.ERROR]`
+_ERROR_KEY_ATTRS = frozenset({ "ERROR", "ERRORS" })
+# The predicate whose negation tests a response for anything but success
+_IS_SUCCESS = "is_success"
+# Comparison operators under which a match against an error outcome selects the failed case
+_MATCH_OPS = ( ast.Eq, ast.In, ast.Is )
+# The method that touches a marker file, closing the work it marks
+_TOUCH = "touch"
+# Name prefixes of a call that closes, consumes or retires a piece of work
+_CLOSING_PREFIXES = ( "consume", "close", "retire", "finish" )
 
 
 # ----------------------------------------------------------------------------------------
@@ -147,6 +165,7 @@ class LedgerFindingKind(StrEnum):
     SWALLOWED_FAILURE: A caught error is printed or logged and the code goes on as a success.
     PRIVATE_ERROR_FILE: Errors are written into a file of the code's own.
     OWN_NOTIFICATION: The code sends a notification of its own.
+    DROPPED_ERROR_OUTCOME: A branch taken on an error outcome closes the work without signalling the failure.
   """
 
   # Contract:
@@ -159,6 +178,8 @@ class LedgerFindingKind(StrEnum):
   PRIVATE_ERROR_FILE = "private_error_file"
   # The code sends a notification of its own.
   OWN_NOTIFICATION = "own_notification"
+  # A branch taken on an error outcome closes the work without signalling the failure.
+  DROPPED_ERROR_OUTCOME = "dropped_error_outcome"
 
 
 # ----------------------------------------------------------------------------------------
@@ -282,6 +303,11 @@ class _PythonLedgerScan:
     aliases: Per file, the local names its imports bind to a sibling module or to a function of one.
     defined: Per file, the names of the functions it defines.
     reporters: Names of the functions that report a failure through the ledger verb or the core ledger writer.
+    classes: Per module, the names of the classes it defines.
+    instances: Per file, the local names bound to a new object of a scanned class, with the class's module.
+    markers: Names of the functions that file an item among failures, directly or through another.
+    calls: Per function, as module and name, the scanned functions it calls.
+    enclosing: Per exception handler, the function it sits in directly.
   """
 
 
@@ -312,38 +338,111 @@ class _PythonLedgerScan:
       for rel, tree in trees.items()
     }
 
+    # per module, the names of the classes it defines
+    self.classes: dict[str, set[str]] = {
+      self.modules[rel]: { node.name for node in ast.walk(tree) if isinstance(node, ast.ClassDef) }
+      for rel, tree in trees.items()
+    }
+
+    # per file, the local names bound to a new object of a class a scanned module defines, with that module
+    self.instances: dict[str, dict[str, str]] = {
+      rel: self._find_all_instances(rel, tree) for rel, tree in trees.items()
+    }
+
+    # per exception handler, the function it sits in directly
+    self.enclosing: dict[ast.ExceptHandler, ast.FunctionDef | ast.AsyncFunctionDef] = {
+      sub: node for tree in trees.values() for node in ast.walk(tree)
+      if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef)
+      for sub in _list_function_nodes(node) if isinstance(sub, ast.ExceptHandler)
+    }
+
     # opt: tables are built once per scan; valid because every audit run parses its files afresh into a new scan
 
+    # every function definition, as module and name, with the scanned functions it calls; definitions sharing a
+    # name in one module pool their calls
+    self.calls: dict[tuple[str, str], set[tuple[str, str]]] = {}
+    for rel, tree in trees.items():
+      for node in ast.walk(tree):
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+          self.calls.setdefault((self.modules[rel], node.name), set()).update(
+            self._find_all_called_functions(rel, node))
+
     # the functions, as module and name, that run the ledger verb or write the ledger, directly or through another
-    self.reporters: set[tuple[str, str]] = self._find_all_reporters()
+    self.reporters: set[tuple[str, str]] = self._grow_callers({
+      (self.modules[rel], node.name) for rel, tree in trees.items() for node in ast.walk(tree)
+      if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef)
+      and (self._is_naming_verb(rel, node) or _is_ledger_writer(rel, node))
+    })
+
+    # the functions, as module and name, that file an item among failures, directly or through another
+    self.markers: set[tuple[str, str]] = self._grow_callers({
+      (self.modules[rel], node.name) for rel, tree in trees.items() for node in ast.walk(tree)
+      if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef)
+      and any(_is_failure_mark(sub) for sub in _list_function_nodes(node))
+    })
 
 
-  def _find_all_reporters(self) -> set[tuple[str, str]]:
+  def _grow_callers(self, seeds: set[tuple[str, str]]) -> set[tuple[str, str]]:
     """
-    Find every function across the files that runs the ledger verb or is the core ledger writer, directly or
-    through another such function.
+    Widen a set of functions by every function that calls one of them, directly or through another.
+
+    Args:
+      seeds: The functions to start from, as `(module, name)` pairs.
 
     Returns:
-      The functions as `(module, name)` pairs.
+      The seeds with every function that reaches one of them through calls.
     """
-    # every function definition with the file it lives in
-    functions = [
-      (rel, node) for rel, tree in self.trees.items() for node in ast.walk(tree)
-      if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef)
-    ]
+    # a function calling a member becomes one, until nothing changes
+    grown = set(seeds)
+    added = True
+    while added:
+      found = { key for key, called in self.calls.items() if key not in grown and called & grown }
+      grown |= found
+      added = bool(found)
+    return grown
 
-    # a function naming the verb, or the core function that writes the ledger, is a reporter; one calling a
-    # reporter becomes one, until nothing changes
-    reporters = { (self.modules[rel], node.name) for rel, node in functions
-                  if self._is_naming_verb(rel, node) or _is_ledger_writer(rel, node) }
-    grown = True
-    while grown:
-      added = { (self.modules[rel], node.name) for rel, node in functions
-                if (self.modules[rel], node.name) not in reporters
-                and self._find_all_called_functions(rel, node) & reporters }
-      reporters |= added
-      grown = bool(added)
-    return reporters
+
+  def _find_all_instances(self, rel: str, tree: ast.Module) -> dict[str, str]:
+    """
+    Find the local names a file binds to a new object of a class a scanned module defines.
+
+    Args:
+      rel: Repo-relative path of the file.
+      tree: The parsed file.
+
+    Returns:
+      Local name to the module defining the class of the object bound to it.
+    """
+    return { target.id: module for node in ast.walk(tree)
+             if isinstance(node, ast.Assign) and isinstance(node.value, ast.Call)
+             and (module := self._find_class_module(rel, node.value)) is not None
+             for target in node.targets if isinstance(target, ast.Name) }
+
+
+  def _find_class_module(self, rel: str, call: ast.Call) -> str | None:
+    """
+    Find the scanned module whose class a call instantiates.
+
+    Args:
+      rel: Repo-relative path of the file holding the call.
+      call: The call.
+
+    Returns:
+      The module for `Cls(...)` of this file, `Cls(...)` imported by name from a sibling, or `module.Cls(...)` on
+      an imported sibling; None for any other call.
+    """
+    # `Cls(...)`: a class of this module, else one imported by name from a sibling
+    if isinstance(call.func, ast.Name):
+      if call.func.id in self.classes.get(self.modules[rel], set()):
+        return self.modules[rel]
+      module, original = self.aliases[rel].get(call.func.id, ("", None))
+      return module if original is not None and original in self.classes.get(module, set()) else None
+
+    # `module.Cls(...)` on an imported sibling
+    if isinstance(call.func, ast.Attribute) and isinstance(call.func.value, ast.Name):
+      module, original = self.aliases[rel].get(call.func.value.id, ("", ""))
+      return module if module and original is None and call.func.attr in self.classes.get(module, set()) else None
+    return None
 
 
   def _find_all_called_functions(self, rel: str, node: ast.AST) -> set[tuple[str, str]]:
@@ -380,14 +479,26 @@ class _PythonLedgerScan:
       module, original = self.aliases[rel].get(call.func.id, ("", None))
       return (module, original) if original is not None else None
 
-    # guard: a call on anything but a name has no module to resolve against
-    if not isinstance(call.func, ast.Attribute) or not isinstance(call.func.value, ast.Name):
+    # guard: only an attribute call has a receiver left to resolve against
+    if not isinstance(call.func, ast.Attribute):
       return None
 
-    # `module.f()` on an imported sibling, or `self.f()` inside the module defining `f`
+    # `Cls(...).f()` on a new object of a scanned class
+    if isinstance(call.func.value, ast.Call):
+      owner = self._find_class_module(rel, call.func.value)
+      return (owner, call.func.attr) if owner is not None else None
+
+    # guard: a call on anything else but a name has no module to resolve against
+    if not isinstance(call.func.value, ast.Name):
+      return None
+
+    # `module.f()` on an imported sibling, `self.f()` inside the module defining `f`, or `obj.f()` on a name bound
+    # to a new object of a scanned class
     receiver = call.func.value.id
     if receiver in _SELF_NAMES:
       return self.modules[rel], call.func.attr
+    if receiver in self.instances[rel]:
+      return self.instances[rel][receiver], call.func.attr
     module, original = self.aliases[rel].get(receiver, ("", ""))
     return (module, call.func.attr) if module and original is None else None
 
@@ -408,14 +519,17 @@ class _PythonLedgerScan:
 
   def _find_all_strings(self, rel: str, node: ast.AST) -> list[str]:
     """
-    Read every string a subtree spells as a literal or names through a module-level constant, docstrings aside.
+    Read every string a subtree spells as a literal or names through a constant, docstrings aside.
 
     Args:
       rel: Repo-relative path of the file holding the subtree.
       node: The subtree.
 
     Returns:
-      The strings, in walk order.
+      The strings, in walk order: each string literal that is not a bare statement, the value of each module-level
+      name bound to a string, the value of each `Class.NAME` attribute of a module-level class, and the value of
+      each `self.NAME` or `cls.NAME` class constant when every class of the file that defines `NAME` gives it the
+      same value.
     """
     constants = self.strings[rel]
 
@@ -427,11 +541,20 @@ class _PythonLedgerScan:
     found: list[str] = []
     for sub in ast.walk(node):
 
-      # a string literal that is not a bare statement, or a name bound to one at module level
+      # a string literal that is not a bare statement, a name bound to one at module level, or such an attribute
+      # of a module-level class
       if isinstance(sub, ast.Constant) and isinstance(sub.value, str) and sub not in inert:
         found.append(sub.value)
       elif isinstance(sub, ast.Name) and sub.id in constants:
         found.append(constants[sub.id])
+      elif (isinstance(sub, ast.Attribute) and isinstance(sub.value, ast.Name)
+            and f"{sub.value.id}.{sub.attr}" in constants):
+        found.append(constants[f"{sub.value.id}.{sub.attr}"])
+
+      # `self.NAME` or `cls.NAME`: the class constant of that name, when the file's classes agree on its value
+      elif isinstance(sub, ast.Attribute) and isinstance(sub.value, ast.Name) and sub.value.id in _SELF_NAMES:
+        values = { value for key, value in constants.items() if key.endswith(f".{sub.attr}") }
+        found.extend(values if len(values) == 1 else [])
     return found
 
 
@@ -444,13 +567,49 @@ class _PythonLedgerScan:
       tree: The parsed file.
 
     Returns:
-      The handlers inside every function of the file that runs the ledger verb itself or writes the ledger; a
-      function that only calls such a function is not one of them.
+      Every handler of the file when it is the core ledger module itself; otherwise the handlers inside every
+      function of the file that runs the ledger verb itself or writes the ledger, where a function that only calls
+      such a function is not one of them.
     """
+    # every handler of the core ledger module itself: the ledger has no channel left but the error stream
+    if rel.endswith(_LEDGER_WRITER_TAIL):
+      return { sub for sub in ast.walk(tree) if isinstance(sub, ast.ExceptHandler) }
     return { sub for node in ast.walk(tree)
              if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef)
              and (self._is_naming_verb(rel, node) or _is_ledger_writer(rel, node))
              for sub in ast.walk(node) if isinstance(sub, ast.ExceptHandler) }
+
+
+  def _find_all_report_guards(self, rel: str, tree: ast.Module) -> set[ast.ExceptHandler]:
+    """
+    Find the exception handlers of a file whose `try` block sends a report to the ledger.
+
+    Args:
+      rel: Repo-relative path of the file.
+      tree: The parsed file.
+
+    Returns:
+      The handlers of every `try` whose own statements call a reporter function; what they catch is the report's
+      own failure.
+    """
+    return { handler for node in ast.walk(tree) if isinstance(node, ast.Try)
+             and self._find_all_called_functions_in(rel, node.body) & self.reporters
+             for handler in node.handlers }
+
+
+  def _find_all_called_functions_in(self, rel: str, body: list[ast.stmt]) -> set[tuple[str, str]]:
+    """
+    Find the scanned functions a block's own statements call.
+
+    Args:
+      rel: Repo-relative path of the file holding the block.
+      body: The block's statements.
+
+    Returns:
+      The called functions as `(module, name)` pairs, leaving out calls inside nested handlers and scopes.
+    """
+    return { target for node in _list_body_nodes(body) if isinstance(node, ast.Call)
+             and (target := self._find_call_target(rel, node)) is not None }
 
 
   def _find_all_covered_handlers(self, rel: str, tree: ast.Module) -> set[ast.ExceptHandler]:
@@ -475,6 +634,31 @@ class _PythonLedgerScan:
     return { inner for outer in ast.walk(tree)
              if isinstance(outer, ast.ExceptHandler) and self._is_signalling(rel, outer)
              for inner in ast.walk(outer) if isinstance(inner, ast.ExceptHandler) and inner is not outer }
+
+
+  def _find_all_signalled_calls(self, rel: str, tree: ast.Module) -> set[ast.Call]:
+    """
+    Find the calls a file makes inside exception handlers that signal their failure.
+
+    Args:
+      rel: Repo-relative path of the file.
+      tree: The parsed file.
+
+    Returns:
+      Every call among the own statements of a handler that re-raises, exits non-zero, reports to the ledger or
+      marks the failure.
+    """
+
+    # Domain(runtime.error-ledger):
+    # # A file written beside a signalled failure
+    # A handler that signals its failure may also write the failure into a file, for instance to hand its cause
+    # to the process waiting on it. The signal already carries the failure to the ledger, so the file is no
+    # channel of its own, just as a line printed to the error stream beside a non-zero exit is none.
+
+    # every call a signalling handler makes itself
+    return { node for handler in ast.walk(tree)
+             if isinstance(handler, ast.ExceptHandler) and self._is_signalling(rel, handler)
+             for node in _list_own_nodes(handler) if isinstance(node, ast.Call) }
 
 
   def _find_all_notify_lines(self, rel: str, call: ast.Call) -> list[int]:
@@ -514,8 +698,10 @@ class _PythonLedgerScan:
       handler: The handler.
 
     Returns:
-      True when the handler raises, returns or exits with a failure value, sets a failure flag, or runs the
-      ledger verb.
+      True when the handler's own statements raise, return or exit with a failure value, set a failure flag, run
+      the ledger verb directly or through a reporter function, or file an item among failures through a marker
+      function. Also true when the handler adds to a collection, clears a flag to `False` or bumps a counter that
+      its enclosing function later fails on.
     """
 
     # Domain(runtime.error-ledger):
@@ -530,16 +716,86 @@ class _PythonLedgerScan:
 
     # the handler's own nodes; a nested handler or function judges its own statements
     own = list(_list_own_nodes(handler))
-
-    # the ledger verb, spelled in the handler or reached through a reporter function
-    called = { target for node in own if isinstance(node, ast.Call)
-               and (target := self._find_call_target(rel, node)) is not None }
-    if (called & self.reporters
-        or any(self._is_naming_verb(rel, node) for node in own if isinstance(node, ast.Constant | ast.Name))):
+    if self._is_signalling_nodes(rel, own):
       return True
 
-    # otherwise the handler signals only through a statement that carries the failure onward
+    # Domain(runtime.error-ledger):
+    # # A failure kept for later
+    # A handler may keep what failed in a collection, or clear a success flag, and let the work go on, when the
+    # code that runs the work fails at its end on what it kept. Such a handler signals, whatever the name is:
+    # the code fails later by returning, exiting or raising with a failure on it, or by doing so in a branch taken
+    # on what was kept, such as handing a cleared flag back to its caller. What nothing fails on later carries the
+    # failure nowhere.
+
+    # the collections the handler adds to and the flags it sets to `False`, failed on later by the function
+    kept = { _extract_target_name(node.func.value) for node in own
+             if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+             and node.func.attr in _COLLECT_METHODS }
+    kept |= { target.id for node in own if isinstance(node, ast.Assign) and _is_false(node.value)
+              for target in node.targets if isinstance(target, ast.Name) }
+    kept |= { node.target.id for node in own
+              if isinstance(node, ast.AugAssign) and isinstance(node.target, ast.Name) }
+    scope = self.enclosing.get(handler)
+    return scope is not None and bool(kept & _find_all_failed_on_names(scope))
+
+
+  def _is_signalling_nodes(self, rel: str, own: list[ast.AST]) -> bool:
+    """
+    Tell whether a set of nodes signals a failure onward.
+
+    Args:
+      rel: Repo-relative path of the file holding the nodes.
+      own: The nodes, each judged on its own.
+
+    Returns:
+      True when a node raises, returns or exits with a failure value, sets a failure flag, reaches the ledger
+      verb, or files an item among failures.
+    """
+    # the ledger verb, spelled among the nodes or reached through a reporter function, or the item filed among
+    # failures through a marker function
+    called = { target for node in own if isinstance(node, ast.Call)
+               and (target := self._find_call_target(rel, node)) is not None }
+    if (called & (self.reporters | self.markers)
+        or any(self._is_naming_verb(rel, node) for node in own
+               if isinstance(node, ast.Constant | ast.Name | ast.Attribute))):
+      return True
+
+    # otherwise only a statement that carries the failure onward signals
     return any(_is_failure_statement(node) for node in own)
+
+
+  def _is_error_outcome_test(self, rel: str, test: ast.expr) -> bool:
+    """
+    Tell whether a condition selects the case of an error outcome.
+
+    Args:
+      rel: Repo-relative path of the file holding the condition.
+      test: The condition.
+
+    Returns:
+      True for an equality, membership or identity match against an error outcome token, and for a negated success
+      check.
+    """
+    constants = self.strings[rel]
+
+    # `not is_success(response)`
+    if (isinstance(test, ast.UnaryOp) and isinstance(test.op, ast.Not) and isinstance(test.operand, ast.Call)
+        and _extract_call_name(test.operand) == _IS_SUCCESS):
+      return True
+
+    # guard: anything but a matching comparison selects no outcome
+    if not isinstance(test, ast.Compare) or not all(isinstance(op, _MATCH_OPS) for op in test.ops):
+      return False
+
+    # an error token on either side of the match, as a literal, a module constant or an enum member
+    for side in [ test.left, *test.comparators ]:
+      if isinstance(side, ast.Constant) and side.value in _ERROR_OUTCOMES:
+        return True
+      if isinstance(side, ast.Name) and constants.get(side.id) in _ERROR_OUTCOMES:
+        return True
+      if isinstance(side, ast.Attribute) and side.attr in _ERROR_OUTCOME_ATTRS:
+        return True
+    return False
 
 
   def _is_error_file_write(self, rel: str, call: ast.Call) -> bool:
@@ -570,23 +826,29 @@ class _PythonLedgerScan:
     # Domain(runtime.error-ledger):
     # # Ways a failure bypasses the error ledger
     # The core error ledger is the one channel through which a failure of a routine's code reaches the operator.
-    # Code carries a failure past it in exactly three ways, and nothing else is a violation. First, a caught error
+    # Code carries a failure past it in exactly four ways, and nothing else is a violation. First, a caught error
     # is printed or logged and the code then goes on as if it had succeeded. Second, errors are written into a
     # file of the code's own, whose name says it holds errors. Third, the code sends a failure notification of its
-    # own, by mail, desktop notifier or chat webhook. A line printed to the error stream beside a non-zero exit is
-    # not a violation: the exit already carries the failure to the ledger.
+    # own, by mail, desktop notifier or chat webhook. Fourth, a branch taken because a piece of work ended in error
+    # or failed closes that work, by moving on to the next piece, marking it finished or consuming it, and carries
+    # the failure nowhere. A branch that only leaves its function closes nothing and is no bypass. A line printed to
+    # the error stream beside a non-zero exit is not a violation: the exit already carries the failure to the
+    # ledger.
 
     # Domain(runtime.error-ledger):
     # # A failed report is not a bypass
     # Reporting a failure never breaks the work it reports on, so a report that itself fails has no channel
     # left but the error stream. A caught error printed inside the very code that sends the report to the
-    # ledger, or inside the code that writes the ledger, is that last resort and not a violation. Code that only
-    # hands a failure to such a reporter gets no such allowance for any other failure it catches.
+    # ledger, inside the code that writes the ledger, or around a call that sends a report, is that last resort and
+    # not a violation. Code that only hands a failure to such a reporter gets no such allowance for any other
+    # failure it catches.
 
     # every offending construct of every file, gathered before deduplication
     found: list[tuple[str, int, LedgerFindingKind]] = []
     for rel, tree in self.trees.items():
-      exempt = self._find_all_reporter_handlers(rel, tree) | self._find_all_covered_handlers(rel, tree)
+      exempt = (self._find_all_reporter_handlers(rel, tree) | self._find_all_covered_handlers(rel, tree)
+                | self._find_all_report_guards(rel, tree))
+      signalled = self._find_all_signalled_calls(rel, tree)
       for node in ast.walk(tree):
 
         # a caught error that is reported by hand and then dropped, outside the reporting code and outside a
@@ -595,8 +857,14 @@ class _PythonLedgerScan:
             and not self._is_signalling(rel, node)):
           found.append((rel, node.lineno, LedgerFindingKind.SWALLOWED_FAILURE))
 
-        # a write into a file whose name says it holds errors
-        if isinstance(node, ast.Call) and self._is_error_file_write(rel, node):
+        # a branch taken on an error outcome that closes the work and carries the failure nowhere
+        if isinstance(node, ast.If) and self._is_error_outcome_test(rel, node.test):
+          body = list(_list_body_nodes(node.body))
+          if _is_closing(body) and not self._is_signalling_nodes(rel, body):
+            found.append((rel, node.lineno, LedgerFindingKind.DROPPED_ERROR_OUTCOME))
+
+        # a write into a file whose name says it holds errors, outside a handler that carries the failure on
+        if isinstance(node, ast.Call) and node not in signalled and self._is_error_file_write(rel, node):
           found.append((rel, node.lineno, LedgerFindingKind.PRIVATE_ERROR_FILE))
 
         # a mail module of its own
@@ -618,6 +886,7 @@ _DETAILS = MappingProxyType({
   LedgerFindingKind.SWALLOWED_FAILURE: "a caught failure is printed or logged and the code goes on as a success",
   LedgerFindingKind.PRIVATE_ERROR_FILE: "errors are written into a file of the code's own",
   LedgerFindingKind.OWN_NOTIFICATION: "the code sends a failure notification of its own",
+  LedgerFindingKind.DROPPED_ERROR_OUTCOME: "a branch on an error outcome closes the work and drops the failure",
 })
 
 
@@ -637,17 +906,35 @@ def _is_ledger_writer(rel: str, node: ast.FunctionDef | ast.AsyncFunctionDef) ->
 
 def _find_all_module_strings(tree: ast.Module) -> dict[str, str]:
   """
-  Read the module-level names bound to a string literal.
+  Read the module-level names, and the attributes of module-level classes, bound to a string literal.
 
   Args:
     tree: The parsed module.
 
   Returns:
-    Name to its string value.
+    Name to its string value; a class attribute is keyed `<Class>.<name>`, as code reads it.
+  """
+  found = _find_all_scope_strings(tree.body, "")
+  for node in tree.body:
+    if isinstance(node, ast.ClassDef):
+      found.update(_find_all_scope_strings(node.body, f"{node.name}."))
+  return found
+
+
+def _find_all_scope_strings(body: list[ast.stmt], prefix: str) -> dict[str, str]:
+  """
+  Read the names one scope's own statements bind to a string literal.
+
+  Args:
+    body: The scope's statements.
+    prefix: What each name is keyed under before its own spelling: empty for a module, `<Class>.` for a class.
+
+  Returns:
+    Prefixed name to its string value.
   """
   return {
-    target.id: node.value.value
-    for node in tree.body if isinstance(node, ast.Assign)
+    f"{prefix}{target.id}": node.value.value
+    for node in body if isinstance(node, ast.Assign)
     and isinstance(node.value, ast.Constant) and isinstance(node.value.value, str)
     for target in node.targets if isinstance(target, ast.Name)
   }
@@ -714,6 +1001,128 @@ def _list_own_nodes(handler: ast.ExceptHandler) -> Iterator[ast.AST]:
     pending.extend(child for child in ast.iter_child_nodes(node) if not isinstance(child, _OWN_SCOPE_NODES))
 
 
+def _list_body_nodes(body: list[ast.stmt]) -> Iterator[ast.AST]:
+  """
+  Walk the nodes that belong to a branch body itself.
+
+  Args:
+    body: The branch's statements.
+
+  Yields:
+    The statements and their descendants, in walk order, leaving out every nested handler and every nested
+    function, lambda or class with all they hold.
+  """
+  pending: list[ast.AST] = [ statement for statement in body if not isinstance(statement, _OWN_SCOPE_NODES) ]
+  while pending:
+    node = pending.pop(0)
+    yield node
+
+    # a nested handler or scope carries statements of its own, judged on their own
+    pending.extend(child for child in ast.iter_child_nodes(node) if not isinstance(child, _OWN_SCOPE_NODES))
+
+
+def _list_function_nodes(function: ast.FunctionDef | ast.AsyncFunctionDef) -> Iterator[ast.AST]:
+  """
+  Walk the nodes that belong to a function itself.
+
+  Args:
+    function: The function definition.
+
+  Yields:
+    The function's descendants, in walk order, leaving out every nested function, lambda or class with all they
+    hold; exception handlers and their bodies are kept.
+  """
+  pending: list[ast.AST] = list(ast.iter_child_nodes(function))
+  while pending:
+    node = pending.pop(0)
+
+    # guard: a nested scope's statements belong to that scope
+    if isinstance(node, _NESTED_SCOPE_NODES):
+      continue
+    yield node
+    pending.extend(ast.iter_child_nodes(node))
+
+
+def _find_all_failed_on_names(function: ast.FunctionDef | ast.AsyncFunctionDef) -> set[str]:
+  """
+  Find the names a function fails on: the ones a failing exit reads, or the condition of a branch that fails.
+
+  Args:
+    function: The function definition.
+
+  Returns:
+    Every name read inside a raise, a failing return or a failing exit, or inside the condition of an `if` whose
+    own statements raise, return or exit with a failure.
+  """
+  names: set[str] = set()
+  for node in _list_function_nodes(function):
+
+    # a raise, a return or an exit that carries a failure, and every name it reads
+    if isinstance(node, ast.Raise | ast.Return | ast.Call) and _is_exit_failure(node):
+      names |= _find_all_read_names(node)
+
+    # the condition of a branch that fails
+    elif isinstance(node, ast.If) and any(_is_exit_failure(sub) for sub in _list_body_nodes(node.body)):
+      names |= _find_all_read_names(node.test)
+  return names
+
+
+def _is_exit_failure(node: ast.AST) -> bool:
+  """
+  Tell whether a node leaves with a failure: a raise, a return of a non-success value, or a failing exit call.
+
+  Args:
+    node: The node.
+
+  Returns:
+    True for such a raise, return or exit.
+  """
+  if isinstance(node, ast.Raise):
+    return True
+  if isinstance(node, ast.Return):
+    return node.value is not None and not _is_success_value(node.value)
+  return (isinstance(node, ast.Call) and _extract_call_name(node) in _EXIT_CALLS and bool(node.args)
+          and not _is_success_value(node.args[0]))
+
+
+def _find_all_read_names(node: ast.AST) -> set[str]:
+  """
+  Find the plain names a subtree reads.
+
+  Args:
+    node: The subtree.
+
+  Returns:
+    The identifiers of every `Name` in it.
+  """
+  return { sub.id for sub in ast.walk(node) if isinstance(sub, ast.Name) }
+
+
+def _is_closing(nodes: list[ast.AST]) -> bool:
+  """
+  Tell whether a branch body closes the work it was handling.
+
+  Args:
+    nodes: The body's own nodes.
+
+  Returns:
+    True for a `continue`, a touched marker, or a call that consumes, closes, retires or finishes the work; a bare
+    return only leaves the function and closes nothing.
+  """
+  for node in nodes:
+
+    # the loop moves on past the work
+    if isinstance(node, ast.Continue):
+      return True
+
+    # a marker touched, or the work consumed, closed, retired or finished
+    if isinstance(node, ast.Call):
+      name = _extract_call_name(node)
+      if name == _TOUCH or name.startswith(_CLOSING_PREFIXES):
+        return True
+  return False
+
+
 def _is_reporting_by_hand(handler: ast.ExceptHandler) -> bool:
   """
   Tell whether a handler prints or logs.
@@ -753,30 +1162,86 @@ def _is_failure_statement(node: ast.AST) -> bool:
     node: A node inside the handler.
 
   Returns:
-    True for a raise, a return or an exit carrying a value that is not empty or zero, a write to a name that says
-    it holds a failure, an explicit failure marker, or a failure added to a collection of them.
+    True for a raise; a return carrying `False` or any value that is not zero or empty; an exit call whose first
+    argument is not zero or empty; a write to a name or result entry that says it holds a failure; an explicit
+    failure marker; or an addition to a collection named for failures. A bare return, or one carrying `0`, `None`,
+    `""` or an empty container, is not a failure statement.
   """
 
   # a raise, re-raise included
   if isinstance(node, ast.Raise):
     return True
 
-  # a return or an exit carrying something other than success
+  # a return or an exit carrying something other than success; an explicit `False` tells the caller it failed
   if isinstance(node, ast.Return):
-    return node.value is not None and not _is_success_value(node.value)
+    return node.value is not None and (_is_false(node.value) or not _is_success_value(node.value))
   if isinstance(node, ast.Call) and _extract_call_name(node) in _EXIT_CALLS:
     return bool(node.args) and not _is_success_value(node.args[0])
 
-  # a failure variable, or an explicit failure marker, the code reads later to fail
+  # a failure variable, an explicit failure marker the code reads later to fail, or a result's error entry
   if isinstance(node, ast.Assign | ast.AugAssign):
     targets = node.targets if isinstance(node, ast.Assign) else [ node.target ]
-    return any(_is_failure_assignment(_parse_name_tokens(_extract_target_name(target)), node.value)
+    return any(_is_error_entry(target)
+               or _is_failure_assignment(_parse_name_tokens(_extract_target_name(target)), node.value)
                for target in targets)
 
   # the failure joins a collection the code reports from later: `failed.append(name)`
   if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in _COLLECT_METHODS:
     return bool(_parse_name_tokens(_extract_target_name(node.func.value)) & _FAILURE_TOKENS)
   return False
+
+
+def _is_failure_mark(node: ast.AST) -> bool:
+  """
+  Tell whether a node files an item among failures.
+
+  Args:
+    node: A node of a function body.
+
+  Returns:
+    True for a write to a name or entry that says it holds failures, and for an addition to such a collection.
+  """
+  # `unreadable[rel] = reason`, `failed = True`, `result["error"] = text`
+  if isinstance(node, ast.Assign | ast.AugAssign):
+    targets = node.targets if isinstance(node, ast.Assign) else [ node.target ]
+    return any(_is_error_entry(target) or bool(_parse_name_tokens(_extract_target_name(target)) & _FAILURE_TOKENS)
+               for target in targets)
+
+  # `failed.append(name)`
+  return (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in _COLLECT_METHODS
+          and bool(_parse_name_tokens(_extract_target_name(node.func.value)) & _FAILURE_TOKENS))
+
+
+def _is_false(node: ast.expr) -> bool:
+  """
+  Tell whether an expression is the literal `False`.
+
+  Args:
+    node: The expression.
+
+  Returns:
+    True for `False` itself.
+  """
+  return isinstance(node, ast.Constant) and node.value is False
+
+
+def _is_error_entry(target: ast.expr) -> bool:
+  """
+  Tell whether an assignment target is a mapping's entry under an error key.
+
+  Args:
+    target: The assignment target.
+
+  Returns:
+    True for an entry under an error key, such as `result["error"]`, and for a key that is a constant named for
+    errors, such as `result[Key.ERROR]`.
+  """
+  # guard: only a subscript names an entry of a mapping
+  if not isinstance(target, ast.Subscript):
+    return False
+  key = target.slice
+  return ((isinstance(key, ast.Constant) and key.value in _ERROR_KEYS)
+          or (isinstance(key, ast.Attribute) and key.attr in _ERROR_KEY_ATTRS))
 
 
 def _is_failure_assignment(tokens: set[str], value: ast.expr) -> bool:

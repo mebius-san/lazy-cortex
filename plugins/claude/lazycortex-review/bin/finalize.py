@@ -96,7 +96,7 @@ _SYSTEM_CALLOUT_RE = re.compile(
 # holds an operator instruction still in flight.
 _LEFTOVER_CALLOUT_RES = (
     ("decision-candidate", re.compile(r"^>\s*\[!decision-candidate\]", re.MULTILINE)),
-    ("open command", re.compile(r"^>\s*\[!todo\][^\n]*#review/command[^\n]*\n(?=>\s*\S)", re.MULTILINE)),
+    ("open command", re.compile(r"^>\s*\[!todo\][^\n]*\n(?=>\s*\S)", re.MULTILINE)),
 )
 # A question callout's head line, and a ticked option line inside a callout.
 _QUESTION_HEAD_RE = re.compile(r"^>\s*\[!question\]")
@@ -478,7 +478,7 @@ def find_all_leftover_callouts(text: str, terminal_section_ids: Collection[str] 
 
   Returns:
     `(line, kind)` pairs, 1-based line numbers in `text`, one per `[!decision-candidate]`
-    callout (answered or not), per `[!todo] #review/command` callout with a non-empty body, and per
+    callout (answered or not), per `[!todo]` callout with a non-empty body, tagged or not, and per
     `[!question]` callout with a ticked option inside a terminal section, all scanned outside code fences.
     Empty when the document is clean.
   """

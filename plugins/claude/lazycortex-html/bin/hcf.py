@@ -65,6 +65,8 @@ CHECK_BLOCK_COMMENT = "block-comment"
 CHECK_MARKER_CLAUSE = "marker-clause"
 CHECK_COMMENT_KIND = "comment-kind"
 CHECK_LANGUAGE = "language"
+CHECK_SPEC_LINK = "spec-link"
+CHECK_COMMENT_MARKUP = "comment-markup"
 CHECK_NAME_FORMAT = "name-format"
 CHECK_INLINE_STYLE = "inline-style"
 CHECK_NUMERIC_ENTITY = "numeric-entity"
@@ -343,6 +345,17 @@ _BARE_MARKER_RE = re.compile(r"(TODO|TMP|DBG|ref|guard|opt|limit|Decision|waiver
 _DOMAIN_RE = re.compile(r"Domain\(([^)]*)\):\s*")
 _TITLE_RE = re.compile(r"# \S")
 
+# A path to a `.md` file in prose, optionally followed by a decision-record suffix `#D-NNN`, the group of the path
+# and the group of the suffix, and the prefix of a path relative to the current directory.
+_SPEC_PATH_RE = re.compile(r"(?<![\w./-])((?:\./)?[\w.-]+(?:/[\w.-]+)*\.md)(?![\w/-])(#D-\d+)?")
+_SPEC_PATH_GROUP = 1
+_SPEC_RECORD_GROUP = 2
+_HERE_PREFIX = "./"
+_PATH_SEP = "/"
+
+# A run of exactly two backticks: the inline-code flavour of reStructuredText, not of this canon.
+_DOUBLE_BACKTICK_RE = re.compile(r"(?<!\x60)\x60\x60(?!\x60)")
+
 # The markers whose clause has a shape of its own, the dash that parts a decision from its reason, and the
 # statement a guard stands above.
 _LIMIT_HEAD = "limit:"
@@ -431,6 +444,7 @@ _MSG_TWO_SELECTORS = "two selectors on one line"
 _MSG_NO_SEMICOLON = "declaration without its `;`"
 _MSG_COLON = "a space before the colon of a declaration, or not exactly one after it"
 _MSG_IMPORTANT = "`!important`"
+_MSG_COMMENT_MARKUP = "double backticks in a comment: use single backticks for inline code"
 
 
 # ----------------------------------------------------------------------------------------
@@ -1268,6 +1282,8 @@ class CommentChecker(_BaseChecker):
     self._check_placements(comments)
     self._check_languages(comments)
     self._check_markers(comments)
+    self._check_spec_links(comments)
+    self._check_markup(comments)
 
   def _check_placements(self, comments: list[tuple[int, Token]]) -> None:
     """
@@ -1334,6 +1350,76 @@ class CommentChecker(_BaseChecker):
       for shift, part in enumerate(self._raw(token).split(_NEWLINE)):
         if (foreign := self._settings.find_foreign_letter(part)) is not None:
           self._log.add(first_line + shift, CHECK_LANGUAGE, self._format_foreign(_KIND_COMMENT, foreign))
+
+  def _check_spec_links(self, comments: list[tuple[int, Token]]) -> None:
+    """
+    Check that no comment points at a spec file by its path.
+
+    Args:
+      comments: Comments of the file, each with its token index.
+    """
+
+    # Domain(htmltool.markup-discipline):
+    # # Spec paths in comments
+    # A comment states a rule itself and never points at the spec file that holds it, because a path to a
+    # spec goes stale the moment the spec is moved or renamed and the reader is left with a dead pointer
+    # instead of the rule. The check is off until the project lists its spec directories. A path is a spec
+    # path only when it names a markdown file and a listed directory is the whole start of it, with or
+    # without a trailing slash and ignoring a leading current-directory prefix on either side: a directory
+    # that merely appears in the middle of a path, or whose name only begins like a listed one, does not
+    # count. Whether the file exists is irrelevant, since the fault is the pointer, not its target. The one
+    # pointer the canon allows is the token that links a recorded decision, a path followed by a decision
+    # number, and only on the line of a decision marker comment; the same token in any other comment or on
+    # a continuation line of a decision is a finding like any other spec path. All three comment syntaxes
+    # are read; visible text, attribute values, template expressions and the content of a script, a
+    # preformatted block or a text area are never read. One finding is reported per path, on its line.
+
+    # each listed directory with exactly one trailing separator, so a directory only begins like it never matches
+    directories = [ name + _PATH_SEP for entry in self._settings.spec_link_paths
+                    if (name := entry.strip().removeprefix(_HERE_PREFIX).rstrip(_PATH_SEP)) ]
+
+    # guard: no spec directory is configured, so the check is off
+    if not directories:
+      return
+
+    # every line of every comment, the line a decision marker opens being the only one that may link a record
+    for _, token in comments:
+      decisions = { line for line, content in self._source.comments.read_lines(token.start, token.end).items()
+                    if content.startswith(_DECISION_HEAD) }
+      first_line = self._source.line_of(token.start)
+      for shift, part in enumerate(self._raw(token).split(_NEWLINE)):
+        for match in _SPEC_PATH_RE.finditer(part):
+          path = match.group(_SPEC_PATH_GROUP).removeprefix(_HERE_PREFIX)
+          if first_line + shift in decisions and match.group(_SPEC_RECORD_GROUP):
+            continue
+          if any(path.startswith(directory) for directory in directories):
+            self._log.add(first_line + shift, CHECK_SPEC_LINK,
+                          f"comment points at the spec file `{path}`: a spec path goes stale when the spec "
+                          "moves, state the rule itself")
+
+  def _check_markup(self, comments: list[tuple[int, Token]]) -> None:
+    """
+    Check that no comment wraps inline code in double backticks.
+
+    Args:
+      comments: Comments of the file, each with its token index.
+    """
+
+    # Domain(htmltool.markup-discipline):
+    # # Single-backtick inline code in comments
+    # Inline code in a comment and in a knowledge block is wrapped in a single backtick, never the
+    # double-backtick pair that reStructuredText uses for the same purpose. A run of exactly two backticks
+    # is the wrong flavour; a full triple-backtick fence is a different construct and is allowed. Only
+    # comments are read, in all three syntaxes: in visible text and in an attribute value a run of two
+    # backticks can be content the page shows. A comment inside a script, a preformatted block or a text
+    # area is not judged. One finding is reported per comment line that carries such a run.
+
+    # each line of each comment is judged on its own, so a finding names the line of the run
+    for _, token in comments:
+      first_line = self._source.line_of(token.start)
+      for shift, part in enumerate(self._raw(token).split(_NEWLINE)):
+        if _DOUBLE_BACKTICK_RE.search(part) is not None:
+          self._log.add(first_line + shift, CHECK_COMMENT_MARKUP, _MSG_COMMENT_MARKUP)
 
   def _check_markers(self, comments: list[tuple[int, Token]]) -> None:
     """

@@ -1,7 +1,7 @@
 ---
 chapter_type: troubleshooting
 summary: "Common failure modes across lazycortex-specs skills — symptoms, likely causes, and targeted fixes."
-last_regen: 2026-12-20
+last_regen: 2026-12-22
 no_diagram: true
 source_skills:
   - lazy-spec.add-asset-type
@@ -23,8 +23,8 @@ source_skills:
   - lazy-spec.sync-with-code
   - lazy-spec.upstream-run
   - lazy-spec.audit
-source_sha: 270ed5f0f2b6540a4cd6856e70309d135d27c7fd
-surface_sha: 0bc75e2e8d523e5363ee4b11e3b4ebc61097106b62f3808d24fbe065d96c6801
+source_sha: 5d9902bb28f58d2489e0d914adbe1f19c2c59447
+surface_sha: 08c347aeaef3fa3c6eee10dc39c00577781d3cc34a30b1b78638536d8585296b
 ---
 # Troubleshooting
 
@@ -337,6 +337,26 @@ surface_sha: 0bc75e2e8d523e5363ee4b11e3b4ebc61097106b62f3808d24fbe065d96c6801
 **Likely cause**: The writer round never folded the operator's verdict on the candidate before the document shipped as approved, so the approval carried a live questionnaire forward into the approved text. This check is scoped to living docs — a `[!decision-candidate]` in a tool's report document (`code-report` / `test-report`, or any other declared report type) is a standing to-do, never a finding.
 
 **Fix**: Reopen the document's review at the writer round (`/lazy-review.start`) so the callout is folded into the approved text, then re-run `/lazy-spec.audit` to confirm it clears. Never delete the callout by hand — that hides the debt without resolving it.
+
+---
+
+## `/lazy-spec.audit` warns about an unmaterialized asset proposal in an approved document
+
+**Symptom**: The report includes a WARN naming an `[!asset-proposal]` callout still present in a document that carries `review_result: approved` / `approved-with-concerns`, or in a report the acceptance cycle closed.
+
+**Likely cause**: The coordinator's materialization after acceptance never ran, or the proposal was added to the document after it was accepted. Until it runs, the proposed asset is never scaffolded and the callout is never replaced with a link.
+
+**Fix**: Wake the asset's coordinator with a `# Coordinator commands` line naming the proposal; it scaffolds, links, or reopens, and replaces the callout with a wikilink. Then re-run `/lazy-spec.audit` to confirm the WARN clears.
+
+---
+
+## `/lazy-spec.audit` warns about an unsigned agent callout
+
+**Symptom**: The report includes a WARN naming a file, a line and a callout type (`[!question]`, `[!decision-candidate]`, `[!asset-proposal]`, `[!note]`, `[!info]` or `[!attention]`) that carries no signature.
+
+**Likely cause**: Every one of those callouts must end with a blank `>` line followed by a signature line `> — <expert name>`. A callout without it has no recorded author, so the review loop leaves every move on it to its coordinator's model, and an unsigned question raised by the spec coordinator wakes no one. A `[!todo]` command and every other callout type need no signature and are never reported. Code fences and sections owned by another plugin are not scanned.
+
+**Fix**: Add the author's signature to the callout when you know who wrote it, then re-run `/lazy-spec.audit` to confirm the WARN clears.
 
 ---
 

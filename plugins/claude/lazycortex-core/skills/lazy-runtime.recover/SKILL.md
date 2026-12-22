@@ -1,6 +1,6 @@
 ---
 name: lazy-runtime.recover
-description: "Run when the runtime daemon has stopped scheduling — routines no longer fire, or `.runtime/state.json` carries a `daemon_halted` block — and the operator asks to unblock it. Walks the operator through the halt reason, then clears the halt so the daemon resumes."
+description: "Run when the runtime daemon has stopped scheduling — routines no longer fire, or `.runtime/state.json` carries a `daemon_halted` block, or expert jobs stay deferred after the operator reset the subscription limit — and the operator asks to unblock it. Walks the operator through the halt reason, then clears the halt and the live rate-limit flag so the daemon resumes."
 allowed-tools: Read, Bash(python3 *), Bash("${LAZYCORTEX_PYTHON:-python3}" *), Bash(mkdir -p *), Bash(git status *), Bash(date -u *), Write, AskUserQuestion, Agent
 dirty-tree-waiver: "applies operator-chosen cleanup ops to the working tree (commit/stash/discard) — the operator is the commit author, not this skill"
 ---
@@ -11,7 +11,9 @@ This skill covers two families of halt:
 - **`uncommitted_changes`** — a routine or expert left the working tree dirty. The skill walks the operator through commit / stash / discard / abort.
 - **`git_pull_diverged` / `git_push_failed` / `git_remote_unavailable` / `git_local_failed` / `git_rebase_not_started` / `suspected_loop` / `inbox_collision` / `routine_config_invalid` / `config_violation` / `rate_limit` / `forbidden_commit`** — a pre- or post-tick git step hit a state the daemon refuses to resolve for you, the loop detector caught a bot re-committing one diff, a second checkout drives the same physical inbox, a routine entry failed its schema, a routine's CLI rejected the settings it reads, the subscription rate-limit window closed, or a job barred from committing committed on the checkout. The skill describes the situation and asks the operator to repair it externally (manual git ops, a network fix, a settings edit, stopping the cycling producer) — or, for `rate_limit`, simply to wait or resume early — before confirming resume.
 
-The two families cover the whole halt vocabulary: all twelve `reason` values the daemon writes (`${CLAUDE_PLUGIN_ROOT}/references/lazy-core.state-schema.md` § 9) reach a branch in Step 2. In both families the skill ends with an atomic clear of the `daemon_halted` block from `<repo>/.runtime/state.json`. The daemon resumes scheduling on its next iteration.
+The two families cover the whole halt vocabulary: all twelve `reason` values the daemon writes (`${CLAUDE_PLUGIN_ROOT}/references/lazy-core.state-schema.md` § 9) reach a branch in Step 2. In both families the skill ends with an atomic clear of the `daemon_halted` block from `<repo>/.runtime/state.json`. A halted daemon notices the clear within one polling interval and resumes scheduling.
+
+The same resume also releases a queue the rate-limit flag defers. While the host-local flag at `${XDG_CACHE_HOME:-$HOME/.cache}/lazycortex/rate-limit/` holds a live record, the pump defers every expert job without halting the daemon. `recover resume` deletes the live records the daemon's pump reads — those of the account the daemon spends under, and those carrying no account — when the daemon is not halted or when the cleared halt is `rate_limit`. A halt of any other reason leaves the flag alone. If the limit was not really reset, the next job raises the flag again and the queue defers again.
 
 **The halt block carries no `detail` field.** Only the second family's guidance depends on one, and for every reason there it is read from the `halt:<repo>` incident (`Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-core" error-list --kind daemon_halt)`) or from the runtime journal at `.logs/lazy-core/runtime/<date>.jsonl`, whose record `name` is the halt's `triggered_by`. Never report a detail the halt block does not hold.
 
@@ -36,7 +38,7 @@ Load `daemon_halted` from `<repo>/.runtime/state.json`:
 Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-core" recover halt)
 ```
 
-If output is `not_halted`: print "Daemon is not halted. Nothing to recover." and skip to Step 4 with outcome `not-halted`.
+If output is `not_halted`: print "Daemon is not halted." and skip to Step 4 with outcome `not-halted`; Steps 2 and 3 are marked `skipped`. Step 4 still runs `recover resume`, which releases a queue the rate-limit flag defers.
 
 Otherwise, parse the JSON and surface to the operator:
 
@@ -44,7 +46,7 @@ Otherwise, parse the JSON and surface to the operator:
 - `expert` + `job_id` — populated when the dirt came from inside an expert.
 - `reason` — the halt reason, one of the twelve the daemon writes: `uncommitted_changes` (family one), and `git_pull_diverged`, `git_push_failed`, `git_remote_unavailable`, `git_local_failed`, `git_rebase_not_started`, `suspected_loop`, `inbox_collision`, `routine_config_invalid`, `config_violation`, `rate_limit`, `forbidden_commit` (family two). A value outside that set is not a halt this daemon wrote — print the block verbatim and stop rather than guessing a branch.
 - `dirty_paths` — captured `git status --porcelain` lines (only populated when `reason == uncommitted_changes`; empty otherwise).
-- `resets_at` — epoch seconds when the rate-limit window reopens (only populated when `reason == rate_limit`; the daemon lifts this halt itself at that time).
+- `resets_at` — epoch seconds when the halt ends (only populated when `reason == rate_limit`; the daemon lifts this halt itself at that time).
 - `commits` + `claim_head` + `jobs` — the barred jobs' own commits as `<full hash> <subject>` lines, the commit the checkout stood at when the first job was claimed, and the `<expert>/<job_id>` of every job listed (only populated when `reason == forbidden_commit`).
 
 Outcome: `context-shown` or `not-halted`.
@@ -89,7 +91,7 @@ Print the matching guidance block first:
 - `routine_config_invalid` — "The `routines.<triggered_by>` entry in `.claude/lazy.settings.json` (or its `.local.json` overlay) does not match its type's schema, so the daemon dropped it and stopped. Read the schema error in the routine's incident — `Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-core" error-list)`, or the newest `.logs/lazy-core/runtime/<date>.jsonl` record whose `name` is `<triggered_by>` — then fix the entry by hand or re-register it via `/lazy-routine.register --force`. Per-type required and optional fields: `${CLAUDE_PLUGIN_ROOT}/references/lazy-core.routine-types-schema.md`."
 - `config_violation` — "A routine tick exited with error text the daemon read as a settings-invariant violation — the output carried `config_violation` or `compute_inputs_failed`, typically raised by the plugin CLI that `routines.<triggered_by>.command` drives. It is escalated to a halt because config the CLI rejects once will be rejected identically on every future tick. The rejection text is in the routine's own `routine:<triggered_by>` incident and in the halt detail; `Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-core" error-list)` shows both, and the newest `.logs/lazy-core/runtime/<date>.jsonl` record whose `name` is `<triggered_by>` carries the raw tick output. Fix what that text names — it comes from the plugin, so the setting at fault is in whatever section that plugin reads, not necessarily the routine entry (`/lazy-routine.register --force` helps only when the message points at the entry itself). Re-run the routine's `command` by hand for confirmation before resuming."
 - `forbidden_commit` — "Job `<job_id>` of expert `<expert>` was dispatched with `can_commit_in_repo: false`, yet its expert's own identity committed on this checkout; the job was closed as failed and its transcript kept in `.experts/.jobs/<expert>/<job_id>/transcript.jsonl`. The commits are the `commits` lines in Step 1, each opening with its full hash: inspect each with `git show --stat <hash>` (a hash stays findable whatever branch is checked out). When `commits` reads that the listing failed, the job's commits could not be listed at all — run `git log --author=<the expert's git_author.email> <claim_head>..<base branch>` by hand to see whether it committed. Nothing was reverted, and the daemon publishes nothing until this halt is resumed — the commits are local only. Keep them, or undo them yourself (`git revert <hash>`, or `git reset` while they are still unpublished); which is your call. Then find why the expert committed — its protocol, a sub-skill it ran — before resuming, or the next such job halts the same way. The block's `jobs` lists every job whose commits it shows; resuming this halt releases the publish hold for exactly those jobs — a job found later raises the halt again. This halt never clears itself, and it comes back after any other halt is lifted until it is resumed."
-- `rate_limit` — "The subscription rate-limit window closed (`resets_at` in Step 1 says when it reopens, epoch seconds). Nothing is broken and no git repair is needed: the daemon lifts this halt itself once the window reopens. Resume early only if you want the queue moving again right away — the pump's pre-spawn flag check still refuses to spawn while the host-local flag at `${XDG_CACHE_HOME:-$HOME/.cache}/lazycortex/rate-limit/` holds a live record, so an early resume burns no tokens. A halt whose incident detail reads `provider <name> refused requests (429)` has the other source, and the host-local flag holds no record for it: the provider of expert `<expert>` refused the requests of job `<job_id>`, the job is back in the queue with its attempt unspent, and the daemon lifts this halt itself at `resets_at`, half an hour after the refusal. An early resume re-spawns that job against the same provider at once, and a provider that still refuses halts the daemon again."
+- `rate_limit` — "Nothing is broken and no git repair is needed: the daemon lifts this halt itself at `resets_at` (Step 1, epoch seconds). Resuming early also deletes the live host-local flag records the pump of this daemon reads, so the queue is no longer deferred. A closed subscription window never halts the daemon: while the host-local flag at `${XDG_CACHE_HOME:-$HOME/.cache}/lazycortex/rate-limit/` holds a live record the pump only defers its queue. A halt whose incident detail reads `provider <name> refused requests (429)` has the first source, and the host-local flag holds no record for it: the provider of expert `<expert>` refused the requests of job `<job_id>`, the job is back in the queue with its attempt unspent, and the daemon lifts this halt itself at `resets_at`, half an hour after the refusal. An early resume re-spawns that job against the same provider at once, and a provider that still refuses halts the daemon again. A halt whose incident detail reads `transient outage (<cause>)` has the second source: the run of job `<job_id>` failed on the network or a provider error a pause can cure, the job is back in the queue with its attempt unspent, and the daemon lifts this halt itself at `resets_at`, five minutes after the first such failure and thirty minutes after a repeated one. An early resume re-spawns that job at once, and the same outage halts the daemon again for thirty minutes."
 
 Then ask:
 
@@ -121,7 +123,7 @@ Outcome: `cleaned`, `skipped-per-user-choice`, or `error`.
 
 ## Step 4 — Resume + report
 
-Skip resume if Step 2 was `aborted`. Otherwise run the core `recover resume` verb:
+Skip resume if Step 2 was `aborted`. Otherwise, including the `not-halted` outcome of Step 1, run the core `recover resume` verb:
 
 ```
 Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-core" recover resume)
@@ -129,7 +131,7 @@ Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-core"
 
 It prints `resumed`, or `still-dirty: <reason>` and exits 1. If output starts with `still-dirty`: print the message and tell the operator to inspect manually (`git status`) and re-run the skill. The halt block remains.
 
-Otherwise print: "Daemon halt cleared. The runtime will resume scheduling on its next iteration."
+Otherwise print, when Step 1 was `not-halted`: "Daemon was not halted. Any live rate-limit flag records its pump defers on were removed; deferred jobs start on the next pump tick." For every other outcome print: "Daemon halt cleared. The runtime resumes scheduling within one polling interval."
 
 Report block: one line per task in the canonical list, with its outcome word.
 
@@ -137,7 +139,7 @@ Outcome: `resumed`, `still-dirty`, or `aborted`.
 
 ## Failure modes
 
-- **"Daemon is not halted. Nothing to recover."** — the daemon was not in halt state when this skill ran → no action needed; verify with `cat .runtime/state.json`.
+- **"Daemon was not halted"** — the daemon was not in halt state when this skill ran; the resume only removed live rate-limit flag records → if jobs still do not start, check the pump's entries in `.logs/lazy-core/runtime/<date>.jsonl`.
 - **"working tree still dirty; refusing to resume"** — the cleanup did not produce a clean tree (e.g., submodules left dirt, or the operator chose `abort`) → run `git status` manually, resolve, and re-invoke `/lazy-runtime.recover`.
 - **"commit mode requires a non-empty message"** — operator picked commit but provided no message → re-invoke and supply a message.
 - **"`.runtime/state.json` unparseable"** — state file is corrupt → inspect manually; the daemon treats unparseable state as "not halted" and resumes on next iteration, but you may have lost `last_run` history.

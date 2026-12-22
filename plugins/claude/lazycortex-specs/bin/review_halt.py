@@ -17,6 +17,9 @@ if str(_BIN) not in sys.path:
 
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
+import error_report  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
 import flip_gate  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
@@ -29,7 +32,7 @@ import spec_frontmatter  # noqa: E402  # pylint: disable=import-error,wrong-impo
 import spec_paths  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
-from spec_keys import SpecKey  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+from spec_keys import PluginErrorCause, SpecKey  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 
 
 # The sibling plugin that owns reviews, reached through its CLI.
@@ -53,6 +56,10 @@ _STOP_MARGIN_S = 30
 # The seconds the stop verb may run: one core job-cancel bound per job it may cancel, plus the margin, so a slow but
 # successful stop is never cut short.
 _STOP_TIMEOUT_S = _STOP_JOBS * spec_job_markers.CANCEL_TIMEOUT_S + _STOP_MARGIN_S
+
+# Prefix of the error-ledger incident a review that could not be woken again opens, completed with the document's
+# absolute path, since the failure may be that its repository cannot be named.
+_REWAKE_INCIDENT_PREFIX = "spec-review-rewake:"
 
 # How a verb's undecodable output bytes are read: replaced, so odd output never raises.
 _DECODE_ERRORS = "replace"
@@ -258,12 +265,13 @@ class ReviewHalt:
     """
     Give every held file its bytes back, then raise again the wake of every review that may have lost a job.
 
-    A wake that cannot be raised, one whose repository cannot be looked up included, is reported on stderr and
-    skipped; the other wakes still run.
+    A wake that cannot be raised, one whose repository cannot be looked up included, is reported on stderr and to
+    the error ledger, and skipped; the other wakes still run.
 
     Guarantees:
       - Every held file has exactly the bytes it was held with, and a held file that did not exist is removed.
-      - A wake that cannot be raised is reported on stderr, never raised, and never stops the next one.
+      - A wake that cannot be raised is reported on stderr and to the error ledger as a warning, one incident per
+        document; it is never raised, and never stops the next one.
     """
 
     # Contract:
@@ -271,7 +279,8 @@ class ReviewHalt:
     # removed; the wake of every review that may have lost a job is raised again after the files are back.
 
     # Contract:
-    # A wake that cannot be raised is reported on stderr, NEVER raised, and never stops the next wake.
+    # A wake that cannot be raised is reported on stderr and to the error ledger as a warning, one incident per
+    # document; it is NEVER raised, and never stops the next wake.
 
     # every held file is back to what it was, a file created since removed
     for path, data in self._snapshots.items():
@@ -286,10 +295,30 @@ class ReviewHalt:
       try:
         repo = flip_gate.repo_root(doc.parent)
       except (subprocess.CalledProcessError, OSError) as error:
-        sys.stderr.write(f"review-halt: {doc.name}: {_WAKE_FAILED}: {error}\n")
+        _report_rewake_failure(doc.parent, doc, f"{_WAKE_FAILED}: {error}")
         continue
       if (failure := run_review_verb(doc, ( _WAKE_VERB, _REPO_FLAG, str(repo) ), _WAKE_FAILED).failure) is not None:
-        sys.stderr.write(f"review-halt: {doc.name}: {failure}\n")
+        _report_rewake_failure(repo, doc, failure)
+
+
+def _report_rewake_failure(repo: Path, doc: Path, detail: str) -> None:
+  """
+  Report a review that could not be woken again, on stderr and to the error ledger.
+
+  Notes:
+    - The failure is written to stderr and recorded in the error ledger as a warning, one incident per document;
+      nothing is raised.
+
+  Args:
+    repo: The repository root, or the document's folder when the repository cannot be named; the ledger report runs
+      from it.
+    doc: The document whose review lost its job.
+    detail: One line saying why the wake failed.
+  """
+  # the rollback goes on to the next review, so the failure reaches the ledger as a warning, one incident per doc
+  sys.stderr.write(f"review-halt: {doc.name}: {detail}\n")
+  error_report.report_warning(repo, cause = PluginErrorCause.REVIEW_REWAKE_FAILED,
+                              incident = f"{_REWAKE_INCIDENT_PREFIX}{doc.resolve().as_posix()}", detail = detail)
 
 
 def _read_head(repo: Path) -> str:

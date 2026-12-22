@@ -2350,7 +2350,7 @@ def evaluate_expert(repo: Path, expert: str, *, probe: bool) -> dict:
     # skipped with an explicit outcome, never run and never counted as a failure; the same repo
     # config gates both sides — the skip here and the frame write inside the probe — so a
     # disabled guard never lets a foreign checkout's record suppress this repo's probes
-    if _load_rate_guard_cfg(repo)[RateLimitGuardKey.ENABLED] and rate_limit_flag.is_raised():
+    if _load_rate_guard_cfg(repo)[RateLimitGuardKey.ENABLED] and rate_limit_flag.is_raised(repo = repo):
       dynamic = { ResultKey.SKIPPED: HaltReason.RATE_LIMIT }
     else:
       dynamic = _run_probe(repo, entry, expert = expert)

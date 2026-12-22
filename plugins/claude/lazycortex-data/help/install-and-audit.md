@@ -16,9 +16,9 @@ source_skills:
   - lazy-data.audit
   - data_install_phases.py
   - data_audit_checks.py
-last_regen: 2026-12-17
-source_sha: 2e6d1457436e5b7cc1b2dabf08704bba7d84bc6c
-surface_sha: 7271da4d9212379d8d15714e38a760e56d7c8b65e82e4ee1ee1c6b207ed91848
+last_regen: 2026-12-22
+source_sha: 455b05ac2ad5caf825c85f4638b53b17ec9ffd23
+surface_sha: 7c7d855fb30d8af66fa79935ccc243ecd3b73e48ae7190cc84c43c20573d3de8
 ---
 
 # Install and audit
@@ -57,7 +57,7 @@ Files fall into two groups. The rule mirrors, the wrapper, the locator copy, the
 | 17 — Agent model tiers | Every agent of the plugin that the repository can dispatch has a model tier. |
 | 21 — Seeded checker settings present | `[data.dcf]` carries every key install seeds. Only presence is checked, never the value. |
 | 22 — Per-user command wrappers | `~/.local/bin/chk-data` is present, current and executable. Never reports above `INFO`. |
-| 23 — Checker settings valid | `[data.dcf]` reads the way `chk-data` reads it: `exclude` and `allowed_languages` are lists of strings, every language is known, `max_line_length` is a positive integer. |
+| 23 — Checker settings valid | `[data.dcf]` reads the way `chk-data` reads it: `exclude`, `allowed_languages` and `spec_link_paths` are lists of strings, every language is known, `max_line_length` is a positive integer. A missing file, table or key is valid and means the default. |
 
 The last line of the report is a summary with the highest severity present, counting `INFO` as `PASS`. A check that reports `FAIL` is a finding, not a crash; a crash of a check is a different thing and shows as a command error to inspect.
 
@@ -72,7 +72,7 @@ A few findings are not repaired by install, and the audit says so in the message
 - **The plugin tree is incomplete or a manifest is broken** (checks 3 and 10): update or reinstall the plugin, because the problem is on the plugin side, not in your repository.
 - **A file that holds your own text cannot be read or has the wrong header** (the overlays, check 7; the scaffold registry file, check 8): fix the file by hand, because install never overwrites your files.
 - **The core plugin cannot answer** (check 8 reports `WARN` because the scaffold registry cannot be read through `lazycortex-core`): install or enable the `lazycortex-core` plugin, then re-run `/lazy-data.install`.
-- **`project.toml` does not parse or holds a value the checker refuses** (checks 21 and 23): fix the file by hand. Check 23 matters most, because `chk-data` exits 2 on every run until it is repaired.
+- **`project.toml` does not parse or holds a value the checker refuses** (checks 21 and 23): fix the file by hand. Check 23 matters most, because `chk-data` exits 2 on every run until it is repaired; its message names the key, whether it is `exclude`, `allowed_languages`, `spec_link_paths` or `max_line_length`.
 - **No yamllint and no `uvx` reachable** (check 12): install `uv`, then re-run install. The `dcf` phase of `chk-data` still works without yamllint; only the `yml` phase stops.
 
 Install can also end in a state it cannot finish alone, and each step names it in its outcome:

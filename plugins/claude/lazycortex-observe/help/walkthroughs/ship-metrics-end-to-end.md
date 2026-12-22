@@ -1,7 +1,7 @@
 ---
 chapter_type: walkthrough
 summary: From a clean checkout to your first dashboard panel — install the runtime daemon with metrics enabled, produce traffic, install the shipper, verify the pipeline.
-last_regen: 2026-12-20
+last_regen: 2026-12-22
 diagram_spec:
   - anchor: "Install and enable metrics"
     request: "Sequence diagram: operator → lazy-core.install installs the runtime layer (.experts/, expert registry, routines), auto-registers any expert candidates found and seeds daemon.enabled=false silently, asking nothing about the daemon; operator then runs lazy-core.daemon-setup, which asks whether to enable the daemon (yes, writes daemon.enabled=true), asks whether this checkout drives it (yes, maps this host to this checkout in run_here), checks the inbox ownership guard, installs the launchd or systemd supervisor, then asks whether to enable the Prometheus metrics endpoint for this checkout, operator says yes, the skill allocates a free port sequentially from 9464, writes enabled+repo_label into the tracked lazy.settings.json and the allocated port into this checkout's gitignored local overlay, and regenerates the scrape-targets file."
@@ -18,8 +18,8 @@ source_skills:
   - lazy-expert.dispatch-job
   - lazy-observe.install
   - lazy-observe.audit
-source_sha: aba943eba2390adadf328d9e1a85eb47cd0e1f8e
-surface_sha: 58e680c22c038acfd4fbfd115446a8d82fb36798d743322e765d24702b7414fa
+source_sha: 198142679f21325742a45f8a74b8c9fa6bd9b9be
+surface_sha: 6ae974e513d775008365b4eee64660e3a081e0af9942a360e112994bbd556c20
 ---
 # Ship your first runtime metric to a self-hosted Prometheus stack
 
@@ -71,7 +71,7 @@ Re-run `curl http://127.0.0.1:<port>/metrics | grep ticks_total` — the counter
 
 Run `/lazy-observe.install`. The skill first checks, read-only, whether metric collection is already covered on this host — an installed lazycortex-observe service, a running scraper process, or a live connection to a daemon's metrics port. On a clean host this reports clear and the wizard proceeds to the four questions below.
 
-If a collector already covers the host, the outcome depends on which one: our own previously-installed lazycortex-observe shipper aborts the run untouched (re-run with `--force-standalone` to re-render it anyway); a foreign collector already scraping this host — an existing Prometheus, otelcol, or Alloy instance — switches the run into integrate mode automatically instead, no questions asked. In that case the wizard below is skipped entirely: the skill regenerates the Prometheus file_sd scrape-targets file and prints the one-time `file_sd_configs` snippet for you to add to your existing stack. Pass `--integrate-only` to force that mode explicitly even on a clean host, or `--force-standalone` to install the shipper despite detected coverage.
+If a collector already covers the host, the outcome depends on which one: our own previously-installed lazycortex-observe shipper is left untouched (re-run with `--force-standalone` to re-render it anyway), and the run skips straight to the Grafana provisioning described below; a foreign collector already scraping this host — an existing Prometheus, otelcol, or Alloy instance — switches the run into integrate mode automatically instead, no questions asked. In integrate mode the wizard below is skipped entirely: the skill regenerates the Prometheus file_sd scrape-targets file, prints the one-time `file_sd_configs` snippet for you to add to your existing stack, and then provisions the Grafana dashboard and alert rules like any other run. Pass `--integrate-only` to force that mode explicitly even on a clean host, or `--force-standalone` to install the shipper despite detected coverage.
 
 Assuming a clean host, the wizard asks four things in sequence (one `AskUserQuestion` each, in operator-driven order):
 
@@ -90,7 +90,7 @@ The same run then deploys the plugin's alert rules (install's alert-rules step).
 - `skipped-no-grafana` — no local alerting directory was found, so nothing changed. If your Grafana is on this host but the probe cannot find it, record the directory as `grafana_alerting_dir` in `${XDG_CONFIG_HOME:-~/.config}/lazycortex/observe.toml` and re-run install.
 - `skipped-no-datasource` — the alerting directory exists but no single Prometheus data source with a `uid` was found beside it. Record its UID as `grafana_datasource_uid` in the same file and re-run install.
 
-In integrate mode none of this runs, because that mode installs no shipper and provisions nothing in Grafana.
+Both Grafana steps run in every mode — on a clean host, in integrate mode, and when your own shipper was already installed and left untouched — so a plugin update reaches Grafana on a plain re-run of `/lazy-observe.install`. Only the shipper itself (config, service unit, agent binary check, service load) is skipped in the last two cases.
 
 ### Step 4 — Verify end to end
 

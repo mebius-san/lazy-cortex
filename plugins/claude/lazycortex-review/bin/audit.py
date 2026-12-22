@@ -55,6 +55,9 @@ _CHECK_CLASS_IDENTITY_DUP = "class_identity_dup"
 CHECK_WHEN_SHAPE = "validator-when-shape"
 CHECK_WHEN_NOT_ALLOWED = "when-not-allowed"
 
+# Finding id for an agent callout in a review document that carries no author signature.
+CHECK_CALLOUT_UNSIGNED = "callout-unsigned"
+
 # The closed vocabulary for `#review/<tag>` callouts: the two operator/coordinator-facing
 # marker tags plus every banner state tag `banner.py` itself recognises. Computed from
 # `banner.State` rather than hardcoded so a future banner state stays in sync automatically.
@@ -394,14 +397,32 @@ def _check_callout_tags(settings_root: Path, settings: dict, findings: list[dict
         # waiver: 'tag' is review_note_ops.build_report's own wire-shape key, not a keys.py-promoted constant
         tag = callout["tag"]
 
-        # a callout in the known vocabulary produces no finding
-        if tag[len(Tag.REVIEW_PREFIX):] in _VALID_CALLOUT_TAGS:
+        # a callout with no review tag, or one in the known vocabulary, produces no finding
+        if tag is None or tag[len(Tag.REVIEW_PREFIX):] in _VALID_CALLOUT_TAGS:
           continue
         # waiver: one-off human-facing message
         _add(findings, ReviewStatus.FAIL, "callout-tag-unknown",
              f'{file_path.relative_to(settings_root).as_posix()}:{callout["line"]}'
              f' unknown callout tag "{tag}"'
              f" — expected one of {sorted(_VALID_CALLOUT_TAGS)}")
+
+      # Domain(review.markup):
+      # # Every agent callout names its author
+      # A callout an agent wrote ends with its author's signature, so the review loop can tell a writer's question
+      # from a coordinator's. A callout without one has no known author: the loop leaves every move on its document
+      # to the coordinator, and the audit points at it so it gets signed.
+
+      # every unsigned agent callout WARNs, named by its repo-relative path, line and type
+      # waiver: 'agent_callouts'/'signer'/'line'/'type' are review_note_ops.build_report's own wire-shape keys
+      for callout in report["agent_callouts"]:
+        # a signed callout produces no finding
+        # waiver: 'signer' is review_note_ops.build_report's own wire-shape key, not a keys.py constant
+        if callout["signer"] is not None:
+          continue
+        # waiver: one-off human-facing message
+        _add(findings, ReviewStatus.WARN, CHECK_CALLOUT_UNSIGNED,
+             f'{file_path.relative_to(settings_root).as_posix()}:{callout["line"]}'
+             f' unsigned [!{callout["type"]}] callout — an agent callout ends with "> — <expert name>"')
 
 
 def _check_all(settings: dict, findings: list[dict], *, settings_root: Path) -> None:

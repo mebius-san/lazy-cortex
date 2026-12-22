@@ -255,6 +255,9 @@ _CASCADE_LOOKUP_INCIDENT_PREFIX = "spec-cascade-lookup:"
 # Prefix of the error-ledger incident key a queued job that could not be cancelled opens, followed by the job's
 # `<expert>/<job_id>`
 _CANCEL_INCIDENT_PREFIX = "spec-job-cancel:"
+# Prefix of the error-ledger incident key a cancel-failure incident's job whose state could not be read opens,
+# followed by the job's `<expert>/<job_id>`; kept apart from the cancel prefix so the sweep never takes it for one
+_JOB_STATE_INCIDENT_PREFIX = "spec-job-state:"
 
 # The raised wakes a tick with no trigger of its own redeems against the asset's current state
 _REDEEMED_WAKES = frozenset({ JobMarker.JOB_DONE, JobMarker.DECLINED, JobMarker.TICK_PENDING })
@@ -2839,15 +2842,21 @@ def _close_settled_cancel_incidents(repo_root: Path) -> None:
   Notes:
     - Never raises: an incident whose job state cannot be read stays open and is named on stderr, and the
       remaining incidents are still handled.
+    - An unreadable job state is also reported to the error ledger as a warning under the cause
+      `CANCELLED_JOB_STATE_UNREADABLE`, one incident per job, remembered as open. A later call that reads that
+      job's state closes that skip incident.
 
   Args:
     repo_root: The repository root holding the job queue and the remembered incidents.
   """
   for incident in error_report.find_all_open_incidents(repo_root, _CANCEL_INCIDENT_PREFIX):
-    expert, _, job_id = incident[len(_CANCEL_INCIDENT_PREFIX):].rpartition("/")
+    job = incident[len(_CANCEL_INCIDENT_PREFIX):]
+    expert, _, job_id = job.rpartition("/")
+    state_incident = f"{_JOB_STATE_INCIDENT_PREFIX}{job}"
 
     # guard: a job that reached a terminal marker no longer waits to be cancelled, and one whose bundle is gone
-    # never will; a job whose state cannot be read is unknown, so its matter stays open for a later call
+    # never will; a job whose state cannot be read is unknown, so its matter stays open for a later call and the
+    # skip itself goes to the error ledger
     try:
       settled = (
           not gate_tick.has_job_bundle(repo_root, expert, job_id)
@@ -2855,7 +2864,12 @@ def _close_settled_cancel_incidents(repo_root: Path) -> None:
       )
     except OSError as error:
       sys.stderr.write(f"coordinator-dispatch: {incident}: job state unreadable, left open: {error}\n")
+      error_report.report_marked_warning(repo_root, cause = PluginErrorCause.CANCELLED_JOB_STATE_UNREADABLE,
+                                         incident = state_incident, detail = f"{error}")
       continue
+
+    # a state that read proves an earlier skip of the same job cleared; a settled job closes its cancel incident
+    error_report.resolve_marked(repo_root, state_incident)
     if settled:
       error_report.resolve_marked(repo_root, incident)
 

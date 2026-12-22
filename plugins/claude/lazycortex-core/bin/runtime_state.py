@@ -292,19 +292,3 @@ def set_halted(repo_root: Path, block: dict) -> None:
   state[StateKey.DAEMON_HALTED] = block
   save(repo_root, state)
 
-
-def clear_halted(repo_root: Path) -> None:
-  """
-  Remove the `daemon_halted` block from the persisted state for the given repository.
-
-  If no halt block is present, the call completes without error and leaves the state unchanged.
-
-  Args:
-    repo_root: Absolute path to the root of the repository.
-
-  Raises:
-    OSError: If the updated state cannot be written to disk.
-  """
-  state = load(repo_root)
-  state.pop(StateKey.DAEMON_HALTED, None)
-  save(repo_root, state)

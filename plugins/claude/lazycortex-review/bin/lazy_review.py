@@ -38,9 +38,10 @@ Subcommands:
 - `strip-status` — remove every `#status/<state>` callout from the document body outside code fences in
                  place, frontmatter untouched, no commit, printing `{"changed": bool}` — run by a caller
                  abandoning the document.
-- `strip-command` — remove the document's open `#review/command` callout outside code fences and foreign protected
-                 sections in place, every other byte untouched, no commit, printing `{"changed": bool}` — run by
-                 the coordinator when a command is finished; a document with no command is not an error.
+- `strip-command` — remove the document's open `[!todo]` command callout outside code fences and foreign protected
+                 sections in place and, in the same write, close the command's main round, every other byte
+                 untouched, no commit, printing `{"changed": bool, "round_closed": bool}` — run by the
+                 coordinator when a command is finished; a document with no command is not an error.
 - `clear-multi-ticks` — clear every tick of each `[!question] #review/question` callout ticked more than once and of
                  each `[!decision-candidate]` callout with both boxes ticked, and write a notice line in the
                  document's language under each one's options in place, no commit, printing `{"cleared": <n>}`
@@ -126,7 +127,7 @@ _OPERATOR_TEXT_HELP = "list the doc's passages the operator wrote or ordered by 
 _STRIP_COMMAND_VERB = "strip-command"
 _DECISION_CLEAN_VERB = "decision-clean"
 _DECISION_CLEAN_HELP = "report whether the operator changed only the banner's boxes since the system's last commit"
-_STRIP_COMMAND_HELP = "remove the doc's open #review/command callout"
+_STRIP_COMMAND_HELP = "remove the doc's open [!todo] command callout"
 _CLEAR_MULTI_TICKS_VERB = "clear-multi-ticks"
 _CLEAR_MULTI_TICKS_HELP = "clear the ticks of every question ticked more than once and say why under it"
 _STRIP_DISCUSSION_VERB = "strip-discussion"
@@ -364,7 +365,8 @@ def cmd_sanitize(args: argparse.Namespace) -> int:
 
 def cmd_coordinator_dispatch(args: argparse.Namespace) -> int:
   """
-  Delegate the `coordinator-dispatch` subcommand to the review_coordinator_dispatch module.
+  Delegate the `coordinator-dispatch` subcommand to the review_coordinator_dispatch module, with the operator's
+  mechanical moves settled first.
 
   Args:
     args: Parsed namespace with `item_json` and `repo` attributes.
@@ -375,7 +377,12 @@ def cmd_coordinator_dispatch(args: argparse.Namespace) -> int:
   # waiver: deferred local import — each verb loads its flat `bin/` sibling module only when that verb runs
   # waiver: sibling module resolved at runtime via the sys.path.insert above; mypy cannot see that path
   import review_coordinator_dispatch as coordinator_dispatch  # type: ignore  # pylint: disable=import-error
-  return coordinator_dispatch.main([ args.item_json, "--repo", args.repo ])
+  # waiver: deferred local import — each verb loads its flat `bin/` sibling module only when that verb runs
+  # waiver: sibling module resolved at runtime via the sys.path.insert above; mypy cannot see that path
+  import review_operator_moves as operator_moves  # type: ignore  # pylint: disable=import-error
+
+  # the watch worker makes the operator's mechanical moves itself before it wakes the coordinator
+  return coordinator_dispatch.main([ args.item_json, "--repo", args.repo ], settle = operator_moves.settle_wake)
 
 
 def cmd_commit_doc(args: argparse.Namespace) -> int:
@@ -887,15 +894,21 @@ def cmd_clear_multi_ticks(args: argparse.Namespace) -> int:
 
 def cmd_strip_command(args: argparse.Namespace) -> int:
   """
-  Remove the document's open operator command callout in place, with no commit.
+  Remove the document's open operator command callout in place, closing the command's main round, with no commit.
 
   Guarantees:
-    - A document with no open command exits 0, prints `{"changed": false}`, and is not rewritten.
+    - A document with no open command exits 0, prints `{"changed": false, "round_closed": false}`, and is not
+      rewritten.
+    - When a callout was removed, the same write closes the command's main round whenever the round can be closed.
+    - `round_closed` is true only when that same write closed the main round: `review_main_done` then holds the
+      whole chain, and the phase is `awaiting-operator`, or stays `main` under a running autorun. No main writer
+      is to be dispatched for a round that came back closed.
+    - An absent command never closes a round and never rewrites the file.
     - A missing file exits 1, and nothing is written then.
 
   Notes:
     - The file is rewritten atomically, and only when a callout was removed.
-    - Prints one JSON line, `{"changed": bool}`, to stdout on success.
+    - Prints one JSON line, `{"changed": bool, "round_closed": bool}`, to stdout on success.
 
   Args:
     args: Parsed namespace with `file` and `repo` attributes.
@@ -905,13 +918,21 @@ def cmd_strip_command(args: argparse.Namespace) -> int:
   """
 
   # Contract:
-  # A document with no open command exits 0 with `{"changed": false}` and is not rewritten; a missing file exits 1
-  # with nothing written. The coordinator runs this at the end of every finished command, and an absent callout
-  # must never break its wake.
+  # The printed line is `{"changed": bool, "round_closed": bool}`. A document with no open command exits 0 with
+  # `{"changed": false, "round_closed": false}` and is not rewritten, so an absent command never closes a round;
+  # a missing file exits 1 with nothing written. The coordinator runs this at the end of every finished command,
+  # and an absent callout must never break its wake.
+  #
+  # `round_closed: true` means the same write also closed the command's main round: `review_main_done` then holds
+  # the whole chain, and the phase is `awaiting-operator`, or stays `main` under a running autorun. The caller
+  # MUST NOT dispatch a main writer for a round that came back closed.
 
   # waiver: deferred local import — each verb loads its flat `bin/` sibling module only when that verb runs
   # waiver: sibling module resolved at runtime via the sys.path.insert above; mypy cannot see that path
   import review_note_ops as note_ops  # type: ignore  # pylint: disable=import-error
+  # waiver: deferred local import — each verb loads its flat `bin/` sibling module only when that verb runs
+  # waiver: sibling module resolved at runtime via the sys.path.insert above; mypy cannot see that path
+  import review_continuation as continuation  # type: ignore  # pylint: disable=import-error
 
   # resolve the file against --repo; an absolute file argument wins over the repo root
   file_path = (Path(args.repo).resolve() / args.file).resolve()
@@ -925,11 +946,14 @@ def cmd_strip_command(args: argparse.Namespace) -> int:
   lf_text, ending = _atomic_io.to_lf(_atomic_io.read_text(file_path))
   stripped = note_ops.strip_open_command(lf_text)
 
-  # write only when a callout came off, so a repeat call is a no-op on disk
+  # a finished command closes the main round it ran in, in the same write
   changed = stripped != lf_text
+  closed = continuation.close_command_round(Path(args.repo).resolve(), file_path, stripped) if changed else None
+
+  # write only when a callout came off, so a repeat call is a no-op on disk
   if changed:
-    _atomic_io.write_text_atomic(file_path, _atomic_io.restore_ending(stripped, ending))
-  print(json.dumps({ "changed": changed }))
+    _atomic_io.write_text_atomic(file_path, _atomic_io.restore_ending(closed or stripped, ending))
+  print(json.dumps({ "changed": changed, "round_closed": closed is not None }))
   return 0
 
 

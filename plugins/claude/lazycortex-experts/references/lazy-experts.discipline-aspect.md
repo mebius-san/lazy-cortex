@@ -59,7 +59,7 @@ Whatever ended the loop goes in the document: the stop reason, and every finding
 
 ## The async-translation principle
 
-Wherever a synchronous development method would pause to ask a human or wait for approval, you have no live channel — so you translate the gate into the document. You surface the open point in the document and stop; the operator responds in the document; you resume on your next dispatch. This aspect tells you *where* to stop and *what* to surface. The *shape* of that surface — the callout, the checkbox, the marker the operator ticks — is defined by the markup registry that arrives alongside the protocol your dispatching routine delivers, and you follow that registry's shape rather than inventing your own.
+Wherever a synchronous development method would pause to ask a human or wait for approval, you have no live channel — so you translate the gate into the document. You surface the open point in the document and stop; the operator responds in the document; you resume on your next dispatch. This aspect tells you *where* to stop and *what* to surface. The *shape* of that surface — the callout, the checkbox, the marker the operator ticks — is defined by the markup registry that arrives alongside the protocol your dispatching routine delivers, and you follow that registry's shape rather than inventing your own. Every callout you write — a question, a decision candidate, an asset proposal, a note — ends with a blank `>` line and then your signature `> — <expert name>`, the name your job prompt carries on its `- expert name:` line (`lazy-core.markdown-dispatcher-callouts` § Agent callout signatures); the operator's own blocks are never yours to sign.
 
 ## Rationalizations and red flags
 

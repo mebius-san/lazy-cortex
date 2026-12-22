@@ -1,7 +1,7 @@
 ---
 chapter_type: faq
 summary: Answers to common questions about vault setup, Iconize, diagram render glue, the vault manifest, plugin updates, and tag pages for lazycortex-obsidian.
-last_regen: 2026-12-20
+last_regen: 2026-12-22
 no_diagram: true
 source_skills:
   - lazy-obsidian.install
@@ -161,9 +161,9 @@ They are personal to each device, so the manifest no longer carries them. `/lazy
 
 ---
 
-## My manifest was captured by an older version and still holds bookmarks. How do I clean it up?
+## My manifest was captured by an older version and still holds bookmarks or recently used icons. How do I clean it up?
 
-Run `/lazy-core.setup` after updating the plugin. It runs the plugin's migration step, which uses the manifest worker's `strip-personal` verb to remove exactly those two entries — the bookmarks and Iconize's recently used icons — from `.obsidian.manifest.json`, leaving every other key, its value, and its order as they were. The step never reads or writes `.obsidian/` itself, so your live bookmarks are untouched. Commit the resulting manifest change so other clones stop receiving the old bookmarks. Until the manifest is cleaned, `/lazy-obsidian.deploy` still ignores the stale entries, so a deploy on a new machine is safe either way.
+Run `/lazy-core.setup` after updating the plugin. It runs the plugin's migration steps, which use the manifest worker's `strip-personal` verb to remove exactly those two entries — the bookmarks and Iconize's recently used icons — from `.obsidian.manifest.json`, leaving every other key, its value, and its order as they were. An earlier release looked for Iconize's recently used list in the wrong place inside its settings, so a manifest it already processed can still carry that list; the later migration step catches that case, and until it runs every icon pick on any device can show up as manifest drift. The steps never read or write `.obsidian/` itself, so your live bookmarks are untouched. Commit the resulting manifest change so other clones stop receiving the old entries. Until the manifest is cleaned, `/lazy-obsidian.deploy` still ignores the stale entries, so a deploy on a new machine is safe either way.
 
 ---
 

@@ -1,7 +1,7 @@
 ---
 chapter_type: block
-summary: Curate wiki nodes via /lazy-wiki.relink or daemon routines — curator classifies/links; tag-curator consolidates axis vocabulary via tag-apply.
-last_regen: 2026-12-10
+summary: "Curate wiki nodes with /lazy-wiki.relink or daemon routines: the curator classifies and links, the tag-curator consolidates tag vocabulary."
+last_regen: 2026-12-22
 diagram_spec:
   anchor: "How the pieces fit together"
   request: "Flow diagram showing /lazy-wiki.relink driving the curation block: (1) relink-plan produces classify[], link[], drop[] lists; (2) curator agent runs classify per node via apply-node; (3) normalize-tags consolidates the tag vocabulary via tag-apply (retag plus dictionary rewrite) — dispatched to the tag-curator agent, once per configured surface; (4) build-index rebuilds topics.md; (5) curator agent runs link per node via apply-node; (6) prune-node drops dangling See-also lines for each path in drop[]; (7) relink-commit commits exactly the paths every writer recorded in a touch ledger (including the tag-values dictionary) plus the scope's index, records the wiki_synced_sha anchor, and leaves unledgered changes out. Show that the curator agent is dispatched twice (classify phase, link phase) and is distinct from the tag-curator agent dispatched for normalize-tags, that prune-node is a deterministic primitive with no agent dispatch, and that the skill owns the single commit."
@@ -15,6 +15,8 @@ surface_sha: 5bd5600f0e14427c932db0327318d3f51a0ac4ce7adc104d8fddf9d56fc88dd4
 # Curation
 
 When you run `/lazy-wiki.relink`, you get a fully curated wiki scope without needing the runtime daemon. Every changed node receives a one-line summary and hierarchical topic tags (so it shows up in the scope's topic index), then a See-also section whose entries are glossed with the target's summary (so an agent can judge relevance without opening the target file). Nodes deleted since the last run have their dangling See-also links dropped from the rest of the scope. The entire process runs synchronously in the current Claude Code session and ends with a single atomic commit.
+
+## What's in this block
 
 Three pieces share this work. `/lazy-wiki.relink` is the orchestrator: it computes what to process, fires the right agent for each node or surface, prunes links to deleted nodes, rebuilds the topic index at the right moment, and makes the commit. `lazy-wiki.curator` is the per-node expert: it reads each changed node in place, applies editorial judgment, and writes the result directly to the file via a deterministic primitive — `apply-node` in a session, `apply-batch` on the daemon — and never hand-edits. `lazy-wiki.tag-curator` is the per-surface expert: once all of a run's node writes land, it looks at a scope's (or the domain-doc tree's) whole tag vocabulary at once, decides which values are synonyms or subtypes of one another, and applies that canon via the deterministic `tag-apply` verb, which retags the surface and rewrites the dictionary — a job the classifying curator no longer does. The three pieces are cleanly separated: the skill owns the index rebuilds, the deletion pruning, and the commit (which carries only what this run's writers recorded in a touch ledger); the curator owns every write to node summaries, tags, and links; the tag-curator owns the vocabulary canon and the advisory dictionary that records it. Both curators write in one language throughout a run — resolved once from `wiki.language` if you set it, falling back to the repo-wide `language` key, then English — so a node's summary, its See-also glosses, and the tag-values dictionary never mix languages inside the same relink; existing prose already in another language is never retranslated on a later pass, only newly-written sections follow the resolved language. A widely known English term (URL, e-mail, API) keeps its English spelling in the curator's prose rather than being translated or replaced by a descriptive phrase, so a question that names the term still finds it in the catalog.
 
@@ -31,7 +33,7 @@ The same curation logic runs autonomously when the runtime daemon is active. On 
 - A file you deleted was linked from other nodes and you want those dangling See-also lines cleaned up in the same run, not left to rot.
 - The daemon is running and you want to understand what it does automatically: classify + link per changed node on each commit, link pruning per deleted node, tag-vocabulary consolidation per surface on its own weekly tick, and a full rescan across every configured scope on the weekly sweep.
 
-## How it fits together
+## How they work together
 
 You invoke `/lazy-wiki.relink [<scope-id>]`. If you omit the scope id, the skill lists the configured scopes and asks you which to process. Scopes are created and edited with `/lazy-wiki.configure` — see the paths and tag axes you set there, and the topics-index path it derived.
 

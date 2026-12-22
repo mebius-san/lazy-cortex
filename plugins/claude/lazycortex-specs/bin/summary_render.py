@@ -684,6 +684,20 @@ def _collect_signal(signals: list[str] | None, fm: str) -> None:
     signals.append(signal)
 
 
+def _empty_buckets() -> dict[str, int]:
+  """
+  Give a fresh set of tally counters.
+
+  Returns:
+    One zero counter for every asset, product and release bucket.
+  """
+  return {
+      _BUCKET_RELEASED: 0, _BUCKET_READY: 0, _BUCKET_IN_PROGRESS: 0,
+      _BUCKET_NOT_STARTED: 0, _BUCKET_CANCELLED: 0, _BUCKET_PRODUCT: 0,
+      _BUCKET_RELEASE_RELEASED: 0, _BUCKET_RELEASE_OPEN: 0, _BUCKET_RELEASE_CANCELLED: 0,
+  }
+
+
 def render_container_stats(container_dir: Path, *, lang: str = LangId.EN, signals: list[str] | None = None) -> str:
   """
   Compute the stats block for a group container from the assets below it.
@@ -727,11 +741,7 @@ def render_container_stats(container_dir: Path, *, lang: str = LangId.EN, signal
     return _render_requests_stats(container_dir, lang)
 
   # every other container is tallied into asset, product and release buckets
-  buckets = {
-      _BUCKET_RELEASED: 0, _BUCKET_READY: 0, _BUCKET_IN_PROGRESS: 0,
-      _BUCKET_NOT_STARTED: 0, _BUCKET_CANCELLED: 0, _BUCKET_PRODUCT: 0,
-      _BUCKET_RELEASE_RELEASED: 0, _BUCKET_RELEASE_OPEN: 0, _BUCKET_RELEASE_CANCELLED: 0,
-  }
+  buckets = _empty_buckets()
   _tally_children(container_dir, buckets, signals = signals)
 
   # a nested product is counted beside the assets, never among them — it has its own ladder,
@@ -779,12 +789,15 @@ def apply_container_stats(note_path: Path,
   Rewrite the `spec:stats` region of a container note from its sibling children.
 
   The region is replaced by the multi-line markdown stats list the container's children produce, with its labels
-  written in the note's own language. The note's `spec_signal` frontmatter key follows the signals of the
-  children it counts.
+  written in the note's own language. The note's `spec_signal` frontmatter key follows what its folder holds: the
+  signals of the children a group note counts, and whether anything in the product waits on the operator for a
+  product's level note.
 
   Notes:
-    - Writes the `spec_signal` key, or removes it when no counted child signals.
-    - A note that declares a `spec_role`, and a note without frontmatter, never gets the key.
+    - Writes the `spec_signal` key, or removes it when nothing signals.
+    - A product's level note, `spec_role: product`, carries `waits-operator` while an asset it counts or a release
+      in its releases folder waits on the operator, and a group note keeps its collection signal.
+    - A catalog note, a status note and a note without frontmatter never get the key.
 
   Args:
     note_path: The container folder-note (e.g. `bugs/bugs.md`).
@@ -818,8 +831,12 @@ def apply_container_stats(note_path: Path,
       text, flags = re.DOTALL,
   )
 
-  # a collection's note carries the signal of what it holds, refreshed with its counts
-  new = _with_signal(new, _collection_signal(signals))
+  # a collection's note carries the signal of what it holds, a product's note whether anything in it waits on the
+  # operator; both are refreshed with the counts
+  if _read_scalar(_frontmatter(new), SpecKey.ROLE) == SpecValue.ROLE_PRODUCT:
+    new = with_product_signal(note_path, new)
+  else:
+    new = _with_signal(new, _collection_signal(signals))
 
   # every stats refresh also re-heals the note's section explainer lines
   new = note_explainers.heal_note_text(note_path, new, products = products, catalog_guidelines = catalog_guidelines)
@@ -833,10 +850,9 @@ def apply_container_stats(note_path: Path,
 
 def _with_signal(text: str, signal: str) -> str:
   """
-  Give a collection's note text with its signal in the frontmatter, or with the signal taken out.
+  Give a collection's or a product's note text with its signal in the frontmatter, or with the signal taken out.
 
-  A note that declares a role, a product's or the catalog's level note, and a note without frontmatter are left
-  as they are.
+  A note with a role other than a product's, and a note without frontmatter, are left as they are.
 
   Args:
     text: The container note's full text.
@@ -845,14 +861,78 @@ def _with_signal(text: str, signal: str) -> str:
   Returns:
     The note text carrying the signal.
   """
-  # guard: a level note answers for its own ladder and never carries a collection's signal
-  if _read_scalar(_frontmatter(text), SpecKey.ROLE) or not spec_frontmatter.block(text)[1]:
+  # guard: a note with a role other than a product's answers for its own ladder and never carries a signal
+  role = _read_scalar(_frontmatter(text), SpecKey.ROLE)
+  if (role and role != SpecValue.ROLE_PRODUCT) or not spec_frontmatter.block(text)[1]:
     return text
 
   # a signal is written in place; no signal leaves no key behind
   if signal:
     return spec_frontmatter.set_scalar(text, ContainerSignal.KEY, signal)
   return spec_frontmatter.drop_key(text, ContainerSignal.KEY)
+
+
+def product_signal(product_dir: Path) -> str:
+  """
+  Read the signal a product's level note carries from the assets and releases it holds.
+
+  Every asset the product counts, however deep its group folders lie, and every release in its releases folder,
+  archive included, takes part. A nested product and a cancelled child do not.
+
+  Args:
+    product_dir: The product's root folder.
+
+  Returns:
+    `waits-operator` when an asset the product counts or a release in its releases folder waits on the operator;
+    the empty string otherwise.
+  """
+
+  # Domain(spec.notes):
+  # # A product shows that it waits on the operator
+  # A product's folder turns the waiting colour while anything inside it waits on the operator, so the tree tells
+  # which product needs a look without opening its folders. Every asset the product counts takes part, however deep
+  # its folders lie, and so does every release, archived ones included. A nested product answers for its own
+  # assets, and a cancelled asset takes no part. No other signal reaches a product: a stopped asset, work under
+  # way or a ready asset leaves the product its own colour.
+
+  # the product's own assets, read through its group folders
+  signals: list[str] = []
+  _tally_children(product_dir, _empty_buckets(), signals = signals)
+
+  # the releases folder is closed to the walk from above, so its releases are read on their own
+  releases = product_dir / ReleaseKey.FOLDER
+  if releases.is_dir():
+    _tally_children(releases, _empty_buckets(), signals = signals)
+
+  # only a child waiting on the operator lifts the product
+  return ContainerSignal.WAITS_OPERATOR if ContainerSignal.WAITS_OPERATOR in signals else _NO_SIGNAL
+
+
+def with_product_signal(note_path: Path, text: str) -> str:
+  """
+  Give a product's level note text with its signal set or taken out.
+
+  A note with a role other than a product's is returned as it is.
+
+  Guarantees:
+    - Only the `spec_signal` key of the note's frontmatter is set or taken out; every other byte of the text keeps
+      its place.
+    - A note without frontmatter is returned unchanged.
+
+  Args:
+    note_path: The product's level note.
+    text: The note's full text.
+
+  Returns:
+    The note text carrying the product's signal, or without the key when nothing waits; a note without frontmatter
+    is returned as it is.
+  """
+
+  # Contract:
+  # Only the `spec_signal` key of the note's frontmatter is set or taken out; every other byte of the text MUST
+  # stay as it is. A note without frontmatter MUST be returned unchanged.
+
+  return _with_signal(text, product_signal(note_path.parent))
 
 
 def parent_container_note(asset_dir: Path) -> Path | None:

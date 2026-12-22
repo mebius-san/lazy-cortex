@@ -1,7 +1,7 @@
 ---
 chapter_type: walkthrough
 summary: "Bootstrap the per-repo runtime daemon, then recover it with /lazy-runtime.recover from any of its halt reasons."
-last_regen: 2026-12-20
+last_regen: 2026-12-22
 diagram_spec:
   - anchor: "Install and daemon setup"
     request: "Sequence diagram: User runs /lazy-core.install, which writes .claude/bin/lazy.runtime.sh + lazy.settings.json[experts] + flat daemon and routines sections with daemon.enabled false and never touches the daemon; then runs /lazy-core.daemon-setup, answers yes to enabling the daemon and to driving it from this checkout, and the skill installs the supervisor unit."
@@ -16,16 +16,16 @@ source_skills:
   - lazy-core.install
   - lazy-core.daemon-setup
   - lazy-runtime.recover
-source_sha: aba943eba2390adadf328d9e1a85eb47cd0e1f8e
-surface_sha: 32a60c52ecc954cf0bc56e3f4dbba6dd27280ac382d8924cfbd772360e28f115
+source_sha: 99de2a74d8f738e58a241171c7f6a03ad84bb75c
+surface_sha: 6336d6c3c9a89ef820caa5d1c2410465f7836d65371f516eda63703bde8452d8
 ---
 # How do I bootstrap the runtime daemon and recover it if it halts?
 
-The expert runtime gives you a serial, per-repo daemon that drains a job queue and runs registered plugin routines. Getting from zero to a daemon that runs in the background is a short journey: install the runtime layer, enable the daemon and its supervisor, confirm every registered expert is actually launchable, confirm the daemon is polling, then know how to unblock it if it halts — from a dirty working tree, a failed remote sync, a local git failure, a rebase git refuses to start, a repeating bot commit, two checkouts sharing one inbox, a routine config gone invalid, a settings value a routine's own CLI rejects, a closed subscription rate-limit window or a provider refusing requests, or a job barred from committing that committed on your checkout anyway.
+The expert runtime gives you a serial, per-repo daemon that drains a job queue and runs registered plugin routines. Getting from zero to a daemon that runs in the background is a short journey: install the runtime layer, enable the daemon and its supervisor, confirm every registered expert is actually launchable, confirm the daemon is polling, then know how to unblock it if it halts — from a dirty working tree, a failed remote sync, a local git failure, a rebase git refuses to start, a repeating bot commit, two checkouts sharing one inbox, a routine config gone invalid, a settings value a routine's own CLI rejects, a provider refusing requests or a network outage a pause can cure, or a job barred from committing that committed on your checkout anyway.
 
 ## Outcome
 
-After completing this walkthrough you have a running runtime daemon that polls for expert jobs and registered routines on a regular interval, confidence that its registered experts will actually launch when a routine dispatches them, and a working recovery path for every halt reason the daemon can raise.
+After completing this walkthrough you have a running runtime daemon that polls for expert jobs and registered routines on a regular interval, confidence that its registered experts will actually launch when a routine dispatches them, and a working recovery path for every halt reason the daemon can raise, plus a way to release a queue the rate-limit flag defers without any halt.
 
 ## What you need
 
@@ -106,7 +106,7 @@ The daemon halts on one of twelve named reasons and writes a `daemon_halted` blo
 /lazy-runtime.recover
 ```
 
-If the daemon is not halted, the skill says so and changes nothing. Otherwise it reads the halt context and shows you `triggered_by` (which routine or `lazy-expert.pump` caused the halt), `expert` + `job_id` (when the halt came from inside an expert job), and `reason` (the halt family).
+If the daemon is not halted, the skill says so and skips straight to the resume step, which still removes any live rate-limit flag records the daemon's pump is deferring jobs on (see **Deferred queue without a halt** below). Otherwise it reads the halt context and shows you `triggered_by` (which routine or `lazy-expert.pump` caused the halt), `expert` + `job_id` (when the halt came from inside an expert job), and `reason` (the halt family).
 
 **Working-tree halt (`uncommitted_changes`)** — a routine or expert left uncommitted changes behind. The skill also shows `dirty_paths` (the captured `git status --porcelain` output) and asks how to clean up before resuming:
 
@@ -131,10 +131,12 @@ If the daemon is not halted, the skill says so and changes nothing. Otherwise it
 
 **Config-violation halt (`config_violation`)** — a routine's tick exited with output the daemon read as a rejected settings invariant, typically raised by the same plugin's own CLI the routine drives. The daemon escalates this to a halt because a setting a CLI rejects once will keep being rejected on every future tick. The skill shows you the rejection text from the routine's own incident; fix whatever it names — since the rejection comes from the owning plugin, the setting at fault often lives wherever that plugin reads its own config, not necessarily in the routine entry itself. Re-run the routine's command by hand to confirm the fix, then confirm **resume**.
 
-**Rate-limit halt (`rate_limit`)** — the daemon paused because requests are being throttled, and it came in one of two variants. Nothing is broken in either and no git repair is needed; the daemon lifts the halt itself at `resets_at` (the epoch second the skill shows you). What differs is what an early **resume** does:
+**Rate-limit halt (`rate_limit`)** — the daemon paused because requests are being throttled or failing in a way a pause can cure. Nothing is broken and no git repair is needed; the daemon lifts the halt itself at `resets_at` (the epoch second the skill shows you). A closed subscription window is not one of the causes — it never halts the daemon (see the next paragraph). Resuming early also deletes the live host-local rate-limit flag records the daemon's pump reads, so the queue is no longer deferred. The halt comes in two variants, and they differ in what an early **resume** does:
 
-- **Subscription window closed** — the host-local subscription rate-limit window closed, and the daemon paused rather than burn a spawn against it. Confirm **resume** only if you want the queue moving again before the window reopens; the pump's pre-spawn check still refuses to spawn while the shared rate-limit flag holds a live record, so resuming early burns no tokens.
-- **Provider refusal** — the halt detail reads `provider <name> refused requests (429)`. The host-local flag holds no record for this one, so the pre-spawn check does not protect you: the provider of the expert named in the halt refused the requests of the job named in it, the job is back in the queue with its attempt unspent, and the daemon lifts the halt itself half an hour after the refusal. Resuming early re-spawns that job against the same provider at once, and a provider that still refuses halts the daemon again. Prefer to wait unless you know the provider has recovered.
+- **Provider refusal** — the halt detail reads `provider <name> refused requests (429)`. The host-local flag holds no record for this one, so nothing protects you from a re-spawn: the provider of the expert named in the halt refused the requests of the job named in it, the job is back in the queue with its attempt unspent, and the daemon lifts the halt itself half an hour after the refusal. Resuming early re-spawns that job against the same provider at once, and a provider that still refuses halts the daemon again. Prefer to wait unless you know the provider has recovered.
+- **Transient outage** — the halt detail reads `transient outage (<cause>)`. The run of the named job failed on the network or on a provider error that a pause can cure, and the job is back in the queue with its attempt unspent. The daemon lifts the halt itself five minutes after the first such failure and thirty minutes after a repeated one. Resuming early re-spawns that job at once, and the same outage halts the daemon again for thirty minutes.
+
+**Deferred queue without a halt** — a closed subscription rate-limit window never halts the daemon. While the host-local flag under `${XDG_CACHE_HOME:-$HOME/.cache}/lazycortex/rate-limit/` holds a live record, the pump simply defers every expert job, and the daemon stays up. If jobs stay deferred after you reset the subscription limit, run `/lazy-runtime.recover` even though the daemon is not halted: the resume step deletes the live records the pump reads (those of the account the daemon spends under, and those carrying no account), and deferred jobs start on the next pump tick. If the limit was not really reset, the next job raises the flag again and the queue defers again. A halt of any reason other than `rate_limit` leaves the flag alone.
 
 **Forbidden-commit halt (`forbidden_commit`)** — a job dispatched with committing barred nevertheless committed on this checkout under its expert's own identity. The job was closed as failed and its transcript kept in `.experts/.jobs/<expert>/<job_id>/transcript.jsonl`. The skill lists the commits (each with its full hash), the commit the checkout stood at when the first job was claimed, and every job involved. Nothing was reverted, and the daemon publishes nothing until you resume — the commits are local only. Inspect each with `git show --stat <hash>`, then keep the commits or undo them yourself (`git revert <hash>`, or `git reset` while they are unpublished). Before resuming, find out why the expert committed (its protocol, or a sub-skill it ran), or the next such job halts the same way. Resuming releases the publish hold for exactly the jobs the halt listed; a job found later raises the halt again. This halt never clears itself, and it returns after any other halt is lifted until it is resumed.
 
@@ -158,7 +160,7 @@ If your `daemon.git` block sets `remote_sync: "pull_push"` and you also want aut
 
 If you enabled the metrics endpoint in `/lazy-core.daemon-setup`, the daemon exposes runtime health (routine ticks, errors, tokens, queue depth) on the allocated loopback port for a Prometheus-compatible scraper — nothing further to do here, it runs alongside job draining with no separate startup step. If another daemon on the same host already holds that port, this daemon does not crash-loop over it — it records a `metrics_port_conflict` incident naming the current holder and keeps draining jobs with metrics simply unavailable until the port frees up or you re-run `/lazy-core.daemon-setup` to pick a fresh one.
 
-Most halt reasons are expected operational events, not errors in the daemon itself — a rate-limit window closing is normal subscription throttling, and it clears itself. When `uncommitted_changes` fires often from a particular routine, that routine's output logic is leaving dirt behind — investigate there, not in the daemon.
+Most halt reasons are expected operational events, not errors in the daemon itself — a rate-limit halt from a provider refusal or a transient outage clears itself at `resets_at`, and a closed subscription window only defers the queue without halting the daemon. When `uncommitted_changes` fires often from a particular routine, that routine's output logic is leaving dirt behind — investigate there, not in the daemon.
 
 ## How setup and recovery connect
 

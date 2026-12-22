@@ -85,7 +85,9 @@ class ValidationVerdictKind(StrEnum):
 # ----------------------------------------------------------------------------------------
 class ContinuationKind(StrEnum):
   """
-  Moves of the review loop the postman makes itself after an expert job finishes.
+  Moves of the review loop the postman makes itself on a wake.
+
+  The wake follows a finished expert job, an operator gesture or the entry of a review.
 
   A move is mechanical when it follows from the review class configuration and the note's frontmatter keys alone and
   the operator entered no text of their own; every other case is left to the coordinator.
@@ -96,6 +98,14 @@ class ContinuationKind(StrEnum):
     AUTORUN_APPROVE: The last main writer finished under autorun and the document is approved automatically.
     CLEAN_FINALIZE: The validators finished clean and the document is finalized.
     CLEAN_STOP: The validators finished clean and autorun stops.
+    APPROVE: The operator ticked approve and the next phase was entered.
+    APPROVE_AUTORUN: The operator ticked approve-autorun and the run began.
+    APPROVE_SKIP_VALIDATION: The operator ticked approve-skip-validation and the validators were passed.
+    SEND_BACK: The operator ticked send-back items and the cycle closed without approval.
+    CLEAR_MULTI_TICKS: The operator ticked contradicting options and the ticks were cleared.
+    WRITER_ANSWER: The operator answered a writer's callout and the writer was asked again.
+    ENTRY_WRITER: A fresh start opened the review with its first writer.
+    ENTRY_OPERATOR: A fresh submit opened the review on the operator's turn.
   """
 
   NEXT_MAIN = "next-main"
@@ -103,12 +113,20 @@ class ContinuationKind(StrEnum):
   AUTORUN_APPROVE = "autorun-approve"
   CLEAN_FINALIZE = "clean-finalize"
   CLEAN_STOP = "clean-stop"
+  APPROVE = "approve"
+  APPROVE_AUTORUN = "approve-autorun"
+  APPROVE_SKIP_VALIDATION = "approve-skip-validation"
+  SEND_BACK = "send-back"
+  CLEAR_MULTI_TICKS = "clear-multi-ticks"
+  WRITER_ANSWER = "writer-answer"
+  ENTRY_WRITER = "entry-writer"
+  ENTRY_OPERATOR = "entry-operator"
 
 
 # ----------------------------------------------------------------------------------------
 class HandoverKind(StrEnum):
   """
-  Stable reasons a finished job is left to the coordinator instead of a mechanical continuation.
+  Stable reasons a wake is left to the coordinator instead of a mechanical continuation.
 
   The values are stable identifiers: they are never reworded once published.
 
@@ -139,6 +157,15 @@ class HandoverKind(StrEnum):
     DISPATCH_REFUSED: The next writer's dispatch was refused.
     FINALIZE_REFUSED: The finalize was refused.
     FINALIZE_UNCOMMITTED: The finalize wrote the document but could not commit it.
+    UNSIGNED_CALLOUT: An agent callout of the document carries no author signature.
+    COORDINATOR_QUESTION: The operator answered a callout no writer of the class signed.
+    TEXT_OUTSIDE_WRITER_BLOCK: The operator changed text outside the callouts of the class's writers.
+    REVIEW_KEYS_CHANGED: The review's own frontmatter keys changed since its last own commit.
+    MIXED_GESTURES: The operator's gestures call for more than one move.
+    WRITER_IN_FLIGHT: A writer's job on the document is still in flight.
+    VALIDATOR_CONDITION: A validator the approve would ask carries a condition of its own.
+    FOLD_FAILED: The edit markers could not be folded.
+    ENTRY_NOT_FRESH: The review entry resumes a cycle or is not fully seeded.
     ERROR: Any other failure.
   """
 
@@ -168,6 +195,15 @@ class HandoverKind(StrEnum):
   DISPATCH_REFUSED = "dispatch-refused"
   FINALIZE_REFUSED = "finalize-refused"
   FINALIZE_UNCOMMITTED = "finalize-uncommitted"
+  UNSIGNED_CALLOUT = "unsigned-callout"
+  COORDINATOR_QUESTION = "coordinator-question"
+  TEXT_OUTSIDE_WRITER_BLOCK = "text-outside-writer-block"
+  REVIEW_KEYS_CHANGED = "review-keys-changed"
+  MIXED_GESTURES = "mixed-gestures"
+  WRITER_IN_FLIGHT = "writer-in-flight"
+  VALIDATOR_CONDITION = "validator-condition"
+  FOLD_FAILED = "fold-failed"
+  ENTRY_NOT_FRESH = "entry-not-fresh"
   ERROR = "error"
 
 
@@ -207,6 +243,8 @@ class LockitKey:
   AUTORUN_RUNNING_LINE = "autorun.running-line"
   # The explainer line seeded under the `# History` heading.
   HISTORY_EXPLAINER = "history.explainer"
+  # The `# History` line of a send-back the watch worker made itself; `{count}` is the number of items sent back.
+  HISTORY_SENT_BACK = "history.sent-back"
 
 
 # The autorun cycle cap a review class gets when its config names none.
@@ -306,6 +344,7 @@ class JobMarker:
       fixed, their ids sorted and joined by single spaces.
     RETRIED_SHA: The `LAST_SEEN_SHA` a failed coordinator job was already dispatched again for.
     DISPATCH_SHA: The document's newest commit when its main writer job in flight was dispatched.
+    STALL_SHA: The document's newest commit when the postman last woke its stalled review.
     JOB_DONE: The `PENDING_WAKE` value a landed expert payload raises.
     KIND_COORDINATOR: The `mark-job` CLI token selecting `COORDINATOR_JOB`.
     KIND_WRITER: The `mark-job` CLI token selecting `ACTIVE_JOB`.
@@ -328,6 +367,8 @@ class JobMarker:
   RETRIED_SHA = "retried_sha"
   # The document's newest commit when its main writer job in flight was dispatched.
   DISPATCH_SHA = "dispatch_sha"
+  # The document's newest commit when the postman last woke its stalled review.
+  STALL_SHA = "stall_sha"
   # The `PENDING_WAKE` value a landed expert payload raises.
   JOB_DONE = "job-done"
   # The `mark-job` CLI token selecting `COORDINATOR_JOB`.
@@ -1153,6 +1194,87 @@ class ErrorCause:
 
   # A writer logical-error cause (the writer cannot proceed on the section).
   LOGICAL = "logical"
+
+
+# ----------------------------------------------------------------------------------------
+class PluginErrorCause:
+  """
+  Stable `--cause` tokens the review plugin reports to the core error ledger.
+
+  Attributes:
+    CONTINUATION_JOURNAL_UNWRITTEN: The journal of continuation decisions could not be written; the decision went on.
+    CONTINUATION_FAILED: The mechanical continuation after finished jobs raised; the coordinator took the turn.
+    OPERATOR_MOVE_FAILED: The mechanical move after an operator edit raised; the coordinator took the turn.
+    SETTLE_FAILED: The settle offered a wake raised; the coordinator took the turn.
+    DOCUMENT_UNREADABLE: A tracked document could not be read or parsed, so the sanitizer could not judge it.
+    DISPATCH_COMMIT_UNREAD: A main writer was dispatched without the document's newest commit, because its history
+      could not be read.
+    BUNDLE_UNREADABLE: A finished job bundle's files could not be read; the bundle was left for a later pass.
+    BUNDLE_UNUSABLE: A finished job bundle could not be tied to a document; the bundle was stepped over.
+    QUEUE_FOLDER_UNREADABLE: A folder of the job queue could not be listed; its bundles were stepped over.
+  """
+
+  # The journal of continuation decisions could not be written; the decision went on.
+  CONTINUATION_JOURNAL_UNWRITTEN = "continuation-journal-unwritten"
+  # The mechanical continuation after finished jobs raised; the coordinator took the turn.
+  CONTINUATION_FAILED = "continuation-failed"
+  # The mechanical move after an operator edit raised; the coordinator took the turn.
+  OPERATOR_MOVE_FAILED = "operator-move-failed"
+  # The settle offered a wake raised; the coordinator took the turn.
+  SETTLE_FAILED = "settle-failed"
+  # A tracked document could not be read or parsed, so the sanitizer could not judge it.
+  DOCUMENT_UNREADABLE = "document-unreadable"
+  # A main writer was dispatched without the document's newest commit, because its history could not be read.
+  DISPATCH_COMMIT_UNREAD = "dispatch-commit-unread"
+  # A finished job bundle's files could not be read; the bundle was left for a later pass.
+  BUNDLE_UNREADABLE = "job-bundle-unreadable"
+  # A finished job bundle could not be tied to a document; the bundle was stepped over.
+  BUNDLE_UNUSABLE = "job-bundle-unusable"
+  # A folder of the job queue could not be listed; its bundles were stepped over.
+  QUEUE_FOLDER_UNREADABLE = "job-queue-unreadable"
+
+
+# ----------------------------------------------------------------------------------------
+class PluginErrorIncident:
+  """
+  Stable incident-key families the review plugin reports under; a key is `<family>:<subject>`.
+
+  Attributes:
+    CONTINUATION_JOURNAL: The journal of continuation decisions; its one subject is `JOURNAL_SUBJECT`.
+    JOURNAL_SUBJECT: The subject of the one journal incident.
+    CONTINUATION: The mechanical continuation of one document.
+    OPERATOR_MOVE: The mechanical move after an operator edit of one document.
+    SETTLE: The settle of one document's wake.
+    UNREADABLE: One tracked document the sanitizer could not read.
+    DISPATCH_COMMIT: The dispatch commit of one document's main writer.
+    BUNDLE: One finished job bundle whose files could not be read.
+    BUNDLE_UNUSABLE: One finished job bundle that could not be tied to a document.
+    BUNDLE_RESPONSE: One finished job bundle whose answer, results or attachments the landing could not read.
+    QUEUE_FOLDER: One folder of the job queue that could not be listed.
+  """
+
+  # The journal of continuation decisions; its one subject is `JOURNAL_SUBJECT`.
+  CONTINUATION_JOURNAL = "review-journal"
+  # The subject of the one journal incident.
+  JOURNAL_SUBJECT = "continuations"
+  # The mechanical continuation of one document.
+  CONTINUATION = "review-continuation"
+  # The mechanical move after an operator edit of one document.
+  OPERATOR_MOVE = "review-operator-move"
+  # The settle of one document's wake.
+  SETTLE = "review-settle"
+  # One tracked document the sanitizer could not read.
+  UNREADABLE = "review-unreadable"
+  # The dispatch commit of one document's main writer.
+  DISPATCH_COMMIT = "review-dispatch-commit"
+  # One finished job bundle whose files could not be read.
+  BUNDLE = "review-bundle"
+  # One finished job bundle that could not be tied to a document.
+  BUNDLE_UNUSABLE = "review-bundle-unusable"
+  # One finished job bundle whose answer, results or attachments the landing could not read.
+  BUNDLE_RESPONSE = "review-bundle-response"
+  # One folder of the job queue that could not be listed.
+  QUEUE_FOLDER = "review-queue"
 
 
 # ----------------------------------------------------------------------------------------

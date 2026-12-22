@@ -71,6 +71,8 @@ Every step goes through the runner — `chk-html` runs both phases with the cano
 | `tag-wrap` | A wrapped opening tag that would fit the line limit on one line; a wrapped opening tag whose first attribute is not on the line of the tag name; a continuation line of an opening tag not aligned under the first attribute; a closing `>` alone on its line. | no |
 | `block-comment` | A block that follows a blank line and does not start with a purpose comment — a `waiver:` line is not one; a comment run whose first line is neither a marker nor part of a knowledge block and starts with a capital letter. | no |
 | `comment-placement` | A comment that shares its line with markup or CSS. | no |
+| `comment-markup` | A run of exactly two backticks in a comment, in any comment syntax. | no |
+| `spec-link` | A path to a `.md` file under one of the directories `spec_link_paths` lists, in a comment of any syntax; the `<path>#D-NNN` token on the line of a `Decision:` marker passes. | no |
 | `marker-clause` | A marker with nothing after its colon; a `limit:` clause without a comma between the ceiling and the upgrade path; a `Decision:` thesis without a dash (`—` or `-`) between the choice and the reason; a `guard:` comment whose next non-comment line is not an `{% if %}` or `{% elif %}`; a `Contract:` line that carries text after the colon, or one with no text below it; a `Domain(…):` whose group has fewer than two segments, or a segment that is not lowercase letters, digits and hyphens, or whose first text line is not a `# Title`; a `Domain(unfiled):` block; a `Contract:` or `Domain(…):` block not separated by a blank line from what stands above and below it. | no |
 | `tool-directive` | The text `djlint:off` or `djlint:on`, in any letter case, anywhere in the file: in a comment of any syntax, in a `{% comment %}` block, in a template expression. | no |
 | `comment-kind` | An HTML comment in a file that holds template tags. | yes |
@@ -96,6 +98,10 @@ Every step goes through the runner — `chk-html` runs both phases with the cano
 | `css-duplicate-property` | A property declared twice in one rule. | yes |
 
 The content of `<script>`, `<pre>` and `<textarea>` is not checked by `hcf`.
+
+The comment-markup rule reads comments only. In visible text and in attribute values a run of two backticks can be content the page shows, so `hcf` never judges it there; a triple-backtick fence in a comment passes.
+
+The spec-link rule is opt-in. `hcf`'s `spec-link` check reads the `hcf` setting `spec_link_paths`, a list of the project's spec directories such as `["docs/specs/"]`, printed by `"${LAZYCORTEX_PYTHON:-python3}" <html-cli> config-get hcf --key spec_link_paths`; absent or empty, the check is off, and nothing is assumed by default. It reports every path to a `.md` file under one of those directories that appears in a comment of any syntax, one finding per path. A directory matches as the whole start of the path, with or without its trailing slash, and a leading `./` on either side is ignored. Visible text, attribute values and template expressions are never scanned. The `<path>#D-NNN` token on the line of a `Decision:` marker passes. A mention of a spec in words, without a path, stays the review phase's call.
 
 ## Guideline review phase
 
@@ -154,11 +160,13 @@ The runner reads the optional `[html.hcf]` table of the `project.toml` nearest t
 exclude = ["vendor/**", "docs/export/**"]
 allowed_languages = ["english"]
 max_line_length = 117
+spec_link_paths = ["docs/specs/"]
 ```
 
 - `exclude` — path globs, relative to the project root, of files neither phase reads. Default: none. Files git ignores, `node_modules/`, `.venv/`, `vendor/`, `.obsidian/` and `*.min.css` are always left out.
 - `allowed_languages` — languages whose letters the `language` check accepts, by name (`english`, `russian`, `greek`, …). Default: `["english"]`.
 - `max_line_length` — the limit of `line-length`. Default: 117.
+- `spec_link_paths` — the project's spec directories, relative to the project root, whose `.md` files no comment may name (`spec-link`). Default: none, which turns the check off.
 
 ## Project runner (`html.check_cmd`)
 
@@ -179,6 +187,6 @@ A repo that ships its own check aggregator declares it once, so every agent and 
 
 ## Never disable or relax a check without explicit approval (MANDATORY)
 
-Switching a check off instead of fixing what it reports is a serious violation. Without the operator's explicit approval, given for that exact change in the current conversation, nothing is added or changed that suppresses or weakens the pipeline: an `exclude` entry, an extra allowed language, a raised line limit, a djLint config file in the project, a tool directive in a file. A waiver comment needs the same approval when the markup could be fixed instead.
+Switching a check off instead of fixing what it reports is a serious violation. Without the operator's explicit approval, given for that exact change in the current conversation, nothing is added or changed that suppresses or weakens the pipeline: an `exclude` entry, an extra allowed language, a raised line limit, a spec directory taken out of `spec_link_paths`, a djLint config file in the project, a tool directive in a file. A waiver comment needs the same approval when the markup could be fixed instead.
 
 When a check complains: fix the markup. When the markup is right and the check is wrong, propose a narrow waiver and ask.

@@ -18,9 +18,9 @@ source_skills:
   - data_review.py
   - data_changed_files.py
   - lazy-data.check-style
-last_regen: 2026-12-17
-source_sha: 2e6d1457436e5b7cc1b2dabf08704bba7d84bc6c
-surface_sha: aba68711c4bccd7bf5792811e9481029d7048d67ad54707e4597ddc2e58d5cfa
+last_regen: 2026-12-22
+source_sha: 455b05ac2ad5caf825c85f4638b53b17ec9ffd23
+surface_sha: 8ab994e6259ffacc8fb04e1d91bb75f2d9c47b24f674df969460ee2c4fc12ded
 ---
 
 # Checkers
@@ -37,7 +37,7 @@ Data files drift quietly because the program that reads them forgives almost eve
 - duplicate keys in JSON-family objects;
 - layout for every format: indentation, line length (in a JSON, JSONC or JSON Lines file a line that holds one string value and nothing else, with an optional key and comma, is accepted at any length because those formats cannot wrap a string; JSON5 has no such exception), blank lines, trailing whitespace and the final newline, JSON object and array layout, TOML `=` spacing and table-header spacing, trailing commas in JSONC and JSON5;
 - the text `yamllint disable` anywhere in a data file;
-- comments, for the formats that have them (YAML, TOML, JSONC, JSON5): block comments, comment placement, marker and knowledge-block clauses, and the language of comment text.
+- comments, for the formats that have them (YAML, TOML, JSONC, JSON5): block comments, comment placement, marker and knowledge-block clauses, the language of comment text, `[comment-markup]` (two backticks in a row on a comment line, since inline code in a comment takes a single backtick; a fence of three backticks is allowed, and keys and string values are never read) and `[spec-link]` (a comment that names a spec file by its `.md` path, because the path goes stale when the spec moves; the one allowed pointer is a path followed by `#D-NNN` on the line of a `Decision:` marker comment). `[spec-link]` is off until the project lists its spec directories in the `spec_link_paths` setting. Neither of the two can be waived.
 
 JSON and JSON Lines carry no comments, so they get none of the comment checks. The summary line is the only signal of `dcf` findings; their count never changes its exit status, so the phases after it still run. It exits 1 only when the single file it was given cannot be read or parsed.
 
@@ -67,7 +67,7 @@ Never run yamllint by hand. Its own defaults are a different rule set, it would 
 
 **Waivers.** A finding is silenced by a `waiver: <reason>` comment on the line directly above the line the finding names, in the comment syntax of the format. Within `dcf` only `duplicate-key`, `trailing-comma` and `language` can be waived; every other `dcf` check has no legitimate exception. Every yamllint finding can be waived, except the `[parse]` finding for a YAML file that cannot be read as UTF-8 text. JSON and JSON Lines have no comments, so nothing in them can be waived. The reason must make the data right as written, not explain why the fix was skipped.
 
-**Configuration.** Both phases read the optional `[data.dcf]` table of the `project.toml` nearest to each path, so every path is checked under its own settings. It holds three keys, each optional with a default: `exclude` (globs of files neither phase reads from a directory it walks; default none, but `/lazy-data.install` writes `["tests/**"]` so your test fixtures stay out), `allowed_languages` (default English only) and `max_line_length` (default 117). `/lazy-data.install` seeds the table with the defaults. A file named explicitly on the command line is still checked even when an `exclude` glob matches it. Some places are never walked: `node_modules/`, `.venv/`, `vendor/`, `.obsidian/`, `.vscode/`, `.idea/`, the LazyCortex service folders `.state/`, `.runtime/`, `.experts/` and `.logs/`, `.git/` and every file git ignores. Your `exclude` globs add to that list and never bring any of it back. The review phase reads no settings.
+**Configuration.** Both phases read the optional `[data.dcf]` table of the `project.toml` nearest to each path, so every path is checked under its own settings. It holds four keys, each optional with a default: `exclude` (globs of files neither phase reads from a directory it walks; default none, but `/lazy-data.install` writes `["tests/**"]` so your test fixtures stay out), `allowed_languages` (default English only), `max_line_length` (default 117) and `spec_link_paths` (the project's spec directories whose `.md` files a comment may not name by path; default empty, which keeps the `spec-link` check off). `/lazy-data.install` seeds the table with the defaults. A file named explicitly on the command line is still checked even when an `exclude` glob matches it. Some places are never walked: `node_modules/`, `.venv/`, `vendor/`, `.obsidian/`, `.vscode/`, `.idea/`, the LazyCortex service folders `.state/`, `.runtime/`, `.experts/` and `.logs/`, `.git/` and every file git ignores. Your `exclude` globs add to that list and never bring any of it back. The review phase reads no settings.
 
 **Never switch a check off to make it pass.** Adding an `exclude` entry, an extra allowed language, a raised line limit, a project yamllint configuration, a tool directive in a file, or a waiver where the data could be fixed instead needs your explicit approval for that exact change. When a check complains, fix the data. When the data is right and the check is wrong, propose a narrow waiver and ask. The reviewer flags a diff that weakens the pipeline, and `/lazy-data.check-style` never changes the `[data.dcf]` settings itself.
 

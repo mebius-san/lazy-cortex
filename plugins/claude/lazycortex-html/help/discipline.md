@@ -12,9 +12,9 @@ source_skills:
   - lazy-html.guidelines-index
   - lazy-html.markup-guidelines
   - lazy-html.style
-last_regen: 2026-12-17
-source_sha: f868c71810e559dea3f7a0f6641eeb445aa13e5e
-surface_sha: 95ae6f194c7f6f2c322c5ff7cb2a597af73b1b657e9cfab00e6fb487bb8caa70
+last_regen: 2026-12-22
+source_sha: 455b05ac2ad5caf825c85f4638b53b17ec9ffd23
+surface_sha: 9821968c11ceeb83588728abfdf1ff66c86d953112c1abefb96d38af90c36dd0
 ---
 # Markup discipline: one canon for pages, templates and CSS
 
@@ -40,6 +40,7 @@ The block has two layers. Two short rules carry the reminders Claude breaks most
 **`lazy-html.comments` (rule).** Loads on the same files and covers everything about comments:
 
 - which syntax a file takes: `{# … #}` in a template, `<!-- … -->` in a plain page, `/* … */` in CSS;
+- the basics every comment follows: it stands on lines of its own, it is in English, inline code in it is wrapped in a single backtick (never a run of two), and it never names a spec file by its path, so it states the rule instead;
 - the purpose comment every block after a blank line starts with;
 - the markers `TODO:`, `TMP:`, `DBG:`, `ref:`, `guard:`, `opt:`, `limit:`, `Decision:` and `waiver:`, each of which needs a clause after the colon;
 - how a waiver is placed and how far it reaches;
@@ -63,14 +64,14 @@ Each rule is marked with the check that enforces it, or flagged as judged in rev
 - custom-property naming by category (`--color-…`, `--space-…`, `--font-…`, `--radius-…`, `--shadow-…`, `--layer-…`, `--duration-…`);
 - the rules of use for `!important`, duplicate properties, selector depth (also inside `:is()`, `:not()`, `:where()` and `:has()`) and vendor prefixes.
 
-**`lazy-html.comment-guidelines` (reference).** The long form of the comments rule: every marker with its meaning, the waiver mechanism, and the exact format of `Domain(…):` and `Contract:` blocks with examples in each comment syntax.
+**`lazy-html.comment-guidelines` (reference).** The long form of the comments rule: every marker with its meaning, the waiver mechanism, the exact format of `Domain(…):` and `Contract:` blocks with examples in each comment syntax, and two rules about what a comment may contain: inline code is wrapped in a single backtick, never a run of two, and a comment never names a spec file by its path.
 
 **`lazy-html.checking-guidelines` (reference).** How the markup checker behaves:
 
-- the two phases, `hcf` and `djl`, and every check of `hcf`, with a note on which ones accept a waiver;
+- the two phases, `hcf` and `djl`, and every check of `hcf`, with a note on which ones accept a waiver. Two of those checks concern comment content: `comment-markup` reports a run of exactly two backticks in a comment, and `spec-link` reports a path to a `.md` file under one of your spec directories in a comment. Neither accepts a waiver. A mention of a spec in words, without a path, is left to the review phase, and the one allowed link is the `<path>#D-NNN` token on the line of a `Decision:` marker;
 - how the output reads: one line per finding, a summary line per phase, and the exit status of each phase;
 - the verification order and the guideline review phase, including what the review judges;
-- the djLint rule set the canon uses, waivers, the optional `[html.hcf]` table of `project.toml` (`exclude`, `allowed_languages`, `max_line_length`) and the optional `html.check_cmd` project-runner setting.
+- the djLint rule set the canon uses, waivers, the optional `[html.hcf]` table of `project.toml` (`exclude`, `allowed_languages`, `max_line_length` and `spec_link_paths`) and the optional `html.check_cmd` project-runner setting.
 
 **`lazy-html.guidelines-index` (reference).** The entry point. It says which file to read for which job: markup and comment guidelines for pages and templates, CSS and comment guidelines for stylesheets, the checking guidelines for running checks. It also states the boundaries below.
 
@@ -94,6 +95,8 @@ The style rule fixes when each check runs, so that scope matches the moment of t
 3. **The guideline review:** `bash ./cli/chk-html review`, covered below.
 4. **The final gate:** once, when all work is finished and nothing is left open (the implementation is complete, the review has run as many rounds as the rule of the session or the job calls for, and every fix is done), the whole-project run again. It never follows a single task, a single fix or one review round. Claude reads its full output rather than a filtered view. Green means exit 0 and a `Success` summary line from every phase, because the `hcf` phase reports its findings in the summary line, not in its exit status.
 
+The `spec-link` check is opt-in. It runs only when `spec_link_paths` lists your spec directories (for example `docs/specs/`); with the key absent or empty it is off, and nothing is assumed by default.
+
 A project that ships its own check aggregator can declare it through the `html.check_cmd` setting. That command then replaces `chk-html` at every step above, the review included; the order stays the same.
 
 ### The guideline review
@@ -115,8 +118,9 @@ A few rules in the canon bind Claude's behaviour, and no tool run can see them:
 - `chk-html` is always run with `-q`: `bash ./cli/chk-html all -q`.
 - When Claude tells you how to run the checks, it names only the project's runner: no alternatives, no optional variants.
 - djLint is never run by hand, because its own defaults are a different rule set and ignore waivers.
-- No check is disabled or relaxed without your explicit approval for that exact change. That covers an `exclude` entry, an extra allowed language, a raised line limit, a djLint config file in the project and a tool directive. When the markup is right and the check is wrong, Claude proposes a narrow waiver and asks.
+- No check is disabled or relaxed without your explicit approval for that exact change. That covers an `exclude` entry, an extra allowed language, a raised line limit, a spec directory taken out of `spec_link_paths`, a djLint config file in the project and a tool directive. Removing a spec directory from `spec_link_paths` counts as relaxing a check, because it silences `spec-link` for that directory. When the markup is right and the check is wrong, Claude proposes a narrow waiver and asks.
 - A waiver comment is the only exemption mechanism. Tool directives such as `djlint:off` are not used.
+- Checks that never accept a waiver include indentation, line length, blank lines, whitespace, purpose comments, marker clauses, `comment-markup` (double backticks) and `spec-link` (spec paths in comments). The markup has to change instead.
 - Marker comments already in a file are never removed, reworded or moved without your approval.
 - Claude never writes a `Domain(…):` block by hand. It dispatches `lazy-html.domain-writer`, and for a `Contract:` block `lazy-html.contract-writer`.
 

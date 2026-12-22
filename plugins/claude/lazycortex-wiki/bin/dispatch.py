@@ -124,6 +124,22 @@ class CoreDispatch:
     INCIDENT_DOCTOR_MIRROR_PREFIX: Prefix of that report's incident key, followed by the audited scope.
     CAUSE_DOCTOR_DOMAINS_FAILED: Stable cause reported while a doctor run's repo-level domain audit fails.
     INCIDENT_DOCTOR_DOMAINS: The one incident key that report folds under.
+    CAUSE_LINK_FINGERPRINT_UNWRITTEN: Stable cause reported while the input fingerprint of a landed link node cannot
+      be recorded.
+    INCIDENT_LINK_FINGERPRINT_PREFIX: Prefix of that report's incident key, followed by the scope of the node.
+    CAUSE_STRUCTURE_NAME_SKIPPED: Stable cause reported while a structure resolution leaves out tracked files whose
+      names are not valid UTF-8.
+    INCIDENT_STRUCTURE_NAMES: The one incident key that report folds under.
+    CAUSE_TERMS_NAME_SKIPPED: Stable cause reported while a terms-write call leaves out documents of its scope whose
+      names are not valid UTF-8.
+    INCIDENT_TERMS_NAMES_PREFIX: Prefix of that report's incident key, followed by the terms scope id.
+    CAUSE_LINK_RECALL_FAILED: Stable cause reported at info severity while a link dispatch cannot pre-compute a
+      node's shortlist.
+    INCIDENT_LINK_RECALL_PREFIX: Prefix of that report's incident key, followed by the scope of the node.
+    CAUSE_RELINK_STATUS_UNREAD: Stable cause reported while a relink commit cannot read the working tree's status.
+    INCIDENT_RELINK_STATUS: The one incident key that report folds under.
+    SEVERITY_WARN: Severity wire value of a failure the work went on past.
+    SEVERITY_INFO: Severity wire value of a failure the runtime still handles itself.
   """
 
   # Contract:
@@ -211,7 +227,12 @@ class CoreDispatch:
   _ARG_DETAIL         = "--detail"
   _ARG_RESOLVE        = "--resolve"
   _KIND_PLUGIN_ERROR  = "plugin_error"
-  _SEVERITY_WARN      = "warn"
+
+  # Severities a report may carry: `warn` for a failure the work went on past, `info` for one the runtime still
+  # handles itself.
+  SEVERITY_WARN = "warn"
+  SEVERITY_INFO = "info"
+
   # Seconds one `error-record` call may take before the report is dropped.
   # limit: a fixed ceiling for every ledger call, ample for one journal append; make it a setting if a slow host
   # needs more
@@ -297,6 +318,31 @@ class CoreDispatch:
   # under: the audit covers the repository's domain tree as a whole.
   CAUSE_DOCTOR_DOMAINS_FAILED = "doctor-domains-failed"
   INCIDENT_DOCTOR_DOMAINS     = "wiki-doctor:domains"
+
+  # Stable cause a landed link node reports while its input fingerprint cannot be recorded, and the incident-key
+  # prefix it folds under, followed by the scope of the node.
+  CAUSE_LINK_FINGERPRINT_UNWRITTEN = "link-fingerprint-unwritten"
+  INCIDENT_LINK_FINGERPRINT_PREFIX = "wiki-link-fingerprint:"
+
+  # Stable cause a structure resolution reports while it leaves out tracked files whose names are not valid UTF-8,
+  # and the one incident key it folds under: the tracked tree belongs to the repository as a whole.
+  CAUSE_STRUCTURE_NAME_SKIPPED = "structure-name-skipped"
+  INCIDENT_STRUCTURE_NAMES     = "wiki-structure:names"
+
+  # Stable cause a terms-write call reports while it leaves out documents of its scope whose names are not valid
+  # UTF-8, and the incident-key prefix it folds under, followed by the terms scope.
+  CAUSE_TERMS_NAME_SKIPPED    = "terms-name-skipped"
+  INCIDENT_TERMS_NAMES_PREFIX = "wiki-terms-names:"
+
+  # Stable cause a link dispatch reports while the pre-computed shortlist of a node cannot be recalled, and the
+  # incident-key prefix it folds under, followed by the scope of the node; the job recomputes the shortlist itself.
+  CAUSE_LINK_RECALL_FAILED    = "link-recall-failed"
+  INCIDENT_LINK_RECALL_PREFIX = "wiki-link-recall:"
+
+  # Stable cause a relink commit reports while the working tree's status cannot be read to list the wiki files
+  # changed outside the run, and the one incident key it folds under: the status belongs to the whole checkout.
+  CAUSE_RELINK_STATUS_UNREAD = "relink-status-unread"
+  INCIDENT_RELINK_STATUS     = "wiki-relink-commit:unledgered"
 
   # Valid kind values that the curator protocol recognises. Callers place one
   # of these as the payload's `kind` field; the payload is written verbatim to
@@ -1420,16 +1466,22 @@ class CoreDispatch:
     return [ { cls._ENTRY_PATH: f"{cls._RESULT_BUCKET}/{name}" } for name in names ]
 
   # ------------------------------------------------------------------
-  def report_open(self, repo: Path, *, cause: str, incident: str, detail: str) -> None:
+  def report_open(self,
+                  repo: Path,
+                  *,
+                  cause: str,
+                  incident: str,
+                  detail: str,
+                  severity: str = SEVERITY_WARN) -> None:
     """
-    Open or extend a warning incident in the core error ledger and remember it as open.
+    Open or extend an incident in the core error ledger and remember it as open.
 
     Best-effort: a report that cannot be delivered never raises into the caller.
 
     Notes:
-      - The incident is remembered as open for the repository only when core recorded the report; a report that could
-        not be delivered, that core refused, or that core did not take within the call's time limit leaves nothing
-        remembered.
+      - The incident is remembered as open for the repository, whatever its severity, only when core recorded the
+        report; a report that could not be delivered, that core refused, or that core did not take within the call's
+        time limit leaves nothing remembered.
       - A call that ran out of its time limit is remembered by `has_timed_out`.
 
     Args:
@@ -1437,9 +1489,10 @@ class CoreDispatch:
       cause: Stable cause token of the failure.
       incident: Stable incident key that repeated reports fold into.
       detail: One line about this occurrence.
+      severity: How soon the operator must act, `SEVERITY_WARN` or `SEVERITY_INFO`.
     """
     # only a report core recorded opened an incident, so only that one is remembered as open
-    if self._report_warning(repo, cause = cause, incident = incident, detail = detail):
+    if self._report_incident(repo, cause = cause, incident = incident, detail = detail, severity = severity):
       self._mark_open(self._incident_marker(repo, incident))
 
   # ------------------------------------------------------------------
@@ -1599,9 +1652,9 @@ class CoreDispatch:
     return done.returncode == 0
 
   # ------------------------------------------------------------------
-  def _report_warning(self, repo: Path, *, cause: str, incident: str, detail: str) -> bool:
+  def _report_incident(self, repo: Path, *, cause: str, incident: str, detail: str, severity: str) -> bool:
     """
-    Open, or add to, a `plugin_error` incident at warning severity in the core error ledger.
+    Open, or add to, a `plugin_error` incident at the given severity in the core error ledger.
 
     Notes:
       - A report that cannot be delivered, or that core does not take within the call's time limit, is dropped and
@@ -1613,6 +1666,7 @@ class CoreDispatch:
       cause: Stable cause token of the failure.
       incident: Stable incident key repeated reports of the same condition fold into.
       detail: One line describing this occurrence.
+      severity: The `--severity` wire value of the report.
 
     Returns:
       `True` when `error-record` exited 0, `False` when the report was not delivered in time or core refused it.
@@ -1623,7 +1677,7 @@ class CoreDispatch:
       # waiver: stdlib subprocess idiom, the arguments are the error-record wire contract
       done = subprocess.run(
         [ sys.executable, str(self._cli), self._CMD_ERROR_RECORD, self._ARG_KIND, self._KIND_PLUGIN_ERROR,
-          self._ARG_CAUSE, cause, self._ARG_INCIDENT, incident, self._ARG_SEVERITY, self._SEVERITY_WARN,
+          self._ARG_CAUSE, cause, self._ARG_INCIDENT, incident, self._ARG_SEVERITY, severity,
           self._ARG_DETAIL, detail ],
         cwd = repo, capture_output = True, check = False,
         timeout = self._LEDGER_TIMEOUT_SEC,

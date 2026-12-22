@@ -562,6 +562,7 @@ def _run_step_check(path: Path, plugin: str, *, repo: Path) -> int:
     _ReportProp.PLUGIN: step.plugin, _ReportProp.PATH: str(step.path), _ReportProp.NUMBER: step.number,
     _ReportProp.SLUG: step.slug, MigrationKey.SINCE: step.since, MigrationKey.SUPERSEDES: list(step.supersedes),
     MigrationKey.APPLIES_WHEN: list(step.applies_when), MigrationKey.WRITES: list(step.writes),
+    MigrationKey.WAKE: step.wake,
   }
   print(json.dumps({ _ReportProp.STATUS: _StatusKind.OK, _ReportProp.STEP: fields }))
   return 0

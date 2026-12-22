@@ -12,7 +12,7 @@ judges the file's own commit. A path whose dispatch raises is reported back to t
 last stdout line, `{"failed_paths": [...]}`, with a non-zero exit, so only those paths are retried
 next tick. Four wake triggers are checked in order — `review-entry` (a document just opted into
 review), `job-done` (the postman raised a `pending_wake` after landing a payload), `command` (a
-non-empty `[!todo] #review/command` callout outside code fences and foreign protected sections),
+non-empty `[!todo]` command callout outside code fences and foreign protected sections),
 `operator-edit` (a non-bot commit) — and the first
 that fires dispatches one `review.coordinator` expert job via the `lazycortex-core dispatch-job`
 CLI (the § 1c plugin-boundary contract). A ticked question option is not a trigger of its own: the
@@ -41,7 +41,7 @@ from pathlib import Path
 
 from typing import TYPE_CHECKING
 if TYPE_CHECKING:
-  pass
+  from collections.abc import Callable
 
 
 _BIN = Path(__file__).resolve().parent
@@ -62,6 +62,9 @@ import git_ops as _git_ops  # noqa: E402  # pylint: disable=import-error,wrong-i
 import job_markers as _job_markers  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
+import review_error_report as _error_report  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
 # pylint: disable-next=import-error,wrong-import-position
 import review_note_ops as _note_ops  # noqa: E402
 # waiver: `import parser` is the local sibling parser.py, not the removed stdlib `parser` module
@@ -74,7 +77,8 @@ from errors import SettingsReadError  # noqa: E402  # pylint: disable=import-err
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
 from keys import (  # noqa: E402  # pylint: disable=import-error,wrong-import-position
-    BotIdentity, CoreCommand, EnvVar, JobFile, JobKey, JobMarker, Paths, ReviewKey, ReviewProtocol, Trailer,
+    BotIdentity, CoreCommand, EnvVar, JobFile, JobKey, JobMarker, Paths, PluginErrorCause, PluginErrorIncident,
+    ReviewKey, ReviewProtocol, Trailer,
 )
 
 
@@ -183,6 +187,14 @@ PAYLOAD_TRIGGER = "trigger"
 RETRY_OF = "retry_of"
 # The trigger a repair dispatch carries when the failed job's own trigger cannot be read.
 DEFAULT_RETRY_TRIGGER = _Trigger.OPERATOR_EDIT
+
+# The wake triggers a settle is asked about first; a job-done wake has its own mechanical path.
+_SETTLED_TRIGGERS = frozenset({ _Trigger.OPERATOR_EDIT, _Trigger.REVIEW_ENTRY })
+# The keys and value of a settle's record: a move made, with its case and its commit.
+_SETTLE_PATH = "path"
+_SETTLE_MECHANICAL = "mechanical"
+_SETTLE_CASE = "case"
+_SETTLE_SHA = "sha"
 
 
 # --------------------------------------------------------------- settings + bot-identity
@@ -818,7 +830,9 @@ def core_dispatch_job(repo: Path, bundle: dict) -> dict:
 # ------------------------------------------------------------------------------------- worker
 
 
-def dispatch_coordinator(repo: Path, asset_note: Path, item: dict) -> dict:
+def dispatch_coordinator(
+    repo: Path, asset_note: Path, item: dict, *, settle: Callable[[Path, Path, str, dict], dict] | None = None,
+) -> dict:
   """
   Dispatch a coordinator job for one document when its wake trigger fires.
 
@@ -839,9 +853,12 @@ def dispatch_coordinator(repo: Path, asset_note: Path, item: dict) -> dict:
     asset_note: The reviewed document's path.
     item: The git-watch `changed_files` item that woke this tick (`path`, `status`, `sha`,
       `author_name`, `author_email`).
+    settle: Asked first on an `operator-edit` or `review-entry` wake with the repository, the document, the
+      trigger and the loaded settings; a record whose `path` is `mechanical` ends the wake with no coordinator job.
 
   Returns:
-    `{"action": "noop"}` when nothing wakes the coordinator or a live job is already tracked; or
+    `{"action": "noop"}` when nothing wakes the coordinator or a live job is already tracked;
+    `{"action": "mechanical", "trigger", "case", "sha"}` when the settle made the move itself; or
     `{"action": "dispatched", "trigger", "job_id"}` on a fresh dispatch.
 
   Raises:
@@ -864,7 +881,7 @@ def dispatch_coordinator(repo: Path, asset_note: Path, item: dict) -> dict:
   # coordinator job, a marker store that cannot be read or is no store, and a call that raises leave it unstamped, so
   # a commit arriving while a coordinator job is live stays inside the next call's window scan.
 
-  result = _resolve_and_dispatch(repo, asset_note, item)
+  result = _resolve_and_dispatch(repo, asset_note, item, settle)
 
   # the silent skip on a live coordinator job judged nothing, so its commit stays inside the next call's window
   if result.pop(_HELD_BY_LIVE_JOB, False):
@@ -876,7 +893,9 @@ def dispatch_coordinator(repo: Path, asset_note: Path, item: dict) -> dict:
   return result
 
 
-def _resolve_and_dispatch(repo: Path, asset_note: Path, item: dict) -> dict:
+def _resolve_and_dispatch(
+    repo: Path, asset_note: Path, item: dict, settle: Callable[[Path, Path, str, dict], dict] | None = None,
+) -> dict:
   """
   Dispatch a coordinator job for one document's git-watch item when its wake trigger fires.
 
@@ -893,9 +912,11 @@ def _resolve_and_dispatch(repo: Path, asset_note: Path, item: dict) -> dict:
     asset_note: The reviewed document's path.
     item: The git-watch `changed_files` item that woke this tick (`path`, `status`, `sha`,
       `author_name`, `author_email`).
+    settle: Asked first on an `operator-edit` or `review-entry` wake, or `None`.
 
   Returns:
-    `{"action": "noop"}` when nothing wakes the coordinator or a live job is already tracked; or
+    `{"action": "noop"}` when nothing wakes the coordinator or a live job is already tracked;
+    `{"action": "mechanical", "trigger", "case", "sha"}` when the settle made the move itself; or
     `{"action": "dispatched", "trigger", "job_id"}` on a fresh dispatch. The noop for a live tracked job also carries
     an internal flag (`_HELD_BY_LIVE_JOB`) that the caller drops before returning.
 
@@ -962,9 +983,67 @@ def _resolve_and_dispatch(repo: Path, asset_note: Path, item: dict) -> dict:
   if trigger is None:
     return { "action": "noop" }
 
+  # an operator's gesture or a fresh entry may be a move the watch worker makes itself
+  if settle is not None and trigger in _SETTLED_TRIGGERS:
+    if (moved := _settle_wake(settle, repo, asset_note, trigger, settings)) is not None:
+      return moved
+
   # dispatch through the shared tail so the direct job-done path and this git path stay one shape
   dedup_key = f"{item.get(_ITEM_PATH, asset_note.name)}:{item.get(_ITEM_SHA, '')}"
   return _dispatch(repo, asset_note, trigger, dedup_key)
+
+
+def _settle_wake(settle: Callable[[Path, Path, str, dict], dict], repo: Path, asset_note: Path, trigger: str,
+                 settings: dict) -> dict | None:
+  """
+  Ask the settle whether it made the wake's move itself.
+
+  Notes:
+    - Traces the failure on stderr and reports it to the error ledger for the document when the settle raises.
+    - A settle that answers closes an earlier such incident of the document.
+
+  Args:
+    settle: The caller's settle.
+    repo: Repository root.
+    asset_note: The reviewed document's path.
+    trigger: The wake trigger, `operator-edit` or `review-entry`.
+    settings: The loaded settings.
+
+  Returns:
+    `{"action": "mechanical", "trigger", "case", "sha"}` when the settle made the move; `None` when the move is
+    the coordinator's, including when the settle raised.
+  """
+
+  # Domain(review.coordinator):
+  # # Mechanical moves are offered before the coordinator wakes
+  # When the operator edits a document under review, or a document enters review, the wake is first offered to the
+  # mechanical path, which makes the move itself when no judgement is needed. Only when it makes no move does the
+  # coordinator get its turn. A mechanical path that fails never costs the wake: the coordinator is woken as if the
+  # path had declined.
+
+  # the settle is caller code: whatever it raises, the coordinator still gets its turn, and the failure reaches the
+  # error ledger
+  incident = _error_report.build_incident(PluginErrorIncident.SETTLE, repo, asset_note)
+  try:
+    record = settle(repo, asset_note, trigger, settings)
+  # waiver: the settle is caller code that may raise anything; a failed settle must never cost the coordinator's turn
+  except Exception as error:  # pylint: disable=broad-exception-caught
+    detail = f"settle failed on {asset_note}: {type(error).__name__}: {error}"
+    sys.stderr.write(f"coordinator-dispatch: {detail}\n")
+    _error_report.report_marked_warning(repo, cause = PluginErrorCause.SETTLE_FAILED, incident = incident,
+                                        detail = detail)
+    return None
+
+  # a settle that ran to its answer closes the incident an earlier failure on the document opened
+  _error_report.resolve_marked(repo, incident)
+
+  # guard: any record but a mechanical move leaves the wake to the coordinator
+  if record.get(_SETTLE_PATH) != _SETTLE_MECHANICAL:
+    return None
+  return {
+      "action": _SETTLE_MECHANICAL, "trigger": trigger,
+      "case": record.get(_SETTLE_CASE), "sha": record.get(_SETTLE_SHA),
+  }
 
 
 def _is_under_review(current_report: dict, markers: dict) -> bool:
@@ -1247,7 +1326,9 @@ def dispatch_job_done(repo: Path, asset_note: Path, dedup_hint: str, *, landing:
   return _dispatch(repo, asset_note, _Trigger.JOB_DONE, dedup_key, landing = landing)
 
 
-def _dispatch_path(repo: Path, raw_path: str, item: dict) -> dict:
+def _dispatch_path(
+    repo: Path, raw_path: str, item: dict, settle: Callable[[Path, Path, str, dict], dict] | None = None,
+) -> dict:
   """
   Run the coordinator tick for one changed document named by a repo-relative path.
 
@@ -1255,9 +1336,11 @@ def _dispatch_path(repo: Path, raw_path: str, item: dict) -> dict:
     repo: Repository root the daemon spawned this worker in.
     raw_path: The document's repo-relative path, as the git-watch item carries it.
     item: The file-level git-watch item for that document (`path`, `sha`, `author_*`).
+    settle: Asked first on an `operator-edit` or `review-entry` wake, or `None`.
 
   Returns:
     `{"action": "noop"}` when the document is gone from disk or nothing wakes the coordinator;
+    `{"action": "mechanical", "trigger", "case", "sha"}` when the settle made the move itself; or
     `{"action": "dispatched", "trigger", "job_id"}` on a fresh dispatch.
 
   Raises:
@@ -1272,7 +1355,7 @@ def _dispatch_path(repo: Path, raw_path: str, item: dict) -> dict:
   # guard: the note was deleted or moved between the git-watch scan and this dispatch
   if not asset_note.is_file():
     return { "action": "noop" }
-  return dispatch_coordinator(repo, asset_note, item)
+  return dispatch_coordinator(repo, asset_note, item, settle = settle)
 
 
 def _rekey_path_item(repo: Path, item: dict, raw_path: str) -> dict:
@@ -1326,7 +1409,9 @@ def _rekey_path_item(repo: Path, item: dict, raw_path: str) -> dict:
   return { **per_path, _ITEM_SHA: own_sha, _ITEM_AUTHOR_NAME: name, _ITEM_AUTHOR_EMAIL: email }
 
 
-def _dispatch_grouped(repo: Path, item: dict, paths: list) -> int:
+def _dispatch_grouped(
+    repo: Path, item: dict, paths: list, settle: Callable[[Path, Path, str, dict], dict] | None = None,
+) -> int:
   """
   Fan a grouped git-watch unit out per path, reporting the paths whose dispatch raised.
 
@@ -1339,6 +1424,7 @@ def _dispatch_grouped(repo: Path, item: dict, paths: list) -> int:
     repo: Repository root the daemon spawned this worker in.
     item: The grouped unit (`dir`, `paths`, `sha`, `author_name`, `author_email`).
     paths: The unit's member paths, iterated in order.
+    settle: Asked first on an `operator-edit` or `review-entry` wake, or `None`.
 
   Returns:
     Exit code: 0 when every path was handled; 1 when at least one raised, after printing
@@ -1351,7 +1437,7 @@ def _dispatch_grouped(repo: Path, item: dict, paths: list) -> int:
       sys.stderr.write(f"grouped git-watch item carries an unusable path: {raw_path!r}\n")
       continue
     try:
-      print(json.dumps(_dispatch_path(repo, raw_path, _rekey_path_item(repo, item, raw_path))))
+      print(json.dumps(_dispatch_path(repo, raw_path, _rekey_path_item(repo, item, raw_path), settle)))
     # waiver: this unit's per-path error boundary — one broken document must not hide the others' results
     except Exception as error:
       sys.stderr.write(f"coordinator-dispatch: {raw_path}: {error}\n")
@@ -1366,7 +1452,7 @@ def _dispatch_grouped(repo: Path, item: dict, paths: list) -> int:
   return 1
 
 
-def main(argv: list[str]) -> int:
+def main(argv: list[str], *, settle: Callable[[Path, Path, str, dict], dict] | None = None) -> int:
   """
   Run one coordinator-dispatch tick from the command line, printing the result as JSON.
 
@@ -1392,6 +1478,7 @@ def main(argv: list[str]) -> int:
     argv: Command-line arguments, excluding the program name; `--repo` names a directory inside the repository
       (default: `$LAZY_REPO_ROOT`, then the current directory), and the checkout that directory sits in is the one
       worked in.
+    settle: Asked first on an `operator-edit` or `review-entry` wake of every document, or `None`.
 
   Returns:
     Exit code: 0 on success; 1 when a grouped unit had at least one path whose dispatch raised, including a wake
@@ -1429,7 +1516,7 @@ def main(argv: list[str]) -> int:
 
   # the grouped unit (`group: "all"` / `"dir"` / globs) fans out per member path in one tick
   if isinstance(paths, list) and paths:
-    return _dispatch_grouped(repo, item, paths)
+    return _dispatch_grouped(repo, item, paths, settle)
 
   # the single file-level item names its one document under `path`
   raw_path = item.get(_ITEM_PATH) if isinstance(item, dict) else None
@@ -1440,7 +1527,7 @@ def main(argv: list[str]) -> int:
     return 2
 
   # run the tick and report its result as one JSON line on stdout
-  print(json.dumps(_dispatch_path(repo, raw_path, item)))
+  print(json.dumps(_dispatch_path(repo, raw_path, item, settle)))
   return 0
 
 

@@ -99,6 +99,8 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
   from typing import Final
 
+  from collections.abc import Collection
+
 
 _BIN = Path(__file__).resolve().parent
 if str(_BIN) not in sys.path:
@@ -133,6 +135,9 @@ import git_ops as _git_ops  # noqa: E402  # pylint: disable=import-error,wrong-i
 import job_markers as _job_markers  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
+import review_error_report as _error_report  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
 # waiver: `import parser` is the local sibling parser.py, not the removed stdlib `parser` module
 import parser as _parser  # noqa: E402  # pylint: disable=import-error,wrong-import-position,deprecated-module
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
@@ -152,9 +157,12 @@ import reapply as _reapply  # noqa: E402  # pylint: disable=import-error,wrong-i
 import review_continuation as _continuation  # noqa: E402
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
+import review_stall as _review_stall  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
 from keys import (  # noqa: E402  # pylint: disable=import-error,wrong-import-position
-    Bucket, CoreCommand, EnvVar, JobFile, JobKey, JobMarker, JobStatus, Outcome, Paths, Phase, ReportVerdictKind,
-    ReviewKey, Tag, ValidationVerdictKind,
+    Bucket, CoreCommand, EnvVar, JobFile, JobKey, JobMarker, JobStatus, Outcome, Paths, Phase, PluginErrorCause,
+    PluginErrorIncident, ReportVerdictKind, ReviewKey, Tag, ValidationVerdictKind,
 )
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
@@ -238,6 +246,9 @@ _UNCONSUMED = "unconsumed"
 
 # The key of a sweep's summary that counts the documents whose next move the sweep made itself.
 _CONTINUED = "continued"
+
+# The key of a sweep's summary that counts the stalled reviews the sweep woke.
+_STALLED = "stalled"
 
 # The fields of a continuation's result the sweep reads: which way the turn went, the value of a move the sweep
 # made itself, and whether the coordinator was already queued with the landing.
@@ -580,6 +591,10 @@ def find_job_dirs_for_file(repo: Path, file_path: Path) -> list[Path]:
   job-marker sidecar cannot be read or reads but is no store, and a queue folder that cannot be listed are
   stepped over with a line on stderr and left uncollected; the call never raises.
 
+  Notes:
+    - A bundle whose files cannot be read, or that cannot be tied to a document, is also reported to the core error
+      ledger as a warning incident for that bundle; a bundle that reads closes such earlier incidents.
+
   Args:
     repo: Absolute path to the repository root.
     file_path: Absolute path to the review document.
@@ -596,12 +611,16 @@ def find_job_dirs_for_file(repo: Path, file_path: Path) -> list[Path]:
   out: list[Path] = []
 
   # every expert queue is walked; only a finished, unconsumed bundle is opened
-  for expert_dir in _list_dir(jobs_root):
+  for expert_dir in _list_dir(repo, jobs_root):
     # only expert subdirectories hold job bundles
     if not expert_dir.is_dir():
       continue
-    for jdir in _list_dir(expert_dir):
-      # the per-bundle boundary: one bundle that cannot be read is stepped over, never raised out
+    for jdir in _list_dir(repo, expert_dir):
+      unreadable = _error_report.build_incident(PluginErrorIncident.BUNDLE, repo, jdir)
+      unusable = _error_report.build_incident(PluginErrorIncident.BUNDLE_UNUSABLE, repo, jdir)
+
+      # the per-bundle boundary: one bundle that cannot be read is stepped over, never raised out, and reported to
+      # the error ledger; a bundle that reads closes what an earlier failed read opened
       try:
         # a bundle still in flight has no result yet, and a consumed, dead or cancelled one is never
         # read as work again, whatever its files hold
@@ -619,11 +638,23 @@ def find_job_dirs_for_file(repo: Path, file_path: Path) -> list[Path]:
           out.append(jdir)
       except OSError as error:
         # the bundle's files cannot be read right now; a later pass may read them
-        sys.stderr.write(f"collect-job: {jdir}: {type(error).__name__}: {error}\n")
+        detail = f"{jdir}: {type(error).__name__}: {error}"
+        sys.stderr.write(f"collect-job: {detail}\n")
+        _error_report.report_marked_warning(repo, cause = PluginErrorCause.BUNDLE_UNREADABLE, incident = unreadable,
+                                            detail = detail)
+        continue
       # waiver: a bundle's own files are untrusted data — whatever their content raises must stop at this
       # bundle; a narrower list is what let one malformed request stop every landing
       except Exception as error:  # pylint: disable=broad-exception-caught
-        sys.stderr.write(f"collect-job: {jdir}: unusable request, skipped: {type(error).__name__}: {error}\n")
+        detail = f"{jdir}: unusable request, skipped: {type(error).__name__}: {error}"
+        sys.stderr.write(f"collect-job: {detail}\n")
+        _error_report.report_marked_warning(repo, cause = PluginErrorCause.BUNDLE_UNUSABLE, incident = unusable,
+                                            detail = detail)
+        continue
+
+      # a bundle read through clears whatever an earlier failed read of it opened
+      _error_report.resolve_marked(repo, unreadable)
+      _error_report.resolve_marked(repo, unusable)
   return out
 
 
@@ -665,25 +696,36 @@ def _read_bundle_target(repo: Path, jdir: Path) -> Path | None:
   return target
 
 
-def _list_dir(folder: Path) -> list[Path]:
+def _list_dir(repo: Path, folder: Path) -> list[Path]:
   """
   List the entries of a folder in sorted order.
 
   Notes:
     - Writes one line to stderr naming the failure when the folder cannot be listed.
+    - A folder that cannot be listed is also reported to the core error ledger as a warning incident; a folder that
+      lists closes an earlier one.
 
   Args:
+    repo: Absolute path to the repository root.
     folder: The folder to list.
 
   Returns:
     The folder's entries in sorted order, or an empty list when the folder cannot be listed.
   """
-  # a folder that cannot be listed holds nothing this pass can use; it is named once and passed over
+  # a folder that cannot be listed holds nothing this pass can use; it is named, reported and passed over
+  incident = _error_report.build_incident(PluginErrorIncident.QUEUE_FOLDER, repo, folder)
   try:
-    return sorted(folder.iterdir())
+    entries = sorted(folder.iterdir())
   except OSError as error:
-    sys.stderr.write(f"collect-job: {folder}: {type(error).__name__}: {error}\n")
+    detail = f"{folder}: {type(error).__name__}: {error}"
+    sys.stderr.write(f"collect-job: {detail}\n")
+    _error_report.report_marked_warning(repo, cause = PluginErrorCause.QUEUE_FOLDER_UNREADABLE, incident = incident,
+                                        detail = detail)
     return []
+
+  # a folder that lists again closes what an earlier failed listing opened
+  _error_report.resolve_marked(repo, incident)
+  return entries
 
 
 def read_job_status(jdir: Path) -> str:
@@ -1533,7 +1575,8 @@ def collect_for_file(repo: Path, file_path: Path) -> dict:
       replaces must be one git can give back, since the undo relies on it.
     - A job bundle whose `request.json`, `response.json`, result document or result attachment cannot be read
       right now (reading raises `OSError`) is left uncollected and unconsumed, traced on stderr, and not named
-      under `failed`; a later pass retries it.
+      under `failed`; a later pass retries it. It is also reported to the error ledger as a warning incident for
+      the bundle, and a bundle whose files read closes such an earlier incident, whatever the job's verdict.
     - A job's result lands whole or not at all: when one of its attachments cannot be put beside the document,
       its document text is not landed, every attachment of the job already written in this pass is undone as the
       undoing bullet below states, its attachment paths are not reported under `landed`, and the job is consumed
@@ -1544,8 +1587,9 @@ def collect_for_file(repo: Path, file_path: Path) -> dict:
       A bundle that is not finished or is already consumed, dead or cancelled is not read at all. A finished bundle
       whose own request can never be used, because it is not a request object or it names a target that cannot be
       turned into a path, is stepped over with one stderr line, and the sweep retires it. A bundle whose files
-      cannot be read right now is stepped over with one stderr line and left for a later pass. A job-marker sidecar
-      that exists but cannot be read, or that reads but is no store, is never read as "no document": a bundle
+      cannot be read right now is stepped over with one stderr line and left for a later pass; it is also reported
+      to the error ledger as a warning incident for that bundle, which a later read of it closes. A job-marker
+      sidecar that exists but cannot be read, or that reads but is no store, is never read as "no document": a bundle
       addressed only through it is stepped over the same way, with one stderr line, and left uncollected. A queue
       folder that cannot be listed is stepped over with one stderr line.
     - A batch in which at least one job applied lands whole or not at all. The `active_job` marker is cleared first
@@ -1772,7 +1816,10 @@ def collect_for_file(repo: Path, file_path: Path) -> dict:
     # `failed` with its reason, so the caller decides the turn instead of the sweep re-raising it.
 
     # the per-job boundary — a bundle of the wrong shape or with an unparsable result is this
-    # job's own failure, and `text` is only replaced once a job has applied cleanly
+    # job's own failure, and `text` is only replaced once a job has applied cleanly; a bundle whose files read
+    # closes what an earlier failed read of it opened, whatever the job's verdict
+    unreadable = _error_report.build_incident(PluginErrorIncident.BUNDLE_RESPONSE, repo, jdir)
+    is_unreadable = False
     try:
       request = json.loads((jdir / JobFile.REQUEST).read_text(encoding = "utf-8"))
       response = json.loads((jdir / JobFile.RESPONSE).read_text(encoding = "utf-8"))
@@ -1847,8 +1894,12 @@ def collect_for_file(repo: Path, file_path: Path) -> dict:
       # named under `failed`, so a later pass retries it.
 
       # the bundle's files cannot be read right now — that is not a verdict on the job's result,
-      # so the job is left as it is for a later pass, traced but not retired
-      sys.stderr.write(f"collect-job: {jdir}: {type(error).__name__}: {error}\n")
+      # so the job is left as it is for a later pass, traced and reported but not retired
+      is_unreadable = True
+      detail = f"{jdir}: {type(error).__name__}: {error}"
+      sys.stderr.write(f"collect-job: {detail}\n")
+      _error_report.report_marked_warning(repo, cause = PluginErrorCause.BUNDLE_UNREADABLE, incident = unreadable,
+                                          detail = detail)
       continue
     # waiver: the per-job boundary catches every failure type on purpose — a narrower list is
     # what let one wrong-shaped bundle block the landing of its neighbours
@@ -1856,6 +1907,10 @@ def collect_for_file(repo: Path, file_path: Path) -> dict:
       sys.stderr.write(f"collect-job: {jdir}: {type(error).__name__}: {error}\n")
       failed.append(( jdir, f"{type(error).__name__}: {error}" ))
       continue
+    finally:
+      # every way out of the boundary but an unreadable file proves the bundle read
+      if not is_unreadable:
+        _error_report.resolve_marked(repo, unreadable)
 
     # an edit whose payload could not be applied is this job's failure too; any other outcome
     # with nothing to apply is not this verb's to judge and stays uncollected
@@ -2407,7 +2462,10 @@ def collect_tick(repo: Path) -> dict:
   Problems are reported in the summary's `error` and never stop the rest of the batch.
 
   Guarantees:
-    - The summary always carries `continued`, also when the sweep ends early.
+    - The summary always carries `continued` and `stalled`, also when the sweep ends early.
+    - Every pass, also with no job queue, also wakes the coordinator of each stalled review other than the documents
+      the pass carried on itself; the number woken is the summary's `stalled`, and a document whose stall wake failed
+      is named in `error`.
     - A document counted in `continued`, and a document named in `error` because its landing was left uncommitted,
       never gets a wake raised and never gets a coordinator dispatched by the sweep.
     - A document whose coordinator job is still live never gets a wake raised and never gets a coordinator
@@ -2479,12 +2537,13 @@ def collect_tick(repo: Path) -> dict:
     repo: Absolute path to the repository root.
 
   Returns:
-    `{"files": N, "dispatched": M, "continued": K}` — N is the number of distinct target files that carried
-    at least one finished job, M is how many coordinator jobs the sweep queued or the continuation queued after
-    landing, K is how many documents the continuation moved on itself with no coordinator. Carries an
+    `{"files": N, "dispatched": M, "continued": K, "stalled": S}` — N is the number of distinct target files that
+    carried at least one finished job, M is how many coordinator jobs the sweep queued or the continuation queued
+    after landing, K is how many documents the continuation moved on itself with no coordinator, S is how many
+    stalled reviews the pass woke. Carries an
     additional `"error"` field summarizing the failures when one or more targets could not
     be processed, when a landing was left uncommitted, when a review bundle's document is named by nothing, when
-    the job queue root could not be listed,
+    the job queue root could not be listed, when a stalled review failed to wake,
     or when a job-marker sidecar could not be read or set aside (the error-ledger contract — a failed sweep must not
     report success via exit 0).
   """
@@ -2497,7 +2556,7 @@ def collect_tick(repo: Path) -> dict:
 
   # guard: no job queue at all — nothing to sweep, though a corrupt marker store is still set aside
   if not jobs_root.is_dir():
-    return _set_aside_corrupt_markers(repo, {"files": 0, "dispatched": 0, _CONTINUED: 0})
+    return _finish_pass(repo, {"files": 0, "dispatched": 0, _CONTINUED: 0})
 
   # Domain(review.jobs):
   # # Only a landable verdict earns a wake
@@ -2531,7 +2590,7 @@ def collect_tick(repo: Path) -> dict:
 
     # trace the failure and end the sweep with it named in the result
     sys.stderr.write(f"collect-tick: {jobs_root}: {type(error).__name__}: {error}\n")
-    return _set_aside_corrupt_markers(
+    return _finish_pass(
         repo, {
             "files": 0, "dispatched": 0, _CONTINUED: 0,
             JobKey.ERROR: f"job queue cannot be listed: {jobs_root}: {error}",
@@ -2860,6 +2919,34 @@ def collect_tick(repo: Path) -> dict:
   # sound again.
 
   # the corrupt marker store is set aside only after the sweep, so a bundle addressed through it was named above
+  return _finish_pass(repo, summary, handled = targets.keys())
+
+
+def _finish_pass(
+    repo: Path, summary: dict[str, int | str], *, handled: Collection[Path] = (),
+) -> dict[str, int | str]:
+  """
+  End a collect pass: wake the stalled reviews and set a corrupt job-marker store aside.
+
+  Args:
+    repo: Absolute path to the repository root.
+    summary: The pass's summary.
+    handled: The documents whose finished work this pass already carried on; none of them is woken as stalled.
+
+  Returns:
+    The summary with its `stalled` count, with each failed stall wake folded into its `error`, and with a corrupt
+    job-marker store set aside last.
+  """
+  # every pass wakes the reviews the loop left silent, whatever the job queue held
+  stall = _review_stall.wake_stalled_reviews(repo, handled = handled)
+  summary[_STALLED] = stall.woken
+
+  # a document the stall wake failed on is a failure of this pass
+  if stall.failed:
+    reason = f"{len(stall.failed)} stalled review(s) failed to wake: {', '.join(stall.failed)}"
+    summary[JobKey.ERROR] = f"{summary[JobKey.ERROR]}; {reason}" if JobKey.ERROR in summary else reason
+
+  # the corrupt marker store is set aside last, after every read of it this pass made
   return _set_aside_corrupt_markers(repo, summary)
 
 
@@ -2888,7 +2975,7 @@ def main_tick(argv: list[str]) -> int:
   """
   Run `collect_tick` and print its summary.
 
-  Prints one JSON line with the sweep's `files`, `dispatched` and `continued` counts.
+  Prints one JSON line with the sweep's `files`, `dispatched`, `continued` and `stalled` counts.
 
   Args:
     argv: Command-line arguments, excluding the program name; `--repo` names a directory inside the repository
@@ -2910,6 +2997,7 @@ def main_tick(argv: list[str]) -> int:
   # waiver: 'files'/'dispatched' are collect_tick's own wire-shape keys, not keys.py-promoted constants
   print(json.dumps({
       "files": summary["files"], "dispatched": summary["dispatched"], _CONTINUED: summary[_CONTINUED],
+      _STALLED: summary[_STALLED],
   }))
   return 1 if JobKey.ERROR in summary else 0
 

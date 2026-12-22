@@ -28,11 +28,13 @@ import commit_guard  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 import runtime_state  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
+import rate_limit_flag  # pylint: disable=import-error
+# waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 from runtime_daemon import check_working_tree  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 from constants import (  # pylint: disable=import-error
   HaltKey, HaltReason, IncidentActor, IncidentKey, IncidentKind, IncidentPhase, IncidentSeverity,
-  IncidentResolution, JobArtifact, JobFile, JobIODir, JobMarker, RecoverMode,
+  IncidentResolution, JobArtifact, JobFile, JobIODir, JobMarker, RecoverMode, StateKey,
 )
 
 from typing import TYPE_CHECKING
@@ -59,8 +61,8 @@ VALID_MODES = {
 # offers `manual-fix` instead of the dirt-cleanup wizard. Source of truth:
 # plugins/claude/lazycortex-core/bin/runtime_daemon.py:_halt_daemon callers.
 # `rate_limit` rides this path too: there is no dirt to clean, resume simply
-# clears the halt early — the pump's own pre-spawn flag check keeps tokens
-# safe even when the operator resumes before the window reopens.
+# clears the halt early and deletes the live flag records of the daemon's pump —
+# if the limit was not really reset, the next run raises the flag again.
 MANUAL_FIX_REASONS = {
   "git_pull_diverged",
   "git_push_failed",
@@ -440,7 +442,7 @@ def cleanup(repo: Path, mode: str, message: str | None = None, *,
 
 def resume(repo: Path) -> None:
   """
-  Clear the active halt block for the given repository so the daemon can resume work.
+  Clear the active halt block for the given repository and release the queue the rate-limit flag defers.
 
   Reason-aware: only `uncommitted_changes` requires a working tree known to be clean (that is the
   halt's root cause and clearing without committing would re-halt immediately). Any
@@ -450,6 +452,10 @@ def resume(repo: Path) -> None:
   Guarantees:
     - A halt over uncommitted changes is never lifted while the working tree is not known clean: a dirty tree and a
       tree that could not be read both raise `RecoverError` and keep the halt.
+    - The live rate-limit flag records that gate the daemon's pump are deleted when the daemon is not halted or
+      when the cleared halt's reason is `rate_limit`: those of the account the daemon recorded for its pump, and
+      those carrying no account. A halt of any other reason, and a refused `uncommitted_changes` resume, leave every
+      record.
 
   Notes:
     - Resuming a `forbidden_commit` halt also drops the forbidden-commit records that halt listed, releasing their
@@ -475,14 +481,32 @@ def resume(repo: Path) -> None:
   # invalid routine configuration, a closed rate-limit window — so clearing any of those never
   # depends on the tree's state, whatever that state happens to be at the moment.
 
+  # Domain(runtime.job-execution):
+  # # The operator's resume releases the rate-limit deferral
+  # While a rate-limit window is recorded on the host, expert work is deferred until each recorded window
+  # reopens. When the operator resumes the daemon, that deferral ends at once: the operator has said the
+  # limit is reset, so the work does not wait for the recorded reopening. This holds whether or not the
+  # daemon was halted, provided that a halt which is lifted was the rate-limit one. The host-local records
+  # that gate this daemon's own account are deleted, together with the old records that carry no account.
+  # Records of other accounts on the same host stay, because the operator's word covers only this daemon's
+  # account. A halt of any other reason leaves the records alone. If the limit was not in fact reset, the
+  # next run raises the flag again and the deferral returns.
+
   # Contract:
   # A halt over uncommitted changes is NEVER lifted while the working tree is not known clean: a dirty tree and a
   # tree that could not be read both raise `RecoverError` and keep the halt.
 
+  # Contract:
+  # The live rate-limit flag records that gate this daemon's pump (those of the account recorded in the runtime
+  # state for the pump, and those carrying no account) are deleted when the daemon is not halted or when the
+  # cleared halt's reason is `rate_limit`. A halt of any other reason, and a refused `uncommitted_changes`
+  # resume, leave every record.
+
   halt = runtime_state.get_halted(repo)
 
-  # guard: daemon is not halted — nothing to clear
+  # guard: daemon is not halted — only a queue the rate-limit flag defers is left to release
   if halt is None:
+    _clear_rate_limit_flag(repo)
     return
   reason = halt.get(HaltKey.REASON)
 
@@ -499,6 +523,24 @@ def resume(repo: Path) -> None:
   runtime_state.update(repo, commit_guard.release)
   error_ledger.resolve(repo, f"halt:{repo.name}", resolution = IncidentResolution.RESUMED,
                        kind = IncidentKind.DAEMON_HALT, actor = IncidentActor.RECOVER)
+
+  # a lifted rate-limit halt also releases the queue the flag would keep deferring after it
+  if reason == HaltReason.RATE_LIMIT:
+    _clear_rate_limit_flag(repo)
+
+
+def _clear_rate_limit_flag(repo: Path) -> None:
+  """
+  Delete the live rate-limit flag records that defer the queue of the repository's daemon.
+
+  Without a recorded account for the daemon's pump, only the records carrying no account are deleted.
+
+  Args:
+    repo: Absolute path to the repository root whose daemon recorded the account its pump spends under.
+  """
+  # the daemon records its pump's account; without that record only the records no account owns are cleared
+  account = runtime_state.load(repo).get(StateKey.RATE_LIMIT_ACCOUNT)
+  rate_limit_flag.clear_live_records(account if isinstance(account, str) and account else None, repo = repo)
 
 
 def cleanup_and_resume(repo: Path, mode: str, message: str | None = None, *,

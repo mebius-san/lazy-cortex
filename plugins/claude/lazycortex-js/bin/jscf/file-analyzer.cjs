@@ -25,6 +25,7 @@ const {
   GroundingPhraseCheck,
   LatexMarkupCheck,
   PlainBlockCommentCheck,
+  SpecLinkCheck,
 } = require("./comment-forms.cjs");
 const { JscfConfig } = require("./config.cjs");
 const {
@@ -88,6 +89,7 @@ class FileAnalyzer
     CommentCapitalCheck,
     LatexMarkupCheck,
     GroundingPhraseCheck,
+    SpecLinkCheck,
     MarkerClauseCheck,
     CacheMarkerCheck,
     ContractBodyCheck,

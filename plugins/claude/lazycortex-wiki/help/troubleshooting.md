@@ -1,7 +1,7 @@
 ---
 chapter_type: troubleshooting
 summary: "Common failure modes across lazycortex-wiki skills — symptoms, likely causes, and fixes."
-last_regen: 2026-12-20
+last_regen: 2026-12-22
 no_diagram: true
 source_skills:
   - lazy-wiki.install
@@ -14,8 +14,8 @@ source_skills:
   - lazy-wiki.domains
   - lazy-wiki.domain-sync
   - lazy-wiki.knowledge-sweep
-source_sha: e3762e3495189810135d40e0a11cf563c0716665
-surface_sha: 98334041894483b76d5e1cf3af5bce6976d595fd76becd766887268913bc4d76
+source_sha: 7e448951c2799701119b759fa8870407312bd5a4
+surface_sha: 99bcfb5193229a0f5c4638cad9fcee3c4a34dd1459202eddca4d6445ca0ff246
 ---
 # Troubleshooting
 
@@ -501,6 +501,16 @@ surface_sha: 98334041894483b76d5e1cf3af5bce6976d595fd76becd766887268913bc4d76
 
 ---
 
+## `/lazy-wiki.domain-sync` reports code files under `unreadable`
+
+**Symptom**: The `/lazy-wiki.domain-sync` report lists code files under `unreadable` with a cause beside each under `unreadable_reasons`, or the run prints stderr lines starting `domain scan:`. The docs of the groups those files name are not updated.
+
+**Likely cause**: The wiki reads code only through the enabled language plugins. A file that no plugin answered for — no enabled plugin claims its extension, the plugin failed, or it could not read the file — is listed when a `Domain(…)` header appears anywhere in its text or when it cannot be opened at all. A file that names no group is not listed.
+
+**Fix**: Nothing is deleted: the documents of the groups the file names are held back, not removed. Enable the language plugin that claims the file's extension in this repo (for example `lazycortex-python` for `.py`, `lazycortex-js` for `.js`), or repair the file, then re-run `/lazy-wiki.domain-sync`.
+
+---
+
 ## `/lazy-wiki.domain-sync` reports blocks under `untitled_blocks`
 
 **Symptom**: The `/lazy-wiki.domain-sync` report lists one or more `Domain(…)` blocks under `untitled_blocks`, and no document is generated for them.
@@ -541,9 +551,9 @@ surface_sha: 98334041894483b76d5e1cf3af5bce6976d595fd76becd766887268913bc4d76
 
 ---
 
-## `/lazy-wiki.domain-sync` Step 5 reports "unchanged" and creates no commit
+## `/lazy-wiki.domain-sync` Step 6 reports "unchanged" and creates no commit
 
-**Symptom**: The domain-sync run completes all steps but reports `unchanged` at Step 5 — no commit is created.
+**Symptom**: The domain-sync run completes all steps but reports `unchanged` at Step 6 — no commit is created.
 
 **Likely cause**: An idempotent re-run produced no byte changes to any group doc or `domains.md`. This happens when the tree is already fully in sync with the code's `Domain(…)` blocks and the dictionary.
 

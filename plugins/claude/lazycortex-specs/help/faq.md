@@ -1,7 +1,7 @@
 ---
 chapter_type: faq
-summary: FAQ on products, assets, vision/design docs, gates, release specialists and build/test rules, requests, decisions, and lookups.
-last_regen: 2026-12-20
+summary: "FAQ on products, assets, vision/design docs, gates, release specialists and build/test rules, requests, decisions, and lookups."
+last_regen: 2026-12-22
 no_diagram: true
 source_skills:
   - lazy-spec.install
@@ -31,8 +31,8 @@ source_skills:
   - lazy-spec.request-classify
   - lazy-spec.request-find-candidates
   - lazy-spec.resolve-dependency
-source_sha: 270ed5f0f2b6540a4cd6856e70309d135d27c7fd
-surface_sha: 6f98185aeedfdd9148b50bd869c9ebdb47030b8fe38cb12361489a26b4cfc66d
+source_sha: abdffe4e126e5900d0e677e9fd087654cf147868
+surface_sha: 48767115e034ba4358da5654b59ce2cf2460988fff0d77e95bd946ba5d2cd455
 ---
 # Frequently asked questions
 
@@ -100,7 +100,7 @@ All three are assets — they share the same design-only gate ladder and folder 
 
 The document layout differs too. Features and changes get `design.md` (no `bug.md`); bugs get `bug.md` (no `design.md`, and no `vision.md` either — the shipped `bug` type declares no vision contract at all). A feature's and a change's `vision` contract are both `opt-in` — `vision.md` is offered via a multi-select question at scaffold time, alongside `use-cases.md` / `ui-design.md`, and can still be added later if declined up front; no shipped type makes it mandatory. Either way, the scaffold seeds only what the type's contract calls for — the asset's `test-plan.md` (its test cases) is opt-in, authored later, never part of the scaffold, and plans, code and reports belong to the release that ships the asset. `/lazy-spec.create-feature`, `/lazy-spec.create-change`, and `/lazy-spec.create-bug` are thin wrappers that pin the asset type and delegate to the universal `/lazy-spec.create-asset`, which asks type-scaled clarifying questions and authors the prose; it draws no diagrams — ask for one afterwards with `/lazy-diagram.draw`.
 
-A change asks one extra, optional question while it is scaffolded: which existing assets it modifies. Pick any number from the product's assets, or none for a cross-cutting or infrastructure-only change. The answers are recorded on the change's folder-note as its targets, and once the change's own design is approved, the coordinator folds that design into each named target's own `design.md` / `test-plan.md` through the same writers that normally author those documents — the target's own review loop then carries the folded document like any other.
+A change asks one extra, optional question while it is scaffolded: which existing assets it modifies. Pick any number from the product's assets, or none for a cross-cutting or infrastructure-only change. The answers are recorded on the change's folder-note as its targets, and once the change's own design is approved, the coordinator folds that design into each named target's own `design.md` / `test-plan.md` through the same writers that normally author those documents — the target's own review loop then carries the folded document like any other. If you later approve the change's `design.md` again with new content, the cascade reopens: every target is folded again, and `# Status brief` says the design was revised and the cascade restarted. A re-approval with unchanged content reopens nothing.
 
 Where an asset lands defaults differently per type, too: a `feature`, `content`, or `research` asset defaults straight to the product root, while only `bug` and `change` default to a folder of their own (`bugs/`, `changes/`) that appears the first time an asset actually lands in it. Either way it is only a default — pass `--path <dir>` to place any asset anywhere under the product, including inside another asset's own folder.
 
@@ -186,6 +186,12 @@ When every stage-bearing document under an asset ends up parked this way, the as
 
 ---
 
+## Why is my product's folder orange in the tree?
+
+The product's own note carries one signal, `waits-operator`, so the tree shows which product is waiting on you. It is raised whenever any asset the product counts, at any depth of its group folders, or any release in its `releases/` folder is in the `waits-operator` state. Nested products and cancelled children take no part. The product folder then paints `#fdba74` instead of its own colour (the neutral grey, or the colour you gave it in `/lazy-spec.product-config`). Once nothing under it waits on you, the signal is removed on the next refresh of the product note's counter region and the folder returns to its own colour. No other signal ever reaches a product note, and the catalog's own note never carries one. Open the asset or release that waits to see what it asks of you.
+
+---
+
 ## I ran `/lazy-spec.flip-gate` but the gate refuses to flip. What is blocking it?
 
 For an ordinary gate the primitive refuses in four cases only. `spec_cancelled: true` freezes every gate in either direction except the un-cancel itself — run `/lazy-spec.flip-gate <asset> spec_cancelled --off` first, then flip. A gate name outside both ladders is refused as unknown, a gate the note's own ladder does not carry (an asset gate on a level note, or the reverse) is refused, and opening `spec_plan_done`, `spec_develop_done` or `spec_tests_passing` on any note but a release's is refused, since a design-only asset has no such gate. Gate readiness is not enforced by the primitive itself; it will flip whatever you ask, so an out-of-order flip is a mistake it will not catch for you. Before flipping by hand, wait instead — if the underlying condition genuinely isn't met yet, `spec.coordinator` won't have flipped it either, and its reasoning (surfaced in the asset's `# Status brief`) says why.
@@ -220,7 +226,7 @@ Because a re-approval never sends another document back to work. A `ui-design.md
 
 After every approval and re-approval of a document, the coordinator runs a coherence check: the `spec.coherence-checker` agent reads the approved document and its approved neighbours and lists every contradiction it finds — two documents promising incompatible things, never a gap, an omission or a difference in detail. The neighbours are the documents the wiki links to and from it, together with the system documents of its product, the parent product and the nested products. Without a wiki scope over the spec catalog only those system documents are compared, and `/lazy-spec.audit` reports an INFO suggesting a wiki scope. Only contradictions the approved document is part of are reported. Draft documents are not compared, and released assets are compared like any other.
 
-Each conflict hangs as a `[!warning] Conflict with …` callout in the `## Conflicts` group of `# Gates`: the title links the documents it disagrees with, the body is one sentence naming the contradiction, and two boxes follow. The callout hangs on the folder-note of every document involved, each time on behalf of the document that lives in that folder. A folder with an open conflict turns fuchsia; only a halted asset's red outranks it.
+Each conflict hangs as a `[!warning] Conflict with …` callout in the `## Conflicts` group of `# Gates`: the title links the documents it disagrees with, the body is one sentence naming the contradiction (written in the language configured for the approved document's product, not necessarily the language the documents happen to be written in), and two boxes follow. The callout hangs on the folder-note of every document involved, each time on behalf of the document that lives in that folder. A folder with an open conflict turns fuchsia; only a halted asset's red outranks it.
 
 - Tick **`Resolve here`** to take down that one conflict and send that one document back to its writer with the conflict as the instruction, then through its review. The other documents are not touched; once the document is approved again, it is checked again.
 - Tick **`Not a conflict`** to take down that one conflict and its copies on the other notes; any other conflict between the same documents stays. The pair is not raised again until one of the two documents is re-approved.
@@ -252,6 +258,14 @@ When you tick several rows in `# Gates` that do not contradict one another (for 
 ## A release's build report is waiting on me. What can I decide?
 
 A finished build (or a continuation of one) submits the release's `code-report.md` into review with the release implementer as its writer, so the report is discussed with the expert that built it. You decide once: accept the report as it is, or fix it by your remarks. Accepting closes the release's `spec_develop_done` gate and merges the build's branch. A fix comes back in one of two forms. `sent-back` means the implementer reworks the last build: a continuation is dispatched on the same branch with the report's discussion as its task, and the build keeps its number. `sent-to-plan` means the build is not reworked: the coordinator returns `code-plan.md` to `draft`, reopens its review with your remarks on that build, turns `spec_plan_done` off, and once the plan is approved again starts a new build from that unmerged branch, with no `Rebuild` tick needed from you. A continuation that fails (an error, a dead or cancelled job) does not fail the build: the build stays open with its branch, `# Status brief` names the failure, and the `Rebuild` that follows closes it. On a published or cancelled release a fix is refused and nothing is dispatched; the change goes into the next release. The testing stage writes a report only (`test-report.md`) and puts nothing into the repository.
+
+---
+
+## A release plan came back as `sent-to-source`. What happens to it?
+
+A validator of a release's `code-plan.md` or `test-plan.md` found that the plan decides something its own source document does not hold, and that the plan's variant is the better one. The plan is right and the document the validator judges by must change: the architect's `architecture.md`, the designer's `design.md` of an included asset or of the product, or the ui-designer's `ui-design.md`. The review closes on its own with `review_result: sent-to-source`, with no gesture from you, and keeps only the validation sections that asked for the fix; each names the document to change and the plan's variant.
+
+The release's coordinator then writes one `[!todo]` command into each named document, telling its writer to take the plan's variant in, and opens that document's review at the writer round. A document already under review gets the command alone. When every named document is approved again and out of review, the coordinator submits the plan for review again: you approve it once more, and every validator checks it against the documents as they now stand. If a kept section names no document, or names one that does not exist, nothing is written or submitted; `# Status brief` names the section and the plan's review is yours to fix by hand.
 
 ---
 
@@ -350,6 +364,12 @@ Run `/lazy-spec.audit <product>` — it names each obsolete field and the verb t
 An asset's status folder-note carries a `spec_state` token (`draft`, `in-review`, `awaiting-release`, `in-release`, `implementation`, `testing`, `done`, `waits-operator`, `deferred`) that the owning coordinator rewrites on every wake that rewrites `# Status brief`. The audit reports a FAIL when that token contradicts the asset's documents or gates: `state-not-deferred` / `state-deferred-live` (every document is parked but the state is not `deferred`, or the state is `deferred` while a document is not parked), `state-not-in-review` / `state-in-review-idle` (a document is in review but the state says otherwise, or the state says `in-review` with no review running), and `state-not-done` / `state-done-unreleased` (`spec_released` is true but the state is not `done`, or the state is `done` without `spec_released`). A cancelled asset gets none of these.
 
 Never set `spec_state` by hand. Run `"${LAZYCORTEX_PYTHON:-python3}" <specs-cli> doctor --apply`: it queues one coordinator recheck per asset, and the coordinator rewrites the state from the current documents and gates on its next wake. The audit itself writes nothing.
+
+---
+
+## `/lazy-spec.audit` warns about an "unsigned agent callout". What is missing?
+
+Every `[!question]`, `[!decision-candidate]`, `[!asset-proposal]`, `[!note]`, `[!info]` or `[!attention]` callout an agent writes ends with a signature: a blank `>` line, then `> — <expert name>`. The audit raises a WARN naming the file, the line and the callout type when a spec document or folder-note under a product's spec folder holds one of these without it. Code fences and sections owned by another plugin are not scanned, and a `[!todo]` command or any other callout type never needs a signature. The signature is what tells the loop whose callout it is: until it is there, the review loop leaves every move on that callout to its coordinator's model, and an unsigned question from the spec coordinator wakes no one when you tick it. When you know who wrote the callout, add the signature yourself. The audit only reports and writes nothing.
 
 ---
 

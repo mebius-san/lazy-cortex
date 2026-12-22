@@ -36,11 +36,11 @@ Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-wiki"
 
 A non-zero exit means `wiki.domains` is not configured — surface the message, point at `/lazy-wiki.configure domains`, and stop.
 
-Parse the JSON. The fields this skill acts on: `changed_groups` (each entry: `group`, `folder_note_path`, `docs` — every document of the group with its `slug` and `doc_path` — and `stale_docs`, the slugs whose document must be rewritten), `orphaned_docs` with `orphan_reasons`, `unlisted_docs`, `anchor_fixes`, `link_fixes`, `contract_drops`, `unknown_groups`, `untitled_blocks`, `index_needs_update`. Report any `unknown_groups` verbatim (groups used in code but absent from the dictionary — this run never generates them) and any `untitled_blocks` (blocks whose first body line is not a `# # <title>` line, so they have no document; name each by `path:line`).
+Parse the JSON. The fields this skill acts on: `changed_groups` (each entry: `group`, `folder_note_path`, `docs` — every document of the group with its `slug` and `doc_path` — and `stale_docs`, the slugs whose document must be rewritten), `orphaned_docs` with `orphan_reasons`, `unlisted_docs`, `anchor_fixes`, `link_fixes`, `contract_drops`, `discrepancy_drops`, `unknown_groups`, `untitled_blocks`, `index_needs_update`. Report any `unknown_groups` verbatim (groups used in code but absent from the dictionary — this run never generates them) and any `untitled_blocks` (blocks whose first body line is not a `# # <title>` line, so they have no document; name each by `path:line`).
 
 `unlisted_docs` is the subset of `orphaned_docs` whose group the dictionary no longer lists. Carry it to the Report step and name every path there, so a deletion the operator did not intend is visible in the same run that made it. `orphan_reasons` gives each orphan's cause: `no-blocks`, `group-unlisted`, `block-gone` (its block was removed or retitled), `legacy-layout` (the one-document-per-group file the previous layout left beside the group folder).
 
-If `changed_groups`, `orphaned_docs`, `anchor_fixes`, `link_fixes` and `contract_drops` are all empty and `index_needs_update` is false, the tree is in sync — report `empty-set`, mark Steps 2–6 `skipped` with outcome `empty-set`, and go to the Report step.
+If `changed_groups`, `orphaned_docs`, `anchor_fixes`, `link_fixes`, `contract_drops` and `discrepancy_drops` are all empty and `index_needs_update` is false, the tree is in sync — report `empty-set`, mark Steps 2–6 `skipped` with outcome `empty-set`, and go to the Report step.
 
 Outcome: `planned: changed=<n> orphaned=<m> unknown=<k> untitled=<u>`.
 
@@ -83,7 +83,7 @@ Outcome: `dropped:<n>` (or `empty-set`); when `unlisted_docs` is non-empty, appe
 
 ## Step 4 — Repair anchors and links
 
-After the landings and removals, repair what needs no writer: contract anchors whose file moved, `## Related` lines whose target no longer exists, and `## Contracts` bullets citing a guarantee no attributed contract accounts for:
+After the landings and removals, repair what needs no writer: contract anchors whose file moved, `## Related` lines whose target no longer exists, `## Contracts` bullets citing a guarantee no attributed contract accounts for, and `## Discrepancies` bullets of a current doc whose quoted claim its comment no longer makes:
 
 ```
 Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-wiki" domain-repair --repo <settings-root>)

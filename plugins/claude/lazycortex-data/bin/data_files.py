@@ -88,9 +88,10 @@ _TABLE = f"{TABLE_LANGUAGE}.{TABLE_TOOL}"
 _KEY_EXCLUDE = "exclude"
 _KEY_LANGUAGES = "allowed_languages"
 _KEY_LINE_LENGTH = "max_line_length"
-SETTING_KEYS = ( _KEY_EXCLUDE, _KEY_LANGUAGES, _KEY_LINE_LENGTH )
+_KEY_SPEC_LINKS = "spec_link_paths"
+SETTING_KEYS = ( _KEY_EXCLUDE, _KEY_LANGUAGES, _KEY_LINE_LENGTH, _KEY_SPEC_LINKS )
 
-# Defaults of the table: no excluded path, English only, and the line limit of the canon.
+# Defaults of the table: no excluded path, English only, the line limit of the canon, and no spec directory.
 _DEFAULT_LANGUAGES = ( "english", )
 _DEFAULT_LINE_LENGTH = 117
 
@@ -164,6 +165,7 @@ class CheckSettings:
     exclude: Path globs, relative to the repository root, of files no phase reads.
     allowed_languages: Names of the languages whose letters are accepted in comments and names.
     max_line_length: Longest line the runner accepts.
+    spec_link_paths: Spec directories whose `.md` files a comment may not name by path; empty turns the check off.
   """
 
   # Path globs, relative to the repository root, of files no phase reads
@@ -174,6 +176,9 @@ class CheckSettings:
 
   # Longest line the runner accepts
   max_line_length: int = _DEFAULT_LINE_LENGTH
+
+  # Spec directories whose `.md` files a comment may not name by path; empty turns the check off
+  spec_link_paths: tuple[str, ...] = ()
 
   @classmethod
   def load(cls, start: Path) -> CheckSettings:
@@ -245,6 +250,7 @@ class CheckSettings:
     languages = tuple(name.strip().lower() for name in cls._read_names(section, _KEY_LANGUAGES,
                                                                         _DEFAULT_LANGUAGES, path))
     limit = section.get(_KEY_LINE_LENGTH, _DEFAULT_LINE_LENGTH)
+    spec_links = cls._read_names(section, _KEY_SPEC_LINKS, (), path)
 
     # guard: every language is one the runner knows the script of
     if (unknown := [ name for name in languages if name not in LANGUAGE_SCRIPTS ]):
@@ -253,7 +259,8 @@ class CheckSettings:
     # guard: the line limit is a positive whole number
     if not isinstance(limit, int) or isinstance(limit, bool) or limit <= 0:
       raise CheckSetupError(f"`{_TABLE}.{_KEY_LINE_LENGTH}` in {path} must be a positive integer")
-    return cls(exclude = exclude, allowed_languages = languages, max_line_length = limit)
+    return cls(exclude = exclude, allowed_languages = languages, max_line_length = limit,
+               spec_link_paths = spec_links)
 
   @staticmethod
   def _read_names(section: dict[str, object], key: str, default: tuple[str, ...], path: Path) -> tuple[str, ...]:

@@ -15,7 +15,8 @@ Report shape (see `build_report`):
       "unknown_review_keys": [str, ...],
       "banner": {"present": bool, "state_tag": str | None, "gestures": [{"label", "ticked", "kind"}]},
       "sections": [{"title": str, "owner_tag": str}],
-      "callouts": [{"type": str, "tag": str, "line": int, "body": str}],
+      "callouts": [{"type": str, "tag": str | None, "line": int, "body": str}],
+      "agent_callouts": [{"type": str, "line": int, "signer": str | None}],
       "ticked_question_options": [{"callout_line": int, "option": str}],
       "multi_ticked_questions": [{"callout_line": int}],
       "both_ticked_candidates": [{"callout_line": int}],
@@ -32,7 +33,10 @@ foreign `#protected/...` sections, and every `line` is the callout's own line in
 exactly one ticked option reports that option under `ticked_question_options`; a question with several ticked options
 reports none of them there and is listed under `multi_ticked_questions` instead, since several ticks are no answer.
 A `[!decision-candidate]` with both its accept and reject boxes ticked decides nothing and is listed under
-`both_ticked_candidates`, outside code fences and foreign `#protected/...` sections alike.
+`both_ticked_candidates`, outside code fences and foreign `#protected/...` sections alike. A `[!todo]` callout is listed
+under `callouts` with or without a review tag; without one its `tag` is `None`. `agent_callouts` lists every callout an
+agent writes (`AGENT_CALLOUT_TYPES`, any tag or none) outside code fences and foreign `#protected/...` sections, with
+the expert name its signature carries, or `None` when it carries none.
 
 Each banner gesture's `kind` is derived from the checkbox's position inside the banner callout, never from its
 label, so every banner language yields the same kinds. Which kinds the boxes can carry is decided by the document's
@@ -72,7 +76,7 @@ from pathlib import Path
 
 from typing import TYPE_CHECKING
 if TYPE_CHECKING:
-  pass
+  from collections.abc import Sequence
 
 
 _BIN = Path(__file__).resolve().parent
@@ -166,6 +170,26 @@ _GESTURE_RE = re.compile(r"^>\s*-\s*\[([ xX])\]\s*(.+)$", re.MULTILINE)
 # carriage return may trail the tag, so the match never runs past the head line's own end into a blank line below it.
 _CALLOUT_HEAD_RE = re.compile(r"^>\s*\[!(\w+)\][^#\n]*#review/([a-z-]+)[ \t\r]*$", re.MULTILINE)
 
+# A `[!todo]` callout head line that carries no review tag; the type alone makes it the operator's command.
+_UNTAGGED_TODO_HEAD_RE = re.compile(r"^>\s*\[!todo\](?![^\n]*#review/)[^\n]*$", re.MULTILINE)
+
+# Any callout head line: captures the type, which may hold dashes (`decision-candidate`).
+_ANY_CALLOUT_HEAD_RE = re.compile(r"^>\s*\[!([\w-]+)\]", re.MULTILINE)
+
+# The signature line that closes an agent callout: an em dash, one space and the expert's registry name.
+_SIGNATURE_RE = re.compile(r"^>\s?\u2014 ([A-Za-z0-9][A-Za-z0-9._-]*)[ \t\r]*$")
+
+# A quoted line that holds nothing: the blank line that stands above a signature.
+_BLANK_QUOTE_RE = re.compile(r"^>[ \t\r]*$")
+
+# A callout head line carrying a banner-state tag: the banner is the system's own and never signed.
+_BANNER_HEAD_RE = re.compile(
+    r"^>\s*\[![\w-]+\][^#\n]*#review/(?:" + "|".join(re.escape(tag) for tag in sorted(_BANNER_STATE_TAGS)) + r")\b"
+)
+
+# The callout types an agent writes; each one ends with its author's signature.
+AGENT_CALLOUT_TYPES = frozenset({ "question", "decision-candidate", "asset-proposal", "note", "info", "attention" })
+
 # A ticked option line inside a callout block, once its leading `> ` quote prefix is stripped.
 _TICKED_OPTION_RE = re.compile(r"^-\s*\[[xX]\]\s*(.+)$")
 
@@ -192,9 +216,8 @@ _TICK_CHAR = "x"
 # is also scanned for ticked options.
 _QUESTION_MARKER = "question"
 
-# The `[!todo]` marker and `#review/command` tag of the operator's command callout.
+# The `[!todo]` type of the operator's command callout; the type alone makes a callout the command.
 _COMMAND_MARKER = "todo"
-_COMMAND_TAG = f"{Tag.REVIEW_PREFIX}command"
 
 # The vault settings file `resolve_language` walks up to; the shipped floor it returns when
 # none is found is `keys.LangId.EN`.
@@ -206,6 +229,26 @@ _ARG_CWD = "--cwd"
 _EXIT_JOB_STATE_UNKNOWN = 1
 # The exit code of a banner repaint when the document's review class cannot be resolved.
 _EXIT_CLASS_UNKNOWN = 1
+
+
+# ----------------------------------------------------------------------------------------
+class AgentCalloutRecord(NamedTuple):
+  """
+  Where one agent callout stands in a document body, and who signed it.
+
+  Attributes:
+    type: The callout's type, as its head line names it.
+    head: Zero-based index of the head line in the body.
+    last: Zero-based index of the block's last quoted line in the body.
+    signature: Zero-based index of the signature line, or `None` when the block is unsigned.
+    signer: The expert name the signature carries, or `None` when the block is unsigned.
+  """
+
+  type: str
+  head: int
+  last: int
+  signature: int | None
+  signer: str | None
 
 
 # ----------------------------------------------------------------------------------------
@@ -371,7 +414,7 @@ def _build_sections_report(text: str) -> list[dict]:
   return sections
 
 
-def _blank_inert_regions(body: str) -> str:
+def blank_inert_regions(body: str) -> str:
   """
   Blank out the parts of a document body that can hold no live review callout.
 
@@ -411,7 +454,7 @@ def _build_callout_reports(text: str, body: str) -> tuple[list[dict], list[dict]
 
   # fenced and protected regions read as empty lines, so offsets in the scan count lines exactly as the document does
   fm_text = text[: len(text) - len(body)]
-  scan = _blank_inert_regions(body)
+  scan = blank_inert_regions(body)
   callouts: list[dict] = []
   ticked_question_options: list[dict] = []
   multi_ticked_questions: list[dict] = []
@@ -455,7 +498,123 @@ def _build_callout_reports(text: str, body: str) -> tuple[list[dict], list[dict]
       multi_ticked_questions.append({ "callout_line": line_no })
       continue
     ticked_question_options.extend({ "callout_line": line_no, "option": option } for option in ticked)
+
+  # a `[!todo]` without a review tag is the operator's command all the same, listed with no tag
+  for match in _UNTAGGED_TODO_HEAD_RE.finditer(scan):
+    head_line_end = scan.find("\n", match.end())
+    head_line_end = len(scan) if head_line_end == -1 else head_line_end + 1
+    block_lines = _find_all_callout_lines(scan, head_line_end)
+    callouts.append({
+        "type": _COMMAND_MARKER, "tag": None,
+        "line": _line_number(fm_text + scan, len(fm_text) + match.start()),
+        "body": "\n".join(_strip_quote_prefix(line) for line in block_lines).strip(),
+    })
+
+  # every callout stands in document order, tagged or not
+  # waiver: 'line' is build_report's own wire-shape key (module docstring), not a keys.py constant
+  callouts.sort(key = lambda callout: callout["line"])
   return callouts, ticked_question_options, multi_ticked_questions
+
+
+def read_callout_signer(block_lines: Sequence[str]) -> str | None:
+  """
+  Read the expert name an agent callout's signature carries.
+
+  Guarantees:
+    - The signature counts only as the block's last non-blank line with a blank quoted line right above it; text
+      after it leaves the callout unsigned.
+
+  Args:
+    block_lines: The callout's quoted lines after its head line, as they stand in the document.
+
+  Returns:
+    The name when the last non-blank line is the signature line and a blank quoted line stands right above it;
+    `None` otherwise.
+  """
+
+  # Contract:
+  # A callout is signed only when its signature is the block's last non-blank line and a blank quoted line stands
+  # directly above it. Any text after the signature, or a signature with no blank quoted line above it, leaves the
+  # callout unsigned.
+
+  # Domain(review.markup):
+  # # An agent callout names its author
+  # Every callout an agent writes into a document ends with its author's signature: a blank quoted line and then a
+  # quoted line holding an em dash and the author's registry name. The signature must be the block's last line, so
+  # text after it leaves the block unsigned. A block without a signature has no known author: nothing can tell
+  # whether a writer, a validator or a coordinator wrote it.
+
+  # lines that hold nothing at all after the block are not part of it
+  lines = [ line.removesuffix("\r") for line in block_lines ]
+  while lines and not lines[-1].strip():
+    lines.pop()
+
+  # guard: a signature needs the blank quoted line above it
+  if len(lines) < 2 or not _BLANK_QUOTE_RE.match(lines[-2]):
+    return None
+  match = _SIGNATURE_RE.match(lines[-1])
+  return match.group(1) if match else None
+
+
+def find_all_agent_callouts(body: str) -> list[AgentCalloutRecord]:
+  """
+  Find every agent callout of a document body outside code fences and foreign protected sections.
+
+  Guarantees:
+    - A callout inside a code fence or a foreign protected section is never listed.
+    - A banner is never listed.
+
+  Args:
+    body: Document body text with LF line endings.
+
+  Returns:
+    One record per callout whose type is in `AGENT_CALLOUT_TYPES`, in document order.
+  """
+
+  # Contract:
+  # A callout that stands inside a code fence or inside a protected section of a foreign owner is NEVER listed.
+
+  # Contract:
+  # A banner is NEVER listed, whatever its callout type.
+
+  # fenced and protected regions read as empty lines, so line indices count as the body does
+  scan = blank_inert_regions(body)
+  lines = scan.split("\n")
+  records: list[AgentCalloutRecord] = []
+  for match in _ANY_CALLOUT_HEAD_RE.finditer(scan):
+    kind = match.group(1)
+    head = scan.count("\n", 0, match.start())
+
+    # guard: only the types an agent writes need a signature, and a banner is the system's own
+    if kind not in AGENT_CALLOUT_TYPES or _BANNER_HEAD_RE.match(lines[head]):
+      continue
+
+    # the block runs through the quoted lines that follow the head without a break
+    last = head
+    while last + 1 < len(lines) and lines[last + 1].startswith(">"):
+      last += 1
+    signer = read_callout_signer(lines[head + 1:last + 1])
+    records.append(AgentCalloutRecord(kind, head, last, last if signer is not None else None, signer))
+  return records
+
+
+def _build_agent_callout_report(text: str, body: str) -> list[dict]:
+  """
+  Build the `agent_callouts` report block.
+
+  Args:
+    text: Full document text, used to compute absolute line numbers.
+    body: Document body text.
+
+  Returns:
+    One `{"type", "line", "signer"}` entry per agent callout, in document order.
+  """
+  # a callout's line is counted from the top of the whole text, frontmatter lines included
+  offset = text[: len(text) - len(body)].count("\n")
+  return [
+      { "type": record.type, "line": offset + record.head + 1, "signer": record.signer }
+      for record in find_all_agent_callouts(body)
+  ]
 
 
 def _build_candidate_report(text: str, body: str) -> list[dict]:
@@ -479,7 +638,7 @@ def _build_candidate_report(text: str, body: str) -> list[dict]:
 
   # fenced and protected regions read as empty lines, so the head line counts as the document does
   fm_text = text[: len(text) - len(body)]
-  scan = _blank_inert_regions(body)
+  scan = blank_inert_regions(body)
   entries: list[dict] = []
   for match in _CANDIDATE_HEAD_RE.finditer(scan):
     head_line_end = scan.find("\n", match.end())
@@ -582,6 +741,7 @@ def build_report(
         "banner": _build_empty_banner_report(),
         "sections": [],
         "callouts": [],
+        "agent_callouts": [],
         "ticked_question_options": [],
         "multi_ticked_questions": [],
         "both_ticked_candidates": [],
@@ -618,6 +778,7 @@ def build_report(
       "banner": _build_banner_report(body, report),
       "sections": _build_sections_report(text),
       "callouts": callouts,
+      "agent_callouts": _build_agent_callout_report(text, body),
       "ticked_question_options": ticked_question_options,
       "multi_ticked_questions": multi_ticked_questions,
       "both_ticked_candidates": _build_candidate_report(text, body),
@@ -640,7 +801,7 @@ def has_open_command(text: str) -> bool:
     text: Full document text, frontmatter included, with LF line endings.
 
   Returns:
-    `True` when a `[!todo] #review/command` callout with a non-empty body sits outside code fences and foreign
+    `True` when a `[!todo]` callout with a non-empty body, tagged or not, sits outside code fences and foreign
     protected sections; `False` otherwise, including for a document whose frontmatter does not parse.
   """
 
@@ -711,10 +872,17 @@ def _is_open_command(callout: dict) -> bool:
     callout: One entry of the report's `callouts` list.
 
   Returns:
-    `True` for a `[!todo] #review/command` callout whose body is not empty; `False` for any other callout.
+    `True` for a `[!todo]` callout whose body is not empty, whatever its tag; `False` for any other callout.
   """
+
+  # Domain(review.markup):
+  # # The operator's command is known by its type
+  # A to-do callout with text in it is the operator's command to the review, whatever tag its head line carries and
+  # even with none. The operator never has to know a tag to give a command. A to-do callout with no text is a blank
+  # template and is no command.
+
   # waiver: 'type'/'tag'/'body' are build_report's own wire-shape keys (module docstring), not keys.py constants
-  return callout["type"] == _COMMAND_MARKER and callout["tag"] == _COMMAND_TAG and bool(callout["body"].strip())
+  return callout["type"] == _COMMAND_MARKER and bool(callout["body"].strip())
 
 
 def strip_open_command(text: str) -> str:

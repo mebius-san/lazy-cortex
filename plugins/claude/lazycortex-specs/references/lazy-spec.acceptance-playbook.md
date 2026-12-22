@@ -10,7 +10,7 @@ A report entering review — opened by the `submit` call on its writing job's `D
 ## A build's report: discussion, then one decision
 
 - A release's `code-report.md` is discussed with the implementer that built it, inside its review. The review closes with one of the operator's two decisions: accept it as it is, or fix it by the remarks; the path of a fix follows from the writer's `plan_verdict` (`lazy-spec.build-job.md`, "The report under review" and "The acceptance cycle").
-- While it is discussed, nothing about the report starts work: a remark, a `[!todo] #review/command` and a ticked `#review/send-back` line are text the implementer answers, never a dispatch.
+- While it is discussed, nothing about the report starts work: a remark, a `[!todo]` command and a ticked `#review/send-back` line are text the implementer answers, never a dispatch.
 - The fix reaches the coordinator as a document-transition wake naming `code-report.md`:
   - `review_result: sent-back` — owes a continuation of the same build on its branch read from `build-registry get`; its task is the report's discussion block and ticked lines (`lazy-spec.release-type.md`, "A report sent back").
   - `review_result: sent-to-plan` — owes no continuation, only the plan's rewrite and, once the plan is approved again, `report-reject --to-plan` and the next build (`lazy-spec.release-type.md`, "A report sent to the plan"). Exception: on a release whose plan is waived it is handled exactly as `sent-back`.

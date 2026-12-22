@@ -48,6 +48,9 @@ if str(_BIN) not in sys.path:
 import asset_types  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
+import cascade_round  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
 import flip_gate  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
@@ -357,6 +360,9 @@ _NOTE_SCHEMA = {
     # the coherence verbs' own pair: the conflicted flag and the one-line JSON list of dismissed pairs
     ConflictKey.CONFLICTED: _Kind.BOOL,
     ConflictKey.DISMISSED: _Kind.LIST,
+    # a change's cascade round, written by `promote-approved` when the change's design is approved with new content
+    SpecCascadeKey.DESIGN_DIGEST: _Kind.STR,
+    SpecCascadeKey.ROUND_AT: _Kind.STR,
 }
 
 # Canonical required-section roster and order, per `lazy-spec.coordinator.md`'s asset-note templates
@@ -937,8 +943,10 @@ def note_set_key(asset_dir: Path, key: str, raw_value: str, *, commit: bool = Tr
 
   Refuses (no file mutation) when `key` is outside the coordinator's closed writable schema, or
   when `raw_value` does not parse into the key's expected shape, or when `key` is `spec_asset_type` and the type is
-  not declared in the note's product scope. A value that already matches
-  what is on disk is a no-op — no write, no commit. On a genuine change, the frontmatter is
+  not declared in the note's product scope, or when, on a change note, `spec_cascade_done: true` or a
+  `spec_cascade_targets_done` list would declare a target folded while that target's `design.md` is not approved
+  strictly after the change's cascade round moment (`cascade_round.convergence_refusal`). A value that already
+  matches what is on disk is a no-op — no write, no commit. On a genuine change, the frontmatter is
   rewritten and, unless the caller asked not to commit, the note is committed under the `lazy-spec.note-set-key`
   bot identity — the key and its new value ride in the commit subject; no `# History` line is appended. A key that
   decides which bucket the asset counts in also brings the stats of every container above the asset up to date,
@@ -951,6 +959,9 @@ def note_set_key(asset_dir: Path, key: str, raw_value: str, *, commit: bool = Tr
       mutation.
     - An asset type that no declaration in the note's product scope names, shipped or declared by the product or
       one of its ancestors, is always refused with no file mutation.
+    - On a change note, `spec_cascade_done: true` or a `spec_cascade_targets_done` list naming a target whose
+      `design.md` is not approved strictly after the change's cascade round moment is always refused with no file
+      mutation.
     - A value that already matches what is on disk is a no-op: no write and no commit occur.
     - A write of a key that decides the asset's bucket carries every container note above the asset whose stats
       region changed in the same commit as the asset's note, so no container is left counting the asset's old
@@ -975,7 +986,8 @@ def note_set_key(asset_dir: Path, key: str, raw_value: str, *, commit: bool = Tr
   Returns:
     `{"status": "set", "key", "value"}` on a fresh write, `{"status": "noop", "key"}` when the
     value already matched, or `{"status": "refused", "key", "reason"}` when the key is unknown, the value fails to
-    parse, or the asset type is not declared in the note's product scope. A write asked not to commit adds the
+    parse, the asset type is not declared in the note's product scope, or a change's cascade would be declared
+    converged while a named target's design predates the change's cascade round. A write asked not to commit adds the
     `touched_paths` key to the `set` answer, the absolute paths of every note the write rewrote.
 
   Raises:
@@ -1003,6 +1015,10 @@ def note_set_key(asset_dir: Path, key: str, raw_value: str, *, commit: bool = Tr
   # An asset type that no declaration in the note's product scope names, whether shipped with the plugin or declared
   # by the product or one of its ancestors, is always refused with no file mutation; only a declared type is ever
   # recorded as the note's asset type.
+
+  # Contract:
+  # On a change note, `spec_cascade_done: true` or a `spec_cascade_targets_done` list is always refused with no file
+  # mutation while a named target's `design.md` is not approved strictly after the change's cascade round moment.
 
   # Contract:
   # A value that already matches what is on disk is treated as a no-op: no frontmatter write
@@ -1040,6 +1056,11 @@ def note_set_key(asset_dir: Path, key: str, raw_value: str, *, commit: bool = Tr
 
   # guard: an asset type no declaration in the note's product scope names — clean refusal, no write
   if key == AssetTypeKey.TYPE and (error := _find_undeclared_type_reason(asset_dir, raw_value)) is not None:
+    return {_ResultKey.STATUS: _SetKeyStatus.REFUSED, _ResultKey.KEY: key, _ResultKey.REASON: error}
+
+  # guard: a cascade declared converged while a target's design predates the change's current round — clean
+  # refusal, no write
+  if (error := cascade_round.convergence_refusal(asset_dir, key, value)) is not None:
     return {_ResultKey.STATUS: _SetKeyStatus.REFUSED, _ResultKey.KEY: key, _ResultKey.REASON: error}
 
   # read the note's current frontmatter so the value write lands precisely

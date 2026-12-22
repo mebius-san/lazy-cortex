@@ -27,7 +27,8 @@ from lazy_settings import load_section  # pylint: disable=import-error
 from job_response import classify_response, is_job_bundle, read_response  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 from constants import (  # pylint: disable=import-error
-  DaemonKey, IncidentActor, IncidentKey, IncidentKind, IncidentPhase, IncidentState, JobMarker, JobStatus,
+  DaemonKey, IncidentActor, IncidentKey, IncidentKind, IncidentPhase, IncidentResolution, IncidentState, JobArtifact,
+  JobMarker, JobStatus,
   RuntimeFile, RuntimeGcKey, RuntimeGcKind, SettingsFile, SettingsKey,
 )
 
@@ -323,7 +324,7 @@ class _Sweep:
     # longer than the failed window with no claim and no end marker, it is reported to the error ledger as one
     # open incident per job with warn severity; a job that already has an open incident gets no second one.
     # The incident closes only when the job later finishes cleanly and its folder is removed past the completed
-    # window, which resolves it as recovered by a successful retry.
+    # window, which resolves it as completed, or as recovered by a retry when the job was run more than once.
 
     self.stuck.append(f"{expert}/{job_id}")
 
@@ -536,7 +537,8 @@ def _maybe_cleanup(jdir: Path, done_after: float, fail_after: float, dead_after:
   The window is picked by how the job ended. Live jobs and bundles still inside their window are left untouched.
 
   Notes:
-    - Removing a cleanly finished job also closes its still-open error-ledger incident as `retried_ok`.
+    - Removing a cleanly finished job also closes its still-waiting error-ledger incident, keeping the incident's
+      own kind: as `retried_ok` when the job was claimed more than once, otherwise as `completed`.
 
   Args:
     jdir: Path to the job directory being considered for cleanup.
@@ -553,25 +555,50 @@ def _maybe_cleanup(jdir: Path, done_after: float, fail_after: float, dead_after:
   if not _is_expired(jdir, done_after, fail_after, dead_after):
     return 0
 
-  # a clean job that still has an open incident was retried after a failure → resolved:retried_ok
+  # Domain(runtime.incidents):
+  # # A cleanly finished job's leftover incident
+  # A job that finished cleanly may still carry an incident when its folder is removed: a warning raised during
+  # its run, or a failure of an earlier attempt that nothing closed. The removal closes it. It is recorded as
+  # recovered by a retry only when the job really was run more than once; a job that ran once closes as completed.
+
+  # a clean job that still has an open incident closes with it, as retried only when it really was run again
   is_clean = (
     not (jdir / JobMarker.CANCELLED).exists()
     and (jdir / JobMarker.DONE).exists()
     and classify_response(read_response(jdir)) == JobStatus.DONE
   )
   key = f"job:{jdir.parent.name}/{jdir.name}"
-  if is_clean and any(
-    incident.get(IncidentKey.INCIDENT) == key
+  # waiver: the queue layout fixes the repo root at <repo>/.experts/.jobs/<expert>/<job>
+  repo = jdir.parents[3]
+  waiting = [
+    incident for incident in error_ledger.read_incidents(repo, state = IncidentState.ALL)
+    if incident.get(IncidentKey.INCIDENT) == key
     and incident.get(IncidentKey.STATE) in ( IncidentState.OPEN, IncidentState.NEEDS_OPERATOR )
-    # waiver: the queue layout fixes the repo root at <repo>/.experts/.jobs/<expert>/<job>
-    for incident in error_ledger.read_incidents(jdir.parents[3], state = IncidentState.ALL)):
-    # waiver: the queue layout fixes the repo root at <repo>/.experts/.jobs/<expert>/<job>; resolution token
-    error_ledger.resolve(jdir.parents[3], key, resolution = "retried_ok",
-                         kind = IncidentKind.JOB_DEAD, actor = IncidentActor.RUNTIME_GC)
+  ]
+  if is_clean and waiting:
+    resolution = IncidentResolution.RETRIED_OK if _claim_count(jdir) > 1 else IncidentResolution.COMPLETED
+    error_ledger.resolve(repo, key, resolution = resolution,
+                         kind = waiting[0].get(IncidentKey.KIND), actor = IncidentActor.RUNTIME_GC)
 
   # the expired bundle goes
   shutil.rmtree(jdir)
   return 1
+
+
+def _claim_count(jdir: Path) -> int:
+  """
+  Return how many times a job was claimed.
+
+  Args:
+    jdir: Job bundle directory.
+
+  Returns:
+    The job's attempt counter; 0 when it is absent or cannot be read.
+  """
+  try:
+    return int((jdir / JobArtifact.ATTEMPTS).read_text(encoding = "utf-8").strip())
+  except (OSError, ValueError):
+    return 0
 
 
 def _parse_duration(text: str) -> float:

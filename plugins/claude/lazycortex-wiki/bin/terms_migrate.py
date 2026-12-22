@@ -1971,7 +1971,7 @@ def pass_all_documents(repo: Path,
   }
 
 
-def list_documents(repo: Path, globs: list[str]) -> list[str]:
+def list_documents(repo: Path, globs: list[str], *, skipped: list[str] | None = None) -> list[str]:
   """
   List the tracked documents that match globs and exist in the working tree.
 
@@ -1981,11 +1981,14 @@ def list_documents(repo: Path, globs: list[str]) -> list[str]:
 
   Notes:
     - A path whose name is not valid UTF-8 never fails the listing; it is reported on stderr and left out of the
-      result, so it never reaches a write or a print, and every other path is returned as usual.
+      result, so it never reaches a write or a print, and every other path is returned as usual. A caller that
+      passes `skipped` receives the left-out names.
 
   Args:
     repo: Absolute repository root.
     globs: Repo-relative glob patterns.
+    skipped: A list that receives every name left out for not being valid UTF-8, spelled with its odd bytes as
+      backslash escapes; `None` collects nothing.
 
   Returns:
     Repo-relative documents.
@@ -2015,6 +2018,11 @@ def list_documents(repo: Path, globs: list[str]) -> list[str]:
         rel.encode(_ENCODING)
       except UnicodeEncodeError:
         print(f"terms: skipped a document whose name is not UTF-8: {rel!r}", file = sys.stderr)
+
+        # a caller that collects the skips records them, under a spelling that can be written
+        if skipped is not None:
+          # waiver: `backslashreplace` is the stdlib codec error-handler name that spells an undecodable byte out
+          skipped.append(os.fsencode(rel).decode(_ENCODING, errors = "backslashreplace"))
         continue
       found.append(rel)
 

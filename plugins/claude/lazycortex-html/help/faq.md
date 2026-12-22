@@ -10,9 +10,9 @@ source_skills:
   - lazy-html.domain-writer
   - lazy-html.help
   - lazy-html.install
-last_regen: 2026-12-10
-source_sha: 792caa2ac9d2cbfb2f2538660f237811a479bfaa
-surface_sha: 893aab335de8b1b5748334f12f1a2b7ee4915ef498313f3873aa96695c921d12
+last_regen: 2026-12-22
+source_sha: 455b05ac2ad5caf825c85f4638b53b17ec9ffd23
+surface_sha: ede4278fc884804c9fbbd8fd3b5f88abb67e251c37d20deee4c8d1dbfe278f10
 ---
 # Frequently asked questions
 

@@ -257,6 +257,10 @@ class StructureProfiles:
     - Every depth in a resolution is one of the configured profile depths or `unclassified`.
     - A directory takes the depth of the first configured profile, in the settings' key order, any of whose
       globs matches a tracked, non-excluded file anywhere under the directory; no match gives `unclassified`.
+
+  Attributes:
+    skipped_names: Tracked names the last resolution left out because they are not valid UTF-8, each spelled
+      with its odd bytes as backslash escapes; empty when nothing was left out or nothing has been resolved yet.
   """
 
   # Contract:
@@ -282,6 +286,9 @@ class StructureProfiles:
     # the source of the settings, the exclusions and the repository root
     self._watch = watch
 
+    # no listing yet, so no tracked name is left out
+    self.skipped_names: list[str] = []
+
     # each well-formed profile as its depth and globs, in the settings' key order
     configured = watch.read_section().get(self._PROFILES_KEY)
     self._profiles: list[tuple[str, list[str]]] = [
@@ -301,6 +308,9 @@ class StructureProfiles:
       - A path the map does not describe, the map's own path and any `structure.exclude` match, is never returned.
       - A path takes the depth of its directory: itself when it is a directory on disk, otherwise its parent.
       - When the tracked files cannot be listed, `StructureResolveError` is raised and nothing is guessed.
+
+    Notes:
+      - Tracked files left out for a name that is not valid UTF-8 are recorded in `skipped_names`.
 
     Args:
       paths: Repo-relative paths, in the order they are reported.
@@ -343,6 +353,9 @@ class StructureProfiles:
     Guarantees:
       - A directory holding no file the map describes is never returned.
       - When the tracked files cannot be listed, `StructureResolveError` is raised and nothing is guessed.
+
+    Notes:
+      - Tracked files left out for a name that is not valid UTF-8 are recorded in `skipped_names`.
 
     Returns:
       One `{path, depth}` entry per directory holding a described file, sorted by path; the repository
@@ -422,6 +435,7 @@ class StructureProfiles:
     Notes:
       - A tracked file whose name is not valid UTF-8 never fails the listing; it is reported on stderr and left out
         of the result, and every other tracked file is returned as usual.
+      - Each listing replaces `skipped_names` with the names it left out.
 
     Returns:
       Repo-relative POSIX paths of the tracked files whose names are valid UTF-8.
@@ -445,6 +459,7 @@ class StructureProfiles:
     # a name that is not UTF-8 cannot be written into the map or printed; it is reported and left out, and the
     # other files are listed as usual
     files: list[str] = []
+    self.skipped_names = []
     for rel in os.fsdecode(listed.stdout).split("\0"):
       # guard: the trailing separator leaves an empty name
       if not rel:
@@ -453,6 +468,10 @@ class StructureProfiles:
         rel.encode()
       except UnicodeEncodeError:
         print(f"structure: skipped a tracked file whose name is not UTF-8: {rel!r}", file = sys.stderr)
+
+        # the caller records the skip, so the name is remembered under a spelling that can be written
+        # waiver: `backslashreplace` is the stdlib codec error-handler name that spells an undecodable byte out
+        self.skipped_names.append(os.fsencode(rel).decode(errors = "backslashreplace"))
         continue
       files.append(rel)
     return files

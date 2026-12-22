@@ -14,6 +14,7 @@ See plugins/claude/lazycortex-obsidian/references/lazy-obsidian.iconize-protocol
 from __future__ import annotations
 
 import argparse
+import functools
 import json
 import os
 import re
@@ -34,7 +35,7 @@ if str(_BIN) not in sys.path:
 # sys.path
 # pylint: disable-next=import-error,wrong-import-position
 from icon_keys import (  # noqa: E402
-  CallbackKey, FrontmatterKey, IconKey, InterpToken, MapKey,
+  CallbackKey, FrontmatterKey, IconKey, IncidentKey, InterpToken, MapKey, PluginErrorCause,
   ResolveStage, ResultKey, VersionStatus, WhenKey, YamlScalar,
 )
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
@@ -48,6 +49,9 @@ from frontmatter_rewriter import rewrite_file, rewrite_frontmatter  # noqa: E402
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
 import obsidian_locator  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
+import obsidian_error_report  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 
 
 PROTOCOL_VERSION = "2.3.2"
@@ -611,6 +615,11 @@ def _load_icon_map_or_inert(vault: Path, override: str | None) -> dict | None:
   hook stays inert. A diagnostic is written to stderr so a curious user can inspect why
   the hook went inert after removing any stderr redirection.
 
+  Notes:
+    - An icon-map that exists but fails to load is also reported to the core error ledger as a warning
+      incident; a vault with no icon-map at all reports nothing.
+    - A successful load closes an earlier incident of that failure.
+
   Args:
     vault: Resolved vault root.
     override: Optional explicit icon-map path.
@@ -627,13 +636,25 @@ def _load_icon_map_or_inert(vault: Path, override: str | None) -> dict | None:
   # succeeds without doing anything and says why on the error stream, so a curious operator can find the
   # cause by removing the stderr redirection instead of finding a silently dead hook.
 
-  # any load failure is reported and turned into None rather than propagated
+  # any load failure is reported to the ledger and turned into None rather than propagated
+  repo = _find_repo_root(vault)
+  path: Path | None = None
   try:
     path = _resolve_icon_map_path(vault, override)
-    return compose_layers(load_icon_map(path), load_plugin_registries(vault))
+    composed = compose_layers(load_icon_map(path), load_plugin_registries(vault))
   except (IconizeError, OSError, UnicodeDecodeError) as error:
     sys.stderr.write(MAP_LOAD_INERT.format(error = error, inert = HOOK_INERT))
+
+    # only a map that exists and fails to load is a failure; no map at all is a vault without iconize
+    if path is not None and path.is_file():
+      obsidian_error_report.report_marked_warning(repo, cause = PluginErrorCause.ICON_MAP_UNUSABLE,
+                                                  incident = IncidentKey.ICON_MAP,
+                                                  detail = f"{type(error).__name__}: {error}")
     return None
+
+  # a map that loads proves an earlier load failure cleared
+  obsidian_error_report.resolve_marked(repo, IncidentKey.ICON_MAP)
+  return composed
 
 
 def _read_frontmatter_for(vault: Path, vault_rel: str) -> dict:
@@ -1017,6 +1038,11 @@ def cmd_sync_paths(args: argparse.Namespace) -> int:
     - A scaffolding template is never painted, even when the caller names it.
     - A named note outside the declared paint roots is never read for matching and never rewritten.
 
+  Notes:
+    - A named path that is not vault-relative is skipped with a stderr line and reported to the core error ledger
+      as a warning incident.
+    - A run that skips no path closes an earlier incident of that kind.
+
   Args:
     args: Parsed CLI arguments carrying the `paths` list and optional `--vault`,
       `--icon-map`, and `--dry-run` flags.
@@ -1035,6 +1061,7 @@ def cmd_sync_paths(args: argparse.Namespace) -> int:
   # Every path is normalized first: a `./`-prefixed argument would otherwise slip past the
   # template guard and the matchers alike, both of which read canonical vault-relative paths.
   rels: list[str] = []
+  skipped: list[str] = []
   for raw in args.paths:
     # guard: only markdown notes participate
     # waiver: filesystem path idiom (.md)
@@ -1044,6 +1071,17 @@ def cmd_sync_paths(args: argparse.Namespace) -> int:
       rels.append(normalize_path(raw))
     except IconizeError as error:
       sys.stderr.write(f"iconize_sync: {error}; path skipped.\n")
+      skipped.append(str(error))
+
+  # a skipped path is a failure the repaint went on past, so the ledger carries it; a run that skips none proves
+  # an earlier rejection cleared
+  repo = _find_repo_root(vault)
+  if skipped:
+    obsidian_error_report.report_marked_warning(repo, cause = PluginErrorCause.SYNC_PATH_REJECTED,
+                                                incident = IncidentKey.SYNC_PATHS_REJECTED,
+                                                detail = "; ".join(skipped))
+  else:
+    obsidian_error_report.resolve_marked(repo, IncidentKey.SYNC_PATHS_REJECTED)
 
   # Contract:
   # This command never stages or commits anything itself; every rewrite lands in the
@@ -2280,7 +2318,23 @@ def load_icon_map(path: str | Path) -> dict:
   return icon_map
 
 
-def _load_registry_or_none(path: Path) -> dict | None:
+def _drop_registry(repo: Path, path: Path, diagnostic: str) -> None:
+  """
+  Report one plugin-shipped registry file the run drops.
+
+  Args:
+    repo: The repository root whose error ledger records the drop.
+    path: Filesystem path to the dropped registry file.
+    diagnostic: The line naming why the file was dropped.
+  """
+  # the line names the defect on the error stream; the ledger carries the failure
+  sys.stderr.write(diagnostic)
+  obsidian_error_report.report_marked_warning(repo, cause = PluginErrorCause.ICON_REGISTRY_UNUSABLE,
+                                              incident = IncidentKey.REGISTRY_PREFIX + path.name,
+                                              detail = diagnostic.strip())
+
+
+def _load_registry_or_none(repo: Path, path: Path) -> dict | None:
   """
   Load and structurally validate one plugin-shipped iconize registry file.
 
@@ -2288,7 +2342,12 @@ def _load_registry_or_none(path: Path) -> dict | None:
   wrong schema generation, malformed `matchers` — drops the whole file with a stderr
   diagnostic and never interrupts the run.
 
+  Notes:
+    - A dropped file is also reported to the core error ledger as a warning incident.
+    - A file that loads closes an earlier incident of its drop.
+
   Args:
+    repo: The repository root whose error ledger records a dropped file.
     path: Filesystem path to the registry JSON file.
 
   Returns:
@@ -2298,28 +2357,29 @@ def _load_registry_or_none(path: Path) -> dict | None:
     # waiver: stdlib encoding-mode idiom
     reg = json.loads(path.read_text(encoding = "utf-8"))
   except (OSError, json.JSONDecodeError) as error:
-    sys.stderr.write(REGISTRY_UNREADABLE.format(path = path, error = error, skipped = REGISTRY_SKIPPED))
+    _drop_registry(repo, path, REGISTRY_UNREADABLE.format(path = path, error = error, skipped = REGISTRY_SKIPPED))
     return None
 
   # guard: top level must be an object
   if not isinstance(reg, dict):
-    sys.stderr.write(REGISTRY_NOT_OBJECT.format(path = path, skipped = REGISTRY_SKIPPED))
+    _drop_registry(repo, path, REGISTRY_NOT_OBJECT.format(path = path, skipped = REGISTRY_SKIPPED))
     return None
 
   # guard: unknown schema generation → the worker cannot interpret the matchers
   if reg.get(MapKey.SCHEMA_VERSION) != REGISTRY_SCHEMA_VERSION:
-    sys.stderr.write(
-      REGISTRY_SCHEMA_MISMATCH.format(
-        path = path, found = reg.get(MapKey.SCHEMA_VERSION), expected = REGISTRY_SCHEMA_VERSION,
-        skipped = REGISTRY_SKIPPED,
-      )
-    )
+    _drop_registry(repo, path, REGISTRY_SCHEMA_MISMATCH.format(
+      path = path, found = reg.get(MapKey.SCHEMA_VERSION), expected = REGISTRY_SCHEMA_VERSION,
+      skipped = REGISTRY_SKIPPED,
+    ))
     return None
 
   # guard: matchers must be a list
   if not isinstance(reg.get(MapKey.MATCHERS), list):
-    sys.stderr.write(REGISTRY_MATCHERS_NOT_LIST.format(path = path, skipped = REGISTRY_SKIPPED))
+    _drop_registry(repo, path, REGISTRY_MATCHERS_NOT_LIST.format(path = path, skipped = REGISTRY_SKIPPED))
     return None
+
+  # a file that loads proves an earlier drop of it cleared
+  obsidian_error_report.resolve_marked(repo, IncidentKey.REGISTRY_PREFIX + path.name)
   return reg
 
 
@@ -2512,6 +2572,7 @@ def load_plugin_registries(vault: Path) -> list[tuple[str, Path, dict]]:
   Notes:
     - Writes one diagnostic line to standard error when no plugin registry file is found; a registry that
       was found but failed to load counts as found and adds no line.
+    - A registry file that fails to load is dropped and reported to the core error ledger as a warning incident.
     - Writes one line to standard error naming every exported plugin directory that is not on disk, whether or
       not a registry loads.
 
@@ -2547,6 +2608,7 @@ def load_plugin_registries(vault: Path) -> list[tuple[str, Path, dict]]:
   # collect every registry file each visible plugin root ships
   out: list[tuple[str, Path, dict]] = []
   seen_registry = False
+  repo = _find_repo_root(vault)
   by_stage = resolve_plugin_roots_by_stage(vault)
   for root in [ root for stage in RESOLVE_ORDER for root in by_stage[stage] ]:
     # waiver: filesystem path idiom (references/)
@@ -2562,7 +2624,7 @@ def load_plugin_registries(vault: Path) -> list[tuple[str, Path, dict]]:
 
       # a registry file was found, whether or not it loads
       seen_registry = True
-      reg = _load_registry_or_none(refs / name)
+      reg = _load_registry_or_none(repo, refs / name)
       if reg is not None:
         out.append(( plugin_root_name(root), root, reg ))
 
@@ -2965,6 +3027,10 @@ def _invoke_callback(callback_id: str, payload: dict) -> dict | None:
   emit valid JSON on stdout. Any failure mode — no shebang, timeout, non-zero exit, non-JSON
   output — is reported on stderr and surfaced to the caller as None.
 
+  Notes:
+    - A failure is also reported to the core error ledger as a warning incident of that callback.
+    - An answer closes an earlier incident of that callback.
+
   Args:
     callback_id: Filename of the callback script under the callback directory.
     payload: JSON-serializable payload sent to the callback on stdin.
@@ -2996,7 +3062,7 @@ def _invoke_callback(callback_id: str, payload: dict) -> dict | None:
   try:
     argv = argv_for(cb_path)
   except ShebangError as error:
-    sys.stderr.write(f"callback {callback_id!r} unusable: {error}\n")
+    _fail_callback(callback_id, f"callback {callback_id!r} unusable: {error}\n")
     return None
   try:
     # waiver: inline numeric literal
@@ -3010,21 +3076,67 @@ def _invoke_callback(callback_id: str, payload: dict) -> dict | None:
       stream.decode("utf-8", "replace") if isinstance(stream, bytes) else (stream or "")
       for stream in (error.stdout, error.stderr)
     )
-    sys.stderr.write(f"callback {callback_id!r} timed out: {out}\n")
+    _fail_callback(callback_id, f"callback {callback_id!r} timed out: {out}\n")
     return None
   except OSError as error:
-    sys.stderr.write(f"callback {callback_id!r} failed: {error}\n")
+    _fail_callback(callback_id, f"callback {callback_id!r} failed: {error}\n")
     return None
 
   # guard: non-zero exit → no result
   if completed.returncode != 0:
-    sys.stderr.write(f"callback {callback_id!r}: {completed.stderr}")
+    _fail_callback(callback_id, f"callback {callback_id!r}: {completed.stderr}")
     return None
   try:
-    return json.loads(completed.stdout)
+    answer = json.loads(completed.stdout)
   except json.JSONDecodeError:
-    sys.stderr.write(f"callback {callback_id!r} returned non-JSON\n")
+    _fail_callback(callback_id, f"callback {callback_id!r} returned non-JSON\n")
     return None
+
+  # an answer proves an earlier failure of this callback cleared
+  obsidian_error_report.resolve_marked(_callback_repo(), IncidentKey.CALLBACK_PREFIX + callback_id)
+  return answer
+
+
+def _callback_repo() -> Path:
+  """
+  Name the repository whose error ledger records the callbacks' failures.
+
+  Returns:
+    The root of the checkout the vault this run resolved sits in.
+  """
+  # the vault the run resolved decides the checkout, never the directory the callback scripts came from
+  return _find_repo_root(_CALLBACK_VAULT_CACHE if _CALLBACK_VAULT_CACHE is not None else find_vault(None))
+
+
+# opt: a vault never moves to another checkout during one run, so its root is looked up once per process
+@functools.cache
+def _find_repo_root(vault: Path) -> Path:
+  """
+  Find the root of the checkout a vault sits in.
+
+  Args:
+    vault: Resolved vault root.
+
+  Returns:
+    The checkout's root; the vault itself outside git.
+  """
+  # the shared lookup decides the checkout
+  return obsidian_locator.query_repo_root(vault)
+
+
+def _fail_callback(callback_id: str, diagnostic: str) -> None:
+  """
+  Report one callback that failed to answer.
+
+  Args:
+    callback_id: Filename of the failed callback script.
+    diagnostic: The line naming how it failed.
+  """
+  # the line names the failure on the error stream; the ledger carries it
+  sys.stderr.write(diagnostic)
+  obsidian_error_report.report_marked_warning(_callback_repo(), cause = PluginErrorCause.ICON_CALLBACK_FAILED,
+                                              incident = IncidentKey.CALLBACK_PREFIX + callback_id,
+                                              detail = diagnostic.strip())
 
 
 def _callback_when(callback_id: str, path: str, frontmatter: dict) -> bool:

@@ -1,7 +1,7 @@
 ---
 chapter_type: faq
 summary: Answers to common questions about installing, configuring, and running the lazycortex-review document-review loop.
-last_regen: 2026-12-20
+last_regen: 2026-12-22
 no_diagram: true
 source_skills:
   - lazy-review.install
@@ -12,8 +12,8 @@ source_skills:
   - lazy-review.stop
   - lazy-review.finalize
   - lazy-review.audit
-source_sha: 9b8ec9acb71b5a38ebe4b2365d3c47cc32f9da00
-surface_sha: cfdea06a03ae4394ebe7fa96c1247a4d26bb416379098368dbe889f970e87f5b
+source_sha: 5d9902bb28f58d2489e0d914adbe1f19c2c59447
+surface_sha: 4444a5c4e92fcce1e0bbb7df7580f442e2bea413aa26742ce9ee44784912fa9a
 ---
 # Frequently asked questions
 
@@ -72,7 +72,7 @@ Yes. A token of the form `<type>@<product>` (e.g. `design@my-widget`) scopes a c
 
 `/lazy-review.submit` opens the document and skips the main-writer round, landing it directly on the operator's Ready banner (two exceptions below). Use it when the document already has your edits in place and you want the review to assess the current text rather than re-draft it. The optional `--expert` flag pins a per-document main-writer override for the submit path.
 
-Submitting starts a new review cycle: `review_approved` is reset to `false` whatever a stopped cycle left behind, and the commit carries a `Doc-Review-Phase: initial` trailer. Two exceptions to "straight to Ready". First, if the document carries a non-empty `[!todo] #review/command` callout when you submit it, the command is treated as the opening round's input, so the document enters in the writer state (`Waiting: writer` banner) and the coordinator carries the command out first. Second, a document of a report class (a class marked `report: true`) also enters the writer state: its banner reads "Waiting for the implementer's answer" with no decision box, any verdict recorded earlier (a stopped cycle's included) is cleared, and the implementer is dispatched to read the report and record its verdict. The two decision boxes, `accept` and `fix`, appear only once that verdict is recorded. You never see the Ready banner while a writer round is still owed.
+Submitting starts a new review cycle: `review_approved` is reset to `false` whatever a stopped cycle left behind, and the commit carries a `Doc-Review-Phase: initial` trailer. Two exceptions to "straight to Ready". First, if the document carries a `[!todo]` callout with a non-empty body when you submit it (with or without the `#review/command` tag), the command is treated as the opening round's input, so the document enters in the writer state (`Waiting: writer` banner) and the coordinator carries the command out first. Second, a document of a report class (a class marked `report: true`) also enters the writer state: its banner reads "Waiting for the implementer's answer" with no decision box, any verdict recorded earlier (a stopped cycle's included) is cleared, and the implementer is dispatched to read the report and record its verdict. The two decision boxes, `accept` and `fix`, appear only once that verdict is recorded. You never see the Ready banner while a writer round is still owed.
 
 Both operations are idempotent — re-running on an already-opted-in document is a no-op.
 
@@ -98,7 +98,7 @@ Run `/lazy-review.status <file>`. It prints one-line JSON with `review_active`, 
 
 ## Can I drop a free-text instruction into a document under review?
 
-Yes. Write it into a `> [!todo] #review/command` callout and commit — this is the operator's channel for redoing a round, asking for something out of band, or nudging a document that looks stuck. The coordinator treats a pending command as first business on its very next wake, whatever trigger caused that wake, and it runs even on a document with a turn in flight or a barrier held. It unfolds the instruction into a small numbered plan inside the same callout so you can see progress before it lands; when the whole chain finishes (or fails partway), the callout is cleared and one line is added to `# History` describing what changed.
+Yes. Write it into a `> [!todo]` callout with a non-empty body and commit — the `#review/command` tag is optional, any `[!todo]` callout with text in it counts as a command. This is the operator's channel for redoing a round, asking for something out of band, or nudging a document that looks stuck. The coordinator treats a pending command as first business on its very next wake, whatever trigger caused that wake, and it runs even on a document with a turn in flight or a barrier held. It unfolds the instruction into a small numbered plan inside the same callout so you can see progress before it lands; when the whole chain finishes (or fails partway), the callout is cleared and one line is added to `# History` describing what changed.
 
 ---
 
@@ -110,9 +110,9 @@ Yes. `/lazy-review.finalize <file>` is the operator's hand-crank. It folds all e
 
 ## `/lazy-review.finalize` refuses with `unfolded operator callouts remain in <file>`. What do I do?
 
-The document still carries a `[!decision-candidate]` callout — ticked or not — or a `[!todo] #review/command` callout whose mini-plan has not finished. Either one is an unfinished questionnaire, and finalize will not ship it inside an approved document: nothing is written, and the refusal names every offending line so you know where to look.
+The document still carries a `[!decision-candidate]` callout — ticked or not — or a `[!todo]` command callout with a non-empty body, with or without a leftover `#review/command` tag, whose mini-plan has not finished. Either one is an unfinished questionnaire, and finalize will not ship it inside an approved document: nothing is written, and the refusal names every offending line so you know where to look.
 
-A `[!decision-candidate]` is a call an expert made while producing code, data, or a report, carried into the document for you to accept or reject; ticking it is not the end of the story — the writer still owes a pass that folds your choice into the surrounding prose and removes the callout. If the candidate is already ticked, the writer simply never got that pass — reopen the document for another main-writer round (the same way an operator edit does) so it can finish the fold. If the candidate is unticked, it is waiting on you: tick `accept` or `reject`, or write your own reasoning underneath, and commit. An unfinished `#review/command` mini-plan means the coordinator's own instruction-unfolding is still mid-flight; give it another wake (a commit is enough) to complete before finalizing.
+A `[!decision-candidate]` is a call an expert made while producing code, data, or a report, carried into the document for you to accept or reject; ticking it is not the end of the story — the writer still owes a pass that folds your choice into the surrounding prose and removes the callout. If the candidate is already ticked, the writer simply never got that pass — reopen the document for another main-writer round (the same way an operator edit does) so it can finish the fold. If the candidate is unticked, it is waiting on you: tick `accept` or `reject`, or write your own reasoning underneath, and commit. An unfinished command mini-plan means the coordinator's own instruction-unfolding is still mid-flight; give it another wake (a commit is enough) to complete before finalizing.
 
 Never delete the callout by hand to get past the refusal — that discards the decision instead of recording it, and the document loses the trail of what was actually chosen.
 

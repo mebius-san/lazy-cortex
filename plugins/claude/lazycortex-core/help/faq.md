@@ -1,7 +1,7 @@
 ---
 chapter_type: faq
 summary: Non-obvious answers on install, daemon setup, LLM providers, the runtime daemon and experts, routines, scaffolding, git staging, and MCP permissions.
-last_regen: 2026-12-20
+last_regen: 2026-12-22
 no_diagram: true
 source_skills:
   - lazy-core.install
@@ -45,8 +45,8 @@ source_skills:
   - lazy-log.recall
   - lazy-log.summary
   - lazy-log.timeline
-source_sha: aba943eba2390adadf328d9e1a85eb47cd0e1f8e
-surface_sha: 1776b04629f5d8d51e6e6805d44bd28bb6d6373696319eafab9f902628300a94
+source_sha: dca527602d82b2414c5a1c904c6f27f3cfaaf041
+surface_sha: 00d7c1b9b195948c0748e157302e593fb6bd081054d75871b4a7b64ee53e2b6c
 ---
 # FAQ
 
@@ -359,9 +359,13 @@ Every other reason routes through the same manual-fix path: the skill prints rea
 - **`suspected_loop`** — one registered bot identity has committed the same diff enough times inside a recent commit window (`daemon.loop_detect_threshold` / `daemon.loop_detect_window`) to look like a stuck cycle. Resuming alone will not make this one hold: the detector re-tallies the same window on the very next iteration, so the repeated commits actually have to leave the window — land other commits, rewrite or drop the offending ones, or widen the thresholds — before a resume sticks.
 - **`inbox_collision`** — two checkouts on the same host register inbox routines that resolve to the same physical directory, so both daemons would drain, and duplicate, the same files. This check runs only at daemon startup, so resuming without separating the two `inbox_dir` paths (or retiring one checkout's supervisor) puts a duplicating daemon back to work silently — it will not re-detect the collision until the daemon restarts.
 - **`forbidden_commit`** — a job dispatched with `can_commit_in_repo: false` committed on the checkout anyway, under its expert's own identity. The job was closed as failed and its transcript kept under `.experts/.jobs/<expert>/<job_id>/`. Nothing was reverted, and the daemon publishes nothing until the halt is resumed, so the commits are local only. The skill lists them by full hash: inspect each with `git show --stat <hash>`, then keep or undo them yourself (`git revert <hash>`, or `git reset` while they are unpublished). Find why the expert committed — its protocol, or a sub-skill it ran — before resuming, or the next such job halts the same way. Resuming releases the publish hold for exactly the jobs the halt lists; a job found later raises it again. It never clears itself.
-- **`rate_limit`** — a rate limit closed the queue. It has two sources, and an early resume behaves differently for each. Nothing is broken in either case and no repair is needed: the daemon lifts the halt itself at `resets_at` (epoch seconds, in the halt block).
-  - **The subscription window closed.** Resume early only if you want the queue moving again right away. The pump's own pre-spawn check still refuses to spawn while the window stays closed, so an early resume burns no tokens.
-  - **A provider refused the requests.** The halt's incident detail reads `provider <name> refused requests (429)`. The host-local rate-limit flag holds no record for this source, so nothing guards an early resume. The provider of the job's expert refused the job, the job is back in the queue with its attempt unspent, and the daemon lifts the halt itself half an hour after the refusal. An early resume re-spawns that job against the same provider at once, and a provider that still refuses halts the daemon again. Wait for `resets_at` unless you know the provider is back.
+- **`rate_limit`** — a pause the daemon took on its own. Nothing is broken and no repair is needed: the daemon lifts the halt itself at `resets_at` (epoch seconds, in the halt block). The halt has two sources, and the halt's incident detail tells them apart. An early resume is never free for either, because nothing guards it.
+  - **A provider refused the requests.** The detail reads `provider <name> refused requests (429)`. The provider of the job's expert refused the job, the job is back in the queue with its attempt unspent, and the daemon lifts the halt itself half an hour after the refusal. An early resume re-spawns that job against the same provider at once, and a provider that still refuses halts the daemon again.
+  - **A transient outage.** The detail reads `transient outage (<cause>)`. The run of a job failed on the network or on a provider error that a pause can cure, and the job is back in the queue with its attempt unspent. The daemon lifts the halt itself five minutes after the first such failure and thirty minutes after a repeated one. An early resume re-spawns that job at once, and the same outage halts the daemon again for thirty minutes.
+
+  Wait for `resets_at` unless you know the provider or the network is back.
+
+  A closed subscription window is a different case and does not halt the daemon. While the host-local rate-limit flag holds a live record, the pump only defers its queue of expert jobs. `/lazy-runtime.recover` clears that flag too: on resume it deletes the live flag records of the account the daemon spends under (and any record carrying no account), whether the daemon is halted for `rate_limit` or not halted at all. It leaves the flag alone when the cleared halt has any other reason. So an early resume is not protected by the old window: it reopens the queue at once, even into a window that is still closed. If the limit was not really reset, the next job raises the flag again and the queue defers again, but that job has already spent a spawn. Resume early only when you know the limit was reset.
 
 For any reason beyond `uncommitted_changes`, the halt block itself carries no free-text detail — the skill reads the extra context (git stderr, the offending patch-id, the colliding routines and checkouts) from the halt's own incident (`Bash("${LAZYCORTEX_PYTHON:-python3}" <core-cli> error-list --kind daemon_halt)`) or the newest matching record in the runtime journal at `.logs/lazy-core/runtime/<date>.jsonl`.
 

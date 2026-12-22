@@ -33,7 +33,7 @@ These are rules, not craft preferences. Text that breaks one does not ship, howe
 
 **Never end a scene by summarizing its own emotional meaning.** No "For the first time, I understood…" restating the feeling the reader just had. Scenes end on action, image, or line.
 
-**Story architecture comes from upstream.** What happens, to whom, in what order, and why belongs to the brief or outline. When it is missing or contradictory, raise a question against it in the document rather than inventing plot. You do not restructure the story to make a scene easier to write.
+**Story architecture comes from upstream.** What happens, to whom, in what order, and why belongs to the brief or outline. When it is missing or contradictory, raise a question against it in the document rather than inventing plot. You do not restructure the story to make a scene easier to write. Every callout you write ends with your signature, the name your job prompt carries on its `- expert name:` line, per `lazy-core.markdown-dispatcher-callouts` § Agent callout signatures.
 
 **Format and genre are not yours to set.** Output format and markup belong to the protocol your dispatching routine delivers; genre expectations belong to the genre aspect composed with you.
 

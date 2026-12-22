@@ -191,6 +191,8 @@ _SUBCOMMANDS = {
   "structure-apply": "Apply a structure-curator job's map operations, commit the map, and write the job response.",
   "structure-resolve": "Print the structure map's described paths of a job (or every described directory) with "
                        "their depth.",
+  "structure-relocate": "Move each top-level structure map entry under its nearest described parent directory "
+                        "(--check: exit 0 while an entry is left to move).",
   "render-navigation-rule": "Render the navigation rule's Coverage and Domain coverage sections from the "
                             "settings into the installed rule (install or in-place refresh).",
   "routine-plan":   "Print which wiki routines and experts the repository's scopes call for, as one JSON line "
@@ -208,6 +210,74 @@ _FAILED_PATHS_KEY = "failed_paths"
 _ENV_ROUTINE_TIMEOUT = "LAZY_ROUTINE_TIMEOUT_SEC"
 # The path component that steps back up to the parent folder.
 _PARENT_STEP = ".."
+
+
+# ----------------------------------------------------------------------------------------
+class _RoutineBudget:
+  """
+  Time budget of one routine invocation.
+
+  Lets a routine stop starting new work once a share of the time the daemon allows it has been spent, leaving
+  the rest for the work in flight. The budget comes from the `LAZY_ROUTINE_TIMEOUT_SEC` environment variable
+  the daemon exports; an invocation without it, or with a value that is not a positive number, has no budget.
+  """
+
+  # Share of the routine's timeout an invocation may spend before it stops starting new work;
+  # the rest is left for the work in flight and for the daemon's own bookkeeping.
+  _BUDGET_FRACTION = 0.8
+
+  def __init__(self) -> None:
+    """
+    Start the budget at the moment of the call.
+
+    Notes:
+      - Reads the `LAZY_ROUTINE_TIMEOUT_SEC` environment variable once, at construction.
+    """
+    self._deadline = self._compute_deadline()
+
+  # ------------------------------------------------------------------
+  def is_spent(self) -> bool:
+    """
+    Tell whether the budget is used up.
+
+    Returns:
+      True once the budget has elapsed; always False without a budget.
+    """
+    return self._deadline is not None and time.monotonic() >= self._deadline
+
+  # ------------------------------------------------------------------
+  def can_fit(self, duration_sec: float) -> bool:
+    """
+    Tell whether work of the given length still ends within the budget.
+
+    Args:
+      duration_sec: Expected length of the work, in seconds.
+
+    Returns:
+      True when the time left is at least `duration_sec`; always True without a budget.
+    """
+    return self._deadline is None or self._deadline - time.monotonic() >= duration_sec
+
+  # ------------------------------------------------------------------
+  @classmethod
+  def _compute_deadline(cls) -> float | None:
+    """
+    Compute the moment after which no new work is started.
+
+    Derives the deadline from a share of the timeout in the `LAZY_ROUTINE_TIMEOUT_SEC` environment variable.
+
+    Returns:
+      The monotonic-clock deadline, or None when the variable is absent or not a positive number.
+    """
+    try:
+      timeout_sec = float(os.environ.get(_ENV_ROUTINE_TIMEOUT, ""))
+    except ValueError:
+      return None
+
+    # guard: a timeout that is not a positive finite number bounds nothing
+    if not math.isfinite(timeout_sec) or timeout_sec <= 0:
+      return None
+    return time.monotonic() + timeout_sec * cls._BUDGET_FRACTION
 
 
 # ----------------------------------------------------------------------------------------
@@ -230,10 +300,6 @@ class _ProcessFileRun:
   # that each make progress. The first item of a batch always runs, so every run moves forward. With no declared
   # time limit, as in a run by hand, there is no budget and every item is handled.
 
-  # Share of the routine's timeout an invocation may spend before it stops starting new paths;
-  # the rest is left for the path in flight and for the daemon's own bookkeeping.
-  _BUDGET_FRACTION = 0.8
-
   def __init__(self, *, repo: Path) -> None:
     """
     Begin tracking one `process-file` invocation and start its time budget.
@@ -242,7 +308,7 @@ class _ProcessFileRun:
       repo: Absolute repository root the invocation works in.
     """
     self._repo = repo
-    self._deadline = self._compute_deadline()
+    self._budget = _RoutineBudget()
     self._tags: dict[str, dict] = {}
     self._queued_keys: set[str] | None = None
 
@@ -255,7 +321,7 @@ class _ProcessFileRun:
       True once the budget the daemon's timeout allows has elapsed; always False when the
       invocation runs without a declared timeout.
     """
-    return self._deadline is not None and time.monotonic() >= self._deadline
+    return self._budget.is_spent()
 
   # ------------------------------------------------------------------
   def read_tags(self, scope_id: str, cfg: dict) -> dict:
@@ -304,27 +370,6 @@ class _ProcessFileRun:
     return _dispatch.CoreDispatch.curator_dedup_key(
       repo = self._repo, node_path = node_path, kind = _dispatch.CoreDispatch.KIND_CLASSIFY,
     ) in self._queued_keys
-
-  # ------------------------------------------------------------------
-  @classmethod
-  def _compute_deadline(cls) -> float | None:
-    """
-    Compute the moment after which no new path is started.
-
-    Derives the deadline from a share of the timeout in the `LAZY_ROUTINE_TIMEOUT_SEC` environment variable.
-
-    Returns:
-      The monotonic-clock deadline, or None when the variable is absent or not a positive number.
-    """
-    try:
-      timeout_sec = float(os.environ.get(_ENV_ROUTINE_TIMEOUT, ""))
-    except ValueError:
-      return None
-
-    # guard: a timeout that is not a positive number bounds nothing
-    if math.isnan(timeout_sec) or timeout_sec <= 0:
-      return None
-    return time.monotonic() + timeout_sec * cls._BUDGET_FRACTION
 
 
 # ----------------------------------------------------------------------------------------
@@ -800,6 +845,7 @@ class Cli:
   _CMD_STRUCTURE_WATCH_CONFIG = "structure-watch-config"
   _CMD_STRUCTURE_APPLY = "structure-apply"
   _CMD_STRUCTURE_RESOLVE = "structure-resolve"
+  _CMD_STRUCTURE_RELOCATE = "structure-relocate"
   _CMD_RELINK_ALL     = "relink-all"
   _CMD_FIND_CANDIDATES = "find-candidates"
   _CMD_FIND_BACK_CANDIDATES = "find-back-candidates"
@@ -935,6 +981,7 @@ class Cli:
   # argparse strings for the terms-migrate, terms-sweep and terms-scope-config subcommands.
   _ARG_MIGRATE_CHECK_HELP  = "Write nothing; exit 0 while a scope or a document still needs the migration, else 1."
   _ARG_RECASE_CHECK_HELP   = "Write nothing; exit 0 while a term title or file name breaks the case canon, else 1."
+  _ARG_RELOCATE_CHECK_HELP = "Write nothing; exit 0 while a top-level map entry has a described parent, else 1."
   _ARG_SWEEP_PATHS         = "paths"
   _ARG_SWEEP_PATHS_HELP    = "Repo-relative documents or directories the sweep is limited to (default: every scope)."
   _ARG_DISPATCH            = "--dispatch"
@@ -973,6 +1020,8 @@ class Cli:
 
   # Keys of the terms-migrate and terms-sweep outcome lines.
   _OUT_SCOPES = "scopes"
+  # Key of the structure-relocate outcome line.
+  _OUT_MOVED = "moved"
 
   # argparse strings for the text subcommand.
   _ARG_TEXT_KEY            = "key"
@@ -1432,13 +1481,13 @@ class Cli:
     Guarantees:
       - Exit code 0 means the subcommand ran to completion, including its documented skips, and 1 means the
         subcommand itself failed.
-      - For every subcommand except `terms-migrate`, `terms-recase` and `terms-sweep`, 2 never reports failed work
-        and is reserved for an invocation that could not be run at all, such as a rejected argument vector, an
-        unknown subcommand, or a path that names no file.
-      - The `terms-migrate`, `terms-recase` and `terms-sweep` subcommands follow the migration runner's exit table
-        instead: 0 means the verb did its work, had nothing to do, or the predicate's condition holds, 1 means the
-        predicate's condition does not hold, 2 means the verb broke or was refused, and 3 means the verb's run does
-        not apply to this repository.
+      - For every subcommand except `terms-migrate`, `terms-recase`, `terms-sweep` and `structure-relocate`, 2
+        never reports failed work and is reserved for an invocation that could not be run at all, such as a
+        rejected argument vector, an unknown subcommand, or a path that names no file.
+      - The `terms-migrate`, `terms-recase`, `terms-sweep` and `structure-relocate` subcommands follow the migration
+        runner's exit table instead: 0 means the verb did its work, had nothing to do, or the predicate's condition
+        holds, 1 means the predicate's condition does not hold, 2 means the verb broke or was refused, and 3 means
+        the verb's run does not apply to this repository.
 
     Args:
       argv: Argument vector to parse; defaults to the process arguments when not supplied.
@@ -1449,15 +1498,15 @@ class Cli:
 
     # Contract:
     # Exit code 0 means the subcommand ran to completion, including its documented skips, and 1 means the
-    # subcommand itself failed. For every subcommand except `terms-migrate`, `terms-recase` and `terms-sweep`,
-    # 2 NEVER reports failed work: it is reserved for an invocation that could not be run at all, such as a
-    # rejected argument vector, an unknown subcommand, or a path that names no file.
+    # subcommand itself failed. For every subcommand except `terms-migrate`, `terms-recase`, `terms-sweep` and
+    # `structure-relocate`, 2 NEVER reports failed work: it is reserved for an invocation that could not be run at
+    # all, such as a rejected argument vector, an unknown subcommand, or a path that names no file.
 
     # Contract:
-    # The `terms-migrate`, `terms-recase` and `terms-sweep` subcommands follow the migration runner's exit table
-    # instead: 0 means the verb did its work, had nothing to do, or the predicate's condition holds, 1 means the
-    # predicate's condition does not hold, 2 means the verb broke or was refused, and 3 means the verb's run does
-    # not apply to this repository.
+    # The `terms-migrate`, `terms-recase`, `terms-sweep` and `structure-relocate` subcommands follow the migration
+    # runner's exit table instead: 0 means the verb did its work, had nothing to do, or the predicate's condition
+    # holds, 1 means the predicate's condition does not hold, 2 means the verb broke or was refused, and 3 means the
+    # verb's run does not apply to this repository.
 
     # guard: the knowledge-sweep verbs read their own command line, so a command line they cannot read is
     # answered on their one JSON line instead of ending here
@@ -1535,6 +1584,7 @@ class Cli:
       self._CMD_STRUCTURE_WATCH_CONFIG: self._cmd_structure_watch_config,
       self._CMD_STRUCTURE_APPLY: self._cmd_structure_apply,
       self._CMD_STRUCTURE_RESOLVE: self._cmd_structure_resolve,
+      self._CMD_STRUCTURE_RELOCATE: self._cmd_structure_relocate,
       self._CMD_CORE_CLI: self._cmd_core_cli,
       self._CMD_ROUTINE_PLAN: self._cmd_routine_plan,
       self._CMD_CANCEL_SCOPE_JOBS: self._cmd_cancel_scope_jobs,
@@ -1896,6 +1946,11 @@ class Cli:
         # terms-recase takes the predicate switch and the repo
         sub_parser.add_argument(self._ARG_CHECK, dest = self._ARG_CHECK_DEST, action = self._ACTION_STORE_TRUE,
                                 help = self._ARG_RECASE_CHECK_HELP)
+        sub_parser.add_argument(self._ARG_REPO, default = None, help = self._ARG_REPO_HELP)
+      elif name == self._CMD_STRUCTURE_RELOCATE:
+        # structure-relocate takes the predicate switch and the repo
+        sub_parser.add_argument(self._ARG_CHECK, dest = self._ARG_CHECK_DEST, action = self._ACTION_STORE_TRUE,
+                                help = self._ARG_RELOCATE_CHECK_HELP)
         sub_parser.add_argument(self._ARG_REPO, default = None, help = self._ARG_REPO_HELP)
       elif name == self._CMD_TERMS_SWEEP:
         # terms-sweep takes optional paths, then either the dispatch switch with its marker switch or the predicate
@@ -2464,7 +2519,9 @@ class Cli:
 
     Notes:
       - A node whose entry carries no fingerprint has its record removed, since its input is unknown.
-      - A failed write is named on stderr and never fails the node: the node has landed already.
+      - A failed write is named on stderr and never fails the node: the node has landed already. It is also
+        reported to the error ledger as a warning incident of the scope, which a later successful record of the
+        scope closes.
 
     Args:
       repo: Repository root.
@@ -2481,11 +2538,24 @@ class Cli:
       return
     store = _link_fingerprints.LinkFingerprintStore(repo = repo, scope_id = scope_id)
 
-    # a store that cannot be written only costs a link job that may turn out redundant
+    # a store that cannot be written only costs a link job that may turn out redundant, so the node stands; the
+    # error ledger holds the failure until a later record of the scope succeeds
+    incident = _dispatch.CoreDispatch.INCIDENT_LINK_FINGERPRINT_PREFIX + scope_id
     try:
       store.record(rel, fingerprint if isinstance(fingerprint, str) else None)
     except OSError as error:
       print(f"{verb}: {rel}: link fingerprint not recorded: {error}", file = sys.stderr)
+      self._sync_incident(
+        repo, verb = verb, cause = _dispatch.CoreDispatch.CAUSE_LINK_FINGERPRINT_UNWRITTEN, incident = incident,
+        detail = f"{rel}: {error}",
+      )
+      return
+
+    # the record is the proof the store is writable again
+    self._sync_incident(
+      repo, verb = verb, cause = _dispatch.CoreDispatch.CAUSE_LINK_FINGERPRINT_UNWRITTEN, incident = incident,
+      detail = None,
+    )
 
 
   def _validate_batch_decision(self,
@@ -5169,6 +5239,8 @@ class Cli:
 
     Notes:
       - A changed path whose name is not valid UTF-8 never fails the listing.
+      - A status that cannot be read is named on stderr and reported to the error ledger as a warning incident,
+        with git's own message when git ran; a later listing that reads the status closes it.
 
     Args:
       repo: Repository root.
@@ -5182,11 +5254,26 @@ class Cli:
     # bytes and decoded without loss, so a name that is not UTF-8 cannot fail the listing
     try:
       raw = os.fsdecode(subprocess.check_output(
-        [ "git", "status", "--porcelain", "-z", "--untracked-files=all" ], cwd = str(repo),
+        [ "git", "status", "--porcelain", "-z", "--untracked-files=all" ], cwd = str(repo), stderr = subprocess.PIPE,
       ))
     except (subprocess.CalledProcessError, OSError) as error:
-      print(f"{self._CMD_RELINK_COMMIT}: git status failed: {error}", file = sys.stderr)
+      # git's own words say why, when it ran at all
+      said = error.stderr if isinstance(error, subprocess.CalledProcessError) else None
+      reason = f"git status failed: {(os.fsdecode(said).strip() if said else '') or error}"
+      print(f"{self._CMD_RELINK_COMMIT}: {reason}", file = sys.stderr)
+
+      # the listing is incomplete: the error ledger holds it until a later listing reads the status
+      self._sync_incident(
+        repo, verb = self._CMD_RELINK_COMMIT, cause = _dispatch.CoreDispatch.CAUSE_RELINK_STATUS_UNREAD,
+        incident = _dispatch.CoreDispatch.INCIDENT_RELINK_STATUS, detail = reason,
+      )
       return []
+
+    # a status that was read is the proof the listing is whole again
+    self._sync_incident(
+      repo, verb = self._CMD_RELINK_COMMIT, cause = _dispatch.CoreDispatch.CAUSE_RELINK_STATUS_UNREAD,
+      incident = _dispatch.CoreDispatch.INCIDENT_RELINK_STATUS, detail = None,
+    )
 
     # each entry is the two status letters, a space, the path; a rename or copy carries its source next
     changed: list[str] = []
@@ -5266,8 +5353,8 @@ class Cli:
         rollback and the run's undo apply; when the commit lands the recorded signal is dropped and the run
         ends as a normal run would, with its normal exit code. Once the commit is made nothing is reverted,
         even when a later git step fails. Without `--commit` nothing is undone as a run.
-      - A failure of the repo-level domain audit is reported on stderr and fails the run (exit 1), yet never
-        prevents the commit of repairs already applied.
+      - A failure of the repo-level domain audit, a raised one or a check it could not complete, is reported on
+        stderr and fails the run (exit 1), yet never prevents the commit of repairs already applied.
       - A mirror file that cannot be read, or a mirror source that cannot be listed, fails the run (exit 1) the
         same way.
       - Having no scope configured never fails a whole run by itself: it audits no scope.
@@ -5504,7 +5591,11 @@ class Cli:
     # of this step is reported like a failed scope and never keeps the repairs above from being committed
     domain_error: str | None = None
     try:
-      domain_findings = _doctor.DomainDoctor(repo = repo).run_all()
+      domain_doctor = _doctor.DomainDoctor(repo = repo)
+      domain_findings = domain_doctor.run_all()
+
+      # a check the audit could not complete fails the step like a raised audit; the audit named it already
+      domain_error = domain_doctor.failure
     # waiver: the domain audit reads the dictionary, every code file and every generated doc; a narrower list
     # would let whichever fault it misses leave the repairs already written uncommitted
     except Exception as error:  # pylint: disable=broad-exception-caught
@@ -6254,6 +6345,10 @@ class Cli:
     hands the curator. An empty shortlist is written as an empty list; a failed recall leaves the field
     absent and the dispatch carries on.
 
+    Notes:
+      - A failed recall is also reported to the error ledger as an information-level incident of the scope, which a
+        later recall that runs closes.
+
     Args:
       payload: The `link` payload to extend; mutated in place.
       repo: Absolute path to the repository root.
@@ -6287,6 +6382,7 @@ class Cli:
     # The pre-selection keeps 27 candidates, whether it serves a job shortlist, the reverse lookup of the
     # nodes a new node belongs to, or a manual relink.
 
+    incident = _dispatch.CoreDispatch.INCIDENT_LINK_RECALL_PREFIX + scope_id
     try:
       finder = _candidates.CandidateFinder.from_default_sources(repo, cfg, scope_id)
       payload[self._PAYLOAD_CANDIDATES] = finder.find_all_candidates(node)
@@ -6298,6 +6394,19 @@ class Cli:
         "dispatching without a shortlist",
         file = sys.stderr,
       )
+
+      # the job recomputes the shortlist itself, so the error ledger holds the miss as information only
+      self._sync_incident(
+        repo, verb = self._CMD_DISPATCH_LINK, cause = _dispatch.CoreDispatch.CAUSE_LINK_RECALL_FAILED,
+        incident = incident, detail = f"{node}: {error}", severity = _dispatch.CoreDispatch.SEVERITY_INFO,
+      )
+      return
+
+    # a recall that ran is the proof the pre-computation works again
+    self._sync_incident(
+      repo, verb = self._CMD_DISPATCH_LINK, cause = _dispatch.CoreDispatch.CAUSE_LINK_RECALL_FAILED,
+      incident = incident, detail = None,
+    )
 
 
   def _cmd_dispatch_link(self, args: argparse.Namespace) -> int:
@@ -6806,8 +6915,10 @@ class Cli:
       - Deletes orphaned docs — a group with no blocks left in code, or a doc whose
         group the dictionary no longer lists — repairs contract anchors whose file moved
         without the guarantee changing, drops dead `## Related` links and `## Contracts`
-        bullets citing a guarantee no attributed contract accounts for, and rebuilds the
-        index deterministically, committing that part itself.
+        bullets citing a guarantee no attributed contract accounts for, drops `## Discrepancies`
+        bullets of a current doc whose quoted claim the comment no longer makes (the summary
+        carries `discrepancies_dropped`), and rebuilds the index deterministically, committing
+        that part itself.
       - Dispatches one `wiki.domain-writer` job per changed group; the writer owns the
         doc write, the index refresh, and its own commit.
       - Idempotent: matching hashes mean zero work, so repeated ticks from the same
@@ -7020,11 +7131,12 @@ class Cli:
     fixes = plan[_domains.PLAN_ANCHOR_FIXES]
     links = plan[_domains.PLAN_LINK_FIXES]
     drops = plan[_domains.PLAN_CONTRACT_DROPS]
+    stale_claims = plan[_domains.PLAN_DISCREPANCY_DROPS]
     index_stale = plan[_domains.PLAN_INDEX_STALE]
 
     # deterministic half: drop orphaned docs, repair moved anchors and dead links, drop unattributed
-    # contracts, refresh the index — committed here
-    if orphans or index_stale or fixes or links or drops:
+    # contracts and discrepancies the comment no longer backs, refresh the index — committed here
+    if orphans or index_stale or fixes or links or drops or stale_claims:
       # name each kind of work in the subject; the dictionary-driven removals get their own count,
       # since a bare orphan count hides why the doc went
       unlisted = plan[_domains.PLAN_UNLISTED]
@@ -7032,7 +7144,7 @@ class Cli:
       parts: list[str] = []
       if orphans:
         parts.append(f"drop {len(orphans)} orphaned doc(s){reason}")
-      if orphans or index_stale:
+      if orphans or index_stale or stale_claims:
         parts.append(self._SUBJECT_REFRESH_INDEX)
       if fixes:
         parts.append(f"repair {len(fixes)} anchor(s)")
@@ -7040,6 +7152,8 @@ class Cli:
         parts.append(f"drop {len(links)} dead link(s)")
       if drops:
         parts.append(f"drop {len(drops)} unattributed contract(s)")
+      if stale_claims:
+        parts.append(f"drop {len(stale_claims)} stale discrepancy(ies)")
 
       # the index of the generated tree, refreshed below with the rest
       index = _domains.DomainIndex(cfg = planner.cfg)
@@ -7053,7 +7167,7 @@ class Cli:
         # or removes anything
         before = self._snapshot_paths(repo, [
           *orphans,
-          *( entry[_domains.FIX_DOC] for entry in ( *fixes, *links, *drops ) ),
+          *( entry[_domains.FIX_DOC] for entry in ( *fixes, *links, *drops, *stale_claims ) ),
           index.index_rel(),
           *index.render_sections(),
         ], strict = True)
@@ -7067,6 +7181,7 @@ class Cli:
             *planner.apply_anchor_fixes(fixes),
             *planner.apply_link_fixes(links),
             *planner.apply_contract_drops(drops),
+            *planner.apply_discrepancy_drops(stale_claims),
           })
           index.apply()
           run.commit(
@@ -7125,7 +7240,8 @@ class Cli:
       "orphans_removed":  len(orphans),
       "anchors_repaired": len(fixes),
       "links_repaired":   len(links),
-      "index":            "updated" if (orphans or index_stale) else "unchanged",
+      "discrepancies_dropped": len(stale_claims),
+      "index":            "updated" if (orphans or index_stale or stale_claims) else "unchanged",
       **({ "failed_groups": failed_groups } if failed_groups else {}),
     }))
     return 1 if failed_groups else 0
@@ -7277,15 +7393,16 @@ class Cli:
 
   def _cmd_domain_repair(self, args: argparse.Namespace) -> int:
     """
-    Repair moved contract anchors, drop dead `## Related` links and drop unaccounted `## Contracts` bullets in place.
+    Repair moved contract anchors, drop dead `## Related` links, unaccounted `## Contracts` bullets and stale
+    `## Discrepancies` bullets in place.
 
     The mechanical half of keeping the domain tree consistent, for a caller that rebuilds the
     index and commits itself. Prints `{"docs": [<paths>]}` on stdout, naming each repaired doc
     once.
 
     Guarantees:
-      - Never refreshes the index and never commits; only anchor text, dead Related lines and
-        unaccounted Contracts bullets change.
+      - Never refreshes the index and never commits; only anchor text, dead Related lines,
+        unaccounted Contracts bullets and stale Discrepancies bullets with the discrepancy tag change.
       - A group dictionary that cannot be found or read, or a code listing git cannot produce, fails the command
         with exit 1, naming the failure on stderr, and repairs nothing.
 
@@ -7320,6 +7437,7 @@ class Cli:
       *planner.apply_anchor_fixes(plan[_domains.PLAN_ANCHOR_FIXES]),
       *planner.apply_link_fixes(plan[_domains.PLAN_LINK_FIXES]),
       *planner.apply_contract_drops(plan[_domains.PLAN_CONTRACT_DROPS]),
+      *planner.apply_discrepancy_drops(plan[_domains.PLAN_DISCREPANCY_DROPS]),
     }
     print(json.dumps({ "docs": sorted(touched) }))
     return 0
@@ -7380,10 +7498,17 @@ class Cli:
     bot author), and the job is consumed. Each landed document is stamped with its digest and
     the explainer line. A contract citation in a returned document that the request attributed
     no contract to is removed from the document before it lands.
-    Prints one JSON summary line, `{"landed": <n>, "failed": [<job ids>]}`; a job that landed but could not be
-    retired is listed among the failed ones, and a job whose group dictionary cannot be found or read is kept.
+    The pass draws on the time budget the routine's timeout allows (`LAZY_ROUTINE_TIMEOUT_SEC`): the first
+    finished job always runs, and a further job starts only while the time left is at least the longest landing
+    already attempted in the pass. Without a budget every finished job is landed.
+    Prints one JSON summary line, `{"landed": <n>, "failed": [<job ids>], "left": <n>}`, where `left` counts the
+    finished jobs not started for want of time; a job that landed but could not be retired is listed among the
+    failed ones, and a job whose group dictionary cannot be found or read is kept.
 
     Guarantees:
+      - A finished job not started for want of time stays finished and unconsumed, writes nothing, is not
+        a failure, is counted in `left` and is landed by a later pass.
+      - The first finished job of a pass is always started, so every pass with a finished job moves forward.
       - A job that cannot be landed fails the pass with exit 1 and is named on stderr. A refused commit, or any
         failure after the first write, undoes the landing: each file it created (new section notes included) is
         removed, and each file it changed holds exactly the file bytes and the index entry it held before
@@ -7434,9 +7559,9 @@ class Cli:
       args: Parsed argument namespace; must carry `.repo`.
 
     Returns:
-      Integer exit code (0 when every finished job landed and was retired or there were none, 1 otherwise,
-      including when a job could not be retired or a path of its landing is reached through a symbolic link; the
-      other finished jobs are still landed).
+      Integer exit code (0 when no job failed, including when some jobs were left for the next pass for want of
+      time, 1 otherwise, including when a job could not be retired or a path of its landing is reached through a
+      symbolic link; the other finished jobs are still landed).
     """
 
     # Contract:
@@ -7533,7 +7658,10 @@ class Cli:
     # one pass over the writer's finished, unconsumed jobs
     dispatcher = _dispatch.CoreDispatch(repo = repo)
     expert = _dispatch.CoreDispatch.EXPERT_DOMAIN_WRITER
+    budget = _RoutineBudget()
     landed = 0
+    left = 0
+    longest_sec: float | None = None
     failed: list[str] = []
     for job in dispatcher.query_jobs(repo = repo, expert = expert):
       job_dir = Path(str(job.get(self._JOB_PATH, "")))
@@ -7543,8 +7671,24 @@ class Cli:
       if job.get(self._JOB_STATUS) not in self._COLLECTABLE or (job_dir / self._JOB_CONSUMED).exists():
         continue
 
+      # Domain(wiki.domains):
+      # # How many finished jobs one placement pass takes
+      # The daemon gives the placement pass a fixed time and kills it when it outlives that time; a kill in
+      # the middle of a placement leaves files that nobody recorded, and the daemon stops on them. A pass
+      # therefore spends only a share of its time. The first finished job of a pass is always placed, so
+      # every pass moves forward. A further job is started only while the time left is at least as long as
+      # the longest placement this pass has already made; otherwise it is left as it is, finished and
+      # waiting, and the next pass places it. A job left this way is not a failure. With no declared time
+      # limit, as in a run by hand, every finished job is placed.
+
+      # guard: a further job that would not end before the budget does is left for the next pass
+      if longest_sec is not None and (budget.is_spent() or not budget.can_fit(longest_sec)):
+        left += 1
+        continue
+
       # land the job's files; a refused landing raises before anything is written, and any other
       # failure of this one job leaves the tree as it was — either way the pass goes on to the next
+      started = time.monotonic()
       try:
         committed = self._land_domain_job(repo, planner.cfg, dispatcher, expert, job_dir, job_id)
       except _DomainTreeError as error:
@@ -7576,6 +7720,9 @@ class Cli:
         )
         failed.append(job_id)
         continue
+      finally:
+        # every attempt, failed ones included, tells how long the next one may take
+        longest_sec = max(longest_sec or 0.0, time.monotonic() - started)
 
       # the commit failed and was rolled back — keep the job for the next pass
       if not committed:
@@ -7589,8 +7736,8 @@ class Cli:
       if not self._retire_domain_job(dispatcher, repo, expert, job_id):
         failed.append(job_id)
 
-    # the summary is the routine's last stdout line; any failure fails the pass
-    print(json.dumps({ "landed": landed, "failed": failed }))
+    # the summary is the routine's last stdout line; any failure fails the pass, a job left for the next one does not
+    print(json.dumps({ "landed": landed, "failed": failed, "left": left }))
     return 1 if failed else 0
 
 
@@ -7639,6 +7786,10 @@ class Cli:
     the configured explainer line, and without its contract citations that the request
     attributed no contract to.
 
+    Guarantees:
+      - Every code listing the landing needs is taken before its first write; the write window never lists the
+        code, so a slow listing never holds written files uncommitted.
+
     Notes:
       - A failure nobody foresaw after the first write is undone, the files the landing created removed and the
         files it changed put back, and then raised as it is.
@@ -7661,13 +7812,13 @@ class Cli:
         landing refuses, including one that resolves outside the generated tree, returned a document that
         cannot be stamped, or carries a request that was read but is not JSON, is not an object or has a field of
         the wrong type or shape; nothing is written, or, for a refusal met while saving, the landing is undone first.
-      _DomainTreeError: When a generated file that already exists cannot be read or decoded, the code listing
-        fails, the group dictionary cannot be found or read, or the index state of the landing's paths cannot be
-        recorded, or when the host cannot tell the job's state (core's answer fails, is not JSON or is not text),
-        before the landing, in which case nothing is written and the job is kept, or when the job's request cannot
-        be read by the host or a returned file that exists cannot be read by the host, in which case nothing is
-        written and the job is kept; or when the docs, the
-        index or a section note cannot be written, in which case the landing is undone, the files it created are
+      _DomainTreeError: When a generated file that already exists cannot be read or decoded, git cannot produce
+        the code listing (nothing is written yet), the group dictionary cannot be found or read, or the index
+        state of the landing's paths cannot be recorded, or when the host cannot tell the job's state (core's
+        answer fails, is not JSON or is not text), before the landing, in which case nothing is written and the
+        job is kept, or when the job's request cannot be read by the host or a returned file that exists cannot
+        be read by the host, in which case nothing is written and the job is kept; or when the docs, the index
+        or a section note cannot be written, in which case the landing is undone, the files it created are
         removed and the files it changed are put back before it is raised.
     """
     # read the job's state; a host that cannot tell it — core failed, or answered something that is not JSON or
@@ -7736,11 +7887,16 @@ class Cli:
       layout.folder_note_rel(prefix) for prefix in _domains.DomainLayout.compute_section_prefixes([ group ])
     ]
 
-    # a generated file that cannot be read or decoded is the tree's fault like a refused write: nothing has
-    # been written yet, so the job is simply kept for the next pass
+    # Contract:
+    # Every code listing a landing needs is taken before the landing's first write; between the first write
+    # and the commit the landing never lists the code, so a slow listing never holds written files uncommitted.
+
+    # a generated file that cannot be read or decoded, or code git cannot list, is the tree's fault like a refused
+    # write: nothing has been written yet, so the job is simply kept for the next pass
     try:
+      scanned = _domains.DomainScanner(repo = repo, code_globs = cfg.code).scan()
       before = self._snapshot_paths(
-        repo, [ *rels, index.index_rel(), *index.render_sections(), *created ], strict = True,
+        repo, [ *rels, index.index_rel(), *index.render_sections(scanned = scanned), *created ], strict = True,
       )
     except (
       OSError, UnicodeDecodeError, subprocess.SubprocessError,
@@ -7764,7 +7920,7 @@ class Cli:
         paths.extend(landing.save_doc(targets[name], returned[name], payload = request) for name in sorted(returned))
         paths.append(index.index_rel())
         index.apply()
-        paths.extend(index.apply_sections())
+        paths.extend(index.apply_sections(rendered = index.render_sections(scanned = scanned)))
         run.commit(paths, self._SUBJECT_DOMAINS_PREFIX + group)
     except _wiki_commit.WikiCommitError as error:
       # the commit was refused and the landing undone — the job is kept for the next pass; a commit that
@@ -9462,9 +9618,16 @@ class Cli:
     return result
 
 
-  def _sync_incident(self, repo: Path, *, verb: str, cause: str, incident: str, detail: str | None) -> None:
+  def _sync_incident(self,
+                     repo: Path,
+                     *,
+                     verb: str,
+                     cause: str,
+                     incident: str,
+                     detail: str | None,
+                     severity: str = _dispatch.CoreDispatch.SEVERITY_WARN) -> None:
     """
-    Open a warning incident in the error ledger while a run skips work, or close it once a run is whole again.
+    Open an incident in the error ledger while a run skips work, or close it once a run is whole again.
 
     Notes:
       - With a detail the incident is opened or extended; without one it is closed, and only when it is remembered
@@ -9477,6 +9640,8 @@ class Cli:
       cause: Stable cause token of the condition.
       incident: Stable incident key the condition folds under.
       detail: One line about this occurrence, or `None` when the run met no such condition.
+      severity: How soon the operator must act on an opened incident; a warning unless the runtime still handles the
+        condition itself.
     """
     # guard: a whole run with nothing remembered as open has nothing to tell the ledger
     if detail is None and not _dispatch.CoreDispatch.is_incident_open(repo, incident):
@@ -9488,7 +9653,7 @@ class Cli:
       if detail is None:
         ledger.close_open_incident(repo, incident)
       else:
-        ledger.report_open(repo, cause = cause, incident = incident, detail = detail)
+        ledger.report_open(repo, cause = cause, incident = incident, detail = detail, severity = severity)
     except (RuntimeError, OSError) as error:
       print(f"{verb}: the error ledger could not be reached: {error}", file = sys.stderr)
 
@@ -9499,6 +9664,10 @@ class Cli:
                        context: _term_links.SyncContext) -> list[str]:
     """
     List the tracked documents a terms scope serves that exist in the working tree, outside the managed directories.
+
+    Notes:
+      - A document left out for a name that is not valid UTF-8 is reported to the error ledger as a warning
+        incident of the scope, which a listing that leaves nothing out closes.
 
     Args:
       repo: Repository root.
@@ -9511,9 +9680,23 @@ class Cli:
     Raises:
       CalledProcessError: When git cannot list the files.
     """
+    skipped: list[str] = []
+    listed = _terms_migrate.list_documents(repo, scope.paths, skipped = skipped)
+
+    # a document left out for its name is never edited, and it is not silent either: the error ledger holds it as a
+    # warning until a listing of the scope leaves nothing out
+    self._sync_incident(
+      repo, verb = self._CMD_TERMS_WRITE, cause = _dispatch.CoreDispatch.CAUSE_TERMS_NAME_SKIPPED,
+      incident = _dispatch.CoreDispatch.INCIDENT_TERMS_NAMES_PREFIX + scope.scope_id,
+      detail = (
+        f"document(s) left out for a name that is not valid UTF-8: {', '.join(dict.fromkeys(skipped))}"
+        if skipped else None
+      ),
+    )
+
     # a document inside a managed directory is never edited by a pass over the scope
     return [
-      rel for rel in _terms_migrate.list_documents(repo, scope.paths)
+      rel for rel in listed
       if not any(rel.startswith(f"{base}/") for base in context.managed_dirs if base)
     ]
 
@@ -10111,6 +10294,10 @@ class Cli:
     The output is one JSON object carrying the resolved `{path, depth}` entries and whether the map exists.
     The reason for a failure goes to standard error.
 
+    Notes:
+      - A tracked file left out for a name that is not valid UTF-8 does not fail the run. It is reported to the
+        error ledger as a warning incident, which a resolution that leaves nothing out closes.
+
     Args:
       args: Parsed command line; carries the job directory or the whole-tree switch, and optionally the
         repository root.
@@ -10136,11 +10323,68 @@ class Cli:
     except ( _job_response.JobRefusedError, _structure.StructureResolveError, *self._UNEXPECTED_FAILURES ) as caught:
       print(f"{self._CMD_STRUCTURE_RESOLVE}: {caught}", file = sys.stderr)
       return 1
+
+    # a tracked file left out for its name does not stop the resolution, and it is not silent either: the error
+    # ledger holds it as a warning until a resolution leaves nothing out
+    self._sync_incident(
+      repo, verb = self._CMD_STRUCTURE_RESOLVE, cause = _dispatch.CoreDispatch.CAUSE_STRUCTURE_NAME_SKIPPED,
+      incident = _dispatch.CoreDispatch.INCIDENT_STRUCTURE_NAMES,
+      detail = (
+        f"tracked file(s) left out for a name that is not valid UTF-8: {', '.join(profiles.skipped_names)}"
+        if profiles.skipped_names else None
+      ),
+    )
     print(json.dumps({
       _structure.RESOLVE_PATHS:       resolved,
       _structure.RESOLVE_MAP_PRESENT: (repo / _structure.MAP_PATH).is_file(),
     }))
     return 0
+
+
+  def _cmd_structure_relocate(self, args: argparse.Namespace) -> int:
+    """
+    Move every top-level structure map entry under its nearest described parent directory, or check for such work.
+
+    Syntax: `structure-relocate --repo <root> [--check]`. Prints one JSON line `{"moved": [<path>...]}` on stdout and
+    writes the map only when an entry moved. With `--check` nothing is printed or written.
+
+    Args:
+      args: Parsed argument namespace; carries `.repo` and `.check`.
+
+    Returns:
+      Zero when the repair is done, or with `--check` when an entry is left to move. One with `--check` when
+      nothing is left to move or no map exists. Two when the map cannot be read, repaired or written, or the
+      repair is refused. Three without `--check` when no map exists.
+    """
+    map_path = _wiki_locator.query_settings_root(args.repo) / _structure.MAP_PATH
+
+    # guard: without a map there is nothing to relocate, which the predicate answers as no work
+    if not map_path.is_file():
+      if args.check:
+        return self._EXIT_NOTHING
+      print(f"{self._CMD_STRUCTURE_RELOCATE}: no structure map at {map_path}", file = sys.stderr)
+      return self._EXIT_NOT_APPLICABLE
+
+    # the repair is computed in memory; a refusal or a read failure breaks the verb
+    try:
+      text, moved = _structure_map.StructureMap(path = map_path).relocate()
+    except ( _job_response.JobRefusedError, *self._UNEXPECTED_FAILURES ) as error:
+      print(f"{self._CMD_STRUCTURE_RELOCATE}: {error}", file = sys.stderr)
+      return self._EXIT_BROKEN
+
+    # guard: the predicate writes nothing and answers whether any entry is left to move
+    if args.check:
+      return self._EXIT_DONE if moved else self._EXIT_NOTHING
+
+    # the map is written only when an entry moved, so a map with nothing to move keeps its bytes
+    if moved:
+      try:
+        _textfile.TextFile(path = map_path).write(text)
+      except self._UNEXPECTED_FAILURES as error:
+        print(f"{self._CMD_STRUCTURE_RELOCATE}: {error}", file = sys.stderr)
+        return self._EXIT_BROKEN
+    print(json.dumps({ self._OUT_MOVED: moved }))
+    return self._EXIT_DONE
 
 
   def _structure_members(self,

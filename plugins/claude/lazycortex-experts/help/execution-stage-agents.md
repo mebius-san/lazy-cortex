@@ -1,7 +1,7 @@
 ---
 chapter_type: block
 summary: Nine execution-stage agents that carry approved work into code, data, docs, or prose, plus two editors that fix wording without touching meaning.
-last_regen: 2026-12-17
+last_regen: 2026-12-22
 diagram_spec:
   anchor: "The execution-stage lineup"
   request: "Flow diagram with two subgraphs. 'Execution-stage' contains seven nodes left-to-right: Developer, Data Implementer, Docs Writer, Debugger, Reviewer, Tester, Editor — no mandatory ordering edges between them. 'Literary' contains two nodes, Fiction Writer and Fiction Editor, connected by a solid edge from Fiction Writer to Fiction Editor labelled 'draft'. A dashed edge labelled 'implementation plan' arrives at Developer from outside the subgraph (source: Planner, upstream). A dashed edge labelled 'approved design' arrives at Data Implementer from outside the subgraph (source: Designer, upstream), and another dashed edge labelled 'approved design' arrives at Docs Writer from the same outside source. Do not add a dispatching-routine node and do not fan any protocol edges out to the agents — keep this to the nine nodes plus the two upstream source labels."
@@ -15,8 +15,8 @@ source_skills:
   - lazy-experts.editor
   - lazy-experts.fiction-writer
   - lazy-experts.fiction-editor
-source_sha: 12cb59ea7c664cc888564ce039b7416d002b8f26
-surface_sha: fb2ecc5b3de043590a3c65d5fdeca8c56d9dcd3688121dde4c2c5460391e5a0b
+source_sha: 660dd5f8ef76a5f59a075944edf9ce0a443f5ff6
+surface_sha: fff644ee625235030db4ac84f422477a7083ae5753186d9f05d24a56f52c1547
 ---
 # Execution-stage agents
 

@@ -1,14 +1,14 @@
 ---
 chapter_type: faq
-summary: Common operator questions about installing, running, and maintaining the lazycortex-observe metrics shipper.
-last_regen: 2026-12-06
+summary: "Common operator questions about installing, running, and maintaining the lazycortex-observe metrics shipper."
+last_regen: 2026-12-22
 no_diagram: true
 source_skills:
   - lazy-observe.install
   - lazy-observe.uninstall
   - lazy-observe.audit
-source_sha: a3a858a536b82e40462fd1e23d64406f23ef511a
-surface_sha: 33ec12665867cb2b6ad6e6ccef691f8160c1c04c721a1b73c02bd2c559ee6f73
+source_sha: 198142679f21325742a45f8a74b8c9fa6bd9b9be
+surface_sha: 72321abca5803d4c47d3fc88dc57d738e867b4759ee72b7d931b6ddf4f469a1a
 ---
 # Frequently asked questions
 
@@ -22,14 +22,14 @@ A host where the pre-flight finds a *foreign* collector already scraping your da
 
 ---
 
-## Why did the installer stop and say collection is already covered on this host?
+## Why did the installer skip the shipper and say collection is already covered on this host?
 
 `/lazy-observe.install` checks for an already-working collection stack — a running `prometheus`, `otelcol`, `alloy`, or `grafana-agent` scraping your daemons, or a live connection into one of their metrics ports — before asking a single question. What happens next depends on *whose* coverage it found:
 
 `<core-cli>` stands for the core plugin's `bin/lazycortex-core` file — the newest copy under `~/.claude/plugins/cache/lazycortex/lazycortex-core/<version>/`, or `plugins/claude/lazycortex-core/` in a checkout that authors the plugin. Every verb runs through the interpreter, `"${LAZYCORTEX_PYTHON:-python3}" <core-cli> <verb>`: the file carries no exec bit and is not on `PATH`.
 
-- **Our own shipper is already running** (the detected signals include an installed lazycortex-observe service unit) — the installer prints the signals and **aborts untouched**: the default on a working standalone install is to leave it alone. Re-run with `--force-standalone` to re-render it anyway.
-- **A foreign collector is already running** (Prometheus, otelcol, Alloy, or grafana-agent you set up yourself — no observe service unit among the signals) — the installer no longer aborts here. It prints the detected signals and **switches into integrate mode automatically, without asking a single question**: it regenerates a Prometheus `file_sd` scrape-targets file so your existing stack picks up every local lazycortex-core daemon, installs no shipper at all, and records `mode = "integrate"` so future runs stay silent about it. `/lazy-observe.install --integrate-only` forces this same mode explicitly on any host, and `/lazy-observe.install --force-standalone` installs the shipper anyway, alongside whatever is already running.
+- **Our own shipper is already running** (the detected signals include an installed lazycortex-observe service unit) — the installer prints the signals and **leaves the shipper untouched**: the default on a working standalone install is to not re-render it. It does not abort, though: it skips every shipper step and still goes on to provision the Grafana dashboards and alert rules, so a plugin update reaches Grafana. Re-run with `--force-standalone` to re-render the shipper anyway.
+- **A foreign collector is already running** (Prometheus, otelcol, Alloy, or grafana-agent you set up yourself — no observe service unit among the signals) — the installer no longer aborts here. It prints the detected signals and **switches into integrate mode automatically, without asking a single question**: it regenerates a Prometheus `file_sd` scrape-targets file so your existing stack picks up every local lazycortex-core daemon, installs no shipper at all, and records `mode = "integrate"` so future runs stay silent about it. The Grafana dashboards and alert rules are still provisioned in this mode. `/lazy-observe.install --integrate-only` forces this same mode explicitly on any host, and `/lazy-observe.install --force-standalone` installs the shipper anyway, alongside whatever is already running.
 
 ---
 
@@ -47,7 +47,7 @@ Pick **Grafana Alloy** if you're already on the Grafana / Mimir stack. Pick **Op
 
 ## Does the installer set up my Grafana dashboards automatically?
 
-Yes, if this host runs Grafana. After the shipper is up, `/lazy-observe.install` copies the dashboards this plugin ships into Grafana's provisioning directory, so they show up without a manual import. It resolves that directory in this order: a `grafana_dashboards_dir` value already on record, the config of a running `grafana server` process, then Grafana's packaged default locations. Grafana's own file provider reloads the directory on its normal interval — no restart, no import step, no question asked.
+Yes, if this host runs Grafana. `/lazy-observe.install` copies the dashboards this plugin ships into Grafana's provisioning directory, so they show up without a manual import. This happens in every mode: after a fresh shipper install, when your own shipper is already running and left untouched, and in integrate mode alongside a foreign collector. A plain re-run after a plugin update is therefore enough to refresh them. It resolves that directory in this order: a `grafana_dashboards_dir` value already on record, the config of a running `grafana server` process, then Grafana's packaged default locations. Grafana's own file provider reloads the directory on its normal interval — no restart, no import step, no question asked.
 
 If this host has no local Grafana (or the probe can't find its provisioning tree), the step reports `skipped-no-grafana` and moves on — that's expected, not a failure, when your Grafana runs elsewhere. Import `plugins/claude/lazycortex-observe/dashboards/lazycortex-runtime.json` by hand in that case, or record the absolute provisioning path as `grafana_dashboards_dir` in `${XDG_CONFIG_HOME:-~/.config}/lazycortex/observe.toml` and re-run the installer to have it deploy automatically next time.
 
@@ -55,7 +55,7 @@ If this host has no local Grafana (or the probe can't find its provisioning tree
 
 ## Does the installer set up Grafana alert rules too?
 
-Yes, on the same hosts where it sets up dashboards. After the dashboards, `/lazy-observe.install` writes one file, `lazycortex-runtime.yaml`, into Grafana's alerting provisioning directory, so a daemon halt, a failing expert, or a silent scrape target reaches you through Grafana. It writes no contact point and no notification policy: Grafana sends an alert only to the contact point its notification policy names, and setting that up is yours. Rule UIDs never change, so a re-run updates the rules instead of adding copies.
+Yes, on the same hosts and in the same modes where it sets up dashboards, including the already-covered and integrate paths. After the dashboards, `/lazy-observe.install` writes one file, `lazycortex-runtime.yaml`, into Grafana's alerting provisioning directory, so a daemon halt, a failing expert, or a silent scrape target reaches you through Grafana. It writes no contact point and no notification policy: Grafana sends an alert only to the contact point its notification policy names, and setting that up is yours. Rule UIDs never change, so a re-run updates the rules instead of adding copies.
 
 The rules query your Prometheus data source by its UID, which the installer finds on its own and never asks for. If it cannot find exactly one Prometheus data source with a `uid` beside the alerting directory, the step reports `skipped-no-datasource`; the fix is to record the UID as `grafana_datasource_uid` in `${XDG_CONFIG_HOME:-~/.config}/lazycortex/observe.toml` and re-run. A host with no local Grafana reports `skipped-no-grafana`, which is expected, not a failure.
 

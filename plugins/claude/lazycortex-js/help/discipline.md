@@ -15,9 +15,9 @@ source_skills:
   - lazy-js.style
   - lazy-js.testing-guidelines
   - lazy-js.tests
-last_regen: 2026-12-17
-source_sha: f868c71810e559dea3f7a0f6641eeb445aa13e5e
-surface_sha: 5026fe225f48402b02210ef38cc8a7175ac5c10fa8e96620c30d26e649a25440
+last_regen: 2026-12-22
+source_sha: 455b05ac2ad5caf825c85f4638b53b17ec9ffd23
+surface_sha: 6159ea4fa6d3c2e4d28d15aa3cac38097d5354fbbdc524f362368a08e6d0036a
 ---
 # Discipline: how Claude writes JavaScript in your project
 

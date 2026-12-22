@@ -1,7 +1,7 @@
 ---
 chapter_type: faq
 summary: "Common questions about installing lazycortex-experts, role-based aspects, composing specialists, auditing, and the sixteen agents' lanes."
-last_regen: 2026-12-17
+last_regen: 2026-12-22
 no_diagram: true
 source_skills:
   - lazy-experts.install
@@ -22,8 +22,8 @@ source_skills:
   - lazy-experts.researcher
   - lazy-experts.editor
   - lazy-experts.fiction-editor
-source_sha: 01ded9c03e2dfbe64c90c91b412bd5836862fbb9
-surface_sha: 4d557a0cb3a94957fc83e1fcefc72a66168b92891a68fe0db27d4c1aef3d7556
+source_sha: 660dd5f8ef76a5f59a075944edf9ce0a443f5ff6
+surface_sha: 31d83a638952c8669950ef0cade637f41b0da55bca52db1e8a5a3b73fe362aad
 ---
 # Frequently asked questions
 

@@ -7,7 +7,8 @@ rate-limit window and account keeps writers of different windows or accounts fro
 two writers of the same window and account race harmlessly, since both describe the same window.
 
 Every read failure is fail-open: an unreadable or malformed record is treated as not raised and
-reported on stderr, never raised as an exception into the caller's flow.
+recorded in the error ledger of the repository the caller names, never raised as an exception into
+the caller's flow. A later clean pass closes the incident.
 """
 from __future__ import annotations
 
@@ -22,7 +23,12 @@ from pathlib import Path
 
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 # pylint: disable-next=import-error
-from constants import DaemonKey, RateLimitGuardKey, RateLimitRecordKey, RateLimitTrigger
+from constants import (
+  DaemonKey, IncidentActor, IncidentKey, IncidentKind, IncidentPhase, IncidentResolution, IncidentSeverity,
+  RateLimitGuardKey, RateLimitRecordKey, RateLimitTrigger,
+)
+# waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
+import error_ledger  # pylint: disable=import-error
 
 from typing import TYPE_CHECKING
 if TYPE_CHECKING:
@@ -41,8 +47,20 @@ WARNING_THRESHOLD_DEFAULT = 0.9
 FALLBACK_TTL_SEC = 5 * 3600
 # Filename stem for a frame that named no window type.
 UNKNOWN_KEY = "unknown"
-# Prefix opening every diagnostic line this module writes to stderr.
+# Prefix opening every diagnostic line this module writes to stderr and the detail of every ledger incident it opens.
 STDERR_PREFIX = "rate-limit flag:"
+# Incident-key prefix of a failure the flag met for one repository, followed by `<repo name>/<cause>`.
+_INCIDENT_PREFIX = "rate-limit-flags:"
+# Cause of the incident a flag directory that cannot be located opens.
+_CAUSE_DIR_UNLOCATABLE = "flag_dir_unlocatable"
+# Cause of the incident a flag directory that cannot be listed opens.
+_CAUSE_DIR_UNLISTABLE = "flag_dir_unlistable"
+# Cause of the incident a record that cannot be read, parsed or used opens.
+_CAUSE_RECORD_UNREADABLE = "flag_record_unreadable"
+# Cause of the incident a live record that cannot be deleted opens.
+_CAUSE_RECORD_UNDELETABLE = "flag_record_undeletable"
+# The causes a scan of the flag directory can meet, each closed by a scan that meets none of them.
+_SCAN_CAUSES = ( _CAUSE_DIR_UNLOCATABLE, _CAUSE_DIR_UNLISTABLE, _CAUSE_RECORD_UNREADABLE )
 # Window-type characters accepted into a filename; anything else is filed as unknown rather
 # than trusted as a path segment.
 _SAFE_KEY_CHARS = set("abcdefghijklmnopqrstuvwxyz0123456789_-")
@@ -405,18 +423,22 @@ def record(info: dict, trigger: str, *, writer: str) -> Path:
   return target
 
 
-def read_live_records() -> list[dict]:
+def read_live_records(*, repo: Path) -> list[dict]:
   """
   Read every record whose window has not yet reopened.
 
   Guarantees:
-    - An unreadable, malformed, or non-object record, or one whose reset time is present but not a number
-      naming a calendar date, is reported on stderr naming the record file and treated as not raised;
-      a record with no reset time is skipped silently.
+    - An unlocatable or unlistable flag directory, and an unreadable, malformed, or non-object record, or one whose
+      reset time is present but not a number naming a calendar date, is recorded in the error ledger of `repo`,
+      keyed per repository and cause, and treated as not raised; a record with no reset time is skipped silently.
+    - A clean pass closes the incidents an earlier pass opened.
     - A read failure never reaches the caller as an exception.
     - A record whose window has already reopened is excluded, regardless of when it was written.
     - A record raised under a different account identity than the caller's own is excluded;
       a legacy record with no account field stays visible to every reader on this host.
+
+  Args:
+    repo: Repository root whose error ledger receives the failures the read meets and holds the incidents it closes.
 
   Returns:
     The unexpired records; empty when nothing is raised, the directory is absent, or every
@@ -426,9 +448,11 @@ def read_live_records() -> list[dict]:
   # Contract:
   # Every read path treats an unreadable, malformed, or non-object record, and a record whose
   # reset time is present but unusable (not a number, or not representable as a calendar date),
-  # as NOT raised: the condition is reported on stderr naming the record file and the read
-  # continues. A record with no reset time is skipped silently. A read failure NEVER propagates
-  # as an exception into the caller's flow.
+  # as NOT raised, and the read continues. An unlocatable or unlistable flag directory reads as
+  # nothing raised. Every such failure is recorded in the error ledger of the `repo` the caller
+  # passes, with incidents keyed per repository and cause, and a clean pass closes the incidents
+  # an earlier pass opened. A record with no reset time is skipped silently. A read failure
+  # NEVER propagates as an exception into the caller's flow.
 
   # Contract:
   # A record MUST stop being reported as raised once its window's reset time passes; expiry
@@ -446,34 +470,109 @@ def read_live_records() -> list[dict]:
   # malformed — the guard treats the affected window as not raised rather than refusing to
   # proceed, so a broken or corrupted flag degrades to no protection instead of leaving every
   # process on the host stuck waiting on a signal it can no longer read. An unreadable file,
-  # text that is not valid structured data, and a record that is not an object are reported on
-  # the error stream when skipped. A record carrying no reopening time has no window to keep
-  # closed and is skipped silently. A record whose reopening time is present but is not a number,
-  # or is a number no calendar date can hold (overflowing, a millisecond value, infinity, not a
-  # number), is reported on the error stream and skipped like an unreadable record. An old or
-  # corrupted record must never keep a window closed forever, nor stop the reader.
+  # text that is not valid structured data, and a record that is not an object are recorded as
+  # an incident in the error ledger of the repository that is reading when skipped, and so is
+  # any failure to locate or list the directory that holds the records. A record carrying no
+  # reopening time has no window to keep closed and is skipped silently. A record whose
+  # reopening time is present but is not a number, or is a number no calendar date can hold
+  # (overflowing, a millisecond value, infinity, not a number), is recorded and skipped like an
+  # unreadable record. Each cause is one incident per repository, and a later clean read closes
+  # it, so the ledger shows only what is still broken. An old or corrupted record must never
+  # keep a window closed forever, nor stop the reader.
+
+  # the reader's own identity decides which accounts' windows gate it
+  return [ entry for _, entry in _scan_live_records(read_account_identity(), repo = repo) ]
+
+
+def clear_live_records(account: str | None, *, repo: Path) -> list[str]:
+  """
+  Delete every live rate-limit flag record that gates the given account.
+
+  A live record of the account and a live record carrying no account are both deleted. A record of another
+  account, an expired record, and an unreadable or malformed record stay on disk.
+
+  Guarantees:
+    - A record owned by another account, an expired record, and an unreadable record are never deleted.
+    - With `account` as None, only live records carrying no account are deleted.
+    - A deletion that fails never raises; it is recorded in the error ledger of `repo`, keyed per repository and
+      cause, and that record stays on disk. A clear that deletes everything it found closes the incident.
+
+  Notes:
+    - Removes record files from the flag directory.
+    - A record whose deletion failed keeps gating its readers.
+
+  Args:
+    account: The account identity whose live records are deleted, or None to delete only the records carrying none.
+    repo: Repository root whose error ledger receives the failures the clear meets and holds the incidents it closes.
+
+  Returns:
+    The sorted file names of the deleted records; empty when nothing was deleted or no flag directory exists.
+  """
+
+  # Contract:
+  # A record owned by another account, an expired record, and an unreadable or malformed record are NEVER
+  # deleted, so another daemon on the same host spending under another account keeps its flag. With no
+  # account given, only live records carrying no account are deleted.
+
+  # Contract:
+  # A failed deletion NEVER raises into the caller; it is recorded in the error ledger of the `repo` the
+  # caller passes, with the incident keyed per repository and cause, and that record stays on disk. A clear
+  # that deletes everything it found closes the incident an earlier clear opened.
+
+  cleared: list[str] = []
+  undeletable: list[str] = []
+  for path, _ in _scan_live_records(account, repo = repo):
+    # a record that cannot be removed keeps gating its readers, so the failure is named, not hidden
+    try:
+      os.unlink(path)
+    except OSError as e:
+      undeletable.append(f"{path.name}: {e}")
+      continue
+    cleared.append(path.name)
+
+  # a failed deletion reaches the ledger; a clear that deleted all it found closes the incident an earlier one opened
+  if undeletable:
+    _record_failure(repo, _CAUSE_RECORD_UNDELETABLE, f"cannot delete record(s): {'; '.join(undeletable)}")
+  else:
+    _settle(repo, ( _CAUSE_RECORD_UNDELETABLE, ))
+  return cleared
+
+
+def _scan_live_records(account: str | None, *, repo: Path) -> list[tuple[Path, dict]]:
+  """
+  Collect every record whose window has not yet reopened and that gates the given account.
+
+  Args:
+    account: The account identity of the reader, or None for a reader that only legacy records gate.
+    repo: Repository root whose error ledger receives the failures the scan meets.
+
+  Returns:
+    The path and parsed record of each live record of the given account or carrying no account, in file-name
+    order; empty when the directory is absent or unreadable.
+  """
 
   # RuntimeError is what `Path.home()` raises when no home directory resolves and no
   # cache-home override is set; with no locatable directory nothing can be raised
   try:
     base = flag_dir()
   except RuntimeError as e:
-    sys.stderr.write(f"{STDERR_PREFIX} cannot locate the flag directory: {e}\n")
+    _record_failure(repo, _CAUSE_DIR_UNLOCATABLE, f"cannot locate the flag directory: {e}")
     return []
 
-  # guard: no writer has ever raised the flag on this host
+  # guard: no writer has ever raised the flag on this host — a clean scan
   if not base.is_dir():
+    _settle(repo, _SCAN_CAUSES)
     return []
   now = time.time()
 
-  # loop-invariant: the reader's own identity, checked against every record below
-  own = read_account_identity()
-  raised: list[dict] = []
+  # every record file is read and judged on its own; one bad file never stops the scan
+  raised: list[tuple[Path, dict]] = []
   try:
     names = sorted(os.listdir(base))
   except OSError as e:
-    sys.stderr.write(f"{STDERR_PREFIX} cannot list {base}: {e}\n")
+    _record_failure(repo, _CAUSE_DIR_UNLISTABLE, f"cannot list {base}: {e}")
     return []
+  unreadable: list[str] = []
   for name in names:
     # guard: only record files belong to this contract
     # waiver: filesystem suffix idiom, not a domain key
@@ -483,12 +582,12 @@ def read_live_records() -> list[dict]:
       entry = json.loads((base / name).read_text(encoding = "utf-8"))
     # ValueError covers both a JSON parse failure and a file that is not valid UTF-8
     except (OSError, ValueError) as e:
-      sys.stderr.write(f"{STDERR_PREFIX} ignoring unreadable record {name}: {e}\n")
+      unreadable.append(f"{name}: {e}")
       continue
 
     # guard: a record that is not an object cannot carry a window
     if not isinstance(entry, dict):
-      sys.stderr.write(f"{STDERR_PREFIX} ignoring malformed record {name}\n")
+      unreadable.append(f"{name}: not an object")
       continue
     resets = entry.get(RateLimitRecordKey.RESETS_AT)
 
@@ -499,7 +598,7 @@ def read_live_records() -> list[dict]:
     # guard: a reset that is not a number naming a date cannot be compared with the clock — an old
     # or corrupted record is reported and skipped like an unreadable one
     if not isinstance(resets, (int, float)) or not is_date(resets):
-      sys.stderr.write(f"{STDERR_PREFIX} ignoring record {name}: reset time is not a number naming a date\n")
+      unreadable.append(f"{name}: reset time is not a number naming a date")
       continue
 
     # a window that has already reopened is no longer live
@@ -509,30 +608,97 @@ def read_live_records() -> list[dict]:
     # another account's window says nothing about this reader's budget; a record
     # without the field predates the scoping and stays visible to everyone
     owner = entry.get(RateLimitRecordKey.ACCOUNT)
-    if isinstance(owner, str) and owner and owner != own:
+    if isinstance(owner, str) and owner and owner != account:
       continue
-    raised.append(entry)
+    raised.append(( base / name, entry ))
+
+  # the records skipped as unusable reach the ledger; a scan that met no failure closes what earlier ones opened
+  if unreadable:
+    _record_failure(repo, _CAUSE_RECORD_UNREADABLE, f"ignoring unreadable record(s): {'; '.join(unreadable)}")
+    _settle(repo, ( _CAUSE_DIR_UNLOCATABLE, _CAUSE_DIR_UNLISTABLE ))
+  else:
+    _settle(repo, _SCAN_CAUSES)
   return raised
 
 
-def is_raised() -> bool:
+def _incident_key(repo: Path, cause: str) -> str:
+  """
+  Build the key of a repository's incident for one failure cause of the flag.
+
+  Args:
+    repo: Repository root whose error ledger holds the incident.
+    cause: The failure cause.
+
+  Returns:
+    The key `rate-limit-flags:<repo name>/<cause>`.
+  """
+  return f"{_INCIDENT_PREFIX}{Path(repo).name}/{cause}"
+
+
+def _record_failure(repo: Path, cause: str, detail: str) -> None:
+  """
+  Open a repository's incident for one failure the flag met.
+
+  Args:
+    repo: Repository root whose error ledger receives the incident.
+    cause: The failure cause.
+    detail: One line naming what failed.
+  """
+  error_ledger.record(Path(repo), {
+    IncidentKey.INCIDENT: _incident_key(repo, cause),
+    IncidentKey.PHASE: IncidentPhase.OPENED,
+    IncidentKey.KIND: IncidentKind.DAEMON_ERROR,
+    IncidentKey.CAUSE: cause,
+    IncidentKey.ACTOR: IncidentActor.DAEMON,
+    IncidentKey.SEVERITY: IncidentSeverity.WARN,
+    IncidentKey.DETAIL: f"{STDERR_PREFIX} {detail}",
+  })
+
+
+def _settle(repo: Path, causes: tuple[str, ...]) -> None:
+  """
+  Close a repository's open incidents of the given flag failure causes.
+
+  Notes:
+    - Reads the error journal once per cause; writes nothing for an incident that is not open.
+
+  Args:
+    repo: Repository root whose error ledger holds the incidents.
+    causes: The causes whose step has just succeeded.
+  """
+  # limit: one journal read per cause on every clean scan, bounded by the journal's retention window; keep an index
+  # of open incidents if the scan rate ever makes those reads show
+  for cause in causes:
+    error_ledger.resolve_if_open(
+      Path(repo), _incident_key(repo, cause), resolution = IncidentResolution.AUTO_RECOVERED,
+      kind = IncidentKind.DAEMON_ERROR, actor = IncidentActor.DAEMON,
+    )
+
+
+def is_raised(*, repo: Path) -> bool:
   """
   Report whether a rate-limit window of the caller's own account is currently closed on this host.
+
+  Args:
+    repo: Repository root whose error ledger receives the failures the read meets and holds the incidents it closes.
 
   Returns:
     True while at least one unexpired record exists that belongs to the caller's account or carries no account.
   """
-  return bool(read_live_records())
+  return bool(read_live_records(repo = repo))
 
 
-def read_resets_at() -> float | None:
+def read_resets_at(*, repo: Path) -> float | None:
   """
   Report when the last currently-closed window reopens.
+
+  Args:
+    repo: Repository root whose error ledger receives the failures the read meets and holds the incidents it closes.
 
   Returns:
     The largest reset timestamp across unexpired records, or None when nothing is raised.
   """
-  raised = read_live_records()
+  raised = read_live_records(repo = repo)
 
   # guard: nothing raised — there is no reopening to wait for
   if not raised:

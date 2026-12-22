@@ -31,6 +31,10 @@ if str(_BIN) not in sys.path:
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
 from icon_keys import MapKey  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
+# pylint: disable-next=import-error,wrong-import-position
+from obsidian_json_canon import render_canonical_json  # noqa: E402
 
 
 # The top-level array merged by entry id, and the entry key that identifies a matcher.
@@ -59,9 +63,8 @@ _STATE_UNCHANGED = "unchanged"
 _STATE_MERGED = "merged"
 _STATE_CONFLICTS = "conflicts"
 
-# The file encoding, and the JSON layout the merged file is written in.
+# The file encoding the maps are read and written in.
 _ENCODING = "utf-8"
-_INDENT = 2
 
 # Exit codes of an unresolved conflict and of a refused input.
 _EXIT_CONFLICTS = 1
@@ -504,7 +507,7 @@ def run_merge(authored_path: Path,
   # a complete merge that changed the map lands in the output file
   if state == _STATE_MERGED:
     out.parent.mkdir(parents = True, exist_ok = True)
-    out.write_text(json.dumps(merged, indent = _INDENT, ensure_ascii = False) + "\n", encoding = _ENCODING)
+    out.write_text(render_canonical_json(merged, ensure_ascii = False), encoding = _ENCODING)
 
   # the answer carries everything the caller reports or asks about
   return { _STATE_KEY: state, _ADDED_KEY: report.added, _CONFLICTS_KEY: report.conflicts,

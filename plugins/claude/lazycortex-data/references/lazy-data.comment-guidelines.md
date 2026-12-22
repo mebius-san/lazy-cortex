@@ -65,13 +65,18 @@ A marker is a comment whose text starts with a fixed prefix. The register of the
 mirror = "https://eu.example.org"
 ```
 
+## Spec paths and inline code (`spec-link`, `comment-markup`)
+
+- A comment never points at a spec file by its path (`<spec-dir>/<name>-design.md`). A spec is renamed, split or deleted while the path in the data stays, and the pointer carries the history of a decision into the file instead of the rule itself: state the rule. A `Decision:` marker's `<path>#D-NNN` token is the one allowed link, because it names a decision record (check `spec-link`, on only when the `dcf` setting `spec_link_paths`, printed by `"${LAZYCORTEX_PYTHON:-python3}" <data-cli> config-get dcf --key spec_link_paths`, names the project's spec directories; `<data-cli>` is the plugin's `bin/lazycortex-data` file under the root `"${LAZYCORTEX_PYTHON:-python3}" cli/cortex/lazy_data_locator.py root lazycortex-data` prints).
+- Inline code references in comments and knowledge blocks are wrapped in a single backtick, never the double-backtick pair reStructuredText uses. A run of exactly two backticks in a comment is the wrong flavour, while a full triple-backtick fence is a different construct and is allowed (check `comment-markup`). Keys and string values are data, not prose, and are never judged by this rule.
+
 ## Waivers
 
 - A waiver is a `waiver: <reason>` comment on the line directly above the line a finding names. Comment lines between the waiver and that line belong to the same comment run and do not break the reach; a blank line or a line of data does.
 - The reason says why the data is right as written. An empty reason grants nothing.
 - A waiver covers one line.
 - The same waiver silences a finding of either phase: of `dcf`, and of yamllint in the `yml` phase.
-- Parsing, indentation, line length, blank lines, whitespace, the layout of JSON and TOML, purpose comments, comment placement, marker clauses and tool directives are never waivable: they have no legitimate exception. Of the `dcf` checks only `duplicate-key`, `trailing-comma` and `language` are.
+- Parsing, indentation, line length, blank lines, whitespace, the layout of JSON and TOML, purpose comments, comment placement, marker clauses, spec paths, double backticks and tool directives are never waivable: they have no legitimate exception. Of the `dcf` checks only `duplicate-key`, `trailing-comma` and `language` are.
 - Tool directives such as `yamllint disable` are not used (`tool-directive`). The waiver is the only exemption mechanism, so every exemption carries its reason.
 
 ```jsonc

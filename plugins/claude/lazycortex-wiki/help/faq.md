@@ -1,7 +1,7 @@
 ---
 chapter_type: faq
 summary: "Answers to common questions about setting up and removing scopes, running relinks, mirroring foreign repos, querying the wiki, the terms dictionary, the structure map, the domain-spec tree, the tag-values canon, and the wiki's own writing language."
-last_regen: 2026-12-20
+last_regen: 2026-12-22
 no_diagram: true
 source_skills:
   - lazy-wiki.install
@@ -21,8 +21,8 @@ source_skills:
   - lazy-wiki.structure-curator
   - lazy-wiki.tag-curator
   - lazy-wiki.terms-curator
-source_sha: e3762e3495189810135d40e0a11cf563c0716665
-surface_sha: c00bfc65e14efc6ebb600294ad8145b1f1017ed8ec1da01525a9eb8233e18156
+source_sha: 7e448951c2799701119b759fa8870407312bd5a4
+surface_sha: f9f8f204335f0dea1b3c9545be9d8f663b9cd883ded1cea7de1e92aa888c3f62
 ---
 # Frequently asked questions
 
@@ -326,7 +326,7 @@ Setting up `wiki.domains` for the first time only asks you for the code globs to
 
 ## How do I regenerate the domain-spec tree, and do I need the background daemon?
 
-Run `/lazy-wiki.domain-sync` — it works entirely inside your current session, with no daemon required. It computes what changed since the last generation, dispatches the domain-spec writer per changed group — which rewrites the group's folder note and the documents of only those `Domain(…)` blocks whose content changed — removes docs whose block or group no longer exists or was renamed out of the dictionary, repairs moved anchors and dead `Related` links, rebuilds the `domains.md` index, and makes one commit. The run's report also lists every discrepancy and every unfinished note the writers found, each with its anchor in the code. An optional group key limits the run to that group. If a group's writer returns a missing or empty file, none of that group's files are landed and the run moves on to the next group, so a folder note never describes documents that were not rewritten. If your project does run the background daemon, the same regeneration happens automatically: a git-watch routine reacts per commit, and a weekly routine does a full sweep — `/lazy-wiki.domain-sync` is the manual equivalent for a checkout without it, or for right after a `/lazy-wiki.knowledge-sweep` backfill.
+Run `/lazy-wiki.domain-sync` — it works entirely inside your current session, with no daemon required. It computes what changed since the last generation, dispatches the domain-spec writer per changed group — which rewrites the group's folder note and the documents of only those `Domain(…)` blocks whose content changed — removes docs whose block or group no longer exists or was renamed out of the dictionary, repairs moved anchors and dead `Related` links, drops a `Discrepancies` item from a still-current document when the item quotes nothing or quotes a claim the code comment no longer makes (a document left with no item loses the section, its discrepancy tag and its place in the index's list of discrepancies, without being regenerated), rebuilds the `domains.md` index, and makes one commit. The run's report also lists every discrepancy and every unfinished note the writers found, each with its anchor in the code. An optional group key limits the run to that group. If a group's writer returns a missing or empty file, none of that group's files are landed and the run moves on to the next group, so a folder note never describes documents that were not rewritten. If your project does run the background daemon, the same regeneration happens automatically: a git-watch routine reacts per commit, and a weekly routine does a full sweep. Finished writer jobs are landed by a routine that takes only as many per pass as fit within its time limit; the rest wait, finished, for the next pass, so a large regeneration may complete over several passes — `/lazy-wiki.domain-sync` is the manual equivalent for a checkout without it, or for right after a `/lazy-wiki.knowledge-sweep` backfill.
 
 ---
 

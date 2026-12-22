@@ -1,7 +1,7 @@
 ---
 chapter_type: block
-summary: Query a generated reference tree built from code's Domain(…) comments — one document, one section or one term at a time, never the whole tree.
-last_regen: 2026-12-09
+summary: "Query a generated reference tree built from code's Domain(…) comments — one document, one section or one term at a time, never the whole tree."
+last_regen: 2026-12-22
 diagram_spec:
   anchor: "How the domain tree stays current"
   request: "Flow diagram: code Domain(…)/Contract: comments feed domain-plan detection, which dispatches the domain-spec writer per changed group to write the group's folder note and the documents of its changed comments under docs/domains/<group folder>/, then orphan removal, anchor and link repair and the domains.md index rebuild; /lazy-wiki.domains reads that generated tree to answer group, document, section and term queries."
@@ -10,8 +10,8 @@ source_skills:
   - lazy-wiki.domains
   - lazy-wiki.domain-sync
   - lazy-wiki.domain-spec-writer
-source_sha: b245b9d09f246309925500728dc5ccdb76425b70
-surface_sha: c272343feac51335c76d57f3ed0efd1c5d89800ce30f6267f720b484ea11126b
+source_sha: 7e448951c2799701119b759fa8870407312bd5a4
+surface_sha: cd248d5e8f6e89a2b19b5425bef2171a85c09d8ce22f962b5f96c766a58e4696
 ---
 # Domain knowledge lookup
 
@@ -45,7 +45,7 @@ A document is the size of its comment. Under the title and a short caption it ca
 - **Principles** — what is always true: for a code rule, the rule itself; for a business rule, its invariants.
 - **Mechanics** — how it works: how a check recognises a case, or the procedure and formula. A fact lives in either Principles or Mechanics, not both.
 - **Contracts** — one bullet per attributed `Contract:` guarantee, each anchored back to `path:symbol` so you can jump to the code it governs. Left out entirely when the comment carries none.
-- **Discrepancies** — one bullet for each place where the comment says one thing and the code does another: what the comment claims, what the code does, and the anchor. The document states what the comment says in its other sections; the disagreement is marked, not resolved. Left out when there are none.
+- **Discrepancies** — one bullet for each place where the comment says one thing and the code does another: what the comment claims, what the code does, and the anchor. The claim is quoted verbatim from the comment as the first quotation in the bullet; a bullet whose quoted claim the current comment does not make is removed when the file is placed. The document states what the comment says in its other sections; the disagreement is marked, not resolved. Left out when there are none.
 - **Unfinished** — one bullet for each `TODO:` or `TMP:` note standing in the code the comment describes: the note quoted verbatim, what the code does now, and the anchor. A note written at the end of a line of code counts too. When the code under a note also departs from what the comment states, that disagreement is named in the note's bullet rather than under Discrepancies, which holds only disagreements in code no such note covers. Left out when the code carries no note.
 - **Related** — links to the group's folder note first, then sibling documents, then documents or folder notes of other groups, each with a one-line gloss.
 
@@ -66,7 +66,7 @@ Before you run it, the plugin must be installed (`/lazy-wiki.install`) and the d
 1. **Plan** — detects which groups changed since the last generation. If nothing changed, the run reports the tree as in sync and stops. The plan also reports groups used in code but missing from the dictionary (they are never generated) and comments that don't open with a `# # <title>` line (they have no document; each is named by file and line).
 2. **Write** — dispatches the domain-spec writer once per changed group. It writes the group's folder note plus a document for every comment whose knowledge changed. The skill checks that every returned file exists and is non-empty before landing any of a group's files; a group with a missing file is skipped whole and picked up on the next run, so you never get a folder note describing documents that weren't rewritten.
 3. **Remove orphans** — deletes documents whose comment was removed or retitled, whose group no longer has any comments, whose group left the dictionary, or that are a leftover of the earlier one-file-per-group layout. Docs deleted because their group left the dictionary are named in the report, so an unintended deletion is visible in the run that made it.
-4. **Repair** — fixes what needs no writer: contract anchors whose file moved, `Related` links whose target no longer exists, and `Contracts` bullets citing a guarantee no attributed contract accounts for.
+4. **Repair** — fixes what needs no writer: contract anchors whose file moved, `Related` links whose target no longer exists, `Contracts` bullets citing a guarantee no attributed contract accounts for, and `Discrepancies` bullets of a current document whose quoted claim its comment no longer makes.
 5. **Rebuild the index** — regenerates `domains.md` from the whole tree.
 6. **Commit** — one commit under your identity covering everything touched.
 
@@ -88,6 +88,7 @@ Source comments stay English regardless of the project's documentation language 
 - **A group reports "not a document of"** — the slug names no file in the group's folder; take it from the folder note's Documents list.
 - **A group reports "not a section of this document"** — only Principles, Mechanics and Related always exist; Contracts, Discrepancies and Unfinished exist only when the document has such content; re-query with a section the answer listed.
 - **New groups show up as "unknown"** during a sync — the dictionary doesn't list them yet. Add the group to the dictionary via `/lazy-wiki.configure domains`, or run `/lazy-wiki.knowledge-sweep`, which grows the dictionary with you and refiles code markers under the accepted groups.
+- **A sync lists code files as unreadable** — the wiki reads code only through the enabled language plugins, and no enabled plugin answered for those files (none claims the extension, the plugin failed, or the file could not be opened). The documents of the groups those files name are held back, never deleted. Enable the language plugin that claims the extension (for example `lazycortex-python` for `.py`, `lazycortex-js` for `.js`) or repair the file, then sync again.
 - **A comment has no document** — a sync reports it as untitled because it doesn't open with a `# # <title>` line; add the title line to the comment in the code and sync again.
 - **Documents vanished after a sync** — the report names them under the unlisted-group deletions: their group left the dictionary. Restore the group key and sync again to bring them back, or accept the removal and refile the code's comments under the new name with `/lazy-wiki.knowledge-sweep`.
 - **`/lazy-wiki.audit` reports a domain doc using an axis your project never declared** — a generated doc's `tags:` frontmatter carries a `wiki/<axis>/…` tag whose axis isn't in `wiki.tag_axes`. That's not fixed by re-running the sync; extend the axis vocabulary via `/lazy-wiki.configure vault`, or treat it as a typo and let the next regeneration replace the tag once the doc's coverage genuinely changes.

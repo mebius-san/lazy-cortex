@@ -1,7 +1,7 @@
 ---
 chapter_type: walkthrough
 summary: "Take one spec asset from a blank slate through its approved design to its publication in a product release."
-last_regen: 2026-12-20
+last_regen: 2026-12-22
 diagram_spec:
   anchor: "How the journey flows"
   request: "Sequence diagram showing the lifecycle of one asset: lazy-spec.create-asset scaffolds and authors the asset, lazy-spec.set-stage marks the design approved, lazy-spec.flip-gate closes spec_design_done, the operator ticks Start release and a release builds and tests the product, lazy-spec.sync-with-code reconciles code reality while the release's coordinator derives its spec_develop_done, and the operator's Publish tick sets the asset's spec_released."

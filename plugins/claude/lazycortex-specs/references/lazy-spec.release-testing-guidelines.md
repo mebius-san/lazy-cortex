@@ -72,7 +72,8 @@ Every file in the folder opens with a header that says what it is. The header is
 - A run starts: its first command is `trials-index` of § 6 over the scenarios folder, with the product's standing plan and the release plan.
 - The summary names scenarios for the release plan's cases: the tester runs them by their `run` commands first.
 - A case of the release plan no header names: the tester writes a new scenario for it, or adds the case to the header of the scenario of its part that checks it.
-- A file without a valid header, or a scenario that checks several parts: the tester gives it a header, splitting the script by part first.
+- A file without a valid header, or a scenario that checks several parts: the tester gives it a header in the same run, splitting the script by part first. A file older than the header format, a browser steps file and a generated file are no exception; a generated file gets its header from its generator.
+- A run ends: `trials-index` runs again; the run's report names every file the run gave a header, and every file still without a valid header, with the reason it was left.
 - A scenario an approved design change broke: the tester updates it to the approved behaviour.
 - A scenario of a behaviour the product no longer has: the tester deletes it.
 - A scenario that fails on a product defect: it stays as it is, and the defect goes to the report.

@@ -199,6 +199,7 @@ PLAN_HELD       = "held_groups"
 PLAN_ANCHOR_FIXES = "anchor_fixes"
 PLAN_LINK_FIXES = "link_fixes"
 PLAN_CONTRACT_DROPS = "contract_drops"
+PLAN_DISCREPANCY_DROPS = "discrepancy_drops"
 PLAN_ORPHAN_REASONS = "orphan_reasons"
 PLAN_UNTITLED   = "untitled_blocks"
 PLAN_CATALOG    = "catalog"
@@ -1714,9 +1715,12 @@ class DomainIndex:
         lines.append((link, f"- [{title}]({link})"))
     return [ line for _link, line in sorted(lines) ]
 
-  def render_sections(self) -> dict[str, str]:
+  def render_sections(self, *, scanned: dict[str, list[dict]] | None = None) -> dict[str, str]:
     """
     Render the note of every section folder of the tree.
+
+    Args:
+      scanned: Blocks of the code by group, from a scan the caller already made; `None` scans the code now.
 
     Returns:
       Repo-relative note path to its full content, one per folder above the groups that
@@ -1724,10 +1728,13 @@ class DomainIndex:
 
     Raises:
       DomainDictionaryError: When the group dictionary is absent, cannot be read, or is not valid UTF-8.
-      DomainScanError: When git cannot list the tracked code files of the checkout.
+      DomainScanError: When `scanned` is `None` and git cannot list the tracked code files of the checkout.
     """
     dictionary = DomainDictionary(path = self._cfg.repo / self._cfg.dictionary).load_groups()
-    scanned = DomainScanner(repo = self._cfg.repo, code_globs = self._cfg.code).scan()
+
+    # a caller that scanned the code before writing anything hands its scan in; otherwise the code is scanned now
+    if scanned is None:
+      scanned = DomainScanner(repo = self._cfg.repo, code_globs = self._cfg.code).scan()
 
     # the groups whose folder note is written — the same ones the index lists — and the sections above them
     groups = sorted(
@@ -2252,13 +2259,45 @@ class DomainLanding:
     # writer never reads the previous version of the document and derives every section anew, so
     # the check is the safety net for a writer that quotes from memory or from stale material.
 
+    # the bullets whose quoted claim the comment no longer makes leave with their continuation lines
+    return DomainPlanner.drop_section_lines(
+      body, DISCREPANCIES_HEADING, set(DomainLanding.list_stale_discrepancies(body, blocks)),
+    )
+
+  @staticmethod
+  def list_stale_discrepancies(body: str, blocks: list[dict]) -> list[str]:
+    """
+    Name the discrepancy bullets that quote no claim or a claim the current comment does not make.
+
+    A document that is published and one that is landing are judged by the same quote rule, so both
+    name the same bullets.
+
+    Guarantees:
+      - The names are exactly the bullets `strip_stale_discrepancies` removes from the same document, each
+        as the verbatim first line of its bullet, so a landing and a repair of a published doc always judge
+        a discrepancy alike.
+
+    Args:
+      body: The document text.
+      blocks: The block dicts attributed to the document.
+
+    Returns:
+      The first line of every such bullet, in document order; empty when the document has no discrepancies
+      section.
+    """
+
+    # Contract:
+    # The names are exactly the bullets that `strip_stale_discrepancies` removes from the same document,
+    # each as the verbatim first line of its bullet, so a landing and a repair of a published doc
+    # always judge a discrepancy alike.
+
     # the document's lines and where its discrepancies section starts
     lines = body.splitlines()
     start = next((idx for idx, line in enumerate(lines) if line.rstrip() == DISCREPANCIES_HEADING), None)
 
     # guard: a document without the section has nothing to judge
     if start is None:
-      return body
+      return []
 
     # the section runs to the next heading; the comments it is judged against are compared normalised
     end = next((idx for idx in range(start + 1, len(lines)) if _HEADING_RE.match(lines[idx])), len(lines))
@@ -2267,7 +2306,7 @@ class DomainLanding:
     # a bullet is its `- ` line plus the indented lines it wraps onto; any other line ends it, and a blank
     # line appended after the section flushes the last one. A dead bullet is named by its first line, the
     # form the section dropper matches on, and it is dead when its first quote is missing or not in the comment
-    dead: set[str] = set()
+    dead: list[str] = []
     bullet: list[str] = []
     for line in [ *lines[start + 1:end], "" ]:
       if line.startswith("- ") or not (line[:1].isspace() and line.strip()):
@@ -2275,11 +2314,11 @@ class DomainLanding:
           claim = _CLAIM_QUOTE_RE.search(" ".join(bullet))
           quoted = claim.group(claim.lastindex or 0) if claim is not None else None
           if not quoted or DomainLanding._normalise_claim(quoted) not in comment:
-            dead.add(bullet[0])
+            dead.append(bullet[0])
         bullet = [ line ] if line.startswith("- ") else []
       elif bullet:
         bullet.append(line)
-    return DomainPlanner.drop_section_lines(body, DISCREPANCIES_HEADING, dead)
+    return dead
 
   @staticmethod
   def strip_contracts(body: str, contracts: list[dict]) -> str:
@@ -2486,15 +2525,15 @@ class DomainPlanner:
     Guarantees:
       - The returned plan is JSON-serialisable as it stands.
       - A group filter narrows only the work lists (changed groups, anchor and link fixes,
-        contract drops, orphans); the catalog, the unknown and untitled reports, and the
-        index state always cover the whole tree.
+        contract and discrepancy drops, orphans); the catalog, the unknown and untitled reports, and
+        the index state always cover the whole tree.
       - While the scan met a code file it could not read, no doc is reported for removal over blocks the scan did
         not find, no link is reported as dead (`link_fixes` is empty) because the docs of that file's blocks are
         missing from what the scan accounts for, and the unreadable file is named on stderr.
       - A group with blocks in a code file the scan could not read is held back: no stale doc, anchor fix,
-        contract drop or folder-note rewrite is planned for it, and it is named under `held_groups`, a key
-        present only then; a file nothing can be known about (it could not be opened at all, or its bytes are not
-        line text) holds back every group.
+        contract drop, discrepancy drop or folder-note rewrite is planned for it, and it is named under
+        `held_groups`, a key present only then; a file nothing can be known about (it could not be opened at
+        all, or its bytes are not line text) holds back every group.
       - A group dictionary that is absent or cannot be read raises `DomainDictionaryError`, and a code listing git
         cannot produce raises `DomainScanError`, instead of yielding a plan, so neither is planned as the
         retirement of every doc; a dictionary that lists no group is still a valid plan.
@@ -2513,7 +2552,9 @@ class DomainPlanner:
       no longer exists; empty while the scan met a code file it could not read),
       `contract_drops` (`{doc, line}` per `## Contracts` bullet of an existing
       doc citing a guarantee no attributed contract accounts for; such a citation never makes a doc
-      stale), `orphaned_docs` with `orphan_reasons`, `unlisted_docs`
+      stale), `discrepancy_drops` (`{doc, line}` per `## Discrepancies` bullet of an existing current
+      block doc whose quoted claim its current comment does not make, or that quotes none; never a folder
+      note or a doc to be rewritten), `orphaned_docs` with `orphan_reasons`, `unlisted_docs`
       (the orphans whose group left the dictionary), `unknown_groups`,
       `untitled_blocks`, `catalog` (`blocks` and `groups` of the whole tree),
       `index_path`, `index_needs_update`, `language`, `dictionary`, and `output`.
@@ -2577,6 +2618,7 @@ class DomainPlanner:
     changed: list[dict] = []
     fixes: list[dict] = []
     drops: list[dict] = []
+    stale_claims: list[dict] = []
     held: list[str] = []
 
     # a group with blocks in a code file the scan could not read is known only in part: nothing is planned for
@@ -2603,9 +2645,11 @@ class DomainPlanner:
         if self.read_stored_hash(self.cfg.repo / doc[GROUP_DOC]) == doc[GROUP_HASH]:
           doc_fixes = self._read_anchor_fixes(doc[GROUP_DOC], doc[GROUP_CONTRACTS])
 
-          # every anchor resolves: the doc is current and needs at most a mechanical repair
+          # every anchor resolves: the doc is current and needs at most a mechanical repair, its discrepancies
+          # held to the comment as it stands now, as a landing holds a rewritten doc
           if doc_fixes is not None:
             fixes.extend(doc_fixes)
+            stale_claims.extend(self._read_discrepancy_drops(doc[GROUP_DOC], doc[GROUP_BLOCKS]))
             continue
         stale.append(doc[DOC_SLUG])
 
@@ -2647,9 +2691,9 @@ class DomainPlanner:
 
     # Contract:
     # A group that has blocks in a code file the scan could not read is held back: no stale doc, anchor
-    # fix, contract drop or folder-note rewrite is planned for it, and it is named under `held_groups`,
-    # a key present only then. A file the scan knows nothing about — it could not be opened at all, or its
-    # bytes are not line text — holds back every group.
+    # fix, contract drop, discrepancy drop or folder-note rewrite is planned for it, and it is named under
+    # `held_groups`, a key present only then. A file the scan knows nothing about — it could not be opened
+    # at all, or its bytes are not line text — holds back every group.
 
     # Contract:
     # A group dictionary that is absent or cannot be read raises `DomainDictionaryError`, and a code listing
@@ -2692,6 +2736,7 @@ class DomainPlanner:
       PLAN_ANCHOR_FIXES:  fixes,
       PLAN_LINK_FIXES:    link_fixes,
       PLAN_CONTRACT_DROPS: drops,
+      PLAN_DISCREPANCY_DROPS: stale_claims,
       PLAN_ORPHANED:      sorted(removals),
       PLAN_ORPHAN_REASONS: dict(sorted(removals.items())),
       PLAN_UNLISTED:      sorted(rel for rel, why in removals.items() if why == DOC_REASON_UNLISTED),
@@ -2869,6 +2914,95 @@ class DomainPlanner:
       doc_file.write(rewritten)
       touched.append(doc_rel)
     return touched
+
+  def apply_discrepancy_drops(self, drops: list[dict]) -> list[str]:
+    """
+    Remove the named `## Discrepancies` bullets from the generated docs.
+
+    Guarantees:
+      - Only the named bullets inside a doc's `## Discrepancies` section are removed, each with its
+        continuation lines; a section left without a bullet loses its heading too, and nothing outside the
+        section changes except the discrepancy tag.
+      - A doc's `domains/discrepancy` tag is present exactly when the section survives the removal; every
+        other tag keeps its place.
+      - A doc's stored generation mark is never touched, so a doc that was current stays current and is not
+        regenerated because of a removal.
+
+    Notes:
+      - Reads each named doc and writes the changed ones back to disk in place.
+
+    Args:
+      drops: `discrepancy_drops` entries from `plan()` — `{doc, line}` dicts.
+
+    Returns:
+      Sorted repo-relative paths of the docs whose content changed.
+    """
+
+    # Contract:
+    # Only the named bullets inside a doc's `## Discrepancies` section are removed, each together with
+    # its indented continuation lines; a section left with no bullet is removed whole, heading
+    # included, and nothing outside the section ever changes except the discrepancy tag.
+
+    # Contract:
+    # The doc's `domains/discrepancy` tag is present exactly when the section survives the removal;
+    # every other tag keeps its place.
+
+    # Contract:
+    # The doc's stored generation mark is never touched, so a doc that was current stays current and
+    # is not regenerated because of a removal.
+
+    # every drop of one doc is applied in a single read-modify-write pass, and the doc's discrepancy tag follows
+    # whether its section survived
+    touched: list[str] = []
+    for doc_rel in sorted({ drop[FIX_DOC] for drop in drops }):
+      doc_file = TextFile(path = self.cfg.repo / doc_rel)
+      text = doc_file.read()
+      dead = { drop[FIX_LINE] for drop in drops if drop[FIX_DOC] == doc_rel }
+      rewritten = self.stamp_discrepancy_tag(self.drop_section_lines(text, DISCREPANCIES_HEADING, dead))
+
+      # nothing changed (already dropped) — do not touch the file
+      if rewritten == text:
+        continue
+      doc_file.write(rewritten)
+      touched.append(doc_rel)
+    return touched
+
+  def _read_discrepancy_drops(self, doc_rel: str, blocks: list[dict]) -> list[dict]:
+    """
+    Name every `## Discrepancies` bullet of a doc whose quoted claim its current comment does not make.
+
+    A bullet that quotes no claim at all is named too.
+
+    Args:
+      doc_rel: Repo-relative path of the block doc.
+      blocks: The doc's attributed block dicts.
+
+    Returns:
+      The `{doc, line}` drops in doc order; empty when the doc does not exist.
+    """
+
+    # Domain(wiki.domains):
+    # # A published document is held to the quote rule while its generation mark is current
+    # A published document whose generation mark still matches its code is held to the same quote rule
+    # as a document that is landing: each of its discrepancies must open with a claim that the comment
+    # makes now. On every reconciliation pass a discrepancy that quotes nothing, or whose quoted claim
+    # the comment no longer makes, is deleted mechanically. The document is not regenerated and keeps
+    # its generation mark, because the rest of it still describes the code correctly. A document left
+    # with no discrepancy loses the section and the discrepancy tag, and so leaves the index's list of
+    # discrepancies. A document that is about to be rewritten is not touched here: its landing judges
+    # the discrepancies of the new text.
+
+    doc_abs = self.cfg.repo / doc_rel
+
+    # guard: no doc yet — nothing printed, nothing to drop
+    if not doc_abs.is_file():
+      return []
+
+    # the same judgement a landing makes, over the doc as it stands on disk
+    return [
+      { FIX_DOC: doc_rel, FIX_LINE: bullet }
+      for bullet in DomainLanding.list_stale_discrepancies(_read_doc_text(doc_abs) or "", blocks)
+    ]
 
   def restamp(self) -> dict:
     """

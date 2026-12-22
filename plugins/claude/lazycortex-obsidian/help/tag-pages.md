@@ -1,7 +1,7 @@
 ---
 chapter_type: block
 summary: Keep a Tags/ folder in sync with every tag used across your vault — pages created, updated, and pruned automatically.
-last_regen: 2026-12-09
+last_regen: 2026-12-22
 no_diagram: true
 source_skills:
   - lazy-obsidian.gen-tag-pages
@@ -21,7 +21,11 @@ The template each page is rendered from lives in your repo at `.claude/templates
 - You've just bootstrapped the vault and want to generate the full tag hierarchy from scratch.
 - You want a browsable index of every tag in the vault without building it by hand.
 
-## How it fits together
+## What's in this block
+
+The block has one member, the `lazy-obsidian.gen-tag-pages` agent. It works in four ordered phases and reports on each: plan (what would be created, kept and deleted), write summaries (a short description for every new page), apply (write and delete the pages), and report. It never commits and never rewrites a page that already exists.
+
+## How they work together
 
 Run `/lazy-obsidian.gen-tag-pages` and the agent handles everything in one pass. It opens with a scan — all `.md` files outside system directories (`.claude/`, `Ω System/`, `Tags/` itself) are grepped for `tags:` frontmatter. Template/placeholder tags (anything containing `<` and `>`) are silently ignored.
 

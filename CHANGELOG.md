@@ -4,6 +4,17 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 
 ## lazycortex-core
 
+### 16.1.0 — 2026-12-22 UTC
+
+- Agent callouts in reviewed documents now carry their author's signature, and the audits warn about unsigned ones. An operator `[!todo]` callout with a body is a command by its type alone, and the watch worker settles mechanical operator edits and review entries itself, journaling each decision.
+- Runtime incidents now close themselves once the problem is gone. Daemon failures, worktree sweeps, unpinned experts, routine entries and failed jobs each close with the matching reason, and legacy open incidents are retired automatically.
+- Every failure that plugin code catches now reaches the error ledger, and each failed job is recorded as a single incident. The audit also catches an error outcome that closes the work silently.
+- A run lost to a network or provider outage halts the daemon for 5 minutes, or 30 on a repeat, and keeps its attempt. A job now gets two transient attempts instead of five.
+- A rate-limit flag raised during a job's run defers the queue instead of halting the daemon. `/lazy-runtime.recover` releases a deferred queue and wakes a halted daemon at once.
+- An isolated job with a clean tree and an unmoved branch now counts as successful when the expert reports done or edited.
+- A migration step marked `wake: true` is committed without `Lazy-Watch: skip`, so git watches wake on it.
+- Migration steps may now write to the project structure map, so a plugin's step can move its entries.
+
 ### 16.0.0 — 2026-12-20 UTC
 
 - **Breaking:** Core no longer keeps a commit journal. The `lazy-log.commit-recorder` hook is gone, and the history agents `lazy-log.recall`, `lazy-log.summary` and `lazy-log.timeline` now read the run logs under `.logs/claude/` and git instead. After updating, `/lazy-core.setup` applies migration step 005, which deletes `.logs/commits.jsonl` and `.logs/commits.jsonl.lock` from your repository. Every other file under `.logs/` stays.
@@ -996,6 +1007,19 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 
 ## lazycortex-specs
 
+### 22.0.0 — 2026-12-22 UTC
+
+- **Breaking:** Updating changes every product's level note on disk. Each one gets or loses the `spec_signal: waits-operator` key, according to whether any of its assets or releases waits on the operator. Run `/lazy-core.setup` to apply it.
+- **Breaking:** Updating removes every unticked `Rebuild` row from the `# Gates` of release status notes, and the commit wakes each changed release's coordinator. The coordinator then hangs `Rebuild` again only for a build reason and `Test` for a test reason. Run `/lazy-core.setup` to apply it.
+- A product folder turns orange (`#fdba74`) while any of its assets or releases waits on the operator. Before, a waiting asset in `bugs/` left the product folder grey.
+- A test reason now hangs `Test` for the same build. It no longer hangs `Rebuild`, which only raised the build number without rebuilding anything.
+- A revised change design reopens its cascade, and convergence waits for every target.
+- Agent callouts now carry their author's signature, and the audits warn about unsigned ones. A `[!todo]` callout with a non-empty body counts as the operator's command by its type alone. The watch worker settles mechanical operator moves itself and journals each decision.
+- A test run gives every file in the scenarios folder its header, older files included. Its report names the files it headed and those it left.
+- A checker finding in another expert's file, a catalog attachment included, now keeps a build open. It no longer turns into a send-back review problem.
+- A plan sent to source now reaches its documents, because the source-sections step finds the plan's validation sections.
+- Every failure the plugin's code catches now reaches the error ledger, and every failed job is recorded as one `job_error` incident. The audit catches an error outcome that closes work silently.
+
 ### 21.0.0 — 2026-12-20 UTC
 
 - **Breaking:** Assets that an earlier version created from a `create` proposal as bare status notes are repaired on disk. Each one gets a link to the document its proposal came from, in `spec_source_requests` and `## Source requests`, and its coordinator is woken to fill in `# Summary` and `# Status brief`. Run `/lazy-core.setup` to apply it.
@@ -1628,6 +1652,13 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 
 ## lazycortex-obsidian
 
+### 8.0.0 — 2026-12-22 UTC
+
+- **Breaking:** Iconize keeps its recently used icons inside its `settings` block, and earlier releases looked for them at the top level. Manifests that an earlier release already processed still carry that list, so every icon pick on any device shows up as manifest drift. Running `/lazy-core.setup` applies a migration step that strips the list from `.obsidian.manifest.json`. It leaves every other key, its value and its order unchanged, and it never touches `.obsidian/`.
+- Iconize's recently used icons are now found inside its settings block. Capture and drift checks leave them out, the personal-state strip removes them, and deploy keeps each device's own list.
+- The vault manifest and the merged Iconize icon map are now written in the canonical JSON layout. Short lists of plain values sit on one line, and the data check finds nothing in them. Obsidian's own config files keep the layout Obsidian writes.
+- Icon sync now reports an icon map, plugin registry file or callback that exists but can't be read to the error ledger as a warning, and it closes the incident once the file reads again. A rejected sync path is reported the same way. A vault with no icon map stays silent.
+
 ### 7.1.2 — 2026-12-20 UTC
 
 - Fixed plugin installation and snippet enabling in the diagram and iconize install skills: they now pass the vault's `.obsidian` folder as `--vault`, so the Obsidian CLI targets the right vault.
@@ -2088,6 +2119,14 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 
 ## lazycortex-review
 
+### 6.18.0 — 2026-12-22 UTC
+
+- Agent callouts in a reviewed document now end with their author's signature. The audits warn about unsigned ones, and the document parser lists each agent callout with its signer.
+- A `[!todo]` callout with a non-empty body is treated as the operator's command, with no extra tag needed. Mechanical operator moves, such as an edit or a review entry, are now settled by the watch worker and journaled. Anything non-mechanical still goes to the coordinator.
+- A finished operator command now closes the round it ran in. The review moves to the awaiting-operator phase, or stays in the main round under a running autorun. Report classes, approved documents and reviews with a writer job in flight are left as they were.
+- A review that stalls, with nothing in flight and no operator turn pending, is woken once automatically. It is woken again only after the operator commits.
+- Errors the review plugin catches now reach the error ledger, and each failed job is recorded as a single incident, so failures no longer pass silently.
+
 ### 6.17.10 — 2026-12-20 UTC
 
 - Finalizing a document is now refused while a terminal section still holds a ticked question that its writer has not yet folded in, so answered questions are no longer lost at close-out.
@@ -2454,6 +2493,11 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 
 ## lazycortex-observe
 
+### 2.7.0 — 2026-12-22 UTC
+
+- The Runtime dashboard now has a Dashboards dropdown in its header that lists every other dashboard.
+- `lazy-observe.install` now provisions the Grafana dashboards and alert rules in integrate mode, and on a host its own shipper already covers. A plugin update now reaches Grafana in both cases.
+
 ### 2.6.0 — 2026-12-20 UTC
 
 - The runtime dashboard now shows a severity column (info, warn, error, crit) in the open-incidents table, and the open-incident gauges carry a severity label.
@@ -2660,6 +2704,12 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 - Initial scaffold. Ship lazycortex-core runtime metrics to a Prometheus-compatible observer (Grafana Alloy or OpenTelemetry Collector) — vendor-neutral, observer-server-blind, headless-portable.
 
 ## lazycortex-experts
+
+### 6.1.2 — 2026-12-22 UTC
+
+- Every callout an expert writes (question, decision candidate, asset proposal, note) now ends with the expert's signature, so you can tell which expert wrote it.
+- The tester ends a run with every file in the product's scenarios folder under a valid header, older files included, instead of heading only the scenarios it wrote.
+- The developer no longer leaves a checker finding open because the file belongs to another expert (a mockup or spec attachment, for example). It fixes or waives the finding, and it keeps checker findings out of the review's open findings. The ui-designer now runs the repository's HTML checker on every mockup and fixes findings before shipping it.
 
 ### 6.1.1 — 2026-12-17 UTC
 
@@ -2990,6 +3040,10 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 - `lazy-experts.install` skill and `lazy-experts.help` command are included: `install` registers the plugin's agents and aspects into the active project; `help` surfaces available experts and usage patterns.
 
 ## lazycortex-python
+
+### 10.0.2 — 2026-12-22 UTC
+
+- The domain knowledge-blocks scan is much faster. It now maps each block's owner once per file instead of re-walking the file for every block. On a 361-file, 3289-block project the scan dropped from about 29 s to 1.9 s.
 
 ### 10.0.1 — 2026-12-20 UTC
 
@@ -3410,6 +3464,15 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 
 ## lazycortex-wiki
 
+### 6.0.0 — 2026-12-22 UTC
+
+- **Breaking:** The project-structure map `docs/structure.md` is rewritten on update. Older releases left entries on the top level when their parent directory was written in backticks or without a trailing `/`. Those entries now move under their described parent directory, so a query for a directory's slice finds them. Descriptions and path spellings stay as they were, and a map with nothing to move keeps its bytes. `/lazy-core.setup` applies this.
+- The structure map now nests entries under a directory written without its trailing slash, so new entries no longer land detached on the top level.
+- Domain scans now drop a discrepancy from a domain document when the current comment no longer makes the quoted claim, as long as the document's `domain_hash` is still current.
+- Domain collection lists the code before writing and lands only the jobs that fit its time budget, so a slow run no longer overruns.
+- The terms curator keeps other forms of a word out of a relink's skip, so a legacy `## Terms` line now closes.
+- Every failure the wiki plugin code catches now reaches the error ledger, and each failed job is recorded as one `job_error` incident instead of going unreported.
+
 ### 5.5.1 — 2026-12-20 UTC
 
 - Removing a wiki scope now cancels its queued curator jobs. Jobs of a removed scope are also refused when claimed and when applied, so they no longer run against a scope that is gone.
@@ -3792,6 +3855,10 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 
 ## lazycortex-js
 
+### 1.2.2 — 2026-12-22 UTC
+
+- The JavaScript checker now flags a spec path written in a comment (`spec-link`), as the Python checker does.
+
 ### 1.2.1 — 2026-12-20 UTC
 
 - Install and settings helpers no longer hang. The settings reader, the venv import probe and the install refresh calls now run under a timeout, and an overrun fails with a clear message.
@@ -3853,6 +3920,10 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 
 ## lazycortex-html
 
+### 2.2.0 — 2026-12-22 UTC
+
+- The HTML checker now flags a spec path written in a comment (`spec-link`) and double backticks in a comment (`comment-markup`), as the Python checker does.
+
 ### 2.1.2 — 2026-12-17 UTC
 
 - A `chk-html` finding in any file now keeps the work open, whether or not the change touched that file. A finding is left only on the operator's direct order, and a green result needs a Success summary. Re-run `/lazy-html.install` to refresh the mirrored rule.
@@ -3905,6 +3976,10 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 - Initial scaffold. HTML and template markup discipline as a plugin: rules, reference guidelines, a markup checker, and the HTML language provider for other lazycortex plugins.
 
 ## lazycortex-data
+
+### 1.1.0 — 2026-12-22 UTC
+
+- The data checker now reports a spec path written in a comment (`spec-link`) and double backticks in a comment (`comment-markup`), matching the Python checker.
 
 ### 1.0.0 — 2026-12-17 UTC
 

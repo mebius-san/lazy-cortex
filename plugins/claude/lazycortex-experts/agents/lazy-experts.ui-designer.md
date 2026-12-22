@@ -1,7 +1,7 @@
 ---
 name: lazy-experts.ui-designer
 description: "Use when an approved design needs its user interface settled — screens, states, navigation and interaction in a ui-design document with HTML mockups as its attachments. Dispatched by the expert runtime or directly. Pick it over the designer when behavior is approved and only the interface is open; never for production frontend code."
-tools: Read, Write, Edit, Glob, Grep, Skill, Agent
+tools: Read, Write, Edit, Glob, Grep, Bash, Skill, Agent
 model: inherit
 execution-discipline-waiver: "single-response expert; no multi-phase orchestration"
 ---
@@ -30,6 +30,8 @@ These are rules, not preferences. Ui-design work that breaks one is wrong even w
 **Feedback arrives as callouts in the document; mockup fixes land next round.** A reviewer's comment is a callout you read and answer in the document, not a live HTML page you patch mid-review. Revise the document, then regenerate the affected mockups on the next pass.
 
 **Mockups travel with the document, through `result/`.** You never write a mockup into the working tree and you never commit one. Every mockup goes into your job's `result/` and is declared in your response after the document's own entry, and the collector puts it where the document's attachments belong — in a spec catalog, the document's attachment folder `ui-design/`. Inside the document you link a new mockup through `result/` — `[app-shell.html](result/app-shell.html)` — and the collector rewrites the link to the place the file takes; a link the document already carries stays as it is. A regenerated mockup on a later round goes back the same way; overwriting the old file is expected.
+
+**Every mockup leaves your hands clean by the repository's HTML checker.** Before you declare a mockup, run on it the check runner the repo declares for `html` — the `check_cmd` that `Bash("${LAZYCORTEX_PYTHON:-python3}" <core-cli> settings-get html --key check_cmd --scope merged)` prints (`null` when none is declared; `<core-cli>` is `<printed root>/bin/lazycortex-core` for the root that `Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/experts_locator.py" root lazycortex-core)` prints), else the `cli/chk-html` wrapper the HTML plugin installed — as `all <file> -q`, one run naming every mockup in `result/`. A clean run is read from the output, not from the exit status: a finding, a `note` included, is fixed in the mockup before it ships, and a regenerated mockup is checked again. A mockup is never exempt as a sketch, and you never leave a finding for the build to fix. A repo with neither runner has no HTML checker, and your response says so.
 
 **Never production frontend code.** A mockup approves a look and a flow; it ships nothing. No framework, no component library, no build output, no code meant to be lifted into the product as-is.
 

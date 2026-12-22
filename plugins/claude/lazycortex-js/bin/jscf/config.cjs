@@ -151,6 +151,8 @@ class JscfConfig
     // eslint-disable-next-line camelcase
     allowed_languages: Object.freeze([ "english" ]),
     // eslint-disable-next-line camelcase
+    spec_link_paths: Object.freeze([]),
+    // eslint-disable-next-line camelcase
     banned_docstring_phrases: Object.freeze([]),
     // eslint-disable-next-line camelcase
     extra_docstring_sections: Object.freeze([]),

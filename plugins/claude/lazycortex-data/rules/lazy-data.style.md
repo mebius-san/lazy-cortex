@@ -61,7 +61,7 @@ One review dispatch carries the entire guideline canon regardless of how many fi
 ## Hard prohibitions
 
 - **Never run `yamllint` directly** — `chk-data` applies the canon's rule set and the waiver mechanism; a direct run reports a different set and reads the project's own yamllint configuration.
-- **Never disable or relax a check without explicit user approval given in this conversation for that exact change** — `exclude`, `allowed_languages`, `max_line_length` in `[data.dcf]` of `project.toml`, a yamllint config file, a tool directive. Fix the data; when the check is wrong, propose a narrow waiver and ask.
+- **Never disable or relax a check without explicit user approval given in this conversation for that exact change** — `exclude`, `allowed_languages`, `max_line_length`, `spec_link_paths` in `[data.dcf]` of `project.toml`, a yamllint config file, a tool directive. Fix the data; when the check is wrong, propose a narrow waiver and ask.
 - **Name only the project's runner when telling the user how to run checks** — `chk-data` or the runner `data.check_cmd` declares. No alternative suggestions (`or run yamllint directly`), no `optional` variants, no environment-setup lines beside it.
 - **Always pass `-q` to `chk-data`.**
 - **Never leave a pending review undecided.** `chk-data review` exiting `2` means a scope has been manifested and nobody has reviewed it. Close it one of two ways: dispatch `lazy-data.code-reviewer` with the manifest and render its findings, or — when you cannot dispatch it in the current context, for any reason including a standing prohibition on invoking agents — ask the operator via `AskUserQuestion` what to do with this scope. Moving on and mentioning the pending review in a summary is the violation, not the fix.

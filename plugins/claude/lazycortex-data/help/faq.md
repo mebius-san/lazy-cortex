@@ -10,9 +10,9 @@ source_skills:
   - lazy-data.code-reviewer
   - lazy-data.domain-writer
   - lazy-data.contract-writer
-last_regen: 2026-12-17
-source_sha: 2e6d1457436e5b7cc1b2dabf08704bba7d84bc6c
-surface_sha: 2e3f0c36641c08af28906c4dadac00a41ec1bc0afbde81461238c385f8156c2c
+last_regen: 2026-12-22
+source_sha: 455b05ac2ad5caf825c85f4638b53b17ec9ffd23
+surface_sha: 14679d5f7564499995b29318822d311b733106f5bc6b3c0e65fcea6875447cd1
 ---
 
 # Frequently asked questions
@@ -59,7 +59,7 @@ Put a `waiver: <reason>` comment on the line directly above the line the finding
 
 ## Can I exclude a folder or loosen a limit to make a check pass?
 
-The `[data.dcf]` table of `project.toml` holds `exclude`, `allowed_languages` and `max_line_length`, but changing any of them to get a check through needs your explicit approval for that exact change. The same goes for an extra waiver where the data could be fixed, a project yamllint configuration and a tool directive inside a file. The reviewer flags a diff that weakens the pipeline, and `/lazy-data.check-style` never edits the settings itself. A file you name explicitly on the command line is checked even when an `exclude` glob matches it; an edit under an excluded path is checked by nothing.
+The `[data.dcf]` table of `project.toml` holds `exclude`, `allowed_languages`, `max_line_length` and `spec_link_paths` (the spec directories whose files a comment may not name by path; empty turns that check off), but changing any of them to get a check through needs your explicit approval for that exact change. The same goes for an extra waiver where the data could be fixed, a project yamllint configuration and a tool directive inside a file. The reviewer flags a diff that weakens the pipeline, and `/lazy-data.check-style` never edits the settings itself. A file you name explicitly on the command line is checked even when an `exclude` glob matches it; an edit under an excluded path is checked by nothing.
 
 ## Why does `chk-data review` exit 2?
 
@@ -87,7 +87,7 @@ English, whatever language the file's values, your documents or the dispatch pro
 
 ## How do I check that everything is wired up correctly?
 
-Run `/lazy-data.audit`. It is read-only and prints one line per check with a severity of `PASS`, `INFO`, `WARN` or `FAIL`, and the repair route when a finding asks for an action. Most findings route to a re-run of `/lazy-data.install`. A few need something else: an incomplete plugin tree is fixed by updating the plugin, and a file holding your own text, such as an overlay with the wrong header or a `project.toml` the checker refuses, is fixed by hand.
+Run `/lazy-data.audit`. It is read-only and prints one line per check with a severity of `PASS`, `INFO`, `WARN` or `FAIL`, and the repair route when a finding asks for an action. One of its checks reads the `[data.dcf]` table the way `chk-data` does and verifies every key: `exclude`, `allowed_languages` and `spec_link_paths` must be lists of strings, every language must be a known one and `max_line_length` a positive integer. A missing file, table or key is valid and means the default. Most findings route to a re-run of `/lazy-data.install`. A few need something else: an incomplete plugin tree is fixed by updating the plugin, and a file holding your own text, such as an overlay with the wrong header or a `project.toml` the checker refuses, is fixed by hand.
 
 ## What does `/lazy-data.help` do?
 

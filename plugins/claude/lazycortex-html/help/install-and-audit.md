@@ -11,9 +11,9 @@ source_skills:
   - lazy-html.audit
   - html_install_phases.py
   - html_audit_checks.py
-last_regen: 2026-12-09
-source_sha: 9ccbab11d148516abb2f561becc5f17d835df0bb
-surface_sha: d758b6d19a41f9ec4777f3e58150399eb59a6aa12fc4df490b15dd0e0073cd2a
+last_regen: 2026-12-22
+source_sha: 455b05ac2ad5caf825c85f4638b53b17ec9ffd23
+surface_sha: e18e01f677e981efea6f3cc6814a11a16ae69d10b9a0d8af150c092f49d37c27
 ---
 # Install and audit the markup checking setup
 

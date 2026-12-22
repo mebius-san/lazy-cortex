@@ -19,6 +19,9 @@ if str(_BIN) not in sys.path:
 
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
+import cascade_round  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
 import set_stage  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
@@ -32,7 +35,7 @@ import spec_paths  # noqa: E402  # pylint: disable=import-error,wrong-import-pos
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
 from spec_keys import (  # noqa: E402  # pylint: disable=import-error,wrong-import-position
-    LEVEL_ROLES, AttachmentKey, LevelDoc, ReviewResultValue, SpecKey, Stage, StageKey,
+    LEVEL_ROLES, AttachmentKey, LevelDoc, ReviewResultValue, SiblingDoc, SpecKey, Stage, StageKey,
 )
 
 
@@ -67,6 +70,7 @@ class PromoteResult:
     refused: Entries naming a document whose stage change was refused, each with the refusal reason and the stage
       the document holds on disk.
     touched_paths: Paths of every file written, for the caller's commit.
+    cascade_reopened: Whether a new edition of a change's approved design opened its cascade again.
   """
 
   promoted: list[str] = field(default_factory = list)
@@ -75,6 +79,7 @@ class PromoteResult:
   skipped: list[dict[str, str]] = field(default_factory = list)
   refused: list[dict[str, str]] = field(default_factory = list)
   touched_paths: list[str] = field(default_factory = list)
+  cascade_reopened: bool = False
 
   def add_touched(self, paths: list[str]) -> None:
     """
@@ -163,6 +168,10 @@ def promote_approved(note: Path, *,
   deferred is passed over with a reason, and attachments follow their owner's stage. A refusal on one document
   never stops the others.
 
+  When the call promotes or restamps a change's `design.md`, it also starts a cascade round through
+  `cascade_round.open_round`: new content of that design reopens the change's cascade, which
+  `cascade_reopened` reports, and the change's note path joins `touched_paths`.
+
   Guarantees:
     - Never commits; every written path is listed once in `touched_paths`, in first-write order.
     - A repeat on an already reconciled folder, with no document named in `transitioned`, writes nothing and
@@ -174,7 +183,8 @@ def promote_approved(note: Path, *,
     now: The approval time to stamp, as an ISO 8601 string; the current UTC time when omitted.
 
   Returns:
-    The promoted, restamped, mirrored, skipped, and refused documents together with every written path.
+    The promoted, restamped, mirrored, skipped, and refused documents, whether a cascade was reopened, and every
+    written path.
 
   Raises:
     RuntimeError: If a written document does not carry the stage on disk after the write.
@@ -232,6 +242,13 @@ def promote_approved(note: Path, *,
     stage = values.get(StageKey.STAGE)
     if stage and not values.get(AttachmentKey.OWNER_DOC):
       result.add_attachments(set_stage.cascade_attachments(doc, stage))
+
+  # a change design approved just now, first time or again, starts a cascade round when its content is new
+  design = str(note.parent / SiblingDoc.DESIGN)
+  if design in result.promoted or design in result.restamped:
+    outcome = cascade_round.open_round(note)
+    result.cascade_reopened = outcome.reopened
+    result.add_touched(outcome.touched_paths)
   return result
 
 

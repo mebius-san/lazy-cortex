@@ -1,7 +1,7 @@
 ---
 chapter_type: block
 summary: Seven agents that turn a raw request into a scoped design, formal use cases, an optional UI, a code-structure design, a sourced research report, and an ordered implementation plan.
-last_regen: 2026-12-17
+last_regen: 2026-12-22
 diagram_spec:
   anchor: "The design-time pipeline"
   request: "Flow diagram, five nodes in a line: Interpreter -> Use-Case Writer -> Designer -> Architect -> Planner, edges labeled 'brief', 'use cases', 'design spec', 'architecture doc'. UI Designer hangs off Designer with a single edge labeled 'approved design' (UI Designer has no edge to Architect or Planner). No other nodes."
@@ -13,8 +13,8 @@ source_skills:
   - lazy-experts.architect
   - lazy-experts.planner
   - lazy-experts.researcher
-source_sha: 01ded9c03e2dfbe64c90c91b412bd5836862fbb9
-surface_sha: 142d12498495239ab6d9181df026bbc675ede7330c759c3eeffd515843006c22
+source_sha: 34554765557d7a4db5e988b8659f012edb4aae19
+surface_sha: 4222ffe15e8331860fb3815cf822e3903a428a768a0bc883d0add59e99d623fc
 ---
 # Design-time agents
 

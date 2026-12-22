@@ -36,8 +36,10 @@ The stage has a plan, a `test-plan` document. It is the **release's** plan, `tes
 
 **The scenarios folder.** The run's scenarios live in the product repository, in `trials/<product key>/`; the product's standing `test-plan.md` names the folder under Mechanisms, and `lazycortex-specs:lazy-spec.release-testing-guidelines` sets its layout.
 
-- A run starts: it runs the existing scenarios first.
+- A run starts: its first command is `trials-index` over the scenarios folder, with the product's standing plan and the release plan (`lazycortex-specs:lazy-spec.release-testing-guidelines` § 6), and the run then runs the existing scenarios its summary names.
 - A behaviour the run must check and no scenario covers: the tester writes a new scenario for it.
+- A file the summary lists without a valid header, or a scenario that checks several parts: the tester gives it its header in this run, splitting the script by part first. A file older than the header format, a browser steps file and a generated file are no exception; a generated file gets its header from its generator.
+- A run ends: `trials-index` runs again over the folder. The run's entry in the report names every file the run gave a header, and every file the summary still lists without a valid header, with the reason it was left.
 - A scenario an approved design change broke: the tester updates it.
 - A scenario of a behaviour the product no longer has: the tester deletes it.
 - A scenario that fails on a product defect: it stays as it is, and the defect goes to the report.

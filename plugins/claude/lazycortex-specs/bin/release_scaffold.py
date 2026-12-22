@@ -35,6 +35,9 @@ if str(_BIN) not in sys.path:
 import coordinator_dispatch  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime
 # via sys.path
+import error_report  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime
+# via sys.path
 import flip_gate  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime
 # via sys.path
@@ -63,7 +66,9 @@ import summary_render  # noqa: E402  # pylint: disable=import-error,wrong-import
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime
 # via sys.path
 # pylint: disable-next=import-error,wrong-import-position
-from spec_keys import AssetState, Gate, ReleaseKey, SpecKey, SpecStateKey, SpecValue  # noqa: E402
+from spec_keys import (  # noqa: E402
+    AssetState, Gate, PluginErrorCause, ReleaseKey, SpecKey, SpecStateKey, SpecValue,
+)
 
 
 _ENCODING = "utf-8"
@@ -74,6 +79,9 @@ _GROUP_NOTE = "group_note"
 _CONTAINERS = "containers"
 _MD_SUFFIX = ".md"
 _SPEC_PATH_KEY = "spec_path"
+
+# The error-ledger incident a member wake that raised after a landed scaffold, refresh, include or defer opens.
+_MEMBER_WAKE_INCIDENT = "spec-scaffold-member-wakes"
 
 # Refusal and usage messages
 _MSG_EMPTY_DELTA = "the delta is empty: no approved, unreleased asset to carry"
@@ -292,16 +300,21 @@ def _wake_members(repo: Path, notes: list[Path]) -> None:
   """
   Wake the coordinator of each release member once, after the commit that repainted it has landed.
 
+  Notes:
+    - A failed wake is written to stderr and reported to the error ledger as a warning; it is never raised.
+
   Args:
     repo: Repository root.
     notes: The members' status notes.
   """
-  # best-effort: the release is already committed, so a failed wake only reaches stderr
+  # best-effort: the release is already committed, so a failed wake is reported to the error ledger, never raised
   try:
     coordinator_dispatch.wake_release_members(repo, notes, today = None)
   # waiver: the scaffold is already committed — no failure waking a member may change its outcome
   except Exception as error:
     sys.stderr.write(f"release-scaffold: member wake failed after the commit: {error}\n")
+    error_report.report_warning(repo, cause = PluginErrorCause.RELEASE_MEMBER_WAKE_FAILED,
+                                incident = _MEMBER_WAKE_INCIDENT, detail = f"{error}")
 
 
 def _create_refusal(reason: str) -> dict:

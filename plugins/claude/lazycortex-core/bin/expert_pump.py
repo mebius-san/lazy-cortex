@@ -57,7 +57,7 @@ from provider_env import (  # pylint: disable=import-error
 )
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 from expert_runtime import (  # pylint: disable=import-error
-  SessionTimeoutConfigError, resolve_agent_model, resolve_session_timeout_sec,
+  SessionTimeoutConfigError, close_job_incident, resolve_agent_model, resolve_session_timeout_sec,
 )
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 from model_limits import ModelLimitsConfigError, resolve_max_budget_usd  # pylint: disable=import-error
@@ -85,10 +85,11 @@ from plugin_locator import PluginNotFoundError, plugin_root  # pylint: disable=i
 from constants import (  # pylint: disable=import-error
   JOBS_BASE, PUMP_ROUTINE, BaseMergeKey, ClaudeSettingsFile, ClaudeSettingsKey,
   DaemonKey, EnvVar, GitConfigKey, HaltKey, HaltReason, IncidentActor, IncidentKey, IncidentKind, IncidentPhase,
-  IncidentSeverity, IncidentState, JobArtifact, JobConfigKey, JobErrorCategory, JobFile, JobInputKey, JobInputKind,
+  IncidentResolution, IncidentSeverity, IncidentState, JobArtifact, JobConfigKey, JobErrorCategory, JobFile,
+  JobInputKey, JobInputKind,
   JobIODir, JobLogOutcome, JobMarker,
   JobOutcome, JobRequestKey, JobResponseKey, JobStatus, ProjectInstructionFile, RateLimitGuardKey,
-  RateLimitRecordKey, RuntimeFile, SessionResultFrame, SettingsFile, SettingsKey, WorkspaceMode,
+  RateLimitRecordKey, RuntimeFile, SessionResultFrame, SettingsFile, SettingsKey, StateKey, WorkspaceMode,
 )
 
 from typing import TYPE_CHECKING
@@ -118,6 +119,17 @@ _LAUNCH_INCIDENT = "claude-launch:{}"
 _LAUNCH_QUARANTINED_CAUSE = "claude_launch_quarantined"
 # The resolution of that incident once a session launches again.
 _LAUNCH_RESOLUTION = "launched"
+# The checkout's incident for a bookkeeping step of the pump that failed, formatted with the checkout's name and the
+# step's cause; the work it served went on.
+_SIDE_INCIDENT = "pump:{}/{}"
+# The causes of those incidents, one per bookkeeping step.
+_JOB_LOG_CAUSE = "job_log_unwritten"
+_TOKEN_LOG_CAUSE = "token_log_unwritten"
+_TRANSCRIPT_CAUSE = "transcript_unwritten"
+_JOB_TMP_CAUSE = "job_tmp_unremoved"
+_LEFTOVER_CAUSE = "job_leftover_unkept"
+_RATE_LIMIT_FLAG_CAUSE = "rate_limit_flag_unwritten"
+_LOCAL_SETTINGS_CAUSE = "local_settings_unreadable"
 # The extended attribute macOS sets on a downloaded binary until Gatekeeper lets it run.
 _QUARANTINE_ATTR = "com.apple.quarantine"
 # The tool that reads an extended attribute on macOS, and how long its read may take (seconds).
@@ -130,6 +142,8 @@ _TREE_CHECK_FAILED = "the worktree could not be read after the run: `git status`
 _DIRTY_TREE_FAILURE = "isolated job left the worktree dirty"
 # The text an isolated job's work-tree check returns when a clean run left its branch where the spawn found it.
 _NO_NEW_COMMITS_FAILURE = "isolated job finished with no new commits and a clean tree"
+# Outcome tokens a run reports when it finished its work, which an isolated run may do with nothing to commit.
+_NO_CHANGE_OUTCOMES = frozenset({ "done", "edited" })
 # The failure text a job is closed with once it was found to have committed although barred from committing.
 _FORBIDDEN_COMMIT_FAILURE = (
   "job barred from committing in the repository committed (see the forbidden_commit halt); it never runs again — "
@@ -166,6 +180,8 @@ _LINK_LABELS = {
 }
 # The label the request carries in the header of its embedded block and on its path line.
 _REQUEST_LABEL = "request.json"
+# The label of the line naming the expert's registry name, the name every callout it writes is signed with.
+_EXPERT_NAME_LABEL = "expert name"
 # The first character of a request key that is the runtime's own and is left out of the embedded request.
 _RUNTIME_KEY_PREFIX = "_"
 # The temp file, beside the buckets, a base-merge record is written into before it is renamed over the record itself.
@@ -201,12 +217,27 @@ _RETRY_FRAME_TYPE = "system"
 _RETRY_FRAME_SUBTYPE = "api_retry"
 _RETRY_FRAME_STATUS_KEY = "error_status"
 _PROVIDER_REFUSAL_STATUS = 429
+# The error category a retry frame names, and the categories no pause can cure: the account, the credentials or the
+# request itself is at fault, so the next attempt after any wait fails the same way.
+_RETRY_FRAME_ERROR_KEY = "error"
+_PAUSELESS_RETRY_ERRORS = frozenset({
+  "authentication_failed", "oauth_org_not_allowed", "account_on_hold", "billing_error", "invalid_request",
+  "model_not_found", "cloud_credential_error", "max_output_tokens",
+})
+# The HTTP statuses of a server-side failure, which a pause can cure.
+_SERVER_ERROR_STATUSES = range(500, 600)
+# The cause an outage halt names for a request that got no HTTP response at all.
+_NO_RESPONSE_CAUSE = "no response"
+# How long this runtime stays halted after a run failed in a way a pause cures (seconds): the first halt in a row is
+# short, a repeated one long, so a lasting outage is not probed every few minutes.
+_TRANSIENT_PAUSE_FIRST_SEC = 300
+_TRANSIENT_PAUSE_REPEAT_SEC = 1800
 # The retries a job gets after a session stopped at its spend limit, and after one stopped at its time limit, when
 # the daemon settings name none.
 _BUDGET_RETRIES_DEFAULT = 0
 _TIME_LIMIT_RETRIES_DEFAULT = 1
 # The transient-error budget of a job bundle when the daemon settings name none.
-_TRANSIENT_BUDGET_DEFAULT = 5
+_TRANSIENT_BUDGET_DEFAULT = 2
 # Sentence added to an isolation paragraph when a commitless finish is open to the run, so the expert neither forces
 # an empty commit nor reads an unchanged tree as a failure.
 _COMMITLESS_CONTINUATION_NOTE = (
@@ -214,7 +245,9 @@ _COMMITLESS_CONTINUATION_NOTE = (
   "response.json — never make an empty commit just to move the branch."
 )
 # Sentence ending a fresh branch's isolation paragraph when no commitless finish is open to the run.
-_EMPTY_RESULT_FAILS_NOTE = "An uncommitted or empty result fails the job."
+_EMPTY_RESULT_FAILS_NOTE = (
+  "An uncommitted result fails the job, and so does an empty one unless response.json reports `done` or `edited`."
+)
 # Warnings for a payload branch and a workspace setting that disagree: a main-workspace expert handed a branch, and a
 # branch-workspace expert handed none. Either way the job runs on the current checkout.
 _PAYLOAD_BRANCH_IGNORED = ("workspace: {expert!r} is workspace:{workspace!r} — ignoring payload branch {branch!r}, "
@@ -958,6 +991,36 @@ class _ProviderRefusedError(Exception):
     """
     # the exception's message names the expert and the job
     super().__init__(f"expert {expert!r} was refused by its provider at job {job_id!r}")
+
+    # the attribution the pump's halt summary reads
+    self.expert = expert
+    self.job_id = job_id
+
+
+
+# ----------------------------------------------------------------------------------------
+class _TransientPauseError(Exception):
+  """
+  Failure of a run that a pause of the whole runtime can cure, such as a lost network or a server error.
+
+  Signals that the job went back to the queue with its attempt unspent and that this runtime is halted, so no
+  further jobs are processed on the current tick.
+
+  Attributes:
+    expert: Name of the expert whose run failed.
+    job_id: Identifier of the job whose run failed.
+  """
+
+  def __init__(self, expert: str, job_id: str):
+    """
+    Record which expert's run and which job failed in a way a pause cures.
+
+    Args:
+      expert: Name of the expert whose run failed.
+      job_id: Identifier of the job whose run failed.
+    """
+    # the exception's message names the expert and the job
+    super().__init__(f"expert {expert!r} met a transient outage at job {job_id!r}")
 
     # the attribution the pump's halt summary reads
     self.expert = expert
@@ -2043,10 +2106,15 @@ def _remove_job_worktree(jdir: Path, mgr: WorktreeTaskManager | None, worktree_d
   if keep_leftover:
     patch = jdir / JobArtifact.WORKTREE_LEFTOVER.format(attempt = _count_earlier_claims(jdir))
     # the save runs while another exception may be in flight, so its own failure is reported, never raised over it
+    # waiver: inline numeric literal — the depth of a job bundle below the repo root, fixed by the queue layout
+    repo = jdir.parents[3]
     try:
       mgr.keep_uncommitted(jdir.name, patch)
     except OSError as error:
       sys.stderr.write(f"pump: job {jdir.parent.name}/{jdir.name}: uncommitted work could not be kept: {error}\n")
+      _report_side_failure(repo, _LEFTOVER_CAUSE, f"{jdir.parent.name}/{jdir.name}: {error}")
+    else:
+      _close_side_failure(repo, _LEFTOVER_CAUSE)
 
   # the branch is the durable product; the directory goes
   mgr.remove(worktree_dir)
@@ -2281,11 +2349,16 @@ def _remove_job_tmp(jdir: Path, job_tmp: Path | None) -> None:
     return
 
   # the removal runs while another exception may be in flight, so its own failure is reported, never raised over it
+  # waiver: inline numeric literal — the depth of a job bundle below the repo root, fixed by the queue layout
+  repo = jdir.parents[3]
   try:
     shutil.rmtree(job_tmp)
   except OSError as error:
     sys.stderr.write(f"pump: job {jdir.parent.name}/{jdir.name}: temporary directory {job_tmp} "
                      f"could not be removed: {error}\n")
+    _report_side_failure(repo, _JOB_TMP_CAUSE, f"{jdir.parent.name}/{jdir.name}: {error}")
+  else:
+    _close_side_failure(repo, _JOB_TMP_CAUSE)
 
 
 def _isolation_git_env(worktree: Path, base: Mapping[str, str]) -> dict[str, str]:
@@ -2378,8 +2451,8 @@ def _verify_isolated_job(worktree: Path, pre_spawn_tip: str | None, *, unmoved_o
   # same job already committed counts: the branch is judged against where it stood when the job
   # was first claimed, commits brought in from base and merge commits not counting as the job's
   # own, so a retry that finds its work already committed may finish without a commit of its
-  # own. Two exceptions let a run finish with a clean tree and the branch unmoved, and both
-  # require that the run reports its work as done. The first is granted by whoever queued the
+  # own. Three exceptions let a run finish with a clean tree and the branch unmoved, and all
+  # require that the run reports success. The first is granted by whoever queued the
   # run, never assumed: a continuation whose durable output already sits on the branch, and
   # whose only remaining work may produce nothing to commit (re-running a check that did not
   # run). A first run on a fresh branch keeps its obligation even when so marked, since nothing
@@ -2389,8 +2462,13 @@ def _verify_isolated_job(worktree: Path, pre_spawn_tip: str | None, *, unmoved_o
   # begins, so the run may add nothing to it. This holds on the first run and on its retries,
   # and is judged before the run from where the branch started; when that cannot be
   # established, the obligation stands. A branch forked from base, or from a start point
-  # carrying nothing beyond base, has no such output, so an empty run there still fails. A run
-  # reporting deferred work still fails under either exception, and a dirty tree breaks the
+  # carrying nothing beyond base, has no such output, so an empty run there still fails. The
+  # third is granted by the run's own report: a run that reports success and says its work was
+  # done or edited found nothing to change, so it finishes with its report kept and no failure
+  # recorded, on any branch, fresh or continued, on a first run or a retry, whether or not a
+  # commitless finish was granted. A run reporting another kind of success, such as having
+  # created something, gets no such release on a fresh branch with nothing committed. A run
+  # reporting deferred work still fails under any exception, and a dirty tree breaks the
   # obligation as before. A run whose agent lists
   # exclusively known read-only tools is not held to the obligation at all, since it cannot commit;
   # an absent, empty or unparsable tools list, or any write-capable tool, keeps the obligation.
@@ -2444,8 +2522,8 @@ def _verify_isolated_job(worktree: Path, pre_spawn_tip: str | None, *, unmoved_o
     )
     return f"{_DIRTY_TREE_FAILURE}: {listing}"
 
-  # a clean tree with the tip exactly where the spawn found it means nothing durable landed, unless a commitless
-  # finish is open to this run and the run reported success
+  # a clean tree with the tip exactly where the spawn found it means nothing durable landed, unless the caller
+  # excused an unmoved branch for this run
   if (not unmoved_ok and pre_spawn_tip is not None and _worktree_head(worktree) == pre_spawn_tip
       and not _has_own_commits_since(worktree, first_claim_tip, base_ref)):
     return _NO_NEW_COMMITS_FAILURE
@@ -2463,13 +2541,14 @@ def _format_isolation_prompt(branch: str, *, is_fresh: bool, commitless_ok: bool
     commitless_ok: Whether a round needing no file change may finish without a commit. When true, the paragraph
       carries the note that such a round commits nothing and still reports success, never making an empty commit
       to move the branch, on a fresh branch and on a continuation alike. When false, a fresh branch's paragraph
-      instead says an uncommitted or empty result fails the job, and a continuation's paragraph carries neither
-      note.
+      instead says an uncommitted result fails the job and an empty one fails it unless `response.json` reports
+      `done` or `edited`, and a continuation's paragraph carries neither note.
 
   Returns:
     The paragraph to append to the user prompt.
   """
-  # a fresh branch: an empty result fails the job unless a commitless finish is open, which is then said outright
+  # a fresh branch: an empty result fails the job unless a commitless finish is open, which is then said outright,
+  # or the run reports `done` or `edited`
   if is_fresh:
     fresh = (
       f"You are working in an isolated git worktree on branch `{branch}`. Commit after each finished piece of "
@@ -2513,7 +2592,7 @@ def pump(repo: Path) -> dict:
     - A run is exempt from the post-run dirty-tree check only when its agent's `tools:` field lists exclusively
       known read-only tools; an absent, empty or unparsable field, or any write-capable tool, keeps the check.
     - An isolated job whose run leaves its worktree clean and its branch tip where the spawn found it is closed as
-      a logical failure, unless one of three exceptions holds. First: its branch existed before the job's first
+      a logical failure, unless one of four exceptions holds. First: its branch existed before the job's first
       attempt, its `config.json` carries `allow_no_commit: true`, and its `response.json` carries an outcome none
       of whose tokens is `error` or `deferred`; such a job reaches `DONE` with its response intact. Second: its
       `response.json` carries an outcome with the `error` token and an `error` mapping, the job's own account of
@@ -2524,11 +2603,14 @@ def pump(repo: Path) -> dict:
       the job's first attempt found there carries non-merge commits the base ref does not have, and its
       `response.json` carries an outcome none of whose tokens is `error` or `deferred`; such a job reaches `DONE`
       with its response intact on its first run and on its retries, and needs no `allow_no_commit`. An unknown
-      start tip or a failed git read keeps the commit obligation. A dirty worktree whatever the config or the
-      response says, an `error` outcome without an `error` mapping, and a `deferred` outcome are all held to the
-      commit obligation; a first run on a freshly created branch (its retries included) whose start point carries
-      no such commits, a job that ran before its first attempt's answer was kept, and a config without the key
-      are held to it too, unless the second exception applies.
+      start tip or a failed git read keeps the commit obligation. Fourth: its `response.json` reports success and
+      one of its outcome tokens is `done` or `edited`; such a job reaches `DONE` with its response intact on any
+      branch, fresh or not, on a first run or a retry, with or without `allow_no_commit`. A dirty worktree
+      whatever the config or the response says, an `error` outcome without an `error` mapping, and a `deferred`
+      outcome are all held to the commit obligation; a first run on a freshly created branch (its retries
+      included) whose start point carries no such commits and whose success outcome has no `done` or `edited`
+      token (`created`, for one), a job that ran before its first attempt's answer was kept, and a config without
+      the key are held to it too, unless the second, the third or the fourth exception applies.
     - A job's declared `source` and `context` inputs only ever name paths inside the work tree, and are checked as
       the tree stands at claim, not at dispatch. A required input that is missing, or that resolves outside the
       tree, fails the job logically before any spawn. An input the request marks `optional` that is missing is
@@ -2577,12 +2659,12 @@ def pump(repo: Path) -> dict:
       reconcile, those jobs are named on the raised error, in its message and on its `unclosable` attribute.
     - When the subscription window is closed and the call would defer, it raises for those jobs and folders at once
       and spawns nothing.
-    - On the four `halted` returns (a dirty-tree halt, a rate-limit halt, a forbidden-commit halt and a provider
-      refusal, each raised during the run) the halt summary is returned so the daemon can act on the halt; for a
-      provider refusal its `halt_reason` names the reason of the halt that actually stands; a forbidden-commit
-      check that could not be made during the run returns it too, the summary then carrying
-      `halt_reason: forbidden_commit`. Each such job or folder is named on stderr and recorded in the error ledger
-      as an opened `job_error` incident with cause `job_unclosable`, keyed on the job.
+    - On the three `halted` returns (a dirty-tree halt, a forbidden-commit halt and a provider refusal or
+      transient-outage pause, each raised during the run) the halt summary is returned so the daemon can act on the
+      halt; for a provider refusal or a pause its `halt_reason` names the reason of the halt that actually
+      stands; a forbidden-commit check that could not be made during the run returns it too, the summary then
+      carrying `halt_reason: forbidden_commit`. Each such job or folder is named on stderr and recorded in the
+      error ledger as an opened `job_error` incident with cause `job_unclosable`, keyed on the job.
 
   Notes:
     - Reads the `experts` settings section, the local overlay included, on every call, so a changed expert
@@ -2642,7 +2724,7 @@ def pump(repo: Path) -> dict:
 
   # Contract:
   # An isolated job whose run leaves its worktree clean and its branch tip where the spawn found it MUST
-  # be closed as a logical failure, unless one of three exceptions holds. First: its branch existed before the
+  # be closed as a logical failure, unless one of four exceptions holds. First: its branch existed before the
   # job's first attempt, its `config.json` carries `allow_no_commit: true`, and its `response.json` carries an
   # outcome none of whose tokens is `error` or `deferred`; such a job reaches `DONE` with its response intact.
   # Second: its `response.json` carries an outcome with the `error` token and an `error` mapping, the job's own
@@ -2654,11 +2736,14 @@ def pump(repo: Path) -> dict:
   # such a job may finish with its branch unmoved and a clean tree when its `response.json` outcome has no
   # `error` or `deferred` token, and it reaches `DONE` with its response intact, on the first run and on its
   # retries. That start point is judged before the spawn, and an unknown start tip or a git failure MUST keep
-  # the commit obligation. A dirty worktree whatever the config or the response says, an `error` outcome without
-  # an `error` mapping, and a `deferred` outcome MUST all be held to the commit obligation; a first run on a
-  # freshly created branch from the base ref or from a `branch_from` carrying nothing beyond the base ref (its
-  # retries included), a job that ran before its first attempt's answer was kept, and a config without the key
-  # MUST be held to it too, unless the second or the third exception applies.
+  # the commit obligation. Fourth: its `response.json` reports success and one of its outcome tokens is `done`
+  # or `edited`; such a job reaches `DONE` with its response intact on any branch, fresh or not, on a first run
+  # or a retry, with or without `allow_no_commit`. A dirty worktree whatever the config or the response says,
+  # an `error` outcome without an `error` mapping, and a `deferred` outcome MUST all be held to the commit
+  # obligation; a first run on a freshly created branch from the base ref or from a `branch_from` carrying
+  # nothing beyond the base ref (its retries included) whose success outcome has no `done` or `edited` token
+  # (`created`, for one), a job that ran before its first attempt's answer was kept, and a config without the
+  # key MUST be held to it too, unless the second, the third or the fourth exception applies.
 
   # Contract:
   # A job's declared `source` and `context` inputs MUST only ever name paths inside the work tree, and are checked
@@ -2743,12 +2828,12 @@ def pump(repo: Path) -> dict:
 
   # Contract:
   # When the subscription window is closed and the call would defer, it raises for those jobs and
-  # folders at once and spawns nothing. The four `halted` returns, a dirty-tree halt, a rate-limit
-  # halt, a forbidden-commit halt and a provider refusal raised during the run, are the exception: the
-  # halt summary is returned so the daemon can act on the halt; for a provider refusal the summary's
-  # `halt_reason` names the reason of the halt that actually stands; a forbidden-commit check that
-  # could not be made during the run returns the summary too, the summary then carrying
-  # `halt_reason: forbidden_commit`; and each such job or folder is named on stderr and recorded in
+  # folders at once and spawns nothing. The three `halted` returns, a dirty-tree halt, a
+  # forbidden-commit halt and a provider refusal or transient-outage pause raised during the run, are
+  # the exception: the halt summary is returned so the daemon can act on the halt; for a provider
+  # refusal or a pause the summary's `halt_reason` names the reason of the halt that actually stands;
+  # a forbidden-commit check that could not be made during the run returns the summary too, the summary
+  # then carrying `halt_reason: forbidden_commit`; and each such job or folder is named on stderr and recorded in
   # the error ledger as an opened `job_error` incident with cause `job_unclosable`, keyed on the job.
 
   repo = Path(repo)
@@ -2831,12 +2916,16 @@ def pump(repo: Path) -> dict:
     # host, the window between a halt clearing and the next spawn, and a halt an operator lifted
     # early via `/lazy-runtime.recover`.
 
+    # Decision: a flag raised during a run is met by this check on the next tick, not by a daemon halt —
+    # the deferral already stops every spawn, while a halt would also stop git sync, metrics and limit-free
+    # routines for the whole window and open an incident although nothing broke.
+
     # resolve the guard's effective triggers for this repository
     guard = rate_limit_flag.resolve_config(daemon)
 
     # one listing answers both questions — a record expiring between two reads would otherwise
     # report a deferral with no reopening time attached
-    raised = rate_limit_flag.read_live_records() if guard[RateLimitGuardKey.ENABLED] else []
+    raised = rate_limit_flag.read_live_records(repo = repo) if guard[RateLimitGuardKey.ENABLED] else []
 
     # guard: the window is closed and the dead scan left a job unreconciled — a deferral can last
     # for hours, so the call fails for that job now instead of deferring over it in silence;
@@ -2864,7 +2953,8 @@ def pump(repo: Path) -> dict:
       started = time.monotonic()
       try:
         _process_one(repo, name, jdir)
-      except (_ExpertDirtyTreeError, _ExpertForbiddenCommitError, _ProviderRefusedError) as error:
+      except (_ExpertDirtyTreeError, _ExpertForbiddenCommitError, _ProviderRefusedError,
+              _TransientPauseError) as error:
         processed = 1
         _log_job_attempt(repo, name, jdir, started)
 
@@ -2877,10 +2967,11 @@ def pump(repo: Path) -> dict:
           "halt_expert": error.expert, "halt_job_id": error.job_id,
         }
 
-        # a run refused by its provider names in the summary the reason of the halt that actually stands
-        if isinstance(error, _ProviderRefusedError):
+        # a run refused by its provider or paused by an outage names in the summary the reason of the halt that
+        # actually stands
+        if isinstance(error, (_ProviderRefusedError, _TransientPauseError)):
           standing = runtime_state.get_halted(repo)
-          # waiver: pump-summary subkeys, mirroring the sibling halt summaries below
+          # waiver: pump-summary subkeys, mirroring the sibling forbidden-commit halt summary below
           summary["halt_reason"] = standing[HaltKey.REASON] if standing else HaltReason.RATE_LIMIT
         return summary
       except _PumpEnvironmentError as error:
@@ -2936,19 +3027,6 @@ def pump(repo: Path) -> dict:
         "halt_expert": served[0], "halt_job_id": served[1].name,
       }
 
-    # the pre-spawn check found the flag clear, so a flag up now went up during this run — by this
-    # run's own frames or a concurrent writer on the host; either way the window is closed. Halt
-    # the daemon until it reopens. The current job was never interrupted for it.
-    if served is not None and guard[RateLimitGuardKey.ENABLED] and _halt_on_rate_limit(repo, *served):
-      # same as the dirty-tree halt above: the summary goes back, the ledger takes the lost jobs
-      _record_unclosable(repo, unclosable)
-      # waiver: pump-summary subkeys, mirroring the sibling dirty-tree halt summary above
-      return {
-        "experts": expert_count, "processed": processed,
-        "detected_dead": detected_dead, "halted": True, "halt_reason": HaltReason.RATE_LIMIT,
-        "halt_expert": served[0], "halt_job_id": served[1].name,
-      }
-
   # guard: some job could be neither processed, closed nor reconciled — the call fails for it,
   # loudly, now that the queue behind it has had its turn
   if unclosable:
@@ -2956,61 +3034,6 @@ def pump(repo: Path) -> dict:
       f"could not close or reconcile job(s): {'; '.join(unclosable)}", unclosable = unclosable,
     )
   return { "experts": expert_count, "processed": processed, "detected_dead": detected_dead }
-
-
-def _halt_on_rate_limit(repo: Path, expert_name: str, jdir: Path) -> bool:
-  """
-  Raise the rate-limit daemon halt when the host-local flag is up after a job's run.
-
-  A halt already standing — for example an unresolved dirty-tree halt — is never overwritten:
-  it carries its own reason the operator still has to see. The halt is counted like every other
-  daemon halt and opens the daemon-halt incident, naming the expert and job, so `/error-list`
-  reflects the stop, mirroring the automatic clear on the other side.
-
-  Args:
-    repo: Repository root whose daemon is halted.
-    expert_name: Name of the expert whose run raised the flag, recorded on the incident.
-    jdir: Path to the job directory of that run.
-
-  Returns:
-    True when the halt was raised by this call; False when the flag is down or a halt stood.
-  """
-  raised = rate_limit_flag.read_live_records()
-
-  # guard: the flag is not up — nothing this run has to act on
-  if not raised:
-    return False
-
-  # guard: a standing halt keeps its own reason; the flag alone still defers every next tick
-  if runtime_state.get_halted(repo) is not None:
-    return False
-
-  # the halt lasts until the latest window among the raised records reopens
-  resets = max(float(record[RateLimitRecordKey.RESETS_AT]) for record in raised)
-  runtime_state.set_halted(repo, {
-    HaltKey.HALTED_SINCE: time.time(),
-    HaltKey.TRIGGERED_BY: PUMP_ROUTINE,
-    HaltKey.REASON: HaltReason.RATE_LIMIT,
-    HaltKey.RESETS_AT: resets,
-    IncidentKey.EXPERT: expert_name,
-    IncidentKey.JOB_ID: jdir.name,
-  })
-
-  # human-facing detail line — the machine-readable epoch stays on the halt block; a reset no
-  # date can hold is shown as the raw number rather than taking the halt down with it
-  try:
-    reopens = datetime.fromtimestamp(resets, tz = UTC).strftime("%Y-%m-%d %H:%M UTC")
-  except (OverflowError, ValueError, OSError):
-    reopens = str(resets)
-
-  # the loud line: the routine's stderr reaches the daemon journal's stderr_tail and the
-  # operator's terminal — a multi-hour stop must never be discoverable only via state.json
-  sys.stderr.write(
-      f"DAEMON HALTED (rate limit): expert {expert_name} job {jdir.name} — "
-      f"no routine runs until {reopens}; /lazy-runtime.recover lifts it early\n")
-  record_halt(repo, reason = HaltReason.RATE_LIMIT, triggered_by = PUMP_ROUTINE,
-              detail = f"rate-limit window closed until {reopens}", expert = expert_name, job_id = jdir.name)
-  return True
 
 
 def _record_rate_limit(repo: Path, expert_name: str, stdout: str) -> int:
@@ -3049,6 +3072,9 @@ def _record_rate_limit(repo: Path, expert_name: str, stdout: str) -> int:
       rate_limit_flag.record(info, trigger, writer = f"expert-pump:{expert_name}")
     except OSError as error:
       sys.stderr.write(f"rate-limit guard: cannot write flag: {error}\n")
+      _report_side_failure(repo, _RATE_LIMIT_FLAG_CAUSE, str(error))
+    else:
+      _close_side_failure(repo, _RATE_LIMIT_FLAG_CAUSE)
   return len(frames)
 
 
@@ -3362,7 +3388,8 @@ def _claim_or_close(jdir: Path, expert_name: str, inputs: list[dict], work_root:
 
   Notes:
     - A job cancelled for a removed input gets its cancelled marker, loses its ready marker and is reported on
-      stderr; it records no error and raises no incident.
+      stderr; it records no error and raises no incident, and the incident an earlier attempt left open or
+      waiting on the operator is closed as cancelled.
     - A job failed for any other input fault gets a logical error written into its job directory.
 
   Args:
@@ -3379,9 +3406,12 @@ def _claim_or_close(jdir: Path, expert_name: str, inputs: list[dict], work_root:
   try:
     return _claim_inputs(inputs, work_root)
   except _JobInputRemovedError as error:
-    # the operator removed what the job was for — the job ends cancelled, with no error and no incident
+    # the operator removed what the job was for — the job ends cancelled, with no error and no incident, and an
+    # incident an earlier attempt opened closes with it
     (jdir / JobMarker.CANCELLED).touch()
     (jdir / JobMarker.READY).unlink(missing_ok = True)
+    # waiver: inline numeric literal — the depth of a job bundle below the repo root, fixed by the queue layout
+    close_job_incident(jdir.parents[3], expert_name, jdir.name, IncidentResolution.CANCELLED)
     sys.stderr.write(_REMOVED_INPUT_NOTE.format(expert = expert_name, job = jdir.name, fault = error))
     return None
   except _JobInputsError as error:
@@ -3682,7 +3712,8 @@ def _compose_user_prompt(
   with a note giving the reason. The job's request is delivered as a block holding its text, headed by the path of
   `request.json` and left without the runtime's own keys, placed after the protocol and aspect blocks and before
   the source and context blocks; a request that cannot be read as a JSON object stays a path line with a note
-  giving the reason. The prompt also lists the job's arguments, names the job's files and where the expert writes
+  giving the reason. The prompt also names the expert's registry name, the name every callout it writes is signed
+  with, lists the job's arguments, names the job's files and where the expert writes
   its outcome, tells the expert its session may end with its turn, so it must not end a turn to wait for subagents
   or background tasks and must write its outcome before its last turn ends, and carries a no-commit clause when the
   per-job config forbids commits inside the repository.
@@ -3755,6 +3786,7 @@ def _compose_user_prompt(
       f"- {_REQUEST_LABEL + ':':<{_LINK_LABEL_WIDTH}}{request_path}  ({_NOT_EMBEDDED_NOTE}: {reason})"
     )
   prompt_lines.extend([
+    f"- {_EXPERT_NAME_LABEL + ':':<{_LINK_LABEL_WIDTH}}{jdir.parent.name}",
     f"- source/ dir:       {jdir}/source/",
     f"- context/ dir:      {jdir}/context/  (may be absent)",
     f"- result/ dir:       {jdir}/result/   (write outputs here)",
@@ -3903,7 +3935,9 @@ def _sanitize_local_settings(repo: Path) -> list[str]:
     doc = json.loads(path.read_text(encoding = "utf-8"))
   except (OSError, json.JSONDecodeError) as error:
     sys.stderr.write(f"local settings not sanitized: {path} cannot be read as JSON ({error})\n")
+    _report_side_failure(repo, _LOCAL_SETTINGS_CAUSE, f"{path}: {error}")
     return []
+  _close_side_failure(repo, _LOCAL_SETTINGS_CAUSE)
 
   # the gated entries are selected from the list as written so they can be matched back exactly
   dirs = get_additional_dirs(doc)
@@ -4972,7 +5006,8 @@ def _process_one(repo: Path, expert_name: str, jdir: Path) -> None:
   the link is marked to be embedded. A request with no list of links, as in a bundle queued in the old form, closes
   the job as a logical error. A declared input that is missing fails the job unless it is optional, in which case
   it is left out. A job whose required declared input a commit removed is cancelled at claim, with no error and no
-  incident, while any other input fault closes it as a logical error. A job carrying a computed input has its
+  new incident, and an incident an earlier attempt left is closed as cancelled, while any other input fault
+  closes it as a logical error. A job carrying a computed input has its
   command run at claim, after the input check and before the spawn, in the working directory and under the job's
   time limit. A command that cannot be resolved or started, runs past the time limit, exits non-zero, or prints
   nothing closes the job as a logical error before the claim is written, and nothing is spawned.
@@ -4998,6 +5033,8 @@ def _process_one(repo: Path, expert_name: str, jdir: Path) -> None:
     - Moves a transient-error `response.json` aside inside the bundle and writes any worktree-leftover patch there;
       neither is ever written over an existing file.
     - Counts each spend-limit or time-limit stop in a counter file of its own inside the bundle.
+    - Closes the job's open incident at once, as resolved by a retry, when a clean run's response reports success
+      and the incident was last recorded as transient.
     - Writes the job's `spawn.settings.json` into the bundle before every spawn, the first and each stall
       re-spawn, replacing any copy an earlier spawn left; the settings file excludes the operator instruction
       files of the working directory when it carries `.claude/EXPERTS.md`.
@@ -5614,6 +5651,9 @@ def _process_one(repo: Path, expert_name: str, jdir: Path) -> None:
 
     # a clean exit still needs a usable response.json before this job can reach DONE
     if returncode == 0:
+      # a run that exited cleanly proves the provider and the network work again, so the next outage is a first one
+      _end_pause_streak(repo)
+
       # a clean exit without a usable response.json — missing, or written but violating the
       # envelope — is salvaged from the final assistant text frame of the transcript, so a run
       # that narrated its result instead of writing it still reaches DONE
@@ -5630,27 +5670,25 @@ def _process_one(repo: Path, expert_name: str, jdir: Path) -> None:
 
       # the envelope guard above already proved a parsed response with an outcome is on disk
       # token capture is best-effort — never block DONE.
-      try:
-        usage = _extract_usage(stdout)
-        if usage is not None:
-          _append_tokens_log(repo, expert_name, usage)
-      except Exception as error:  # pragma: no cover — defensive
-        sys.stderr.write(f"token capture failed: {error}\n")
+      _capture_tokens(repo, expert_name, stdout)
 
       # post-spawn verification splits by isolation: an isolated job is judged inside its own
       # worktree (dirty tree OR an unmoved branch = job failure, never a daemon halt — the
-      # primary checkout was untouched throughout; an unmoved branch is accepted only when a
-      # commitless finish is open and the run reports success, and a run that reported
+      # primary checkout was untouched throughout; an unmoved branch is accepted only when the
+      # run reports success and either a commitless finish is open or it reports its work done or
+      # edited, and a run that reported
       # its own error with its cause keeps that error); a non-isolated job keeps the daemon-wide
       # dirty-tree halt, whose rationale is exactly that it shares the operator's tree. A
       # read-only agent never writes or commits, so it is exempt on both arms — an isolated
       # read-only job would otherwise always fail the unmoved-branch check.
       if not _agent_is_read_only(agent_path):
         if worktree_dir is not None:
-          # the tree check excuses an unmoved branch where a commitless finish is open and the run reports
-          # success; a run that failed with a cause of its own is settled after the check
+          # the tree check excuses an unmoved branch when the run reports success and either a commitless finish
+          # is open or the run reports its work done or edited with nothing to change; a run that failed with a
+          # cause of its own is settled after the check
           response = read_response(jdir)
-          allow_unmoved = commitless_ok and is_success(response)
+          allow_unmoved = is_success(response) and (
+            commitless_ok or bool(_NO_CHANGE_OUTCOMES.intersection(outcome_tokens(response))))
 
           # the run is finished and its response is on disk — a failure of the tree check itself is the
           # checkout's, and must not be charged to the job by overwriting that response
@@ -5679,10 +5717,7 @@ def _process_one(repo: Path, expert_name: str, jdir: Path) -> None:
           # a run that already failed with a cause of its own keeps its response: the unmoved-branch verdict
           # would only replace that cause with a generic one; the job closes and its own cause is recorded
           if failure == _NO_NEW_COMMITS_FAILURE and _has_own_error(response):
-            own_error = response[JobResponseKey.ERROR]
-            own_category = str(own_error.get(JobResponseKey.CATEGORY, JobErrorCategory.LOGICAL))
-            _record_job_error(jdir, own_category, str(own_error.get(JobResponseKey.MESSAGE, "")),
-                              severity = _closed_job_severity(own_category))
+            _record_closed_failure(jdir)
             (jdir / JobMarker.DONE).touch()
             return
 
@@ -5707,6 +5742,19 @@ def _process_one(repo: Path, expert_name: str, jdir: Path) -> None:
       # in the prompt of a later attempt on this same bundle
       (jdir / JobArtifact.ERROR_JSON).unlink(missing_ok = True)
       (jdir / JobMarker.DONE).touch()
+
+      # Domain(runtime.incidents):
+      # # Every failed job is an incident
+      # A job that closes with a failure it reported itself reaches the error ledger under its own cause,
+      # wherever it ran: in a branch of its own or in the shared tree. A failure without a cause of its own is
+      # recorded as a logical one. Every job the job metrics count as failed is therefore also an incident, and
+      # an alert that watches the ledger sees it. A job with deferred work is not a failure and records nothing.
+
+      # a run that closes with its own failure records it under its own cause, as a branch run does
+      _record_closed_failure(jdir)
+
+      # a successful retry closes the failure of the attempt before it at once
+      _close_retried_incident(repo, jdir)
       return
 
     # Domain(runtime.providers):
@@ -5723,6 +5771,22 @@ def _process_one(repo: Path, expert_name: str, jdir: Path) -> None:
     # a provider that refused requests would refuse every job: the job goes back to the queue and the runtime
     # waits, instead of the job burning its retries
     _requeue_on_provider_refusal(repo, expert_name, jdir, provider, returncode, stdout, attempts)
+
+    # Domain(runtime.job-execution):
+    # # Transient outage pause
+    # A run that failed because the network or the provider's servers were down, or because the provider
+    # throttled it without announcing a window, would fail the same way for every job until the outage passes.
+    # Such a failure belongs to the outage and not to the job: the job waits in the queue with its attempt
+    # unspent and no transient-failure retry spent, and this runtime halts. The first such halt in a row lasts
+    # five minutes and a repeated one thirty, so a short blip costs little and a long outage is not probed every
+    # few minutes. The halt lifts by itself when its term ends. The streak ends with the first run that exits
+    # cleanly. The cause is read from the last retry the session reported before it gave up;
+    # a failure of the account, the credentials or the request is not cured by waiting and spends an attempt as
+    # usual, and so does a failure whose cause cannot be read. A halt already standing keeps its own reason and
+    # does not lengthen the streak. A throttle announced with its own window is governed by that window instead.
+
+    # an outage would fail every job alike: the job goes back to the queue and the runtime waits
+    _pause_on_transient_outage(repo, expert_name, jdir, returncode, stdout, attempts)
 
     # a non-zero exit is a transient failure of this attempt
     _write_error(jdir, JobErrorCategory.TRANSIENT, f"exit={returncode} stderr={stderr[-500:]}")
@@ -5793,10 +5857,8 @@ def _requeue_on_provider_refusal(repo: Path, expert_name: str, jdir: Path, provi
     return
   provider_name = provider[ProviderKey.NAME]
 
-  # the claim is undone — marker, claim head and the attempt just counted — so the job is queued as it was
-  (jdir / JobMarker.PID).unlink(missing_ok = True)
-  (jdir / JobArtifact.CLAIM_HEAD).unlink(missing_ok = True)
-  (jdir / JobArtifact.ATTEMPTS).write_text(f"{attempts}\n", encoding = "utf-8")
+  # the claim is undone, so the job is queued as it was
+  _undo_claim(jdir, attempts)
 
   # a standing halt keeps its own reason; otherwise the rate-limit halt is written and announced
   if runtime_state.get_halted(repo) is None:
@@ -5819,6 +5881,147 @@ def _requeue_on_provider_refusal(repo: Path, expert_name: str, jdir: Path, provi
                 detail = f"provider {provider_name} refused requests (429); next try at {reopens}",
                 expert = expert_name, job_id = jdir.name)
   raise _ProviderRefusedError(expert_name, jdir.name)
+
+
+def _undo_claim(jdir: Path, attempts: int) -> None:
+  """
+  Put a claimed job back in the queue as it stood before the claim.
+
+  Notes:
+    - Removes the claim markers and restores the attempt counter in the job bundle.
+
+  Args:
+    jdir: Job bundle directory.
+    attempts: The attempt counter as it stood before the run was claimed.
+  """
+  # marker, claim head and the attempt just counted all go
+  (jdir / JobMarker.PID).unlink(missing_ok = True)
+  (jdir / JobArtifact.CLAIM_HEAD).unlink(missing_ok = True)
+  (jdir / JobArtifact.ATTEMPTS).write_text(f"{attempts}\n", encoding = "utf-8")
+
+
+def _find_outage(stdout: str, *, repo: Path) -> str | None:
+  """
+  Name the outage a run's last request retry reports, when a pause can cure it.
+
+  Args:
+    stdout: The run's captured stream-json output; lines that are not JSON objects are skipped.
+    repo: Repository root whose error ledger receives the failures met while reading the rate-limit flag.
+
+  Returns:
+    A short cause such as `no response` or `status 503`, or None when the stream has no retry frame, its last retry
+    frame names a cause no pause cures, or it reports a throttle while an announced rate-limit window is live.
+  """
+  last: dict | None = None
+
+  # the last retry frame is the one nearest to the failure that ended the run
+  for line in (stdout or "").splitlines():
+    try:
+      frame = json.loads(line)
+    except ValueError:
+      continue
+
+    # only a retry frame counts
+    if (isinstance(frame, dict) and frame.get(SessionResultFrame.TYPE) == _RETRY_FRAME_TYPE
+        and frame.get(SessionResultFrame.SUBTYPE) == _RETRY_FRAME_SUBTYPE):
+      last = frame
+
+  # guard: no retry was reported, or its category is the account's, the credentials' or the request's
+  if last is None or last.get(_RETRY_FRAME_ERROR_KEY) in _PAUSELESS_RETRY_ERRORS:
+    return None
+  status = last.get(_RETRY_FRAME_STATUS_KEY)
+
+  # a request that got no HTTP response is the network's, a server error is the provider's
+  if status is None:
+    return _NO_RESPONSE_CAUSE
+  if isinstance(status, int) and status in _SERVER_ERROR_STATUSES:
+    return f"status {status}"
+
+  # guard: anything but a throttle is not cured by waiting
+  if status != _PROVIDER_REFUSAL_STATUS:
+    return None
+
+  # a throttle with an announced window waits for that window; only an unannounced one is an outage
+  return None if rate_limit_flag.read_live_records(repo = repo) else f"status {status}"
+
+
+def _pause_on_transient_outage(repo: Path, expert_name: str, jdir: Path, returncode: int, stdout: str,
+                               attempts: int) -> None:
+  """
+  Put a job whose run failed on an outage back in the queue and halt this runtime for a term.
+
+  Does nothing for a clean exit or a run whose failure no pause cures. The halt carries reason `rate_limit` and a
+  reopening time five minutes ahead for the first such halt in a row, thirty minutes ahead for a repeated one; the
+  daemon lifts it by itself once that time passes. A halt already standing keeps its own reason and leaves the streak
+  as it was. The host-wide rate-limit flag is not written.
+
+  Notes:
+    - Writes the transcript, removes the claim markers and restores the attempt counter in the job bundle.
+    - Writes the daemon halt block and the streak count, writes a line on stderr and opens an incident, unless a halt
+      already stands.
+
+  Args:
+    repo: Repository root whose daemon is halted.
+    expert_name: Name of the expert whose run failed.
+    jdir: Job bundle directory.
+    returncode: The run's exit code.
+    stdout: The run's captured stream-json output.
+    attempts: The attempt counter as it stood before the run was claimed.
+
+  Raises:
+    _TransientPauseError: When the run failed on an outage and the job is back in the queue.
+  """
+  # guard: only a failed run whose last retry names a curable outage pauses the runtime
+  cause = _find_outage(stdout, repo = repo) if returncode != 0 else None
+  if cause is None:
+    return
+
+  # the transcript is kept and the claim is undone, so the job is queued as it was
+  _persist_transcript(jdir, stdout)
+  _undo_claim(jdir, attempts)
+
+  # a standing halt keeps its own reason and the streak stays; otherwise the term grows with the streak
+  if runtime_state.get_halted(repo) is None:
+    streak = int(runtime_state.load(repo).get(StateKey.TRANSIENT_PAUSE_STREAK) or 0) + 1
+    term = _TRANSIENT_PAUSE_FIRST_SEC if streak == 1 else _TRANSIENT_PAUSE_REPEAT_SEC
+    resets = time.time() + term
+    runtime_state.update(repo, lambda state: state.__setitem__(StateKey.TRANSIENT_PAUSE_STREAK, streak))
+    runtime_state.set_halted(repo, {
+      HaltKey.HALTED_SINCE: time.time(),
+      HaltKey.TRIGGERED_BY: PUMP_ROUTINE,
+      HaltKey.REASON: HaltReason.RATE_LIMIT,
+      HaltKey.RESETS_AT: resets,
+      IncidentKey.EXPERT: expert_name,
+      IncidentKey.JOB_ID: jdir.name,
+    })
+    reopens = datetime.fromtimestamp(resets, tz = UTC).strftime("%Y-%m-%d %H:%M UTC")
+
+    # the loud line and the incident: the halt lifts by itself, but the operator must see why
+    sys.stderr.write(
+      f"DAEMON HALTED (transient outage): expert {expert_name} job {jdir.name} — "
+      f"transient outage ({cause}); next try at {reopens}\n")
+    record_halt(repo, reason = HaltReason.RATE_LIMIT, triggered_by = PUMP_ROUTINE,
+                detail = f"transient outage ({cause}); next try at {reopens}",
+                expert = expert_name, job_id = jdir.name)
+  raise _TransientPauseError(expert_name, jdir.name)
+
+
+def _end_pause_streak(repo: Path) -> None:
+  """
+  End the run of outage halts once a run exited cleanly, so the next outage halts for the short term again.
+
+  Notes:
+    - Removes the streak count from the runtime state when it is there; writes nothing otherwise.
+
+  Args:
+    repo: Repository root whose runtime state holds the streak.
+  """
+  # guard: no streak is recorded, so nothing is written
+  if StateKey.TRANSIENT_PAUSE_STREAK not in runtime_state.load(repo):
+    return
+
+  # the streak goes in one state write
+  runtime_state.update(repo, lambda state: state.pop(StateKey.TRANSIENT_PAUSE_STREAK, None))
 
 
 def _find_budget_stop(stdout: str) -> dict | None:
@@ -6181,6 +6384,71 @@ def _close_launch_incident(repo: Path) -> None:
   error_ledger.resolve(repo, key, resolution = _LAUNCH_RESOLUTION)
 
 
+def _report_side_failure(repo: Path, cause: str, detail: str) -> None:
+  """
+  Open, or add to, the checkout's incident for a bookkeeping step of the pump that failed while the work went on.
+
+  Notes:
+    - Appends an opened `daemon_error` event of severity `warn` to the checkout's error ledger; repeated failures
+      of one step fold into one incident.
+
+  Args:
+    repo: Repository root whose error ledger receives the incident.
+    cause: The step's stable cause.
+    detail: What failed this time.
+  """
+
+  # Domain(runtime.incidents):
+  # # A failed bookkeeping step of the pump
+  # The pump keeps records beside the work it runs: the job log the metrics read, the token log, a job's
+  # transcript, its temporary directory, the uncommitted work of a stopped session, the rate-limit record and
+  # the cleaned local settings. When one of these steps fails, the job itself goes on, so the failure is a
+  # warning rather than a job error. Each step has one incident per checkout, and repeated failures of the
+  # step fold into it. The incident closes the next time the same step succeeds.
+
+  # the incident is keyed on the checkout and the step, so repeated failures fold into one
+  error_ledger.record(repo, {
+    IncidentKey.INCIDENT: _SIDE_INCIDENT.format(repo.name, cause), IncidentKey.PHASE: IncidentPhase.OPENED,
+    IncidentKey.KIND: IncidentKind.DAEMON_ERROR, IncidentKey.CAUSE: cause,
+    IncidentKey.SEVERITY: IncidentSeverity.WARN, IncidentKey.ACTOR: IncidentActor.PUMP, IncidentKey.DETAIL: detail,
+  })
+
+
+def _close_side_failure(repo: Path, cause: str) -> None:
+  """
+  Close the checkout's incident for a bookkeeping step of the pump once the step succeeded again.
+
+  Notes:
+    - Appends a resolved event only when the incident is open; a ledger that cannot be read closes nothing.
+
+  Args:
+    repo: Repository root whose error ledger holds the incident.
+    cause: The step's stable cause.
+  """
+  error_ledger.resolve_if_open(repo, _SIDE_INCIDENT.format(repo.name, cause),
+                               resolution = IncidentResolution.AUTO_RECOVERED)
+
+
+def _capture_tokens(repo: Path, expert_name: str, stdout: str) -> None:
+  """
+  Append a finished run's token usage to the runtime token log, reporting a failed capture to the error ledger.
+
+  Args:
+    repo: Repository root whose log directory receives the record.
+    expert_name: Name of the expert whose run is counted.
+    stdout: The run's captured stream-json output.
+  """
+  try:
+    usage = _extract_usage(stdout)
+    if usage is not None:
+      _append_tokens_log(repo, expert_name, usage)
+  except Exception as error:  # pragma: no cover — defensive
+    sys.stderr.write(f"token capture failed: {error}\n")
+    _report_side_failure(repo, _TOKEN_LOG_CAUSE, str(error))
+  else:
+    _close_side_failure(repo, _TOKEN_LOG_CAUSE)
+
+
 def _persist_transcript(jdir: Path, stdout: str) -> None:
   """
   Write a run's transcript into its job bundle, reporting a failed write on stderr instead of raising.
@@ -6189,10 +6457,15 @@ def _persist_transcript(jdir: Path, stdout: str) -> None:
     jdir: Job bundle directory the transcript is written into.
     stdout: The run's captured stream-json output.
   """
+  # waiver: inline numeric literal — the depth of a job bundle below the repo root, fixed by the queue layout
+  repo = jdir.parents[3]
   try:
     (jdir / JobArtifact.TRANSCRIPT).write_text(stdout or "", encoding = "utf-8")
   except Exception as error:  # pragma: no cover — defensive
     sys.stderr.write(f"transcript write failed: {error}\n")
+    _report_side_failure(repo, _TRANSCRIPT_CAUSE, f"{jdir.parent.name}/{jdir.name}: {error}")
+  else:
+    _close_side_failure(repo, _TRANSCRIPT_CAUSE)
 
 
 def _pipe_reader(stream: IO[str], tag: str, out_q: queue.Queue) -> None:
@@ -6689,6 +6962,9 @@ def _append_jobs_log(repo: Path,
       handle.write(json.dumps(record) + "\n")
   except Exception as error:  # pragma: no cover — defensive
     sys.stderr.write(f"job log append failed: {error}\n")
+    _report_side_failure(repo, _JOB_LOG_CAUSE, str(error))
+  else:
+    _close_side_failure(repo, _JOB_LOG_CAUSE)
 
 
 def _log_job_attempt(repo: Path, expert_name: str, jdir: Path, started_monotonic: float) -> None:
@@ -6715,6 +6991,7 @@ def _log_job_attempt(repo: Path, expert_name: str, jdir: Path, started_monotonic
     )
   except Exception as error:  # pragma: no cover — defensive
     sys.stderr.write(f"job log append failed: {error}\n")
+    _report_side_failure(repo, _JOB_LOG_CAUSE, str(error))
 
 
 def _reject_response(jdir: Path, message: str) -> None:
@@ -6836,7 +7113,7 @@ def _spend_transient_budget(jdir: Path) -> bool:
 
   Returns:
     True while the bundle's transient-error count stays below the configured budget
-    (`daemon.transient_max_retries`, default 5), False once the budget is exhausted.
+    (`daemon.transient_max_retries`, default 2), False once the budget is exhausted.
 
   Raises:
     _DaemonSettingError: If `daemon.transient_max_retries` is not a non-negative whole number.
@@ -6850,7 +7127,10 @@ def _spend_transient_budget(jdir: Path) -> bool:
   # it, so a bundle that keeps hitting different transient problems exhausts the same budget
   # as one hitting the same problem repeatedly; the count exists to stop a storm of retries,
   # not to distinguish one transient cause from another. A session stopped at its spend or time
-  # limit is not such a failure: it spends a budget of its own and never this one.
+  # limit is not such a failure: it spends a budget of its own and never this one. Neither does a
+  # failure that an outage pause cures: the job waits for the outage to pass and spends nothing,
+  # so the budget, two failures unless the daemon settings name another number, is left for
+  # failures that waiting does not cure.
 
   # the configured budget counts failures: the one that reaches it closes the bundle
   return _spend_retry_budget(jdir, JobArtifact.TRANSIENT_ERRORS,
@@ -6933,6 +7213,39 @@ def _write_error(jdir: Path, category: str, message: str, *, budget: tuple[str, 
                     severity = IncidentSeverity.INFO if retry else _closed_job_severity(category))
 
 
+def _close_retried_incident(repo: Path, jdir: Path) -> None:
+  """
+  Close the incident a transient failure of an earlier attempt left open, once a later attempt succeeded.
+
+  Notes:
+    - Resolves the job's open incident in the error ledger as recovered by a retry.
+    - Writes nothing when the job's response reports no success, or when the job's open incident was last
+      recorded for any other cause.
+
+  Args:
+    repo: Repository root whose error ledger holds the job's incident.
+    jdir: Path to the finished job's directory.
+  """
+
+  # Domain(runtime.incidents):
+  # # A successful retry closes the failure at once
+  # A transient failure leaves the job queued for another attempt and its incident open. When a later attempt
+  # finishes with success, the failure is over, so its incident closes in the same moment, recorded as recovered
+  # by a retry, rather than when the job's folder is cleaned up days later. An incident whose last record is a
+  # warning of the successful run itself is not a failure of an earlier attempt and stays open.
+
+  # guard: only a run that reports success proves the retry worked
+  if not is_success(read_response(jdir)):
+    return
+  key = f"job:{jdir.parent.name}/{jdir.name}"
+  for row in error_ledger.read_incidents(repo, state = IncidentState.OPEN):
+    # the failure of an earlier attempt is the open incident last recorded as transient
+    if row.get(IncidentKey.INCIDENT) == key and row.get(IncidentKey.CAUSE) == JobErrorCategory.TRANSIENT:
+      error_ledger.resolve(repo, key, resolution = IncidentResolution.RETRIED_OK, kind = row.get(IncidentKey.KIND),
+                           actor = IncidentActor.PUMP, expert = jdir.parent.name, job_id = jdir.name)
+      return
+
+
 def _closed_job_severity(category: str) -> str:
   """
   Return the severity of the incident a job closed with a failure records.
@@ -6944,6 +7257,27 @@ def _closed_job_severity(category: str) -> str:
     `warn` for a run the sandbox refused, `error` for any other closed failure.
   """
   return IncidentSeverity.WARN if category == JobErrorCategory.SANDBOX_DENIED else IncidentSeverity.ERROR
+
+
+def _record_closed_failure(jdir: Path) -> None:
+  """
+  Open a job-error incident for a finished job whose own response reports a failure.
+
+  Args:
+    jdir: Path to the finished job's directory.
+  """
+  response = read_response(jdir)
+
+  # guard: completed work and deferred work are no failure
+  if classify_response(response) != JobStatus.FAILED:
+    return
+
+  # the job's own account of the failure, a logical one when it gave no category of its own
+  own_error = response.get(JobResponseKey.ERROR)
+  own_error = own_error if isinstance(own_error, dict) else {}
+  category = str(own_error.get(JobResponseKey.CATEGORY) or JobErrorCategory.LOGICAL)
+  _record_job_error(jdir, category, str(own_error.get(JobResponseKey.MESSAGE, "")),
+                    severity = _closed_job_severity(category))
 
 
 def _record_job_error(jdir: Path, category: str, message: str, *, severity: str) -> None:

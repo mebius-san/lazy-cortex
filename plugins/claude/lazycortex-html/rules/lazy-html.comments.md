@@ -20,6 +20,8 @@ Critical reminders of the comment canon for any HTML page, Jinja template, fragm
 - **An HTML comment in a template**: only for text the browser must receive, and then it carries a waiver.
 - **A comment stands on lines of its own**, never on a line with markup or CSS.
 - **Comments are English**, whatever language the page shows.
+- **Inline code is wrapped in a single backtick**, never a run of two; a triple-backtick fence is allowed.
+- **A comment never names a spec file by its path** — state the rule; the `<path>#D-NNN` token on the line of a `Decision:` marker is the one allowed link.
 
 ## Purpose comments
 
@@ -47,7 +49,7 @@ Every marker carries a clause after the colon; a bare marker is a finding.
 - **Placement**: on the line directly above the line a finding names. Comment lines between the waiver and that line belong to the same comment run and do not break the reach.
 - **Reach**: one line. A tag wrapped over several lines is covered by a waiver above its first line.
 - **Reason**: says why the markup is right as written; an empty reason grants nothing.
-- **Never waivable**: indentation, line length, blank lines, whitespace, purpose comments, marker clauses.
+- **Never waivable**: indentation, line length, blank lines, whitespace, purpose comments, marker clauses, double backticks and spec paths in comments.
 - **The only exemption mechanism**: tool directives such as `djlint:off` are not used.
 
 ## Knowledge blocks
@@ -79,4 +81,4 @@ Every marker carries a clause after the colon; a bare marker is a finding.
 
 ## Enforcement
 
-The `hcf` phase of `chk-html` reports `comment-kind`, `comment-placement`, `block-comment`, `marker-clause`, `tool-directive` and `language`. Whether a purpose comment states a purpose, whether a `guard:` marks a protective condition, whether a waiver's reason holds and what a knowledge block says are judged in review.
+The `hcf` phase of `chk-html` reports `comment-kind`, `comment-placement`, `block-comment`, `marker-clause`, `tool-directive`, `language`, `comment-markup` and, when `spec_link_paths` lists the project's spec directories, `spec-link`. Whether a purpose comment states a purpose, whether a `guard:` marks a protective condition, whether a waiver's reason holds and what a knowledge block says are judged in review.

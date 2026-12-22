@@ -1,7 +1,7 @@
 ---
 chapter_type: block
-summary: Carry a vault's whole Obsidian configuration as one tracked, reviewable file that any checkout can rebuild from.
-last_regen: 2026-11-25
+summary: "Carry a vault's whole Obsidian configuration as one tracked, reviewable file that any checkout can rebuild from."
+last_regen: 2026-12-22
 diagram_spec:
   anchor: "How capture and deploy fit together"
   request: "Flow diagram: on the source machine, lazy-obsidian.capture snapshots .obsidian/ into .obsidian.manifest.json and commits it; that commit reaches a second checkout via git; on the second machine (fresh clone, .obsidian/ absent), lazy-obsidian.deploy reads the manifest and rebuilds .obsidian/ — fetching each plugin at its latest release from GitHub, falling back to a vendored cache, or using a bundled copy — then the operator opens Obsidian once so plugins run their own settings migrations."
@@ -26,7 +26,7 @@ Obsidian's `.obsidian/` directory is not something you want in git directly — 
 
 ## How it fits together
 
-You run `/lazy-obsidian.capture` after changing anything under `.obsidian/` — install a plugin, tweak a setting, drop in a snippet, switch the theme. It runs the manifest worker (`bin/vault_manifest.py capture`), which walks the config directory and writes `.obsidian.manifest.json`: the list of installed plugins with their settings, snippet filenames (and whether each is vault-owned or plugin-shipped), the active theme, and top-level config files. Anything that looks like a secret — an API key, a password — is deliberately left out and reported as `secrets_omitted`, so you know to enter it by hand on any machine that deploys from this manifest. Capture is idempotent: re-running it on an unchanged vault rewrites the same bytes and commits nothing. It reviews the diff before committing (`git diff --stat`), so a plugin's schema-migration rewrite doesn't slip past you unnoticed. The commit carries the manifest and only the manifest.
+You run `/lazy-obsidian.capture` after changing anything under `.obsidian/` — install a plugin, tweak a setting, drop in a snippet, switch the theme. It runs the manifest worker's capture step, which walks the config directory and writes `.obsidian.manifest.json`: the list of installed plugins with their settings, snippet filenames (and whether each is vault-owned or plugin-shipped), the active theme, and top-level config files. Anything that looks like a secret — an API key, a password — is deliberately left out and reported as `secrets_omitted`, so you know to enter it by hand on any machine that deploys from this manifest. Capture is idempotent: re-running it on an unchanged vault rewrites the same bytes and commits nothing. It reviews the diff before committing (`git diff --stat`), so a plugin's schema-migration rewrite doesn't slip past you unnoticed. The commit carries the manifest and only the manifest.
 
 On any checkout that needs `.obsidian/` — a fresh clone, a machine that never opened this vault — you run `/lazy-obsidian.deploy`. It reads `.obsidian.manifest.json` and rebuilds the config directory: every plugin fetched at its latest GitHub release, the captured settings layered on top, snippets, and the top-level config files restored. The theme is fetched the way Obsidian fetches one: the manifest carries only the name, and deploy resolves that name through the community theme catalogue and reads the theme's two files off its repository's default branch. A copy already in the vault is replaced, on the same terms as the settings, snippets, and plugins around it. Each plugin lands from one of three sources, and deploy tells you which: `upstream` (fetched fresh from GitHub), `cache` (a vendored fallback used because GitHub was unreachable or the release lacked assets), or `bundled` (shipped inside this LazyCortex plugin, like `iconize-reloader`). Deploy never pins a plugin to the exact version it was captured under — a plugin migrates its own settings forward the first time Obsidian opens it, which is why deploy always ends with a reminder to open Obsidian once after it finishes. If `.obsidian/` already exists at the target — this checkout already has a configured vault — deploy asks before overwriting, since local changes made since the last capture would be lost.
 
@@ -47,6 +47,14 @@ A manifest captured before this change still holds both entries until they are r
 **Passing a different vault root.** Both skills take an optional positional argument for the repo root; omit it and they use the current repo (`git rev-parse --show-toplevel`).
 
 **A vault still tracks `.obsidian/**` directly.** Capture never untracks it or edits `.gitignore` for you — it tells you once, in its summary, the two commands to run by hand: add `.obsidian/` to `.gitignore`, then `git rm -r --cached .obsidian`. That's a one-time migration you do deliberately, not something the skill does silently.
+
+**Capture says there is no `.obsidian/` to capture.** The checkout has no vault config yet. If a manifest already exists, run `/lazy-obsidian.deploy`; otherwise open the folder as a vault in Obsidian first, then capture.
+
+**Deploy says there is no `.obsidian.manifest.json`.** This vault was never captured. Run `/lazy-obsidian.capture` on a machine where the vault is configured, commit, pull on this checkout, and re-run deploy.
+
+**The capture diff is huge on a vault that barely changed.** A plugin rewrote its whole settings file, usually a schema migration after an update. Read the diff before accepting the commit; the manifest is a reviewed file, and that review is the point.
+
+**A plugin is reported as not in the community catalog.** It has no public catalog entry, so deploy cannot find where to fetch it. A plugin like that either needs its source repository recorded in its manifest entry (as `owner/name`) or has to ship bundled with the LazyCortex plugin; deploy skips it and reports the error, and the rest of the vault is still written.
 
 **Deploy reports `secrets_omitted`.** Expected, not an error — the manifest deliberately never carries API tokens or passwords. Enter each listed value into Obsidian by hand after deploy finishes.
 

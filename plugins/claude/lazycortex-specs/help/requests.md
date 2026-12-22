@@ -1,7 +1,7 @@
 ---
 chapter_type: block
 summary: "Ingest free-form requests and route them into the spec tree: classify, find candidates, attach, spawn, or link via a deterministic worker."
-last_regen: 2026-12-20
+last_regen: 2026-12-22
 diagram_spec:
   anchor: "How the block flows"
   request: "Flow diagram showing the requests block pipeline: the catalog-root routing coordinator orchestrates — it calls lazy-spec.request-classify (returns a class token), then lazy-spec.request-find-candidates (returns a ranked candidate list), then writes only structural routing fields (verb, kind, slug, product/path/targets/drop) into the routing decision — no per-target prose. Show an operator confirmation step whose \"different routing\" answer re-opens the review and loops back to the routing coordinator for a new round, then a single lazy-spec.request-apply node that branches internally into attach (folds the request onto an existing entity's primary doc) or spawn (scaffolds a new entity's folder and status note only, documents seeded later per launch checkbox) — both paths converge into 'doc's own writer builds from source in its review job'."
@@ -10,8 +10,8 @@ source_skills:
   - lazy-spec.catalog-coordinator
   - lazy-spec.request-classify
   - lazy-spec.request-find-candidates
-source_sha: 270ed5f0f2b6540a4cd6856e70309d135d27c7fd
-surface_sha: 1b5910309b74b59db37a2c93acf60cc0d17336f70d0037574d310aeb3c1f342b
+source_sha: abdffe4e126e5900d0e677e9fd087654cf147868
+surface_sha: a92ae61954cf719cd05a7666e134fbca0645aa14b52ca29dedbd5d2337ee1a2c
 ---
 # Requests
 
@@ -19,7 +19,7 @@ When you or a collaborator have an idea, bug report, or design brief that doesn'
 
 None of the block's members is something you invoke directly. The routing decision itself is made by a sibling coordinator that runs on the catalog root — the level note sitting above every registered product — rather than on the request's own asset, because only from there is every product visible at once; a request that could land in any of several products needs that wider view before it can be classified and matched. That routing coordinator wakes once a request reaches the terminal group of its own review cycle and orchestrates the two primitives this block ships: `lazy-spec.request-classify` (the classifier primitive) and `lazy-spec.request-find-candidates` (the vault search primitive). `spec.coordinator` — the persona that owns each individual asset's own status folder-note — never receives that routing wake and never writes into a request's `# Routing` section; its part in this pipeline is downstream, described under "Enact the decision" below, where a spawned or attached asset's own folder-note wakes it for the ordinary reconciliation that turns a routing decision into a live launch checkbox. A request only reaches this block after `/lazy-spec.create-request` — the authoring block's own intake skill — has captured it into the vault-wide `requests/` inbox; this block never captures a request itself, it only routes one that already exists. Enacting the routing decision — attaching to an existing entity, spawning a new one, spawning a whole new product, or simply linking to one that already covers it — is not a skill you invoke either: it is `lazy-spec.request-apply`, a deterministic Python worker that fires on its own once you confirm.
 
-The routing coordinator is the same agent, `spec.catalog-coordinator`, that looks after the system documents of the catalog root and of every product (`vision.md`, `design.md`, `tech.md`, plus `use-cases.md` and `ui-design.md` on a product). Routing is one of its modes and it applies to the catalog root only; a product's own level note never receives a routing wake. The agent's other modes — walking the level ladder, running operator commands, handling your answers, finishing a ticked row that was still standing when an earlier run ended, starting the coherence check when a system document is approved, and, on a product that owns releases, re-evaluating what the next release would carry when an asset is approved or cancelled or a release is published — are covered under [gates](gates.md) and [authoring](authoring.md), not here. Like every other note it owns, the root note carries its status brief and the callouts it raises for you, and each of its questions is signed `spec.catalog-coordinator` so your tick wakes it back.
+The routing coordinator is the same agent, `spec.catalog-coordinator`, that looks after the system documents of the catalog root and of every product (`vision.md`, `design.md`, `tech.md`, plus `use-cases.md` and `ui-design.md` on a product). Routing is one of its modes and it applies to the catalog root only; a product's own level note never receives a routing wake. The agent's other modes — walking the level ladder, running operator commands, handling your answers, finishing a ticked row that was still standing when an earlier run ended, starting the coherence check when a system document is approved, and, on a product that owns releases, re-evaluating what the next release would carry when an asset is approved or cancelled or a release is published — are covered under [gates](gates.md) and [authoring](authoring.md), not here. Like every other note it owns, the root note carries its status brief and the callouts it raises for you, and every callout it writes — a question or a plain notice alike — is signed `spec.catalog-coordinator`, so your tick on one of its questions wakes it back.
 
 ## When you'd use this
 

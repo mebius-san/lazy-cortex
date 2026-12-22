@@ -1,7 +1,7 @@
 ---
 chapter_type: troubleshooting
 summary: Common failure modes across lazycortex-review skills — symptoms, likely causes, and fixes.
-last_regen: 2026-12-17
+last_regen: 2026-12-22
 diagram_spec:
   anchor: "Diagnostic flowchart"
   request: "Decision tree routing on observed symptom. Top-level branches: install/bootstrap failures (settings missing, permission error, malformed JSON), configure failures (audit FAIL after wizard, section-id loop), start/submit problems (file not opted in, no-op on re-run when unexpected), status reporting nothing useful, stop/resume confusion, finalize blocked or partial, audit FAIL findings. Each leaf names the troubleshooting entry that resolves it."
@@ -15,8 +15,8 @@ source_skills:
   - lazy-review.stop
   - lazy-review.finalize
   - lazy-review.audit
-source_sha: 01ded9c03e2dfbe64c90c91b412bd5836862fbb9
-surface_sha: ffbec7478f53f44c7082c751fe4b963b30dffa283b1e5acda2502384776e9577
+source_sha: 5d9902bb28f58d2489e0d914adbe1f19c2c59447
+surface_sha: 4444a5c4e92fcce1e0bbb7df7580f442e2bea413aa26742ce9ee44784912fa9a
 ---
 # Troubleshooting
 
@@ -52,7 +52,7 @@ surface_sha: ffbec7478f53f44c7082c751fe4b963b30dffa283b1e5acda2502384776e9577
 
 ## Review callouts render as plain Obsidian callouts after install
 
-**Symptom**: The Waiting banner and the `#review/command`, `#review/question` callouts all look identical — no distinct colour or icon.
+**Symptom**: The Waiting banner, the `[!todo]` command callouts and the `#review/question` callouts all look identical — no distinct colour or icon.
 
 **Likely cause**: Either this repo has no `.obsidian/` vault (install reports `no-vault` and skips styling entirely — review still works, just unstyled), or the snippet was enabled in `appearance.json` while Obsidian was already running and the app has not picked up the change.
 
@@ -114,7 +114,7 @@ surface_sha: ffbec7478f53f44c7082c751fe4b963b30dffa283b1e5acda2502384776e9577
 
 **Symptom**: After `/lazy-review.submit <file>`, instead of landing directly on the operator's Ready banner, a main-writer round fires on the next wake.
 
-**Likely cause**: There are three usual reasons. First, the document carried a non-empty `[!todo] #review/command` callout when it was submitted. `submit` does not skip past an open command: the command is the opening round's input, so the document enters in the writer state with an empty `review_main_done` and a `Waiting: writer` banner, and the coordinator's first wake carries the command out. Second, the document belongs to a report class (`report: true`). `submit` does not skip the writer round for it either: the document enters the same writer state, its banner reads "Waiting for the implementer's answer" with no decision box, any verdict recorded earlier (a stopped cycle's included) is cleared, and the first wake sends the implementer to read the report and record its verdict. The two decision boxes appear only once that verdict is recorded. The Ready banner is never shown while a writer round is owed. Third, `submit` pre-fills `review_main_done` with the class's `experts.main` list as it stood at submit time, then advances the document straight to the operator's turn. Every wake, though, re-evaluates who is still pending against the class's *current* `experts.main` order minus the names already recorded in `review_main_done`. If the class was reconfigured after this document was submitted — a main writer added, or the chain extended with a new name — that added writer isn't in the stale seed, so it counts as pending and its round fires.
+**Likely cause**: There are three usual reasons. First, the document carried a `[!todo]` command callout with a non-empty body when it was submitted, with or without a `#review/command` tag. `submit` does not skip past an open command: the command is the opening round's input, so the document enters in the writer state with an empty `review_main_done` and a `Waiting: writer` banner, and the coordinator's first wake carries the command out. Second, the document belongs to a report class (`report: true`). `submit` does not skip the writer round for it either: the document enters the same writer state, its banner reads "Waiting for the implementer's answer" with no decision box, any verdict recorded earlier (a stopped cycle's included) is cleared, and the first wake sends the implementer to read the report and record its verdict. The two decision boxes appear only once that verdict is recorded. The Ready banner is never shown while a writer round is owed. Third, `submit` pre-fills `review_main_done` with the class's `experts.main` list as it stood at submit time, then advances the document straight to the operator's turn. Every wake, though, re-evaluates who is still pending against the class's *current* `experts.main` order minus the names already recorded in `review_main_done`. If the class was reconfigured after this document was submitted — a main writer added, or the chain extended with a new name — that added writer isn't in the stale seed, so it counts as pending and its round fires.
 
 **Fix**: Run `/lazy-review.status <file>` to see which owner is currently active. If an open command callout caused it, let that writer round finish; the document then lands on the Ready banner. If the document is of a report class, let the implementer's round finish and record its verdict; the decision boxes then appear and nothing is wrong. If a class change is what caused this, either let the newly-added writer's round complete — the document lands on the operator's Ready banner once its payload is in — or run `/lazy-review.configure` to remove that writer from the class if it shouldn't apply to documents already in flight.
 
@@ -154,9 +154,9 @@ surface_sha: ffbec7478f53f44c7082c751fe4b963b30dffa283b1e5acda2502384776e9577
 
 **Symptom**: Running `/lazy-review.finalize <file>` exits without committing, printing something like `refused: unfolded operator callouts remain in <file> (line N: decision-candidate, …)`.
 
-**Likely cause**: The document body still carries a `[!decision-candidate]` callout — ticked or not — or a `[!todo] #review/command` callout whose mini-plan is still open. Finalize checks for both before it will strip any review markup. A ticked candidate means the main writer proposed a residual call on an ambiguous answer but never folded the operator's tick into the surrounding prose — that writer's round is unfinished. An unticked candidate is still waiting on your choice, the same as an unanswered question. An open command callout means a dispatched instruction's mini-plan never finished.
+**Likely cause**: The document body still carries a `[!decision-candidate]` callout — ticked or not — or a `[!todo]` command callout with a non-empty body, with or without a leftover `#review/command` tag. Finalize checks for both before it will strip any review markup. A ticked candidate means the main writer proposed a residual call on an ambiguous answer but never folded the operator's tick into the surrounding prose — that writer's round is unfinished. An unticked candidate is still waiting on your choice, the same as an unanswered question. An open command callout means a command you left in the document has not been carried out yet.
 
-**Fix**: Do not delete the callout by hand to force finalize through — that loses the record of the decision. Run `/lazy-review.status <file>` first: for a ticked candidate, the refusal itself reopens the main round (round drops back to `main`, the writer is re-dispatched to fold the candidate), so the usual fix is to let that round complete and re-run finalize afterwards. For an unticked candidate, tick the option you want inside the callout, the same way you answer a `[!question]`. For an open command callout, let the coordinator finish the mini-plan, or close it out yourself. Then re-run `/lazy-review.finalize <file>`.
+**Fix**: Do not delete the callout by hand to force finalize through — that loses the record of the decision. Run `/lazy-review.status <file>` first: for a ticked candidate, the refusal itself reopens the main round (round drops back to `main`, the writer is re-dispatched to fold the candidate), so the usual fix is to let that round complete and re-run finalize afterwards. For an unticked candidate, tick the option you want inside the callout, the same way you answer a `[!question]`. For an open command callout, let the coordinator carry the command out, or close it out yourself. Then re-run `/lazy-review.finalize <file>`.
 
 ---
 

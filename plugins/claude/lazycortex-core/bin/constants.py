@@ -50,6 +50,8 @@ class StateKey:
       stored inside a `git_watch` entry; retried before fresh items on the next tick.
     LAST_CLEANUP_AT: The wall-clock timestamp of the last housekeeping pass.
     FORBIDDEN_COMMITS: The list of found forbidden commits, one record per job, kept until the operator resumes.
+    TRANSIENT_PAUSE_STREAK: How many halts for a failure a pause cures came in a row since the last clean run.
+    RATE_LIMIT_ACCOUNT: The account identity the daemon's pump spends under, as the rate-limit flag scopes it.
   """
 
   # The optional halt-reason block written when the daemon stops.
@@ -69,6 +71,10 @@ class StateKey:
   LAST_CLEANUP_AT = "last_cleanup_at"
   # The list of found forbidden commits, one record per job, kept until the operator resumes.
   FORBIDDEN_COMMITS = "forbidden_commits"
+  # How many halts for a failure a pause cures came in a row since the last clean run.
+  TRANSIENT_PAUSE_STREAK = "transient_pause_streak"
+  # The account identity the daemon's pump spends under, as the rate-limit flag scopes it.
+  RATE_LIMIT_ACCOUNT = "rate_limit_account"
 
 
 # ----------------------------------------------------------------------------------------
@@ -1017,17 +1023,44 @@ class IncidentActor:
 # ----------------------------------------------------------------------------------------
 class IncidentResolution:
   """
-  `resolution` value tokens a recovery primitive folds onto a halt incident.
+  `resolution` value tokens a closing event folds onto an incident.
 
   Attributes:
     RESUMED: The halt was cleared by resuming the daemon on a clean tree.
     REVERTED: The halt was cleared by reverting the dirty paths to HEAD.
+    AUTO_RECOVERED: The step that failed succeeded again on its own.
+    RETIRED: Nothing writes the incident's key any more, so nothing would ever close it.
+    UNREGISTERED: The routine the incident names was removed from the registry.
+    GONE: The thing the incident names no longer exists.
+    PINNED: A later dispatch of the expert resolved a model.
+    CONSUMED: The owner of the failed job collected its result.
+    CANCELLED: The job the incident names was cancelled.
+    RETRIED_OK: A retry of the job finished successfully.
+    COMPLETED: The job finished successfully without a retry.
   """
 
   # The halt was cleared by resuming the daemon on a clean tree.
   RESUMED = "resumed"
   # The halt was cleared by reverting the dirty paths to HEAD.
   REVERTED = "reverted"
+  # The step that failed succeeded again on its own.
+  AUTO_RECOVERED = "auto_recovered"
+  # Nothing writes the incident's key any more, so nothing would ever close it.
+  RETIRED = "retired"
+  # The routine the incident names was removed from the registry.
+  UNREGISTERED = "unregistered"
+  # The thing the incident names no longer exists.
+  GONE = "gone"
+  # A later dispatch of the expert resolved a model.
+  PINNED = "pinned"
+  # The owner of the failed job collected its result.
+  CONSUMED = "consumed"
+  # The job the incident names was cancelled.
+  CANCELLED = "cancelled"
+  # A retry of the job finished successfully.
+  RETRIED_OK = "retried_ok"
+  # The job finished successfully without a retry.
+  COMPLETED = "completed"
 
 
 # ----------------------------------------------------------------------------------------
@@ -1063,6 +1096,7 @@ class IncidentState:
   Attributes:
     OPEN: An incident with no terminal resolution yet.
     NEEDS_OPERATOR: An incident escalated for manual operator action.
+    CLOSED: An incident whose last event resolved it.
     ALL: The wildcard selector matching every state.
   """
 
@@ -1070,6 +1104,8 @@ class IncidentState:
   OPEN = "open"
   # An incident escalated for manual operator action.
   NEEDS_OPERATOR = "needs_operator"
+  # An incident whose last event resolved it.
+  CLOSED = "closed"
   # The wildcard selector matching every state.
   ALL = "all"
 
@@ -1310,6 +1346,7 @@ class MigrationKey:
     SUPERSEDES: The numbers of earlier steps this step cancels.
     APPLIES_WHEN: The predicates that must all hold for the step to apply.
     WRITES: The repo-relative globs the step may create, change, or delete.
+    WAKE: Whether the step's commit stays visible to the git watch routines; absent means hidden.
   """
 
   # The plugin version the step was released in; empty until publication.
@@ -1320,6 +1357,8 @@ class MigrationKey:
   APPLIES_WHEN = "applies_when"
   # The repo-relative globs the step may create, change, or delete.
   WRITES = "writes"
+  # Whether the step's commit stays visible to the git watch routines; absent means hidden.
+  WAKE = "wake"
 
 
 # ----------------------------------------------------------------------------------------
@@ -1356,7 +1395,7 @@ class MigrationTerritory:
   # `**/`), and directories at any depth (starting with `**/` and ending in `/`) of the territory; the bytecode
   # directories hold nothing but what Python rebuilds on its own.
   PREFIXES = ( ".claude/", ".logs/", "cli/", "docs/domains/", "docs/guidelines/", ".state/", "upstream/",
-               "pyproject.toml", ".obsidian.manifest.json", "project.toml", "**/project.toml", "**/.claude/lazy.settings.json",
+               "docs/structure.md", "pyproject.toml", ".obsidian.manifest.json", "project.toml", "**/project.toml", "**/.claude/lazy.settings.json",
                "**/__pycache__/" )
   # The start of an entry that names a file path at any depth.
   ANY_DEPTH = "**/"

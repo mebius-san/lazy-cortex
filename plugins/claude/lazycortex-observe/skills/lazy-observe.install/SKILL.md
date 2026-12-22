@@ -11,7 +11,7 @@ The plugin ships **observer-server-blind** templates only. This skill collects o
 
 **Invocation modes** (from the skill arguments):
 
-- *(no flag)* — full pre-flight: a foreign collector already covering the host switches the run into integrate mode automatically; our own already-installed shipper aborts the run untouched.
+- *(no flag)* — full pre-flight: a foreign collector already covering the host switches the run into integrate mode automatically; our own already-installed shipper is left untouched. In every mode the run still provisions the Grafana dashboards and alert rules (Steps 10.5–10.6), so a plugin update reaches Grafana.
 - `--integrate-only` — do not install a shipper at all; regenerate the Prometheus file_sd scrape-targets file and print the one-time `file_sd_configs` snippet for the operator's existing Prometheus.
 - `--force-standalone` — skip the pre-flight verdict and install the shipper anyway (the findings are still printed).
 
@@ -64,7 +64,7 @@ Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/install.py" dete
 The probe is read-only and looks at three local signal classes: an installed lazycortex-observe service unit, running scraper processes (prometheus / otelcol / alloy / grafana-agent), and live established connections to the daemons' metrics ports. A lone scraper process does NOT flip the verdict (it may serve something unrelated); an observe unit, an active scrape connection, or two independent process signals do.
 
 - **Verdict `clear`** → state `clear`, mark Step 0.5 `skipped-not-integrate`, continue with Step 1.
-- **Verdict `already-covered`, no flag, signals include `observe-service-unit-installed`** → our own shipper already runs here; print the signals and **abort untouched**: mark Steps 0.5–10 `skipped-already-covered` and jump to the Report. The default action on our own working shipper is to not touch it; `--force-standalone` re-renders it anyway.
+- **Verdict `already-covered`, no flag, signals include `observe-service-unit-installed`** → our own shipper already runs here; print the signals and **leave the shipper untouched**: mark Steps 0.5–10 `skipped-already-covered` and continue with Step 10.5. The default action on our own working shipper is to not touch it; `--force-standalone` re-renders it anyway. The Grafana steps 10.5–10.6 still run.
 - **Verdict `already-covered`, no flag, no `observe-service-unit-installed` signal** → a foreign collector (local or remote Prometheus / otelcol / alloy) already collects this host's metrics. Coverage in fact, not `observe.toml`, is the state that counts — **switch into integrate mode automatically, without asking a single question**: print the signals, state `auto-integrate`, persist `mode = "integrate"` into `observe.toml` via `Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/install.py" set-answer mode=integrate)`, continue with Step 0.5.
 - **Verdict `already-covered`, `--force-standalone`** → print the signals, state `force-standalone`, continue with Step 1.
 - **`--integrate-only`** (any verdict) → state `integrate-mode`, persist `mode = "integrate"` into `observe.toml` via `Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/install.py" set-answer mode=integrate)`, continue with Step 0.5.
@@ -91,7 +91,7 @@ Then print the one-time snippet the operator adds to their existing Prometheus c
         refresh_interval: 30s
 ```
 
-Mark Steps 1–10 `skipped-integrate-mode` and jump to the Report.
+Mark Steps 1–10 `skipped-integrate-mode` and continue with Step 10.5: the Grafana dashboards and alert rules are provisioned in integrate mode too.
 
 Outcome: `published-<count>-targets` / `skipped-not-integrate`.
 
@@ -317,7 +317,7 @@ Outcome: `reported`.
 - **`/lazy-observe.install` reports `skipped-no-grafana`** — the probe found no Grafana provisioning directory on this host → cause: Grafana is not installed here, is not running, or keeps its provisioning tree outside the probed locations → fix: record the absolute dashboards directory as `grafana_dashboards_dir`, and the alerting directory as `grafana_alerting_dir`, in `${XDG_CONFIG_HOME:-~/.config}/lazycortex/observe.toml` and re-run. A host that renders dashboards in a remote Grafana needs no fix — the skip is correct there.
 - **`/lazy-observe.install` reports `skipped-no-datasource` for the alert rules** — the alerting directory exists but no single Prometheus data source with a `uid` was found beside it → cause: no `prometheus` data source is provisioned from a file, it carries no `uid`, or several are provisioned and none is marked `isDefault` → fix: record the data source's UID as `grafana_datasource_uid` in `${XDG_CONFIG_HOME:-~/.config}/lazycortex/observe.toml` and re-run.
 - **The alert rules are installed but Grafana shows none** — cause: Grafana reads alert rules only at startup → fix: restart Grafana.
-- **`/lazy-observe.install` stops immediately saying "collection is already covered on this host"** — the Step 0 pre-flight found our own shipper unit already installed (its signals are listed in the output) → this is the intended default on a working standalone install; re-run with `--force-standalone` to re-render it anyway. A foreign collector never produces this abort — it auto-switches the run into integrate mode instead.
+- **`/lazy-observe.install` skips the shipper steps saying "collection is already covered on this host"** — the Step 0 pre-flight found our own shipper unit already installed (its signals are listed in the output) → this is the intended default on a working standalone install, and the Grafana dashboards and alert rules are still provisioned; re-run with `--force-standalone` to re-render the shipper anyway. A foreign collector never produces this abort — it auto-switches the run into integrate mode instead.
 - **Step 2 aborts: "no metrics-enabled daemons registered"** — no local daemon has `daemon.metrics.enabled: true` → enable metrics via `/lazy-core.install` (its metrics step allocates the port and label), then re-run.
 - **Operator already has a different shipper running on the same launchctl label / unit name** — symptom: `bootstrap` / `enable` errors with "already loaded" → cause: previous install or operator-managed copy → fix: run `/lazy-observe.uninstall` first, then re-run install.
 - **lazycortex-core daemon down** — symptom: Step 2 returns `core-metrics-disabled` even after enabling `metrics.enabled: true` → cause: daemon not started or not reloaded after settings flip → fix: restart the daemon supervisor (`launchctl kickstart -k gui/$UID com.lazycortex.runtime` or `systemctl --user restart lazycortex-runtime.service`).

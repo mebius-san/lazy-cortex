@@ -383,6 +383,7 @@ A sound brief reads like: "`design.md` is an operator draft awaiting review — 
 - A tick on one of those options is trigger 4 (Chapter 1): it wakes the coordinator with the answer.
 - The attribution line is structural: `lazy-spec.coordinator-watch`'s ANSWER trigger reacts only to a ticked block ending in one of those lines. A ticked `[!question]` an expert dropped in its own report, or one an operator authored by hand, never wakes a coordinator.
 - Each coordinator signs with its own line, whichever chapter or slice wrote the question.
+- Every other callout a coordinator writes — an `[!attention]` notice among them — ends with the same signature (`lazy-core.markdown-dispatcher-callouts` § Agent callout signatures); a `[!todo]` command it writes into a document carries none.
 - A question and its options are written in the note's language: a rule gives each option's meaning, never its wording, and a later wake recognises the ticked option by its meaning. An option line code reads stays verbatim — the routing question's `attach …` / `spawn change … targets=…` lines, which `apply` runs; only the consequence beside it is in the note's language.
 
 **Contradicting ticks answer nothing.**
@@ -441,8 +442,8 @@ This playbook describes only how the coordinator REACTS once a signal arrives: t
 - `agents/lazy-spec.coordinator.md` carries a `sibling-doc-waiver` frontmatter field naming the coordinator's exact exceptions:
   - carrying a planner's or architect's question from its own doc into the source doc it concerns, then re-submitting that doc (Chapter 14, rung 2);
   - carrying accepted decision candidates into the living doc they legalize into (Chapter 14);
-  - the single `[!todo] #review/command` callout a ticked `Resolve here` writes into the conflicted document (Chapter 19);
-  - the single `[!todo] #review/command` callout a release's `code-report.md` sent to the plan writes into the release's `code-plan.md` (`lazy-spec.release-type.md`, "A report sent to the plan").
+  - the single `[!todo]` callout a ticked `Resolve here` writes into the conflicted document (Chapter 19);
+  - the single `[!todo]` callout a release's `code-report.md` sent to the plan writes into the release's `code-plan.md` (`lazy-spec.release-type.md`, "A report sent to the plan").
 - The waiver names narrow acts, not a general licence: nothing else in this playbook licenses a freehand edit of a document outside the five-surface pen (Chapter 1, "What the coordinator's own pen writes").
 
 ## 16. Operational notes
@@ -501,7 +502,7 @@ The daemon's patch-id loop detector stays the backstop beneath you: if your own 
 
 - `Resolve here` sends this inner document — and no other — back to its writer, then through its review.
   - Run `"${LAZYCORTEX_PYTHON:-python3}" <specs-cli> coherence-resolve <note> <doc>`: it takes down the ticked callout — that one essence — and its mirrors on the other notes, leaves `<doc>`'s other callouts in place, and prints `{"doc", "conflicts": [{"essence", "with"}]}`.
-  - Then write ONE `> [!todo] #review/command` callout into the document naming each essence and the documents in its `with`, telling the writer to fix only these contradictions and add nothing else, and open its review at the writer round with `lazy-review.start`. The review's coordinator carries the command out as the round's input (`lazy-review.doc-review-protocol.md`); the review then runs as any other.
+  - Then write ONE `> [!todo]` callout into the document naming each essence and the documents in its `with`, telling the writer to fix only these contradictions and add nothing else, and open its review at the writer round with `lazy-review.start`. The review's coordinator carries the command out as the round's input (`lazy-review.doc-review-protocol.md`); the review then runs as any other.
   - That callout is the one write either coordinator ever makes into a document's body for this — the asset coordinator's `sibling-doc-waiver` and the catalog coordinator's single exception name it. The other documents of the conflict are not touched.
 - `Not a conflict` takes down the ticked callout — that one essence — and its mirrors with the same essence on the other notes; the document's other callouts stay. Run `"${LAZYCORTEX_PYTHON:-python3}" <specs-cli> coherence-dismiss <note> <doc>`: it records each pair in `spec_conflict_dismissed` on both notes with both documents' approval moments, and the check does not raise that pair again until one of the two documents is re-approved.
 - Both boxes ticked on one callout fire neither. Either verb, run on the wake, leaves that callout and its mirrors in place, records no dismissal, sends nothing to a writer, unticks both of its boxes and writes one line into it, in the note's language, saying that both boxes were ticked, neither fired, and one should be ticked. Its answer counts such callouts under `both_ticked`; the document's other callouts, each ticked once, are carried out as usual. For a callout cleared this way write no `[!todo]` command and open no review.

@@ -1,7 +1,7 @@
 ---
 chapter_type: block
-summary: One agreed dictionary per scope, consulted at write-time, linked into documents by a curator, and kept honest by an audit, so a concept never grows a second name.
-last_regen: 2026-12-17
+summary: "One agreed dictionary per scope, consulted at write-time, linked into documents by a curator, and kept honest by an audit, so a concept never grows a second name."
+last_regen: 2026-12-22
 diagram_spec:
   anchor: "How the pieces fit together"
   request: "Flow diagram with three legs sharing one dictionary file. Leg 1 (write-time): a writing expert calls lazy-wiki.terms mid-document, in lookup mode or check-a-candidate-word mode; the skill reads the dictionary and returns matching definitions, never writes. Leg 2 (curate, git-watch): a document commit triggers the terms-scan routine, which dispatches lazy-wiki.terms-curator in curate mode with every document of one directory that changed in the same wave as its batch; the curator reads the batch as one body of text plus the dictionary headings, decides add / extend / rename / split per candidate concept (a concept spanning several of the batch's documents becomes one candidate, not one per file), edits the dictionary, and commits once for the whole batch. Leg 3 (audit): the terms section of /lazy-wiki.audit checks format and scope configuration by reading, then dispatches lazy-wiki.terms-curator in report mode for meaning checks (divergence, missing, duplicate, dead); /lazy-core.doctor presents each finding to the operator one at a time via AskUserQuestion and applies only what they choose. Show all three legs converging on the one dictionary file, and that report mode writes nothing itself."
@@ -10,8 +10,8 @@ source_skills:
   - lazy-wiki.terms
   - lazy-wiki.terms-curator
   - lazy-wiki.audit
-source_sha: 18987ec8feaf6af4b5a53be1af809338f533c41d
-surface_sha: 859476c2eec52cedf40aefa8f7d01f260d04c7ddb86b4a763881ac996b05d371
+source_sha: 4fd6450d2c1d094cd472510b41c3fad50554c837
+surface_sha: 41c46dccb8d3825724f6ade0cc9b89e1314a8bd7e2c728aade8ba0e92fe37b4d
 ---
 # Terms
 
@@ -69,7 +69,7 @@ The curator writes definitions in the vault's configured language. At the start 
 
 - `config` — the scope's directory does not exist yet (informational: the dictionary is empty, and the directory appears with the first term); the scope names no directory at all, so the wiki code serves nothing from it; the scope still carries its old single-file dictionary and so is served nothing until it is migrated; two scopes' `paths` overlap, since one document must belong to one dictionary; the scope's `lazy-wiki.terms-scan-<id>` routine is absent, or its `path_filter` no longer matches the scope's `paths`.
 - `format` — a term file whose name is not the stem its title gives (links are built from the title, so such a file is never found); two term files whose names differ only in letter case; a definition longer than three physical lines; a definition made of two paragraphs, which the curator is to rewrite into one.
-- `legacy` — a document in a migrated scope still carries a `## Terms` heading. Its lines go once the curator has passed the document, so the route is one curator job for it; a document waiting on an open review round is passed after the round ends, and a document the scope excludes as a term source is reported informationally, with a migration verb that removes such a section whole.
+- `legacy` — a document in a migrated scope still carries a `## Terms` heading. Its lines go once the curator has passed the document, so the route is one curator job for it (the finding names the sweep command to queue it, run in the checkout where the daemon runs; without a daemon, follow it with `/lazy-runtime.tick --drain`); a document waiting on an open review round is passed after the round ends, and a document the scope excludes as a term source is reported informationally, with a migration verb that removes such a section whole.
 
 Then, for the judgment calls a program can't make, it dispatches `lazy-wiki.terms-curator` in `report` mode — no job directory this time, just the scope id, the dictionary directory, the scope's `paths`, and its `source_exclude` in the prompt — and gets back `divergence` (a document and the dictionary disagree on the word for one concept — including two language forms of the same concept, and a document using the bare everyday word for a term the dictionary carries under its qualified name), `missing` (a document names a project entity the dictionary doesn't carry), `duplicate` (two entries describe one concept), and `dead` (no document links to the term's file and none uses its word; a term whose definition names a sibling is a fresh split, never reported as dead). The curator narrows by searching before it reads and opens only the disputed documents, so the corpus is not read whole. Report mode writes nothing, and the audit itself repairs nothing; every finding carries the route that fixes it. `/lazy-core.doctor` can drive the repair loop and walk you through the findings one at a time, since which side of a divergence is "right" is your call, not a default. Two things are never edited whichever repair you pick: a document with `review_active: true`, and anything inside an upstream mirror tree.
 

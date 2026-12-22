@@ -14,7 +14,7 @@ The lazycortex-core error ledger is the one place a failure of the autonomous ru
 
 ## 1. A failure is signalled, never described
 
-A routine that failed exits non-zero; the daemon records it as a `routine_error`. An expert job that failed ends with a non-zero exit or a `response.json` whose `outcome` is `error`; the daemon records it as a `job_error`. An agent or skill that describes a failure in its report or a file and then finishes the job as done has hidden it: the ledger never sees it.
+A routine that failed exits non-zero; the daemon records it as a `routine_error`. An expert job that failed ends with a non-zero exit or a `response.json` whose `outcome` is `error`; the daemon records it as a `job_error`, whether the job ran in a branch of its own or in the shared tree. Every job the metrics count as `failed` is therefore also an incident in the ledger. An agent or skill that describes a failure in its report or a file and then finishes the job as done has hidden it: the ledger never sees it.
 
 ## 2. In-band failures go through `error-record`
 

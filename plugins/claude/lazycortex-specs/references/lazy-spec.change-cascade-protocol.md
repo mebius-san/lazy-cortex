@@ -1,7 +1,7 @@
 ---
 name: lazy-spec.change-cascade-protocol
-version: 1
-description: Change cascade wire shape — the `spec_targets` / `spec_cascade_done` / `spec_cascade_targets_done` keys on a change asset's status note, the virtual dispatch labels a cascade job rides on, its `target_doc` into another asset's folder, and the halt a reported conflict raises. The order of the cascade's phases is the `change` type playbook's, never this file's.
+version: 2
+description: Change cascade wire shape — the `spec_targets` / `spec_cascade_done` / `spec_cascade_targets_done` / `spec_cascade_design_digest` / `spec_cascade_round_at` keys on a change asset's status note, the virtual dispatch labels a cascade job rides on, its `target_doc` into another asset's folder, and the halt a reported conflict raises. The order of the cascade's phases is the `change` type playbook's, never this file's.
 ---
 # Change cascade protocol — `spec_targets`
 
@@ -15,11 +15,20 @@ An asset MAY declare `spec_targets` — the existing assets its own change modif
 spec_targets: ["csv-export", "audit-log"]                      # optional; paths relative to the product's spec_path
 spec_cascade_done: false                                       # true once every declared target has been folded
 spec_cascade_targets_done: ["csv-export"]                      # tokens already folded, in fold order
+spec_cascade_design_digest: "9f2c…"                            # digest of the change design.md content this round carries
+spec_cascade_round_at: 2026-12-21T10:00:00Z                    # when the change design.md was approved with that content
 ```
 
 Tokens are paths relative to the product's `spec_path` (`lazy-spec.lifecycle-protocol.md` Part 2 § Frontmatter), so a nested target is addressed by its full path.
 
 `spec_cascade_done` and `spec_cascade_targets_done` are written by the coordinator through `note-set-key`, the same primitive that writes every other coordinator-owned frontmatter key on this note.
+
+`spec_cascade_design_digest` and `spec_cascade_round_at` are written only by `promote-approved`, never through `note-set-key`. They record the round: the content of the change's `design.md` the cascade carries, and the moment that content was approved.
+
+- `promote-approved` approves the change's `design.md`, for the first time or again, and the content differs from `spec_cascade_design_digest`: it records the new digest and the new `spec_approved_at` as the round. The content is the body without the frontmatter, trailing whitespace, surrounding blank lines and the `#protected/` H1 sections other workers own.
+- The new round finds a cascade that had made progress (`spec_cascade_targets_done` non-empty or `spec_cascade_done: true`): it sets `spec_cascade_done: false` and keeps in `spec_cascade_targets_done` only the tokens that name no asset, so every target is folded again. The verb's answer carries `cascade_reopened: true`.
+- The content equals the recorded digest: nothing changes, so a counter-check that returns the change's `design.md` unchanged closes the loop.
+- `note-set-key` refuses `spec_cascade_done: true`, and a `spec_cascade_targets_done` list, while a named target's `design.md` is not approved strictly after `spec_cascade_round_at`. Without a recorded round, the change's own `design.md` `spec_approved_at` stands in. A token that names no asset, or a target without `design.md`, never blocks.
 
 - `spec_cascade_done` changes value while `spec_design_done` is `true`: the dispatcher wakes the open release of the change's release owner with `release-start`, whether or not its `spec_includes` lists the change, since the change enters or leaves that release's delta.
 

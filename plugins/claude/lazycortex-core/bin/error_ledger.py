@@ -23,7 +23,9 @@ from itertools import chain
 from pathlib import Path
 
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
-from constants import IncidentKind, IncidentSeverity, JobErrorCategory  # pylint: disable=import-error
+from constants import (  # pylint: disable=import-error
+  IncidentKind, IncidentResolution, IncidentSeverity, JobErrorCategory,
+)
 
 from typing import TYPE_CHECKING
 if TYPE_CHECKING:
@@ -135,6 +137,10 @@ _JOB_PREFIX = "job:"
 _JOBS_BASE_REL = ".experts/.jobs"
 # Resolution recorded for a job incident whose job directory no longer exists
 _RES_GONE = "gone"
+# Incident-key prefix of the removed commit journal's incidents
+_COMMIT_JOURNAL_PREFIX = "commit-journal:"
+# Incident-key prefix of the daemon's own failures; the retired shape names no cause after the repository
+_DAEMON_PREFIX = "daemon:"
 
 # Crash-loop dedupe: an event identical to the journal's last line within this window is spam, not signal.
 # The journal itself is the persistent memory, so the guard survives process restarts.
@@ -339,6 +345,50 @@ def resolve(repo: Path, incident: str, *, resolution: str, **extra: object) -> N
   event: dict[str, object] = {_F_INCIDENT: incident, _F_PHASE: _PH_RESOLVED, "resolution": resolution}
   event.update(extra)
   record(repo, event)
+
+
+def resolve_if_open(repo: Path, incident: str, *, resolution: str, needs_operator: bool = False,
+                    **extra: object) -> bool:
+  """
+  Close an incident only when it is still waiting to be closed.
+
+  Guarantees:
+    - Never raises into the caller: a journal that cannot be read is reported to stderr and the incident is left
+      as it stands.
+    - A closing event is written only for an incident that is waiting to be closed.
+
+  Notes:
+    - Reads the error journal and, for a waiting incident, appends one closing event to it.
+
+  Args:
+    repo: Repository root containing the `.runtime/` directory.
+    incident: Incident key to close.
+    resolution: Short string describing the resolution outcome.
+    needs_operator: Whether an incident escalated to an operator is closed too.
+    **extra: Additional fields merged into the closing event.
+
+  Returns:
+    True when a closing event was appended, False when the incident is unknown, already closed, or waits for an
+    operator while `needs_operator` is false.
+  """
+  states = { _ST_OPEN, _ST_NEEDS_OPERATOR } if needs_operator else { _ST_OPEN }
+
+  # Contract:
+  # This call never raises into the caller: a journal that cannot be read is reported to stderr and the incident
+  # is left as it stands. A closing event is written only for an incident that is waiting to be closed.
+
+  # the incident's state decides; a journal that cannot be read closes nothing and never breaks the caller's work
+  try:
+    waiting = any(row.get(_F_INCIDENT) == incident and row.get(_F_STATE) in states for row in read_incidents(repo))
+  except OSError as error:
+    print(f"error_ledger.resolve_if_open failed: {error}", file = sys.stderr)
+    return False
+
+  # guard: a closing event for an incident that is not waiting would invent one or close it twice
+  if not waiting:
+    return False
+  resolve(repo, incident, resolution = resolution, **extra)
+  return True
 
 
 # waiver: dict[str, object] annotation is caller-hostile — event dicts carry mixed-type values;
@@ -657,6 +707,51 @@ def _gc_gone_job_incidents(repo: Path) -> int:
   return closed
 
 
+def _is_retired_key(key: str) -> bool:
+  """
+  Decide whether an incident key has a shape nothing writes any more.
+
+  Args:
+    key: The incident key.
+
+  Returns:
+    True for a commit-journal key and for a daemon key that names no cause.
+  """
+  return key.startswith(_COMMIT_JOURNAL_PREFIX) or (key.startswith(_DAEMON_PREFIX) and "/" not in key)
+
+
+def _gc_retired_incidents(repo: Path) -> int:
+  """
+  Close the waiting incidents whose key has a shape nothing writes any more.
+
+  Args:
+    repo: Repository root.
+
+  Returns:
+    The number of incidents closed as `retired`.
+  """
+
+  # Domain(runtime.incidents):
+  # # Incidents of a retired writer
+  # An incident closes when the condition that opened it is seen to be gone, and only its own writer can see
+  # that. When a release stops writing an incident shape, the incidents of that shape still open would wait
+  # forever. Two shapes are retired: the commit journal's incidents, whose journal no longer exists, and the
+  # daemon's incidents that name no cause, which the daemon now opens one per cause. Retention closes every
+  # such incident still waiting, an operator-escalated one included, since no writer will ever look at it again.
+
+  closed = 0
+  for inc in read_incidents(repo, state = _ST_OPEN) + read_incidents(repo, state = _ST_NEEDS_OPERATOR):
+    key = inc.get(_F_INCIDENT, "")
+
+    # guard: a key some writer still produces is closed by that writer
+    if not _is_retired_key(key):
+      continue
+    # waiver: one-off actor label for the prune CLI path
+    resolve(repo, key, resolution = IncidentResolution.RETIRED, kind = inc.get(_F_KIND), actor = "prune")
+    closed += 1
+  return closed
+
+
 # waiver: dict[str, object] annotation is caller-hostile — result carries mixed-type values;
 # Any is banned; bare dict is the lesser evil
 def prune(repo: Path, retention_days: int) -> dict:  # type: ignore[type-arg]
@@ -677,6 +772,8 @@ def prune(repo: Path, retention_days: int) -> dict:  # type: ignore[type-arg]
     - Dropped `opened` events bump cumulative per-kind counters retained in the snapshot.
     - Snapshot entries that earlier passes carried forward for open incidents stay until those incidents
       expire; no new entries are carried.
+    - Before pruning, every incident still waiting under a key shape nothing writes any more — a commit-journal
+      key, or a daemon key that names no cause — is closed as `retired`, an operator-escalated one included.
     - Memory scales with the incident count, not the total number of events in the journal.
 
   Args:
@@ -687,6 +784,7 @@ def prune(repo: Path, retention_days: int) -> dict:  # type: ignore[type-arg]
     A dict with `pruned`, `kept`, and `carried` counts.
   """
   _gc_gone_job_incidents(repo)
+  _gc_retired_incidents(repo)
   cutoff = time.time() - retention_days * _SECONDS_PER_DAY
   snap = _read_snapshot(repo)
   counters = dict(snap.get(_SNAP_COUNTERS, {}))

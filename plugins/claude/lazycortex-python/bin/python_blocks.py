@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import bisect
 import hashlib
 import io
 import json
@@ -42,6 +43,9 @@ _Answer = dict[str, dict[str, _FileEntry] | str | None]
 
 # A run of comment lines a marker opened: the marker id, the header's 1-based line, the contents.
 _Run = tuple[str, int, list[str]]
+
+# The span of one class or function: its first and last 1-based line, its dotted qualified name and its node.
+_Span = tuple[int, int, str, ast.AST]
 
 
 # Encoding of the source files, of the request and of the owner digest.
@@ -134,9 +138,17 @@ class OwnerIndex:
     self._tree: ast.Module | None = None
     self._parsed: bool = False
 
-    # opt: the symbol spans are collected once, on the first symbol lookup, and reused; correct because they
-    # depend only on the parsed module, which never changes
-    self._spans: list[tuple[int, int, str]] | None = None
+    # opt: the innermost class or function of every line is mapped once, on the first lookup, and reused; correct
+    # because it depends only on the parsed module, which never changes
+    self._scopes: list[tuple[ast.AST, str] | None] | None = None
+
+    # opt: the last line of every top-level statement is listed once, on the first module-level lookup, and
+    # reused; correct because it depends only on the parsed module, which never changes
+    self._stmt_ends: list[int] | None = None
+
+    # opt: the digest of each owner is computed once, on the first block it owns, and reused for every other
+    # block it owns; correct because the owner's code depends only on the parsed module, which never changes
+    self._digests: dict[int, str] = {}
 
   @property
   def is_parsed(self) -> bool:
@@ -185,7 +197,13 @@ class OwnerIndex:
     # guard: not Python — the whole file is the only owner there is
     if tree is None:
       return self.digest_whole()
-    return self._hash(self._serialise(self._find_owner_at(tree, line)))
+
+    # the owner's digest, serialised only for the first block it owns
+    owner = self._find_owner_at(tree, line)
+    key = id(owner)
+    if key not in self._digests:
+      self._digests[key] = self._hash(self._serialise(owner))
+    return self._digests[key]
 
   def digest_whole(self) -> str:
     """
@@ -214,18 +232,9 @@ class OwnerIndex:
     if tree is None:
       return None
 
-    # first symbol lookup: collect the span of every function and class once
-    if self._spans is None:
-      self._spans = []
-      self._collect_spans(tree, "", self._spans)
-    covering = [ span for span in self._spans if span[0] <= line <= span[1] ]
-
-    # guard: no enclosing function or class — the block sits at module level
-    if not covering:
-      return None
-
-    # innermost = smallest span
-    return min(covering, key = lambda span: span[1] - span[0])[2]
+    # the innermost function or class holding the line, if any
+    scope = self._find_scope_at(tree, line)
+    return scope[1] if scope is not None else None
 
   def _parse(self) -> ast.Module | None:
     """
@@ -247,26 +256,52 @@ class OwnerIndex:
     return self._tree
 
   @classmethod
-  def _collect_spans(cls, node: ast.AST, prefix: str, spans: list[tuple[int, int, str]]) -> None:
+  def _collect_spans(cls, node: ast.AST, prefix: str, spans: list[_Span]) -> None:
     """
-    Collect the line span and qualified name of every class and function below a node.
+    Collect the line span, qualified name and node of every class and function below a node.
 
     Args:
       node: Syntax-tree node whose descendants are visited.
       prefix: Dotted qualified name of the scope that holds `node`, empty at module level.
-      spans: List that receives one `(first line, last line, qualified name)` entry per class or function.
+      spans: List that receives one `(first line, last line, qualified name, node)` entry per class or function,
+        each one before the classes and functions nested in it.
     """
     # descend the tree carrying the dotted name of every class and function already entered
     for child in ast.iter_child_nodes(node):
       if isinstance(child, _SCOPE_OWNERS):
         qualname = f"{prefix}.{child.name}" if prefix else child.name
-        spans.append(( child.lineno, child.end_lineno or child.lineno, qualname ))
+        spans.append(( child.lineno, child.end_lineno or child.lineno, qualname, child ))
         cls._collect_spans(child, qualname, spans)
       else:
         cls._collect_spans(child, prefix, spans)
 
-  @staticmethod
-  def _find_owner_at(tree: ast.Module, line: int) -> ast.AST:
+  def _find_scope_at(self, tree: ast.Module, line: int) -> tuple[ast.AST, str] | None:
+    """
+    Find the innermost class or function whose span holds `line`.
+
+    Args:
+      tree: Parsed module of the file.
+      line: 1-based line of the block's header.
+
+    Returns:
+      The node and dotted qualified name of the innermost class or function holding `line`, wherever it is
+      defined, or None when none holds it.
+    """
+    # first lookup: every line of every class and function span is mapped once; a nested span is collected
+    # after the span holding it, so it overwrites it and the innermost one stays
+    if self._scopes is None:
+      spans: list[_Span] = []
+      self._collect_spans(tree, "", spans)
+      self._scopes = [ None ] * (max(( span[1] for span in spans ), default = 0) + 1)
+      for first, last, qualname, node in spans:
+        self._scopes[first:last + 1] = [ ( node, qualname ) ] * (last - first + 1)
+
+    # guard: a line before the file or past the last span's end has no enclosing class or function
+    if not 0 <= line < len(self._scopes):
+      return None
+    return self._scopes[line]
+
+  def _find_owner_at(self, tree: ast.Module, line: int) -> ast.AST:
     """
     Find the node that owns a block written at `line`.
 
@@ -278,23 +313,19 @@ class OwnerIndex:
       The innermost function or class whose span holds `line`, else the top-level statement that
       holds or follows it, else the module itself.
     """
-    # every function and class whose span holds the line, wherever it is defined: at module level, inside
-    # another one, or inside a compound statement such as `if` or `try`
-    holders = [
-      node for node in ast.walk(tree)
-      if isinstance(node, _SCOPE_OWNERS) and node.lineno <= line <= (node.end_lineno or node.lineno)
-    ]
+    # the innermost function or class holding the line wins, and no module-level statement is consulted
+    scope = self._find_scope_at(tree, line)
+    if scope is not None:
+      return scope[0]
 
-    # the innermost one wins; the holders nest in each other, so it is the one that starts last, and no
-    # module-level statement is consulted
-    if holders:
-      return max(holders, key = lambda node: node.lineno)
+    # first module-level lookup: the last line of every top-level statement, in file order, listed once
+    if self._stmt_ends is None:
+      self._stmt_ends = [ stmt.end_lineno or stmt.lineno for stmt in tree.body ]
 
-    # at module level the containing statement owns the block, else the one right after it
-    for stmt in tree.body:
-      if stmt.lineno <= line <= (stmt.end_lineno or stmt.lineno) or stmt.lineno > line:
-        return stmt
-    return tree
+    # at module level the containing statement owns the block, else the one right after it: the first statement
+    # that ends on or after the line, since the statements follow each other without overlapping
+    index = bisect.bisect_left(self._stmt_ends, line)
+    return tree.body[index] if index < len(tree.body) else tree
 
   @classmethod
   def _serialise(cls, node: object) -> str:

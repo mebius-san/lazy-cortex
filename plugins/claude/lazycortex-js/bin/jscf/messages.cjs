@@ -30,6 +30,16 @@ class Messages
 
     // A pair of backticks in a comment.
     DOUBLE_BACKTICK: "double backticks found -- use single backticks for inline code references",
+    // A path to a spec file in a comment.
+    SPEC_LINK_COMMENT: (
+      "comment points at the spec file '${path}'"
+      + " -- a spec path goes stale when the spec moves; state the rule itself"
+    ),
+    // A path to a spec file in a documentation block.
+    SPEC_LINK_DOC: (
+      "doc block points at the spec file '${path}'"
+      + " -- a spec path goes stale when the spec moves; state the rule itself"
+    ),
     // A comment written in a script no configured language uses.
     LANGUAGE_COMMENT: (
       "comment is not written in a configured language -- '${letter}' is ${script}, allowed: ${languages}"
@@ -941,6 +951,8 @@ class Messages
     ],
     // Rule 'Markup' of the comment canon.
     "comment-markup": [ "LATEX_MARKUP", "DOUBLE_BACKTICK" ],
+    // Rule 'Spec links' of the comment canon.
+    "spec-link": [ "SPEC_LINK_COMMENT", "SPEC_LINK_DOC" ],
     // Rule 'Grounding' of the comment canon.
     "grounding-phrase": [ "GROUNDING_PHRASE" ],
     // Rule 'D1' of the documenting canon.

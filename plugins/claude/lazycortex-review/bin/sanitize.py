@@ -54,14 +54,17 @@ if str(_BIN) not in sys.path:
 import review_locator as _review_locator  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
-import banner as _banner  # noqa: E402  # pylint: disable=import-error,wrong-import-position
-# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
-# sys.path
 import collect_ops as _collect_ops  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
 # pylint: disable-next=import-error,wrong-import-position
 import review_coordinator_dispatch as _coordinator_dispatch  # noqa: E402
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
+import review_stall as _review_stall  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
+import review_error_report as _error_report  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
 from errors import ParseError  # noqa: E402  # pylint: disable=import-error,wrong-import-position
@@ -78,17 +81,15 @@ from keys import JobFile, JobKey, JobMarker, JobStatus, Outcome, ReviewKey  # no
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
 from keys import BotIdentity  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
+# pylint: disable-next=import-error,wrong-import-position
+from keys import PluginErrorCause, PluginErrorIncident  # noqa: E402
 
 
 # Bundle-state token for an `active_job` marker whose job directory left no trace on disk —
 # `read_job_status` has no word for it because it classifies an existing directory.
 _STATUS_VANISHED = "vanished"
-
-# The banner states in which a silent review loop is the operator's turn, not a stuck loop —
-# the orphaned-review check never fires on them.
-_OPERATOR_WAITING_STATES = frozenset({
-    _banner.State.READY, _banner.State.ACTION_NEEDED,
-})
 
 # The marker every bot identity's address carries; a commit by any other author is an operator action.
 _BOT_EMAIL_MARKER = "@bot."
@@ -418,53 +419,14 @@ def _repair_lost_coordinator(repo: Path, doc: Path, entry: dict) -> bool:
   return True
 
 
-def _is_orphaned(repo: Path, doc: Path) -> bool:
-  """
-  Report whether a `review_active` document's loop is certainly silent forever.
-
-  Args:
-    repo: Repository root.
-    doc: The document's absolute path.
-
-  Returns:
-    True when no live coordinator job, no tracked writer job, and no pending wake can ever
-    move the document, and the banner is not an operator-waiting state; False on any doubt.
-  """
-
-  # Domain(review.jobs):
-  # # Orphaned review
-  # A document can be left marked as under review with nothing left anywhere that could ever
-  # move it forward again — no writer job in flight, no wake waiting to be acted on, and no
-  # coordinator currently deciding what happens next. Silence alone does not mean this: a
-  # document can also sit quietly because the loop deliberately handed the decision to the
-  # operator and is waiting on them. Exactly two banner states mean that: `ready` and
-  # `action-needed`. While the banner shows either one, silence is the loop waiting for the
-  # operator by design, and the review is never judged orphaned, whatever else is absent. Any
-  # other banner state gives no such excuse. Only the combination — nothing in flight, and a
-  # banner in neither of those two states — marks a review as truly stranded.
-
-  entry = _job_markers.read(repo, doc)
-
-  # a tracked writer job or a raised wake means the loop still has a next move
-  if entry.get(JobMarker.ACTIVE_JOB) or entry.get(JobMarker.PENDING_WAKE):
-    return False
-
-  # a live coordinator job owns the turn — silence is it working
-  coordinator_job = entry.get(JobMarker.COORDINATOR_JOB)
-  # waiver: type: ignore — review_coordinator_dispatch is a deferred/late-bound sibling import; mypy cannot resolve
-  # it
-  if isinstance(coordinator_job, str) and coordinator_job \
-      and _coordinator_dispatch.is_job_live(repo, coordinator_job):  # type: ignore[attr-defined]
-    return False
-
-  # an operator-waiting banner makes the silence legitimate: the turn is the operator's
-  _meta, body = _fm.parse(doc.read_text(encoding = "utf-8"))
-  return _banner.extract(body) not in _OPERATOR_WAITING_STATES
-
-
 def _find_all_review_active_docs(repo: Path) -> list[Path]:
   """
   Enumerate every tracked markdown document carrying `review_active: true`.
+
+  Notes:
+    - An unreadable or unparsable tracked document is skipped and is not a sweep failure; it is traced on stderr and
+      reported to the error ledger as a warning incident.
+    - A document that reads closes an earlier such incident of that document.
 
   Args:
     repo: Repository root.
@@ -493,13 +455,19 @@ def _find_all_review_active_docs(repo: Path) -> list[Path]:
     # guard: the index can name a file deleted from the worktree — nothing to read there
     if not path.is_file():
       continue
+    incident = _error_report.build_incident(PluginErrorIncident.UNREADABLE, repo, path)
     try:
       meta, _body = _fm.parse(path.read_text(encoding = "utf-8"))
-    # an unreadable or unparsable document cannot be shown to be under review — skipped as
-    # not-a-problem, never a repair failure, but traced on stderr so the skip stays visible
+    # an unreadable or unparsable document cannot be shown to be under review — skipped, never a repair failure,
+    # but traced on stderr and reported to the error ledger so the skip stays visible
     except (OSError, UnicodeDecodeError, ParseError) as error:
       sys.stderr.write(SKIP_TRACE_TEMPLATE.format(subject = rel, error = error))
+      _error_report.report_marked_warning(repo, cause = PluginErrorCause.DOCUMENT_UNREADABLE, incident = incident,
+                                          detail = f"{rel}: {type(error).__name__}: {error}")
       continue
+
+    # a document that reads again closes the incident an earlier failed read opened
+    _error_report.resolve_marked(repo, incident)
     if meta.get(ReviewKey.ACTIVE, "").strip().lower() == _BOOL_TRUE:
       active.append(path)
   return active
@@ -581,7 +549,7 @@ def sanitize(repo: Path) -> dict:
   orphaned = 0
   for doc in _find_all_review_active_docs(repo):
     try:
-      if _is_orphaned(repo, doc):
+      if _review_stall.is_orphaned(repo, doc):
         # waiver: type: ignore — review_coordinator_dispatch is a deferred/late-bound sibling import; mypy cannot
         # resolve it
         _coordinator_dispatch.dispatch_job_done(repo, doc, _DEDUP_HINT)  # type: ignore[attr-defined]

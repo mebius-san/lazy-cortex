@@ -1,4 +1,5 @@
 const { BaseCheck } = require("./base-check.cjs");
+const { JscfConfig } = require("./config.cjs");
 const { Messages } = require("./messages.cjs");
 const { SourceFile } = require("./source.cjs");
 const { SyntaxShapes } = require("./syntax-shapes.cjs");
@@ -524,8 +525,131 @@ class GroundingPhraseCheck extends BaseCheck
 }
 
 
+
+// ----------------------------------------------------------------------------------------
+/**
+ * Rule that a comment or a documentation block never points at a spec file by its path.
+ *
+ * A path counts when it names a `.md` file and one of the spec directories of the settings is its whole start; a
+ * path followed by a decision-record number on the line of a `Decision:` marker links a decision record and passes.
+ * String and template literals are data the code handles and are never read.
+ */
+class SpecLinkCheck extends BaseCheck
+{
+  // Setting that lists the spec directories; an empty list switches the rule off.
+  static KEY_PATHS = "spec_link_paths";
+
+  // Pattern source of the word characters of a path, any letter or digit included.
+  static WORD = String.raw`\p{L}\p{N}_`;
+
+  // Flags of the path pattern: every match of a line, read by code point.
+  static PATH_FLAGS = "gu";
+
+  // Pattern source of a path to a `.md` file, capturing the path; no word character, dot, slash or hyphen may
+  // stand right before it.
+  static PATH_SOURCE = String.raw`(?<![${SpecLinkCheck.WORD}./-])`
+    + String.raw`((?:\./)?[${SpecLinkCheck.WORD}.-]+(?:/[${SpecLinkCheck.WORD}.-]+)*\.md)`;
+
+  // Pattern source of what may follow the path: no word character, slash or hyphen, then the decision-record suffix
+  // the path may carry, captured.
+  static SUFFIX_SOURCE = String.raw`(?![${SpecLinkCheck.WORD}/-])(#D-\d+)?`;
+
+  // Pattern of a path to a `.md` file in prose, capturing the path and the decision-record suffix it may carry.
+  static PATH_RE = new RegExp(SpecLinkCheck.PATH_SOURCE + SpecLinkCheck.SUFFIX_SOURCE, SpecLinkCheck.PATH_FLAGS);
+
+  // Pattern of the text of a line comment that is a `Decision:` marker.
+  static DECISION_RE = /^\s*Decision:/;
+
+  // Prefix of a path written relative to the current directory.
+  static DOT_PREFIX = "./";
+
+  // Pattern of the slashes that end a directory name.
+  static TRAILING_SLASH_RE = /\/+$/;
+
+  // Separator that closes a directory name.
+  static SLASH = "/";
+
+  /**
+   * Spec directories, each ending in exactly one slash.
+   *
+   * @type {string[]}
+   */
+  #dirs;
+
+
+  /**
+   * Bind the rule to a file and read the spec directories of its settings.
+   *
+   * @param {ConstructorParameters<typeof BaseCheck>} args - File, settings and waivers, as the base class takes
+   *   them.
+   */
+  constructor(...args) {
+    // call parent with the file, the settings and the waivers
+    super(...args);
+
+    // a setting that is no list switches the rule off, an entry that is no string is dropped, and a leading `./`
+    // and the trailing slashes of an entry are not part of the directory
+    this.#dirs = JscfConfig.readStrings(this._config, SpecLinkCheck.KEY_PATHS)
+      .map((entry) => SpecLinkCheck.#withoutDotPrefix(entry.trim()).replace(SpecLinkCheck.TRAILING_SLASH_RE, ""))
+      .filter((entry) => entry !== "")
+      .map((entry) => `${entry}${SpecLinkCheck.SLASH}`);
+  }
+
+
+  /**
+   * Whether the settings switch the rule on.
+   *
+   * @override
+   * @type {boolean}
+   */
+  get isEnabled() {
+    return this.#dirs.length > 0;
+  }
+
+
+  /**
+   * Drop the leading `./` of a path.
+   *
+   * @param {string} text - Path as written.
+   * @returns {string} The path without its leading `./`, or the path itself when it has none.
+   */
+  static #withoutDotPrefix(text) {
+    return text.startsWith(SpecLinkCheck.DOT_PREFIX) ? text.slice(SpecLinkCheck.DOT_PREFIX.length) : text;
+  }
+
+
+  /**
+   * Look for comment lines that point at a spec file.
+   *
+   * @override
+   */
+  run() {
+    for (const comment of this._source.comments) {
+      // only the line of a `Decision:` marker may carry the decision-record token
+      const isDecision = !comment.isBlock && SpecLinkCheck.DECISION_RE.test(comment.text);
+      const messageId = comment.isDoc ? Messages.IDS.SPEC_LINK_DOC : Messages.IDS.SPEC_LINK_COMMENT;
+      for (const [ idx, text ] of comment.text.split(SourceFile.LINE_BREAK_RE).entries()) {
+        for (const match of text.matchAll(SpecLinkCheck.PATH_RE)) {
+          // guard: the decision-record token of a `Decision:` marker is the one link the canon allows
+          if (isDecision && match[2] !== undefined) {
+            continue;
+          }
+
+          // a path counts only when one of the spec directories is its whole start
+          const filePath = SpecLinkCheck.#withoutDotPrefix(match[1]);
+          if (this.#dirs.some((dir) => filePath.startsWith(dir))) {
+            this._report(comment.startLine + idx, messageId, { path: filePath });
+          }
+        }
+      }
+    }
+  }
+}
+
+
 module.exports.CommentPlacement = CommentPlacement;
 module.exports.PlainBlockCommentCheck = PlainBlockCommentCheck;
 module.exports.CommentCapitalCheck = CommentCapitalCheck;
 module.exports.LatexMarkupCheck = LatexMarkupCheck;
 module.exports.GroundingPhraseCheck = GroundingPhraseCheck;
+module.exports.SpecLinkCheck = SpecLinkCheck;

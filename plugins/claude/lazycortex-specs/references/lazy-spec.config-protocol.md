@@ -83,7 +83,7 @@ Colour is the state axis: an asset's folder takes its colour from its own `spec_
 
 | Container | Colour |
 |---|---|
-| Product root (`<spec_path>/<leaf>.md`) | Neutral `#64748b` — `products[<key>].color` overrides it |
+| Product root (`<spec_path>/<leaf>.md`) | Neutral `#64748b` — `products[<key>].color` overrides it; `#fdba74` while anything in the product waits on the operator (below) |
 | Ordinary group folder (`changes/`, `bugs/`, `releases/`, any declared type's `default_path`, any ad-hoc folder) | The signal of what it holds (below). Seeded with `iconize_icon` and no `iconize_color`; an empty collection, or one whose assets signal nothing, stays colourless |
 | Intake shelf — the vault-root request inbox (`requests/requests.md`) and every upstream note (`upstream/upstream.md`, `upstream/<repo-key>/<repo-key>.md`) | Accent `#f0abfc` |
 
@@ -100,7 +100,9 @@ A group folder's own type may still declare a `color` — it reaches that type's
 | `in-progress` | `#93c5fd` | a child is `draft`, `in-review`, `implementation`, `testing` or `in-release`, or is a release not yet published |
 | `ready` | `#86efac` | every child is `awaiting-release` or `done` (or released) |
 
-A `deferred` child, or one not started, raises nothing but keeps the folder from reading `ready`. With no signal the key is removed. A product's or the catalog's level note never carries the key.
+A `deferred` child, or one not started, raises nothing but keeps the folder from reading `ready`. With no signal the key is removed.
+
+**Product signal.** A product's level note carries one value of the key, `waits-operator`, so the tree shows which product waits on the operator. Every refresh of the product note's `spec:stats` region writes it when any asset the product counts, at any depth of its group folders, or any release in its `releases/` folder has `spec_state: waits-operator`; nested products and cancelled children take no part. Otherwise the key is removed and the product shows its own colour again. No other signal reaches a product note, and the catalog's level note never carries the key.
 
 ### `products[<key>].asset_types` — declared asset types
 

@@ -10,7 +10,7 @@ writer of the document, `review_round` advances by that count, and
 bootstrap-on-`review-entry` (`lazy-review.entry-playbook.md` §
 "The entry wake") sees an already-settled main round and the
 document goes straight to the operator's Ready banner. A document that carries a non-empty
-`[!todo] #review/command` callout is not leapfrogged: it lands on `review_phase: main` with an
+`[!todo]` command callout is not leapfrogged: it lands on `review_phase: main` with an
 empty `review_main_done` and an unadvanced round, so the writer round runs on the command first. A document of a
 report class is never leapfrogged either: it enters the same writer state, so its implementer reads the report and
 records a verdict before the operator is shown the two decision boxes.
@@ -143,7 +143,7 @@ def open_submit(
   Guarantees:
     - Always leaves `review_approved` false: a submit is entry into a new cycle, so the document is never
       opened already approved, whatever a stopped cycle left behind.
-    - A document carrying a non-empty `[!todo] #review/command` callout is never leapfrogged: it lands on
+    - A document carrying a non-empty `[!todo]` command callout is never leapfrogged: it lands on
       `review_phase: main` with an empty done-list and an unadvanced round, and its banner shows the
       writer round as owed.
     - A document of a report class (`report` set) is never leapfrogged either: it lands in the same writer state,
@@ -229,7 +229,7 @@ def open_submit(
   )
 
   # Contract:
-  # A document carrying a non-empty `[!todo] #review/command` callout is NEVER leapfrogged:
+  # A document carrying a non-empty `[!todo]` command callout is NEVER leapfrogged:
   # it lands on `review_phase: main` with an empty done-list and an unadvanced round, so the
   # writer round runs on the command first and the banner shows that round as owed.
 

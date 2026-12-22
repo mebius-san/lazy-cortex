@@ -1,7 +1,7 @@
 ---
 chapter_type: troubleshooting
 summary: Common failure modes across lazycortex-core skills — symptoms, likely causes, and fixes.
-last_regen: 2026-12-20
+last_regen: 2026-12-22
 diagram_spec:
   anchor: "Diagnostic flowchart"
   request: "Top-level router for the lazycortex-core troubleshooting entries: one root decision node asking which symptom group the reader is in, branching to ten group nodes and stopping there — no per-entry leaves. The groups are: install-or-setup (Python floor, plugin cache, settings writes, daemon supervisor and run_here map, scaffold registry, generic iteration loops, audit and doctor findings), agent-models (tier routing, scope flags, floor env, duplicate keys, seed data gaps), mcp-or-security (allow-mcp server resolution, mark-public gates, pre-commit hook), git-coordination (staging lock, pathspec discipline), expert-runtime (dispatch payloads, collect and cancel status, preflight validation, spawn timeouts, stream-idle watchdog re-spawns, unpinned models, plugin-path resolution, stale source paths at claim time), routines (register and unregister, name format, protocol offers), daemon-or-runtime (stale daemon, halts and recovery, remote-sync backoff, post-push hook), memory (persona marking, note frontmatter, index and reflect sources, worker import errors), log-clean (log dir resolution), and migration (moving off the retired lazycortex-log plugin). Each group node names the section of this page the reader should jump to; the individual entry headings on the page are the leaves and are not repeated in the diagram."
@@ -42,8 +42,8 @@ source_skills:
   - lazy-runtime.preflight
   - lazy-runtime.recover
   - lazy-runtime.tick
-source_sha: aba943eba2390adadf328d9e1a85eb47cd0e1f8e
-surface_sha: 2aa4b386c532a617f3585c143b36603457d2ac5dc51e492b287543680bd26563
+source_sha: dca527602d82b2414c5a1c904c6f27f3cfaaf041
+surface_sha: 14fbfbe989abf2d102e7546a8934f3508772efea317199c142f084aea24e0368
 ---
 # Troubleshooting
 
@@ -1422,13 +1422,13 @@ On a checkout that is not the one `daemon.run_here` names, the step reports `aut
 
 ---
 
-## `/lazy-runtime.recover` reports "Daemon is not halted. Nothing to recover."
+## `/lazy-runtime.recover` reports "Daemon was not halted"
 
-**Symptom**: You run `/lazy-runtime.recover` expecting to clear a halt, but it reports the daemon was never halted in the first place.
+**Symptom**: You run `/lazy-runtime.recover` expecting to clear a halt, and it prints "Daemon was not halted. Any live rate-limit flag records its pump defers on were removed; deferred jobs start on the next pump tick." Or expert jobs stay deferred even though no halt is on record.
 
-**Likely cause**: The daemon's state file did not actually carry a `daemon_halted` block when the skill ran — whatever prompted you to run recovery (a stale status page, a cached daemon-status view) no longer matches the daemon's current state.
+**Likely cause**: The daemon's state file did not carry a `daemon_halted` block when the skill ran — whatever prompted you to run recovery (a stale status page, a cached daemon-status view) no longer matches the daemon's current state. The skill still runs its resume step in that case, so it is not a pure no-op: a closed subscription rate-limit window never halts the daemon, it only raises a host-local flag under `${XDG_CACHE_HOME:-$HOME/.cache}/lazycortex/rate-limit/` that makes the queue defer every expert job. Resuming deletes the live flag records the daemon's pump reads — those of the account the daemon spends under and those carrying no account.
 
-**Fix**: No action needed. Confirm the current state directly with `cat .runtime/state.json`, or re-run `/lazy-core.doctor` to get a fresh liveness read.
+**Fix**: Usually nothing more is needed: deferred jobs start on the next pump tick. If the subscription limit was not really reset, the next job raises the flag again and the queue defers again; wait for the window to reopen. If jobs still do not start, check the pump's entries in `.logs/lazy-core/runtime/<date>.jsonl`, confirm the state directly with `cat .runtime/state.json`, or re-run `/lazy-core.doctor` for a fresh liveness read.
 
 ---
 
@@ -1552,7 +1552,7 @@ On a checkout that is not the one `daemon.run_here` names, the step reports `aut
 
 **Symptom**: The JSON summary `/lazy-runtime.tick` prints ends with `halted: true`, and no further routines ran that pass.
 
-**Likely cause**: A routine halted the runtime mid-tick — a dirty working tree, a closed rate-limit window, or a remote-sync failure. This is the same halt state the daemon itself would raise; `/lazy-runtime.tick` surfaces it rather than pushing through.
+**Likely cause**: A routine halted the runtime mid-tick — a dirty working tree, a provider that kept refusing requests or a transient outage (both reported as `rate_limit`), or a remote-sync failure. A closed subscription rate-limit window alone does not halt the runtime; it only defers expert jobs. This is the same halt state the daemon itself would raise; `/lazy-runtime.tick` surfaces it rather than pushing through.
 
 **Fix**: Run `/lazy-runtime.recover` to see the halt reason explained and clear it. Until it clears, subsequent ticks run cleanly but skip every routine that isn't marked `ignore_halt`.
 
@@ -1564,7 +1564,7 @@ On a checkout that is not the one `daemon.run_here` names, the step reports `aut
 
 **Likely cause**: Exit 75 is not an error — it means the host's subscription rate-limit window is closed, and the wrapper refused the call before burning any tokens. A live record of the closed window sits under `${XDG_CACHE_HOME:-$HOME/.cache}/lazycortex/rate-limit/`. The daemon is healthy; retrying in a loop or alerting on 75 defeats the point of the guard.
 
-**Fix**: Wait for the window to reopen — the daemon's own next scheduled tick picks the work back up. If you need to know who raised the flag and until when, inspect the records under `${XDG_CACHE_HOME:-$HOME/.cache}/lazycortex/rate-limit/` directly.
+**Fix**: Wait for the window to reopen — the daemon's own next scheduled tick picks the work back up. If you need to know who raised the flag and until when, inspect the records under `${XDG_CACHE_HOME:-$HOME/.cache}/lazycortex/rate-limit/` directly. For the lazycortex runtime's own expert queue, if you have already reset the subscription limit and do not want to wait, run `/lazy-runtime.recover`: its resume step deletes the live flag records the runtime pump reads, whether or not the daemon is halted, and deferred jobs start on the next pump tick.
 
 ---
 

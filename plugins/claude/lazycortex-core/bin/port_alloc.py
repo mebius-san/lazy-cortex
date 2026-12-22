@@ -99,7 +99,7 @@ def allocate_port(repo_root: Path) -> dict:
   # from every other holder's port.
 
   # walk the registry and split it into this repo's own recorded port and every other holder's port
-  for row in enumerate_local_daemons():
+  for row in enumerate_local_daemons(repo = repo_root):
     # guard: a daemon with metrics off holds no port
     if not row[RegistryRow.METRICS_ENABLED]:
       continue

@@ -47,7 +47,8 @@ _NAME_RE = re.compile(r"^(\d{3})-([a-z0-9]+(?:-[a-z0-9]+)*)\.md\Z")
 # The three body sections of a step, in their fixed order.
 _SECTIONS = ( "## Why", "## Steps", "## Done when" )
 # The closed frontmatter vocabulary of a step file.
-_KEYS = ( MigrationKey.SINCE, MigrationKey.SUPERSEDES, MigrationKey.APPLIES_WHEN, MigrationKey.WRITES )
+_KEYS = ( MigrationKey.SINCE, MigrationKey.SUPERSEDES, MigrationKey.APPLIES_WHEN, MigrationKey.WRITES,
+          MigrationKey.WAKE )
 # The settings section owned by lazycortex-specs that names the catalog root.
 _SPEC_SECTION = "spec"
 # The key of the spec section that holds the catalog root.
@@ -186,6 +187,8 @@ class _ReportProp(StrEnum):
   SINCE = "since"
   # A step's write globs, spec root and terms token expanded.
   WRITES = "writes"
+  # Whether a step's commit stays visible to the git watch routines.
+  WAKE = "wake"
   # The stamped version in a stamp payload.
   VERSION = "version"
   # The UTC time a stamp was written.
@@ -207,6 +210,7 @@ class Step:
     supersedes: Numbers of the earlier steps this step cancels.
     applies_when: The predicate mappings that must all hold for the step to apply.
     writes: The repo-relative globs the step may write, as written in the file.
+    wake: Whether the step's commit wakes the git watch routines; False when the file carries no `wake` key.
   """
 
   # The plugin the step belongs to.
@@ -225,6 +229,8 @@ class Step:
   applies_when: tuple[dict, ...]
   # The repo-relative globs the step may write, as written in the file.
   writes: tuple[str, ...]
+  # Whether the step's commit wakes the git watch routines; False for a step without the key.
+  wake: bool
 
 
 # waiver: public name fixed by the migration interface the CLI verbs consume; the docstring states it builds a key
@@ -271,8 +277,9 @@ def parse_step(path: Path, plugin: str) -> Step:
   Read one migration step file and check it against the step format.
 
   Guarantees:
-    - A file outside the step format — its name, an unknown, missing or empty frontmatter key, an unknown
-      or malformed predicate, or the body sections — raises instead of yielding a partial step.
+    - A file outside the step format — its name, an unknown, missing or empty frontmatter key, a `wake`
+      value that is not an unquoted boolean, an unknown or malformed predicate, or the body sections —
+      raises instead of yielding a partial step.
 
   Args:
     path: The step file, named `<NNN>-<slug>.md`.
@@ -282,7 +289,8 @@ def parse_step(path: Path, plugin: str) -> Step:
     The parsed step.
 
   Raises:
-    ValueError: When the file breaks the step format; the message names the reason.
+    ValueError: When the file breaks the step format, a `wake` value that is not an unquoted YAML
+      boolean included; the message names the reason.
     OSError: When the file cannot be read.
   """
 
@@ -335,7 +343,7 @@ def parse_step(path: Path, plugin: str) -> Step:
     plugin = plugin, number = int(name.group(1)), slug = name.group(2), path = path,
     since = _normalize_since(meta.get(MigrationKey.SINCE)),
     supersedes = _normalize_supersedes(meta.get(MigrationKey.SUPERSEDES)),
-    applies_when = predicates, writes = writes,
+    applies_when = predicates, writes = writes, wake = _normalize_wake(meta),
   )
 
 
@@ -409,10 +417,11 @@ def plan(repo: Path, home: Path, plugins: dict[str, Path], *, only: set[str] | N
 
   Returns:
     `{"plugins": {name: {"applicable", "skipped", "invalid", "stamp"}}}` — applicable step mappings
-    (`path`, `number`, `slug`, `since`, and `writes`, one flat list with the `{spec_root}` and `{terms}`
-    placeholders expanded), skipped `{path, reason}` entries (a `not-applicable` one also carries `detail`,
-    which may be `no-spec-territory` or `no-terms-territory`), invalid `{path, reason}` entries, and the
-    plugin's stamped version or None.
+    (`path`, `number`, `slug`, `since`, `writes`, one flat list with the `{spec_root}` and `{terms}`
+    placeholders expanded, and `wake`, whether the step's commit wakes the git watch routines), skipped
+    `{path, reason}` entries (a `not-applicable` one also carries `detail`, which may be
+    `no-spec-territory` or `no-terms-territory`), invalid `{path, reason}` entries, and the plugin's
+    stamped version or None.
 
   Raises:
     ValueError: When the consumer's settings file is not valid JSON.
@@ -595,6 +604,7 @@ def _plan_plugin(repo: Path, home: Path, plugin: str, *, root: Path) -> dict:
       _ReportProp.PATH: entry, _ReportProp.NUMBER: step.number, _ReportProp.SLUG: step.slug,
       _ReportProp.SINCE: step.since,
       _ReportProp.WRITES: [ expanded for glob in step.writes for expanded in _expand(glob, spec_root, terms) ],
+      _ReportProp.WAKE: step.wake,
     })
 
   # the plugin's report, applicable steps already in number order
@@ -1121,14 +1131,15 @@ def _is_in_territory(glob: str, spec_root: str | None, terms: tuple[str, ...] | 
   # Domain(install.reconciliation):
   # # A migration step writes only what the plugins own in a consumer repository
   # A step may touch the Claude configuration tree, the plugins' runtime journal directory, the generated
-  # domain-document tree, the project guideline tree whose files the plugins' installs scaffold, the tracked state
-  # corner, the project's Python tool configuration file, the project settings file at the root and in every nested
-  # subproject, the Claude settings file of every nested subproject, the spec catalog, and every Python bytecode
-  # directory wherever it sits, since it holds nothing Python does not rebuild on its own. Through the terms token
-  # only, it may also touch each terms scope's dictionary: its legacy dictionary file, the term files in its
-  # dictionary directory, and the documents the scope serves. A path written literally that names a dictionary is
-  # still outside. Anything else, the consumer's own code above all, is outside; so is any path that is absolute or
-  # climbs out through a parent reference.
+  # domain-document tree, the project guideline tree whose files the plugins' installs scaffold, the
+  # project-structure map the wiki plugin owns (that one file only, never the rest of the documentation tree), the
+  # tracked state corner, the project's Python tool configuration file, the project settings file at the root and
+  # in every nested subproject, the Claude settings file of every nested subproject, the spec catalog, and every
+  # Python bytecode directory wherever it sits, since it holds nothing Python does not rebuild on its own. Through
+  # the terms token only, it may also touch each terms scope's dictionary: its legacy dictionary file, the term
+  # files in its dictionary directory, and the documents the scope serves. A path written literally that names a
+  # dictionary is still outside. Anything else, the consumer's own code above all, is outside; so is any path that
+  # is absolute or climbs out through a parent reference.
 
   # the terms token is inside exactly while the terms settings grant territory, its globs being checked for
   # safety when they were read
@@ -1272,6 +1283,34 @@ def _normalize_since(value: object) -> str | None:
   text = str(value)
   version_key(text)
   return text
+
+
+def _normalize_wake(meta: dict) -> bool:
+  """
+  Read the `wake` flag of a step's frontmatter.
+
+  A step that sets the flag is committed so that the git watch routines wake on it.
+
+  Args:
+    meta: The step's parsed frontmatter.
+
+  Returns:
+    The flag; False when the key is absent.
+
+  Raises:
+    ValueError: When the key is present with anything but an unquoted YAML boolean.
+  """
+  # guard: a step without the key keeps its commit hidden from the watches
+  if MigrationKey.WAKE not in meta:
+    return False
+
+  # only a real boolean is accepted; a quoted word or an empty value stays a format error
+  value = meta[MigrationKey.WAKE]
+
+  # guard: anything but `true` or `false`
+  if not isinstance(value, bool):
+    raise ValueError(f"{MigrationKey.WAKE} must be true or false: {value!r}")
+  return value
 
 
 def _normalize_supersedes(value: object) -> tuple[int, ...]:

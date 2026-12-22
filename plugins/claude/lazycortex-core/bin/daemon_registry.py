@@ -8,8 +8,9 @@ the ExecStart shim invocation (`<REPO_ROOT>/.claude/bin/lazy.runtime.sh`). This 
 those units back and joins each one with its repo's `daemon.metrics` settings, producing the
 single source of truth for "all daemons on this machine" — no separate database is kept.
 
-A unit that cannot be parsed is skipped with a warning on stderr; enumeration never fails as
-a whole because one unit is malformed.
+A unit that cannot be read or resolved is skipped and recorded in the error ledger of the
+repository that asks; a later enumeration that no longer meets the failure closes it. Enumeration
+never fails as a whole because one unit is malformed.
 """
 from __future__ import annotations
 
@@ -21,7 +22,12 @@ import sys
 from pathlib import Path
 
 # waiver: bare-name sibling imports (flat bin/), resolved at runtime via sys.path; not statically resolvable
-from constants import DaemonKey, MetricsNet, SettingsFile, SettingsKey  # pylint: disable=import-error
+from constants import (  # pylint: disable=import-error
+  DaemonKey, IncidentActor, IncidentKey, IncidentKind, IncidentPhase, IncidentResolution, IncidentSeverity,
+  MetricsNet, SettingsFile, SettingsKey,
+)
+# waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
+import error_ledger  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 from lazy_settings import load_section  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
@@ -48,6 +54,23 @@ _ROOT_GROUP = "root"
 _TMP_SUFFIX = ".tmp"
 # waiver: subprocess wall-clock cap in seconds for a best-effort probe
 _LSOF_TIMEOUT_SEC = 10
+# Incident-key prefix of a unit the registry skipped, followed by `<repo name>/<cause>` of the asking repository.
+_INCIDENT_PREFIX = "daemon-registry:"
+# Cause of the incident a supervisor unit file that cannot be read opens.
+_CAUSE_UNIT_UNREADABLE = "unit_unreadable"
+# Cause of the incident a supervisor unit that names no repository root opens.
+_CAUSE_UNIT_UNPARSEABLE = "unit_unparseable"
+# Cause of the incident a unit whose repository no longer exists opens.
+_CAUSE_REPO_MISSING = "repo_missing"
+# Cause of the incident a unit's repository settings that cannot be read or parsed open.
+_CAUSE_SETTINGS_UNREADABLE = "settings_unreadable"
+# Cause of the incident a unit's metrics port that is not a number opens.
+_CAUSE_PORT_UNREADABLE = "metrics_port_unreadable"
+# Every cause an enumeration can meet, each closed by an enumeration that meets it no more.
+_CAUSES = (
+  _CAUSE_UNIT_UNREADABLE, _CAUSE_UNIT_UNPARSEABLE, _CAUSE_REPO_MISSING, _CAUSE_SETTINGS_UNREADABLE,
+  _CAUSE_PORT_UNREADABLE,
+)
 
 # The shim path baked into every supervisor unit; the prefix before it is the repo root.
 # Plist form:   <string>/abs/repo/.claude/bin/lazy.runtime.sh</string>
@@ -210,22 +233,28 @@ def _repo_id_from_unit_name(name: str, platform: str) -> str:
   return name[len(_SERVICE_PREFIX):-len(_SERVICE_SUFFIX)]
 
 
-def enumerate_local_daemons(platform: str | None = None) -> list[dict]:
+def enumerate_local_daemons(platform: str | None = None, *, repo: Path) -> list[dict]:
   """
   Enumerate every lazycortex runtime daemon installed on this host.
 
   Each daemon is paired with its repo's merged `daemon.metrics` settings (tracked file plus
-  local overlay). Daemons that cannot be resolved are skipped with a one-line warning on
-  stderr. None of the repos involved belongs to the caller, so one unreadable neighbour never
-  fails the enumeration.
+  local overlay). Daemons that cannot be resolved are skipped, and the failure is recorded in the
+  error ledger of the asking repository. None of the repos involved belongs to the caller, so one
+  unreadable neighbour never fails the enumeration.
 
   Guarantees:
     - A single unit that cannot be read or parsed, or whose repo no longer exists or has
       unreadable settings, is skipped rather than aborting the whole call.
+    - Every skipped unit, whether its file is unreadable, it names no repo root, its repo no longer exists, its
+      repo's settings are unreadable, or its metrics port is not a number, is recorded in the error ledger of the
+      asking `repo`, one incident per cause; an enumeration that no longer meets a cause closes that cause's
+      incident.
     - The returned list is always sorted by unit name.
 
   Args:
     platform: Optional `sys.platform` override; defaults to the current platform.
+    repo: Root of the asking repository, whose error ledger receives the skipped units and holds the incidents a
+      clean enumeration closes.
 
   Returns:
     One dict per daemon with the `RegistryRow` keys, sorted by unit name.
@@ -235,6 +264,12 @@ def enumerate_local_daemons(platform: str | None = None) -> list[dict]:
   # A single unit that cannot be read or parsed, or whose repo no longer exists or has
   # unreadable settings, is skipped rather than aborting the whole call; the result is
   # always whatever subset of units could be successfully resolved.
+
+  # Contract:
+  # Every skipped unit is recorded in the error ledger of the asking `repo`, one incident per
+  # cause, whatever made the unit unusable: an unreadable unit file, a unit that names no repo
+  # root, a repo that no longer exists, unreadable settings, or a metrics port that is not a
+  # number. An enumeration that no longer meets a cause closes that cause's incident.
 
   # Contract:
   # The returned list is always sorted by unit name.
@@ -251,31 +286,34 @@ def enumerate_local_daemons(platform: str | None = None) -> list[dict]:
   platform = platform or sys.platform
   base = _unit_dir(platform)
   rows: list[dict] = []
+
+  # each skipped unit, filed under its cause, for the ledger once the walk is done
+  skipped: dict[str, list[str]] = { cause: [] for cause in _CAUSES }
   for name in _unit_names(platform):
     # guard: a unit file that cannot be read has no repo root to join — skip it
     try:
       text = (base / name).read_text(encoding = "utf-8")
     except OSError as e:
-      sys.stderr.write(f"daemon_registry: skipping unreadable unit {name}: {e}\n")
+      skipped[_CAUSE_UNIT_UNREADABLE].append(f"{name}: {e}")
       continue
     root_str = parse_repo_root_from_unit(text)
 
     # guard: unit without a parseable repo root cannot be joined with settings — skip, never crash
     if root_str is None:
-      sys.stderr.write(f"daemon_registry: skipping unit without shim path: {name}\n")
+      skipped[_CAUSE_UNIT_UNPARSEABLE].append(f"{name}: no shim path")
       continue
     repo_root = Path(root_str)
 
     # guard: repo deleted while its unit lingered — settings are gone, skip
     if not (repo_root / SettingsFile.REL).is_file():
-      sys.stderr.write(f"daemon_registry: skipping unit for missing repo {root_str}: {name}\n")
+      skipped[_CAUSE_REPO_MISSING].append(f"{root_str}: {name}")
       continue
 
     # guard: settings that cannot be read or parsed carry no metrics configuration — skip the unit
     try:
       daemon_cfg = load_section(repo_root / SettingsFile.REL, SettingsKey.DAEMON)
     except (OSError, ValueError) as e:
-      sys.stderr.write(f"daemon_registry: skipping unit with unreadable settings {root_str}: {e}\n")
+      skipped[_CAUSE_SETTINGS_UNREADABLE].append(f"{root_str}: {e}")
       continue
     metrics_cfg = daemon_cfg.get(DaemonKey.METRICS) or {}
 
@@ -283,7 +321,7 @@ def enumerate_local_daemons(platform: str | None = None) -> list[dict]:
     try:
       port = int(metrics_cfg.get(DaemonKey.PORT, MetricsNet.PORT_BASE))
     except (TypeError, ValueError) as e:
-      sys.stderr.write(f"daemon_registry: skipping unit with unreadable metrics port {root_str}: {e}\n")
+      skipped[_CAUSE_PORT_UNREADABLE].append(f"{root_str}: {e}")
       continue
     rows.append({
       RegistryRow.REPO_ID: _repo_id_from_unit_name(name, platform),
@@ -294,10 +332,70 @@ def enumerate_local_daemons(platform: str | None = None) -> list[dict]:
       RegistryRow.BIND: metrics_cfg.get(DaemonKey.BIND, "127.0.0.1"),
       RegistryRow.PORT: port,
     })
+
+  # every cause the walk met reaches the asking repository's ledger; a cause it met no more is closed
+  for cause, units in skipped.items():
+    if units:
+      _record_skip(repo, cause, "; ".join(units))
+    else:
+      _settle_skip(repo, cause)
   return rows
 
 
-def find_holder(port: int, registry: list[dict] | None = None) -> dict | None:
+def _incident_key(repo: Path, cause: str) -> str:
+  """
+  Build the key of the asking repository's incident for one cause of a skipped unit.
+
+  Args:
+    repo: Repository root whose error ledger holds the incident.
+    cause: The cause the unit was skipped for.
+
+  Returns:
+    The key `daemon-registry:<repo name>/<cause>`.
+  """
+  return f"{_INCIDENT_PREFIX}{Path(repo).name}/{cause}"
+
+
+def _record_skip(repo: Path, cause: str, units: str) -> None:
+  """
+  Open the asking repository's incident for the units an enumeration skipped for one cause.
+
+  Args:
+    repo: Repository root whose error ledger receives the incident.
+    cause: The cause the units were skipped for.
+    units: The skipped units with their errors, on one line.
+  """
+  error_ledger.record(Path(repo), {
+    IncidentKey.INCIDENT: _incident_key(repo, cause),
+    IncidentKey.PHASE: IncidentPhase.OPENED,
+    IncidentKey.KIND: IncidentKind.DAEMON_ERROR,
+    IncidentKey.CAUSE: cause,
+    IncidentKey.ACTOR: IncidentActor.DAEMON,
+    IncidentKey.SEVERITY: IncidentSeverity.WARN,
+    IncidentKey.DETAIL: f"daemon registry skipped unit(s): {units}",
+  })
+
+
+def _settle_skip(repo: Path, cause: str) -> None:
+  """
+  Close the asking repository's open incident for one cause an enumeration no longer meets.
+
+  Notes:
+    - Reads the error journal; writes nothing when the incident is not open.
+
+  Args:
+    repo: Repository root whose error ledger holds the incident.
+    cause: The cause the enumeration met no more.
+  """
+  # limit: one journal read per cause on every enumeration, bounded by the journal's retention window; keep an index
+  # of open incidents if the enumeration rate ever makes those reads show
+  error_ledger.resolve_if_open(
+    Path(repo), _incident_key(repo, cause), resolution = IncidentResolution.AUTO_RECOVERED,
+    kind = IncidentKind.DAEMON_ERROR, actor = IncidentActor.DAEMON,
+  )
+
+
+def find_holder(port: int, registry: list[dict] | None = None, *, repo: Path) -> dict | None:
   """
   Best-effort identification of the process currently listening on a TCP port.
 
@@ -311,6 +409,7 @@ def find_holder(port: int, registry: list[dict] | None = None) -> dict | None:
   Args:
     port: TCP port to inspect.
     registry: Optional pre-computed `enumerate_local_daemons()` result; computed when omitted.
+    repo: Root of the asking repository, whose error ledger receives the units skipped while `registry` is computed.
 
   Returns:
     A dict with the `HolderKey` keys (`repo_root` present only when the port belongs to a
@@ -360,7 +459,7 @@ def find_holder(port: int, registry: list[dict] | None = None) -> dict | None:
     return None
   # waiver: fallback command name for a listener lsof could not name
   holder: dict = { HolderKey.PID: pid, HolderKey.COMMAND: command or "unknown" }
-  registry = registry if registry is not None else enumerate_local_daemons()
+  registry = registry if registry is not None else enumerate_local_daemons(repo = repo)
   for row in registry:
     if row[RegistryRow.METRICS_ENABLED] and row[RegistryRow.PORT] == port:
       holder[HolderKey.REPO_ROOT] = row[RegistryRow.REPO_ROOT]
@@ -368,7 +467,7 @@ def find_holder(port: int, registry: list[dict] | None = None) -> dict | None:
   return holder
 
 
-def write_scrape_targets_file(out: Path | None = None, registry: list[dict] | None = None) -> dict:
+def write_scrape_targets_file(out: Path | None = None, registry: list[dict] | None = None, *, repo: Path) -> dict:
   """
   Write the Prometheus file_sd scrape-targets file covering every metrics-enabled daemon.
 
@@ -385,6 +484,7 @@ def write_scrape_targets_file(out: Path | None = None, registry: list[dict] | No
   Args:
     out: Optional output path; defaults to `scrape_targets_path()`.
     registry: Optional pre-computed `enumerate_local_daemons()` result; computed when omitted.
+    repo: Root of the asking repository, whose error ledger receives the units skipped while `registry` is computed.
 
   Returns:
     A dict with `path` (the written file), `count` (number of targets), and `targets`
@@ -410,7 +510,7 @@ def write_scrape_targets_file(out: Path | None = None, registry: list[dict] | No
   # bound to one specific address is not reachable on loopback, so it is named by exactly the
   # address the operator configured, whatever that address is.
 
-  registry = registry if registry is not None else enumerate_local_daemons()
+  registry = registry if registry is not None else enumerate_local_daemons(repo = repo)
   targets = []
   for row in registry:
     # daemons without metrics contribute no scrape target

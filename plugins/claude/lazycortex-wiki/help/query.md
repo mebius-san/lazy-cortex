@@ -1,7 +1,7 @@
 ---
 chapter_type: block
-summary: Associative Q&A over the wiki graph — /lazy-wiki.query runs in dispatcher mode (seeker + gatherer subagents) when the Agent tool is available, and agentless mode otherwise.
-last_regen: 2026-12-18
+summary: "Associative Q&A over the wiki graph — /lazy-wiki.query runs in dispatcher mode (seeker + gatherer subagents) when the Agent tool is available, and agentless mode otherwise."
+last_regen: 2026-12-22
 diagram_spec:
   anchor: "How the query pipeline works"
   request: "Sequence diagram showing /lazy-wiki.query dispatching one seeker per scope in parallel to read topics.md and return entry points, then dispatching a single gatherer to traverse See-also links depth-first and return a synthesised answer block back to the skill, which presents the answer and entry-point seed to the user."
@@ -15,6 +15,14 @@ surface_sha: 261313674b82bd2d47d8fb75fbca6ec62bf029f874f7ba1a2983b5e6071691e1
 # Wiki query
 
 Asking a question about your codebase or documentation through `/lazy-wiki.query` gives you a synthesised, citation-backed answer sourced from the wiki graph — without loading the full topic catalog or every traversed document into your conversation. The skill runs in one of two modes, chosen automatically by whether the executing agent has the `Agent` tool: **dispatcher mode**, where a `lazy-wiki.seeker` picks entry points per scope and a `lazy-wiki.gatherer` traverses from them, keeping the large topic catalog and traversed node bodies in their own isolated contexts; and **agentless mode**, where the same lookup happens directly in the executing agent's own context because there is no subagent to hand it off to. Either way, you get back a grounded answer plus the entry points it started from, written in your project's configured language.
+
+## What's in this block
+
+- **`/lazy-wiki.query`** is the one entry point you call. It reads your wiki scopes, resolves the answer language, decides between dispatcher and agentless mode, validates what the seekers return, and presents the final answer together with the entry points it started from. It announces its four steps as a ledger so a skipped step is visible.
+- **`lazy-wiki.seeker`** is the scope-level pick-list agent. One runs per configured scope, reads only that scope's `topics.md`, and returns a short ranked list of entry points (around eight at most) with a gloss and a one-line reason for each. It never opens node files or answers the question, and it may legitimately return nothing.
+- **`lazy-wiki.gatherer`** is the traversal-and-synthesis agent. A single one runs per query, starts from the validated entry points, follows glossed See-also links (and backlinks when needed), and returns a grounded answer with a sources list. It is read-only and writes nothing.
+
+You only ever call the skill. The two agents are dispatched by it and are never run by hand.
 
 ## When you'd use this
 

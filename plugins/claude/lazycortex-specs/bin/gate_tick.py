@@ -203,6 +203,9 @@ _LANDING_REASON_KEY = "reason"
 # Prefix of the error-ledger incident a refused landing opens, completed with `<expert>/<job_id>`.
 _LANDING_INCIDENT_PREFIX = "landing-refused:"
 
+# Prefix of the error-ledger incident a coherence apply that failed opens, completed with `<expert>/<job_id>`.
+_COHERENCE_INCIDENT_PREFIX = "spec-coherence-apply:"
+
 # The `coherence-apply` verb's summary key counting the conflicts it hung.
 _CONFLICTS_KEY = "conflicts"
 
@@ -237,6 +240,9 @@ _JOBS_BASE = ".experts/.jobs"
 # The finished job's response envelope inside its bundle, and the field naming how the job ended
 _RESPONSE_FILE = "response.json"
 _RESPONSE_OUTCOME = "outcome"
+# The separator of the outcome's token list, and the token by which a job reports its own failure.
+_OUTCOME_SEPARATOR = ","
+_OUTCOME_ERROR_TOKEN = "error"
 
 # Bot identity for this worker's own commits (job-marker application + History line).
 _PROMOTE_AUTHOR_NAME = "lazy-spec.gate-tick"
@@ -582,6 +588,8 @@ def _apply_coherence_result(repo_root: Path, job_dir: Path, *, note: Path, line:
 
   Notes:
     - Nothing is raised: a result that is refused, unusable or fails to commit hangs nothing and records no line.
+    - A refused or failed apply is always reported on stderr; it reaches the error ledger as a warning, one incident
+      per job, only when the job's own outcome does not already carry the `error` token.
 
   Args:
     repo_root: The repository root holding the job queue.
@@ -609,14 +617,45 @@ def _apply_coherence_result(repo_root: Path, job_dir: Path, *, note: Path, line:
     )
     answer = json.loads(proc.stdout)
   except (OSError, json.JSONDecodeError) as error:
-    sys.stderr.write(f"gate-tick: coherence-apply {job_dir.name}: {error}\n")
+    _report_coherence_failure(repo_root, job_dir, f"{error}")
     return None
 
   # guard: a refused result hangs nothing, and the refusal goes where any landing failure goes
   if proc.returncode != 0 or not isinstance(answer, dict) or not isinstance(answer.get(_CONFLICTS_KEY), int):
-    sys.stderr.write(f"gate-tick: coherence-apply {job_dir.name}: {proc.stdout.strip()} {proc.stderr.strip()}\n")
+    _report_coherence_failure(repo_root, job_dir, f"{proc.stdout.strip()} {proc.stderr.strip()}")
     return None
   return answer[_CONFLICTS_KEY]
+
+
+def _report_coherence_failure(repo_root: Path, job_dir: Path, detail: str) -> None:
+  """
+  Report a coherence check whose result could not be applied, on stderr and, usually, to the error ledger.
+
+  Notes:
+    - The failure is always written to stderr; nothing is raised.
+    - The failure is recorded in the error ledger as a warning, one incident per job, only when the finished
+      job's own outcome does not carry the `error` token.
+    - A job that reported its own failure is already in the ledger as the core pump's job error, so no second
+      incident is opened for it.
+
+  Args:
+    repo_root: The repository root whose ledger records the failure.
+    job_dir: The finished coherence job's bundle directory.
+    detail: One line saying why the apply failed.
+  """
+  sys.stderr.write(f"gate-tick: coherence-apply {job_dir.name}: {detail}\n")
+
+  # guard: a job that reported its own failure is already in the ledger as the pump's job error, so a second
+  # incident under another key would only split it
+  outcome = _read_response_outcome(repo_root, job_dir.parent.name, job_dir.name) or ""
+  if _OUTCOME_ERROR_TOKEN in { token.strip() for token in outcome.split(_OUTCOME_SEPARATOR) }:
+    return
+
+  # the asset goes on past the failure, so it reaches the ledger as a warning, one incident per job
+  error_report.report_warning(
+      repo_root, cause = PluginErrorCause.COHERENCE_APPLY_FAILED,
+      incident = f"{_COHERENCE_INCIDENT_PREFIX}{job_dir.parent.name}/{job_dir.name}", detail = detail,
+  )
 
 
 def _poll_coherence_jobs(asset_note: Path, repo_root: Path, today_str: str) -> list[dict]:

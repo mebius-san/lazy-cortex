@@ -4,7 +4,7 @@ routine_protocol_candidate: true
 ---
 # Markdown: expert signals
 
-One of the parts of the core markdown protocol (`lazy-core.markdown-dispatcher-callouts`, `lazy-core.markdown-expert-signals`, `lazy-core.markdown-prose`, `lazy-core.markdown-edit-markers` with one file per marker style, and `lazy-core.markdown-registry`). This part owns the shapes a spec expert writes into its own document to signal the coordinator. Callout shape and checkbox rows are `lazy-core.markdown-dispatcher-callouts`. Who raises a signal, when, and what the coordinator does with it belong to `lazy-spec.expert-signals-protocol.md` and the spec playbooks.
+One of the parts of the core markdown protocol (`lazy-core.markdown-dispatcher-callouts`, `lazy-core.markdown-expert-signals`, `lazy-core.markdown-prose`, `lazy-core.markdown-edit-markers` with one file per marker style, and `lazy-core.markdown-registry`). This part owns the shapes a spec expert writes into its own document to signal the coordinator. Callout shape, checkbox rows and the signature that ends every callout below are `lazy-core.markdown-dispatcher-callouts` (§ Agent callout signatures); `<expert name>` in the examples is the writer's registry name. Who raises a signal, when, and what the coordinator does with it belong to `lazy-spec.expert-signals-protocol.md` and the spec playbooks.
 
 ## Decision statement shape
 
@@ -33,6 +33,8 @@ Three forms, selected by the callout's own qualifier:
 > category: bug
 > slug: csv-export-crash
 > description: Exporting more than 10k rows crashes with a stack trace in the CSV writer.
+>
+> — <expert name>
 ```
 
 ```
@@ -40,6 +42,8 @@ Three forms, selected by the callout's own qualifier:
 > category: bug
 > target: bugs/csv-export-crash
 > description: Same stack trace already tracked here — this run reproduces it again.
+>
+> — <expert name>
 ```
 
 ```
@@ -47,6 +51,8 @@ Three forms, selected by the callout's own qualifier:
 > category: bug
 > target: bugs/csv-export-crash
 > description: Regression — the crash returned after yesterday's release.
+>
+> — <expert name>
 ```
 
 Fields:
@@ -62,7 +68,7 @@ Fields:
 Rules:
 
 - **`link` and `reopen`**: bug-only; every other category uses `create`.
-- **A defect of a red test run**: the callout in a red run's entry of `test-report.md` carries `product` and ends, after the fields, with `- [ ]` task lines in a fixed order, written in the report's language and left unticked by their author: three under `create`, two under `link` / `reopen`. Their order and meaning are fixed and their wording is not; what each line means is the owners' (`lazy-spec.test-job.md`, `lazy-spec.asset-creation-playbook.md`). More than one ticked: none fires.
+- **A defect of a red test run**: the callout in a red run's entry of `test-report.md` carries `product` and, after the fields, `- [ ]` task lines in a fixed order, written in the report's language and left unticked by their author: three under `create`, two under `link` / `reopen`. Their order and meaning are fixed and their wording is not; what each line means is the owners' (`lazy-spec.test-job.md`, `lazy-spec.asset-creation-playbook.md`). More than one ticked: none fires.
 
   ```
   > [!asset-proposal] create
@@ -73,6 +79,8 @@ Rules:
   > - [ ] <first line, in the report's language>
   > - [ ] <second line, in the report's language>
   > - [ ] <third line, in the report's language>
+  >
+  > — <expert name>
   ```
 
   ```
@@ -84,6 +92,8 @@ Rules:
   > description: Same stack trace already tracked here — this run reproduces it again.
   > - [ ] <first line, in the report's language>
   > - [ ] <second line, in the report's language>
+  >
+  > — <expert name>
   ```
 
 - **After materialization**: the coordinator replaces the callout in place with a `[[<path>|<display>]]` wikilink to the resulting (or linked, or reopened) asset.
@@ -96,6 +106,8 @@ An expert's own question is a different signal from the spec coordinator's `[!qu
 > [!question] Should CSV export cap at 10k rows or stream past it? #review/question
 > - [ ] Cap at 10k, return a truncation notice
 > - [ ] Stream unbounded, accept the memory cost
+>
+> — <expert name>
 ```
 
 - **Place**: inside the document the expert is writing — never on a folder-note, never in a sibling doc.
@@ -108,12 +120,14 @@ An expert's own question is a different signal from the spec coordinator's `[!qu
 > [!decision-candidate] Used a streaming CSV writer for the full export.
 > - [ ] accept
 > - [ ] reject — I will decide otherwise (my decision in prose below)
+>
+> — <expert name>
 
 Buffering the whole export in memory would also work, at the cost of memory growing with the export size.
 ```
 
 - **Thesis**: names only the call taken ("used X"); how it differs from the alternative goes in prose under the callout, for the operator, and is never carried into a `[!decision]`.
-- **Accept / reject pair**: the two checkboxes are mandatory, in this shape, with no explanation and no `★`.
+- **Accept / reject pair**: the two checkboxes are mandatory, in this shape, with no explanation and no `★`; the signature follows them.
 - **A reject with prose under the callout**: the prose is the operator's own decision, handed to the writer.
 - **Ready**: an unanswered candidate blocks the document's Ready state exactly as an unanswered `[!question]` does.
 - **Removal**: the landing step drops a ticked candidate the writer left behind, and the finalize step refuses a document that still carries one, ticked or not. The callout never survives into an approved document.

@@ -139,6 +139,14 @@ The header line opens the block; the lines below it are its text. Both shapes ar
 - A block sits above the construct it describes: the next element, template block or CSS rule after it. One blank line separates the block from that construct, which then opens with its own purpose comment. The separation is checked by `marker-clause`; whether the next construct is the one described is judged in review.
 - A block inside a `{% macro %}` describes the whole macro.
 
+## Inline code (`comment-markup`)
+
+Inline code references in comments and knowledge blocks are wrapped in a single backtick, never the double-backtick pair reStructuredText uses. A run of exactly two backticks in a comment is the wrong flavour, while a full triple-backtick fence is a different construct and is allowed. The rule holds for every comment syntax; visible text and attribute values are content the page shows and are not judged.
+
+## Spec paths (`spec-link`)
+
+A comment never points at a spec file by its path (`docs/specs/<name>-design.md`). A spec is renamed, split or deleted while the path in the markup stays, and the pointer carries the history of a decision into the markup instead of the rule itself: state the rule. A `Decision:` marker's `<path>#D-NNN` token is the one allowed link, because it names a decision record. The check is on only when the `hcf` setting `spec_link_paths`, printed by `"${LAZYCORTEX_PYTHON:-python3}" <html-cli> config-get hcf --key spec_link_paths`, names the project's spec directories; `<html-cli>` is the plugin's `bin/lazycortex-html` file under the root `"${LAZYCORTEX_PYTHON:-python3}" cli/cortex/lazy_html_locator.py root lazycortex-html` prints.
+
 ## Language (`language`)
 
 Comments are English, whatever language the page shows and whatever language the project's documents use. The generated documentation is translated from the blocks; the source stays English.

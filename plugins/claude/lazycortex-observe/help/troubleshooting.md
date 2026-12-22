@@ -1,7 +1,7 @@
 ---
 chapter_type: troubleshooting
 summary: Common failure modes across lazycortex-observe install, uninstall, and audit — symptoms, likely causes, and fixes.
-last_regen: 2026-12-06
+last_regen: 2026-12-22
 diagram_spec:
   anchor: "Diagnostic flowchart"
   request: "Decision tree rooted at the operator's situation: top-level branch on whether the shipper is installed at all (answer file present?); if not-installed, branch further on whether the Step 0 pre-flight found an already-covered host (routes to --integrate-only or --force-standalone guidance) versus a genuinely clear host (routes to plain install); if installed, branch on whether the host runs in integrate mode (scrape-targets file present and current vs missing/stale) or standalone mode — standalone then branches on whether the service is active, whether local /metrics is reachable, whether agent self-metrics show successful remote_write (token vs observer-reachability vs WAL-recovery sub-branches), and whether WAL is oversized. Separate top-level branch for uninstall failures (launchctl error 5 vs systemctl unit-not-found). Each leaf cites the troubleshooting entry that resolves it."
@@ -10,18 +10,18 @@ source_skills:
   - lazy-observe.install
   - lazy-observe.uninstall
   - lazy-observe.audit
-source_sha: a3a858a536b82e40462fd1e23d64406f23ef511a
-surface_sha: 33ec12665867cb2b6ad6e6ccef691f8160c1c04c721a1b73c02bd2c559ee6f73
+source_sha: 198142679f21325742a45f8a74b8c9fa6bd9b9be
+surface_sha: 72321abca5803d4c47d3fc88dc57d738e867b4759ee72b7d931b6ddf4f469a1a
 ---
 # Troubleshooting
 
-## Install stops immediately: "collection is already covered on this host"
+## Install skips the shipper steps: "collection is already covered on this host"
 
-**Symptom**: `/lazy-observe.install` prints a list of detected signals — specifically an already-installed lazycortex-observe service unit — and aborts without asking a single question, without running with `--force-standalone`.
+**Symptom**: `/lazy-observe.install` prints a list of detected signals — specifically an already-installed lazycortex-observe service unit — and asks no questions. It marks the shipper steps (0.5 through 10) `skipped-already-covered`, leaves the running shipper untouched, and carries on to Step 10.5 and Step 10.6, which provision the Grafana dashboards and alert rules. It does not stop at the pre-flight.
 
-**Likely cause**: The Step 0 pre-flight found lazycortex-observe's own shipper unit already registered on this host. Registering a second copy under the same launchctl label / unit name would fail, so the skill refuses by default. This abort is now specific to our own already-installed shipper — a foreign collector (Prometheus, otelcol, Alloy, or grafana-agent already scraping this host, with no lazycortex-observe unit of its own) no longer triggers this abort; see the next entry.
+**Likely cause**: The Step 0 pre-flight found lazycortex-observe's own shipper unit already registered on this host. Registering a second copy under the same launchctl label / unit name would fail, and touching a working shipper gains nothing, so the skill leaves it alone by default. The Grafana steps still run so that a plugin update reaches your dashboards and alert rules. This only happens for our own already-installed shipper — a foreign collector (Prometheus, otelcol, Alloy, or grafana-agent already scraping this host, with no lazycortex-observe unit of its own) switches the run into integrate mode instead; see the next entry.
 
-**Fix**: This is the intended behavior on a host that already runs the shipper — don't fight it. If you genuinely want to re-render the shipper anyway (for example after editing a template), re-run `/lazy-observe.install --force-standalone`.
+**Fix**: Nothing to fix — this is the intended behavior on a host that already runs the shipper. Check the Step 10.5 and Step 10.6 lines in the report to confirm the dashboards and alert rules were provisioned (or skipped for a reason covered in the entries below). If you genuinely want to re-render the shipper anyway (for example after editing a template), re-run `/lazy-observe.install --force-standalone`.
 
 ---
 

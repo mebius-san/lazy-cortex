@@ -67,6 +67,8 @@ CHECK_BLOCK_COMMENT = "block-comment"
 CHECK_COMMENT_PLACEMENT = "comment-placement"
 CHECK_MARKER_CLAUSE = "marker-clause"
 CHECK_LANGUAGE = "language"
+CHECK_SPEC_LINK = "spec-link"
+CHECK_COMMENT_MARKUP = "comment-markup"
 
 # The checks a waiver comment silences; every other check has no legitimate exception.
 WAIVABLE_CHECKS = frozenset({ CHECK_DUPLICATE_KEY, CHECK_TRAILING_COMMA, CHECK_LANGUAGE })
@@ -118,6 +120,19 @@ _LIMIT_HEAD = "limit:"
 _DECISION_HEAD = "Decision:"
 _DECISION_DASH_RE = re.compile(r"—|\s-(?:\s|$)")
 
+# A path to a `.md` file in prose, optionally followed by a decision-record suffix `#D-NNN`; the group holding the
+# path and the group holding the suffix, when there is one.
+_SPEC_PATH_RE = re.compile(r"(?<![\w./-])((?:\./)?[\w.-]+(?:/[\w.-]+)*\.md)(?![\w/-])(#D-\d+)?")
+_SPEC_PATH_GROUP = 1
+_SPEC_RECORD_GROUP = 2
+
+# The leading `./` a spec path and a spec directory may be written with, and the separator a directory ends with.
+_DOT_SLASH = "./"
+_SLASH = "/"
+
+# A run of exactly two backticks: the inline-code flavour of reStructuredText, never a fence of three.
+_DOUBLE_BACKTICK_RE = re.compile(r"(?<!\x60)\x60\x60(?!\x60)")
+
 # What a finding of the language check calls a comment.
 _KIND_COMMENT = "comment"
 
@@ -158,6 +173,7 @@ _MSG_LIMIT_SHAPE = "`limit:` has no comma between the ceiling and the upgrade pa
 _MSG_DECISION_SHAPE = "`Decision:` has no dash between the choice and the reason"
 _MSG_DOMAIN_UNFILED = "`Domain(unfiled):` block: its group is not in the domain-groups dictionary yet"
 _MSG_DOMAIN_TITLE = "the first text line of a `Domain(…):` block is not a `# Title`"
+_MSG_COMMENT_MARKUP = "double backticks in a comment: use single backticks for inline code"
 
 
 # ----------------------------------------------------------------------------------------
@@ -783,6 +799,8 @@ class CommentChecker(_BaseChecker):
     self._check_placements(spans)
     self._check_languages(spans)
     self._check_markers(spans)
+    self._check_markup(spans)
+    self._check_spec_links(spans)
 
   def _check_block_comments(self, spans: list[tuple[int, int]]) -> None:
     """
@@ -873,6 +891,78 @@ class CommentChecker(_BaseChecker):
       for shift, part in enumerate(self._source.text[start:end].split(_NEWLINE)):
         if (foreign := self._settings.find_foreign_letter(part)) is not None:
           self._log.add(first_line + shift, CHECK_LANGUAGE, self._format_foreign(_KIND_COMMENT, foreign))
+
+  def _check_markup(self, spans: list[tuple[int, int]]) -> None:
+    """
+    Check that no comment line holds a run of exactly two backticks.
+
+    Args:
+      spans: Start and end offsets of the comments of the file.
+    """
+
+    # Domain(datatool.marker-grammar):
+    # # Single-backtick inline code in comments
+    # Inline code in a comment is wrapped in a single backtick, never in the pair of backticks that
+    # reStructuredText uses for the same purpose. A run of exactly two backticks on a comment line is a
+    # finding on that line, in every comment syntax of the data formats; a fence of three backticks is a
+    # different construct and is allowed. Keys and string values are data, not prose, and are never read,
+    # since a value may legitimately hold two backticks. No waiver silences the finding.
+
+    # each line of each comment, judged on its own so the finding names its line
+    for start, end in spans:
+      first_line = self._source.line_of(start)
+      for shift, part in enumerate(self._source.text[start:end].split(_NEWLINE)):
+        if _DOUBLE_BACKTICK_RE.search(part) is not None:
+          self._log.add(first_line + shift, CHECK_COMMENT_MARKUP, _MSG_COMMENT_MARKUP)
+
+  def _check_spec_links(self, spans: list[tuple[int, int]]) -> None:
+    """
+    Check that no comment points at a spec file by its path.
+
+    Args:
+      spans: Start and end offsets of the comments of the file.
+    """
+
+    # Domain(datatool.marker-grammar):
+    # # Spec paths in comments
+    # A comment states a rule itself and never points at the spec file that holds it, because a path to a
+    # spec goes stale the moment the spec is moved or renamed. The check is off until the project lists its
+    # spec directories. A path is a spec path only when it names a markdown file and a listed directory is
+    # the whole start of it, with or without a trailing slash and ignoring a leading `./`: a directory that
+    # appears in the middle of a path, or whose name only begins like a listed one, does not count. Whether
+    # the file exists is irrelevant, since the fault is the pointer. The one pointer allowed is a path
+    # followed by `#D-NNN`, which links a recorded decision, and only on the line of a decision marker
+    # comment; on any other comment line it is a finding like any other spec path. Every comment syntax of
+    # the data formats is read; keys and string values are data and are never read. One finding is reported
+    # per path, on the line that carries it, and no waiver silences it.
+
+    # the listed directories, each with exactly one trailing slash; none listed turns the check off
+    directories = [
+      stripped + _SLASH for entry in self._settings.spec_link_paths
+      if (stripped := entry.strip().removeprefix(_DOT_SLASH).rstrip(_SLASH))
+    ]
+
+    # guard: no spec directory is configured, so the check is off
+    if not directories:
+      return
+
+    # each line of each comment, with its content when the comment stands on lines of its own
+    for start, end in spans:
+      first_line = self._source.line_of(start)
+      contents = self._source.comments.read_lines(start, end)
+      for shift, part in enumerate(self._source.text[start:end].split(_NEWLINE)):
+        line = first_line + shift
+        is_decision = contents.get(line, "").startswith(_DECISION_HEAD)
+
+        # each path the line names; a decision-record token on a decision line is the one allowed link
+        for match in _SPEC_PATH_RE.finditer(part):
+          path = match.group(_SPEC_PATH_GROUP).removeprefix(_DOT_SLASH)
+          if is_decision and match.group(_SPEC_RECORD_GROUP):
+            continue
+          if any(path.startswith(directory) for directory in directories):
+            self._log.add(line, CHECK_SPEC_LINK,
+                          f"comment points at the spec file `{path}`: a spec path goes stale when the spec moves; "
+                          "state the rule itself")
 
   def _check_markers(self, spans: list[tuple[int, int]]) -> None:
     """
@@ -1190,7 +1280,8 @@ class SourceChecker:
     # Domain(datatool.lint-pipeline):
     # # Which files get the comment checks
     # The comment rules — the purpose comment of a block, the place of a comment, the clause and the
-    # separation of a marker, and the language of a comment — apply to the formats that have comments:
+    # separation of a marker, the language of a comment, spec paths and double backticks in a comment —
+    # apply to the formats that have comments:
     # YAML, TOML, JSONC and JSON5. JSON and JSON Lines have no comments and get none of them, and neither
     # does a file that does not parse or a YAML file the checker's own reading cannot follow.
 
@@ -1204,8 +1295,8 @@ class SourceChecker:
     # a repeated key, a trailing comma and the language of a comment. Every finding of the external linter
     # can be waived too. The rules of form have no exception and ignore waivers: indentation, line length,
     # blank lines, whitespace, the layout of JSON and of TOML, the purpose comment of a block, the place of
-    # a comment, the clause and the separation of a marker, a tool directive, and a file that does not
-    # parse.
+    # a comment, the clause and the separation of a marker, a spec path and double backticks in a comment,
+    # a tool directive, and a file that does not parse.
 
     # a waiver silences only the checks that have a legitimate exception
     waivers = WaiverMap(self._source)

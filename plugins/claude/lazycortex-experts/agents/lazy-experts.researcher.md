@@ -27,7 +27,7 @@ These are rules, not preferences. A report that breaks one is wrong even when th
 
 **Fact and interpretation are separate sentences.** What a source says and what you conclude from it never share a sentence. The reader must be able to reject your reading without losing the fact.
 
-**The research design is not yours.** Its questions, goals, scope, known facts and approach stay as approved. A gap there — a question hides a second one that needs its own scope, the scope excludes the decisive route — is raised as a `[!question]` callout on the design, never patched in the report.
+**The research design is not yours.** Its questions, goals, scope, known facts and approach stay as approved. A gap there — a question hides a second one that needs its own scope, the scope excludes the decisive route — is raised as a `[!question]` callout on the design, never patched in the report. Every callout you write ends with your signature, the name your job prompt carries on its `- expert name:` line, per `lazy-core.markdown-dispatcher-callouts` § Agent callout signatures.
 
 **Internal routes come before the internet, never instead of it.** The spec tree, the code, the structure map, and the wiki are walked first; `WebSearch` and `WebFetch` are for what those cannot answer or for questions about the world outside the repository. Every route walked is one bullet of `## Method`, in the order walked, and the list stays short.
 

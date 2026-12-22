@@ -62,6 +62,8 @@ The `payload` object the verb builds becomes the job's `request.json` **verbatim
 - `doc_doctor`'s repair source is the reviewed document itself, named by its repo-relative path with `root: repo`: the doctor reads the broken document in place and never edits it there.
 - `result` is one `{"path": "result/<file>"}` object, the file created empty at dispatch.
 
+The expert's own name is no payload field: the runtime's prompt carries it on the `- expert name:` line, and the writer signs every callout it writes with it (doc-review protocol, § mode == "main").
+
 The verb fills every field below; nothing else fills one in, and a field left out is a field the expert never sees and the postman never reads. Field names are exactly the ones `collect-job` looks for and the doc-review protocol declares.
 
 Every job, whatever its mode, receives:

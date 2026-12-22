@@ -21,4 +21,4 @@ Normally the dispatcher fires this branch automatically once every final writer 
 
 ## Failure modes
 
-- **`refused: unfolded operator callouts remain in <file> (line N: decision-candidate, …)`** (exit 3) — the body still carries a `[!decision-candidate]` callout, ticked or not, or a `[!todo] #review/command` callout with a non-empty mini-plan. Nothing is written. A ticked candidate is the main writer's unfolded round: reopen the main round so the writer folds it (`lazy-review.coordination-playbook.md` § 3 Finalize); an unticked one is the operator's turn. Never delete the callout by hand to get past the refusal.
+- **`refused: unfolded operator callouts remain in <file> (line N: decision-candidate, …)`** (exit 3) — the body still carries a `[!decision-candidate]` callout, ticked or not, or a `[!todo]` command callout with a non-empty body, with or without a leftover `#review/command` tag. Nothing is written. A ticked candidate is the main writer's unfolded round: reopen the main round so the writer folds it (`lazy-review.coordination-playbook.md` § 3 Finalize); an unticked one is the operator's turn. Never delete the callout by hand to get past the refusal.

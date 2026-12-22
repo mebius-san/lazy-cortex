@@ -41,7 +41,7 @@ Output the block below verbatim to the user. Do not summarize, rephrase, or add 
 - `lazy-routine.register` — register a named routine in `lazy-core.runtime`; used by plugin install skills.
 - `lazy-routine.unregister` — remove a named routine from `lazy-core.runtime`; protects the built-in `lazy-expert.pump`.
 - `lazy-runtime.preflight` — validate that every routine-dispatched expert is launchable: static config checks plus a trivial-prompt launch probe that catches hanging or auth-blocked MCP servers, then proposes and applies confirmed fixes.
-- `lazy-runtime.recover` — restart a daemon that stopped scheduling: branches on the halt reason (dirty tree, remote sync, bad routine config, closed rate-limit window), then atomically clears the halt.
+- `lazy-runtime.recover` — restart a daemon that stopped scheduling: branches on the halt reason (dirty tree, remote sync, bad routine config, provider refusal or outage pause), then atomically clears the halt.
 - `lazy-runtime.tick` — manual daemon iteration on a checkout whose daemon is stopped: due routines in order, one named routine, or `--drain` until the queues are empty; commits like the daemon, defers the push.
 
 **Commands** (invoke as `/<name>`):

@@ -1640,13 +1640,14 @@ def _cmd_runtime_tick(repo: Path, argv: list[str]) -> int:
       break
 
     # a raised rate-limit flag blocks every dispatch the next pass would make
-    if rate_limit_flag.is_raised():
+    if rate_limit_flag.is_raised(repo = repo):
       stopped = _Token.STOP_RATE_LIMITED
       break
 
     # the drain is complete once no routine is due and the queue is empty
     last_run = load_last_run()
-    if not due_routines(time.time(), registry, last_run, system_stuck = False) and count_ready_jobs() == 0:
+    if (not due_routines(time.time(), registry, last_run, repo_root = repo, system_stuck = False)
+        and count_ready_jobs() == 0):
       break
 
     # nothing advanced and nothing drained — whatever is left cannot be drained by
@@ -1925,7 +1926,7 @@ def _cmd_daemon_list(argv: list[str]) -> int:
   parser.parse_args(argv)
 
   # list the installed daemons
-  print(json.dumps({ _Field.DAEMONS: enumerate_local_daemons() }, ensure_ascii = False))
+  print(json.dumps({ _Field.DAEMONS: enumerate_local_daemons(repo = query_repo_root()) }, ensure_ascii = False))
   return 0
 
 
@@ -1981,7 +1982,8 @@ def _cmd_metrics_scrape_file(argv: list[str]) -> int:
   args = parser.parse_args(argv)
 
   # write the file at the override, else at its default location
-  print(json.dumps(write_scrape_targets_file(Path(args.out) if args.out else None), ensure_ascii = False))
+  print(json.dumps(write_scrape_targets_file(Path(args.out) if args.out else None, repo = query_repo_root()),
+                   ensure_ascii = False))
   return 0
 
 

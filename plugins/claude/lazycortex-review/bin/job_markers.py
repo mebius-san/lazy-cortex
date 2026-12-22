@@ -18,6 +18,7 @@ POSIX path:
         "verdict":         "sufficient" | "new-plan" | null,
         "retried_sha":     "<commit sha>" | null,
         "dispatch_sha":    "<commit sha>" | null,
+        "stall_sha":       "<commit sha>" | null,
         "source_sections": "<section id> <section id> ..." | null
       }
     }
@@ -72,7 +73,7 @@ from errors import MarkerStoreCorruptError  # noqa: E402  # pylint: disable=impo
 _FIELDS = (
     JobMarker.COORDINATOR_JOB, JobMarker.ACTIVE_JOB, JobMarker.PENDING_WAKE,
     JobMarker.LAST_SEEN_SHA, JobMarker.VERDICT, JobMarker.RETRIED_SHA, JobMarker.DISPATCH_SHA,
-    JobMarker.SOURCE_SECTIONS,
+    JobMarker.SOURCE_SECTIONS, JobMarker.STALL_SHA,
 )
 
 # The verdict fields of one review cycle, dropped together when the cycle ends or a new one opens.

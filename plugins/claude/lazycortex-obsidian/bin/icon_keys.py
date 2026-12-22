@@ -409,3 +409,47 @@ class ResolveStage:
   SIBLING = "sibling"
   # Claude Code's install registry, for the plugins no dev root covers
   INSTALLED = "installed"
+
+
+# ----------------------------------------------------------------------------------------
+class PluginErrorCause:
+  """
+  The stable causes the iconize worker reports its in-band failures to the core error ledger under.
+
+  Attributes:
+    ICON_MAP_UNUSABLE: The icon-map could not be loaded, so the run stayed inert.
+    ICON_REGISTRY_UNUSABLE: A plugin-shipped icon registry was dropped, so its rules did not act.
+    ICON_CALLBACK_FAILED: A matcher's external callback failed to answer, so its rule judged without it.
+    SYNC_PATH_REJECTED: A path handed to the repaint was not vault-relative, so it was skipped.
+  """
+
+  # The icon-map could not be loaded, so the run stayed inert.
+  ICON_MAP_UNUSABLE = "icon-map-unusable"
+  # A plugin-shipped icon registry was dropped, so its rules did not act.
+  ICON_REGISTRY_UNUSABLE = "icon-registry-unusable"
+  # A matcher's external callback failed to answer, so its rule judged without it.
+  ICON_CALLBACK_FAILED = "icon-callback-failed"
+  # A path handed to the repaint was not vault-relative, so it was skipped.
+  SYNC_PATH_REJECTED = "sync-path-rejected"
+
+
+# ----------------------------------------------------------------------------------------
+class IncidentKey:
+  """
+  The stable incident keys, or key prefixes, the iconize worker reports its failures under.
+
+  Attributes:
+    ICON_MAP: The incident of an icon-map that could not be loaded.
+    REGISTRY_PREFIX: The prefix of a dropped registry's incident, completed by the registry's file name.
+    CALLBACK_PREFIX: The prefix of a failed callback's incident, completed by the callback's id.
+    SYNC_PATHS_REJECTED: The incident of a repaint that skipped a path it could not accept.
+  """
+
+  # The incident of an icon-map that could not be loaded.
+  ICON_MAP = "iconize:icon-map"
+  # The prefix of a dropped registry's incident, completed by the registry's file name.
+  REGISTRY_PREFIX = "iconize-registry:"
+  # The prefix of a failed callback's incident, completed by the callback's id.
+  CALLBACK_PREFIX = "iconize-callback:"
+  # The incident of a repaint that skipped a path it could not accept.
+  SYNC_PATHS_REJECTED = "iconize:sync-paths-rejected"

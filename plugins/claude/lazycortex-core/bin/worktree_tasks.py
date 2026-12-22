@@ -22,7 +22,7 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 import error_ledger  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 from constants import (  # pylint: disable=import-error
-  IncidentActor, IncidentKey, IncidentKind, IncidentPhase, IncidentSeverity,
+  IncidentActor, IncidentKey, IncidentKind, IncidentPhase, IncidentResolution, IncidentSeverity, IncidentState,
 )
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 from lazy_install_phases import ensure_self_ignoring_dir  # pylint: disable=import-error
@@ -147,6 +147,8 @@ class WorktreeTaskManager:
   so no live worktree exists while that collection runs.
   """
 
+  # The incident-key prefix of a locked worktree the sweep left in place, followed by `<repo>/<directory>`.
+  _SWEEP_LOCKED_PREFIX = "worktree:sweep-locked/"
   # The gitignored settings files of a checkout, copied into a worktree because git does not track them.
   _LOCAL_CONFIG = ( ".claude/settings.local.json", ".claude/lazy.settings.local.json" )
   # The failure a recording step returns when git could not list the worktree's untracked paths.
@@ -1654,6 +1656,8 @@ class WorktreeTaskManager:
       - A directory that git refuses to remove and does not know as a worktree is deleted
         by the sweep itself, but only when git could list the worktrees.
       - Writes one incident to the error ledger for each locked worktree left in place.
+      - Closes, as `gone`, every open locked-worktree incident whose directory is no longer under the worktree
+        root, also when the root is absent and also when the sweep then raises for undeletable directories.
 
     Returns:
       The paths of the directories that were removed.
@@ -1688,8 +1692,9 @@ class WorktreeTaskManager:
     self._git("worktree", "prune")
     removed: list[str] = []
 
-    # guard: worktree root absent — nothing to sweep
+    # guard: worktree root absent — nothing to sweep, and no locked leftover is there any more
     if not self._root.is_dir():
+      self._close_gone_locked_leftovers()
       return removed
 
     # the worktrees git knows, read once, tell a refused worktree from a directory that never was one
@@ -1740,6 +1745,9 @@ class WorktreeTaskManager:
         continue
       removed.append(str(child))
 
+    # a locked worktree that is no longer there closes its incident, whatever else the walk met
+    self._close_gone_locked_leftovers()
+
     # guard: every directory the sweep could not delete is reported at once, after the walk is complete
     if failures:
       raise OSError("worktree sweep could not remove: " + "; ".join(failures))
@@ -1775,6 +1783,30 @@ class WorktreeTaskManager:
         locked.add(current)
     return registered, locked
 
+  def _close_gone_locked_leftovers(self) -> None:
+    """
+    Close the incident of every locked worktree that is no longer under the worktree root.
+
+    Notes:
+      - Closes each such open incident of this repository as `gone`; an incident whose directory is still under the
+        root, or that is not open, is left as it is.
+    """
+
+    # Domain(runtime.incidents):
+    # # A locked leftover's incident closes with the directory
+    # A locked worktree the sweep leaves in place is reported once, and the incident stays open while the
+    # directory is there. Once the directory is gone, unlocked and swept or removed by hand, the incident closes.
+
+    prefix = f"{self._SWEEP_LOCKED_PREFIX}{self._repo.name}/"
+    for row in error_ledger.read_incidents(self._repo, state = IncidentState.OPEN):
+      key = str(row.get(IncidentKey.INCIDENT) or "")
+
+      # guard: only a locked-leftover incident whose directory has left the root
+      if not key.startswith(prefix) or (self._root / key[len(prefix):]).exists():
+        continue
+      error_ledger.resolve(self._repo, key, resolution = IncidentResolution.GONE,
+                           kind = IncidentKind.WORKTREE_TASK_ERROR, actor = IncidentActor.DAEMON)
+
   def _record_locked_leftover(self, worktree: Path) -> None:
     """
     Record in the error ledger that a locked worktree was left under the worktree root.
@@ -1788,7 +1820,7 @@ class WorktreeTaskManager:
     """
     # one incident per locked directory, so each one is seen and resolved on its own
     error_ledger.record(self._repo, {
-      IncidentKey.INCIDENT: f"worktree:sweep-locked/{self._repo.name}/{worktree.name}",
+      IncidentKey.INCIDENT: f"{self._SWEEP_LOCKED_PREFIX}{self._repo.name}/{worktree.name}",
       IncidentKey.PHASE: IncidentPhase.OPENED,
       IncidentKey.KIND: IncidentKind.WORKTREE_TASK_ERROR, IncidentKey.SEVERITY: IncidentSeverity.ERROR,
       # waiver: error-ledger cause token, not an internal key

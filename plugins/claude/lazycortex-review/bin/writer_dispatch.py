@@ -76,6 +76,9 @@ import parser as _parser  # noqa: E402  # pylint: disable=wrong-import-position,
 import payload as _payload  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
+import review_error_report as _error_report  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
 import structure_repair as _structure_repair  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
@@ -87,7 +90,8 @@ from errors import (  # noqa: E402
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
 from keys import (  # noqa: E402  # pylint: disable=import-error,wrong-import-position
-    Bucket, JobFile, JobKey, JobMarker, JobStatus, Kind, Outcome, Phase, ReviewKey, ReviewProtocol,
+    Bucket, JobFile, JobKey, JobMarker, JobStatus, Kind, Outcome, Phase, PluginErrorCause, PluginErrorIncident,
+    ReviewKey, ReviewProtocol,
 )
 
 
@@ -1385,6 +1389,11 @@ def _read_document_head(repo: Path, file_path: Path) -> str | None:
   """
   Read the sha of the newest commit that touched the document.
 
+  Notes:
+    - A history that cannot be read yields `None`; the failure is traced on stderr and reported to the error ledger
+      as a warning incident.
+    - A history that reads closes an earlier such incident.
+
   Args:
     repo: The repository root.
     file_path: The review document.
@@ -1392,12 +1401,20 @@ def _read_document_head(repo: Path, file_path: Path) -> str | None:
   Returns:
     The sha, or `None` when the document has no commit or its history cannot be read.
   """
-  # a history git cannot give leaves the dispatch without a recorded commit, and the reason is traced
+  # a history git cannot give leaves the dispatch without a recorded commit; the reason is traced and reported to
+  # the error ledger, since the answer then lands without the check that the operator did not overtake it
+  incident = _error_report.build_incident(PluginErrorIncident.DISPATCH_COMMIT, repo, file_path)
   try:
     history = _git_ops.read_history_for_file(repo, file_path)
   except (GitOpsError, RuntimeError, OSError) as error:
-    sys.stderr.write(f"dispatch-writer: {file_path}: the document's history could not be read: {error}\n")
+    detail = f"{file_path}: the document's history could not be read: {error}"
+    sys.stderr.write(f"dispatch-writer: {detail}\n")
+    _error_report.report_marked_warning(repo, cause = PluginErrorCause.DISPATCH_COMMIT_UNREAD, incident = incident,
+                                        detail = detail)
     return None
+
+  # a history that reads again closes the incident an earlier failed read opened
+  _error_report.resolve_marked(repo, incident)
   return history[0].sha if history else None
 
 

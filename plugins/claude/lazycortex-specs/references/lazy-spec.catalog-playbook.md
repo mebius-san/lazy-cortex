@@ -104,7 +104,7 @@ On a product that owns releases the brief also shows the current release: its ve
 
 ## 8. Questions and commands
 
-Questions and one-shot commands follow the same shapes every coordinator in this plugin uses: a `[!question]` callout with `- [ ]` options is the only channel to the operator, and it must end with `> — spec.catalog-coordinator` as its own last quoted line — the ANSWER wake keys off that exact attribution. A non-empty `# Coordinator commands` section is unfolded into a numbered mini-plan in that same section, marked `✓` / `→` / `·` while it runs, and cleared when it finishes — one `note-history` line on the level note says what the command did. A command runs even on a halted level.
+Questions and one-shot commands follow the same shapes every coordinator in this plugin uses: a `[!question]` callout with `- [ ]` options is the only channel to the operator, and it must end with `> — spec.catalog-coordinator` as its own last quoted line — the ANSWER wake keys off that exact attribution. Every other callout the catalog coordinator writes ends with the same signature (`lazy-core.markdown-dispatcher-callouts` § Agent callout signatures). A non-empty `# Coordinator commands` section is unfolded into a numbered mini-plan in that same section, marked `✓` / `→` / `·` while it runs, and cleared when it finishes — one `note-history` line on the level note says what the command did. A command runs even on a halted level.
 
 When a decision does not follow unambiguously from this playbook and the rule layers below, raise a question and stop on this level. Never guess a product into existence.
 

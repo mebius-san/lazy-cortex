@@ -31,7 +31,7 @@ When a consumer dispatches an expert under one of these styles, the expert reads
 
 Concretely:
 
-- **Inserting a new tagged callout** (e.g. a fresh `[!question] … #review/question` the expert is authoring this round) — written bare. The checkboxes render live, the tag is visible to the consumer's gating predicates, the operator can tick options inside.
+- **Inserting a new tagged callout** (e.g. a fresh `[!question] … #review/question` the expert is authoring this round, signed per `lazy-core.markdown-dispatcher-callouts` § Agent callout signatures) — written bare. The checkboxes render live, the tag is visible to the consumer's gating predicates, the operator can tick options inside.
 - **Keeping an existing tagged callout** — the block stays byte-for-byte where it was. Don't touch.
 - **Retiring a tagged callout** (e.g. a resolved `[!question]` whose answer was folded into prose) — the whole block is plain-deleted. No marker, no fence. The accompanying prose change that captured the answer goes through `edit_marker_style` markers as a normal body-prose mutation.
 

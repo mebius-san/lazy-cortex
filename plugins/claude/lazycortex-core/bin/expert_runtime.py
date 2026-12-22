@@ -16,7 +16,6 @@ import json
 import os
 import signal
 import subprocess
-import sys
 import time
 import uuid
 from contextlib import contextmanager
@@ -44,7 +43,8 @@ from seeded_value import check_seeded  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 from constants import (  # pylint: disable=import-error
   BOT_EMAIL_DOMAIN, DEFAULT_TIMEOUT_SEC, JOBS_BASE, PUMP_ROUTINE, ROUTINE_PROTOCOLS_ENV, ROUTINE_PROTOCOLS_SEP,
-  HookName, IncidentActor, IncidentKey, IncidentKind, IncidentPhase, IncidentSeverity, JobCollectKey, JobConfigKey,
+  HookName, IncidentActor, IncidentKey, IncidentKind, IncidentPhase, IncidentResolution, IncidentSeverity,
+  JobCollectKey, JobConfigKey,
   JobErrorCategory, JobFile, JobInputKey, JobInputKind,
   JobIODir, JobMarker, JobRequestKey, JobResponseKey, JobStatus,
   RepoDir, RoutineKey, RuntimeFile, SettingsFile, SettingsKey, WorkspaceMode,
@@ -65,6 +65,22 @@ _PGREP_TIMEOUT_SEC = 10
 _KILL_POLL_SEC = 0.1
 # The key of a manifest entry that names its path — the same key a request and a response entry carry.
 _ENTRY_PATH = "path"
+# Incident-key prefix of a job's incident, followed by `<expert>/<job_id>`.
+_JOB_INCIDENT_PREFIX = "job:"
+# Incident-key prefix of an expert's dispatch that resolved no model, followed by the expert.
+_UNPINNED_PREFIX = "unpinned:"
+# Incident-key prefix of an expert queue folder that cannot be listed, followed by the expert.
+_QUEUE_INCIDENT_PREFIX = "queue:"
+# Cause of the incident an expert queue folder that cannot be listed opens.
+_QUEUE_UNLISTABLE_CAUSE = "queue_unlistable"
+# Incident-key prefix of an expert whose `timeout_sec` is malformed, followed by the expert.
+_EXPERT_TIMEOUT_PREFIX = "expert-timeout:"
+# Cause of the incident an expert's malformed `timeout_sec` opens.
+_EXPERT_TIMEOUT_CAUSE = "expert_timeout_invalid"
+# Incident-key prefix of a routine whose `timeout_sec` is malformed, followed by the routine.
+_ROUTINE_TIMEOUT_PREFIX = "routine-timeout:"
+# Cause of the incident a routine's malformed `timeout_sec` opens.
+_ROUTINE_TIMEOUT_CAUSE = "routine_timeout_invalid"
 
 
 class _RoutineDefaults(TypedDict):
@@ -300,25 +316,49 @@ def _parse_protocol_links(protocols: object, *, inherit: bool) -> list[dict]:
   ]
 
 
-def _list_queue(edir: Path) -> list[Path]:
+def _list_queue(repo: Path, edir: Path) -> list[Path]:
   """
   List the entries of one expert's queue folder, yielding nothing when the folder cannot be listed.
 
   Notes:
-    - A folder that cannot be listed is named on stderr.
+    - A folder that cannot be listed opens the expert's queue incident in the repository's error ledger.
+    - A folder that is listed closes that incident when it is open, reading the error journal to find out.
 
   Args:
+    repo: Absolute path to the repository that hosts the job queue.
     edir: The expert's queue folder.
 
   Returns:
     The folder's entries, or an empty list when listing it raises an OS error.
   """
-  # one expert's unlistable folder must not stop a scan that also serves the other experts
+  expert = edir.name
+  incident = f"{_QUEUE_INCIDENT_PREFIX}{expert}"
+
+  # one expert's unlistable folder must not stop a scan that also serves the other experts; the jobs it hides are
+  # a failure the ledger carries
   try:
-    return list(edir.iterdir())
+    entries = list(edir.iterdir())
   except OSError as error:
-    sys.stderr.write(f"expert queue {edir.name} cannot be listed: {type(error).__name__}: {error}\n")
+    error_ledger.record(Path(repo), {
+      IncidentKey.INCIDENT: incident,
+      IncidentKey.PHASE: IncidentPhase.OPENED,
+      IncidentKey.KIND: IncidentKind.DAEMON_ERROR,
+      IncidentKey.CAUSE: _QUEUE_UNLISTABLE_CAUSE,
+      IncidentKey.ACTOR: IncidentActor.DISPATCHER,
+      IncidentKey.SEVERITY: IncidentSeverity.ERROR,
+      IncidentKey.EXPERT: expert,
+      IncidentKey.DETAIL: f"expert queue {expert} cannot be listed: {type(error).__name__}: {error}",
+    })
     return []
+
+  # a folder listed again closes the incident an earlier failed listing opened, in this process or another
+  # limit: the check reads the whole error journal once per listed folder, bounded by its retention window; keep an
+  # index of open incidents if listing volume ever makes that read show
+  error_ledger.resolve_if_open(
+    Path(repo), incident, resolution = IncidentResolution.AUTO_RECOVERED,
+    kind = IncidentKind.DAEMON_ERROR, actor = IncidentActor.DISPATCHER, expert = expert,
+  )
+  return entries
 
 
 def _is_present(path: Path) -> bool:
@@ -696,6 +736,7 @@ def dispatch_job(repo: Path,
   Notes:
     - Records a best-effort `unpinned_model` incident on the error ledger when the model
       resolution chain yields no pin, without blocking or altering the rest of the dispatch.
+    - A dispatch whose model resolves closes the expert's open `unpinned_model` incident as `pinned`.
     - The protocol links are the dispatching routine's own protocols, read from
       the `LAZYCORTEX_ROUTINE_PROTOCOLS` environment variable, followed by whatever the
       caller passed; a caller adds to the routine's list and cannot replace it, unless it passes
@@ -1004,6 +1045,14 @@ def dispatch_job(repo: Path,
   model = expert_entry.get(JobConfigKey.MODEL) or resolve_agent_model(repo, agent_ref)
   if model is None:
     _record_unpinned_model(repo, expert, agent_ref, bundle_dir)
+  # a dispatch with a model closes the incident an earlier unpinned dispatch of the expert opened
+  # limit: the check reads the whole error journal once per pinned dispatch, bounded by its retention window; keep
+  # an index of open incidents if dispatch volume ever makes that read show
+  else:
+    error_ledger.resolve_if_open(
+      Path(repo), f"{_UNPINNED_PREFIX}{expert}", resolution = IncidentResolution.PINNED,
+      kind = IncidentKind.UNPINNED_MODEL, actor = IncidentActor.DISPATCHER, expert = expert,
+    )
 
   # config.json derived purely from settings.experts[<expert>]; pump reads
   # this at spawn time
@@ -1122,7 +1171,8 @@ def _pump_timeout_sec(repo: Path) -> int:
   Return the pump routine's own timeout, or the routine default when the routine sets none or a malformed one.
 
   Notes:
-    - Writes one line on stderr naming the routine when its `timeout_sec` is malformed.
+    - A malformed `timeout_sec` opens an incident for the routine in the error ledger of `repo`.
+    - A clean read closes that incident when it is open, reading the error journal to find out.
 
   Args:
     repo: Absolute path to the repository whose settings file is consulted.
@@ -1131,19 +1181,68 @@ def _pump_timeout_sec(repo: Path) -> int:
     The pump routine's `timeout_sec`, or `DEFAULT_TIMEOUT_SEC`.
   """
   routine = load_section(Path(repo) / SettingsFile.REL, SettingsKey.ROUTINES).get(PUMP_ROUTINE)
+  incident = f"{_ROUTINE_TIMEOUT_PREFIX}{PUMP_ROUTINE}"
 
-  # guard: no pump entry, or one without a timeout — the routine default applies
+  # guard: no pump entry, or one without a timeout — the routine default applies, and nothing is malformed any more
   if not isinstance(routine, dict) or RoutineKey.TIMEOUT_SEC not in routine:
+    _settle_timeout_incident(repo, incident)
     return DEFAULT_TIMEOUT_SEC
 
-  # a malformed routine timeout is named and replaced by the default, so no reader of the limit crashes on it
+  # a malformed routine timeout is recorded and replaced by the default, so no reader of the limit crashes on it
   try:
-    return _check_seconds(f"{SettingsKey.ROUTINES}.{PUMP_ROUTINE}.{RoutineKey.TIMEOUT_SEC}",
-                          routine[RoutineKey.TIMEOUT_SEC])
+    seconds = _check_seconds(f"{SettingsKey.ROUTINES}.{PUMP_ROUTINE}.{RoutineKey.TIMEOUT_SEC}",
+                             routine[RoutineKey.TIMEOUT_SEC])
   except SessionTimeoutConfigError as error:
-    sys.stderr.write(
-      f"[runtime] timeout of routine '{PUMP_ROUTINE}' ignored, {DEFAULT_TIMEOUT_SEC}s used: {error}\n")
+    _record_timeout_incident(repo, incident, _ROUTINE_TIMEOUT_CAUSE,
+                             f"timeout of routine '{PUMP_ROUTINE}' ignored, {DEFAULT_TIMEOUT_SEC}s used: {error}",
+                             routine = PUMP_ROUTINE)
     return DEFAULT_TIMEOUT_SEC
+
+  # a well-formed timeout closes the incident an earlier malformed one opened
+  _settle_timeout_incident(repo, incident)
+  return seconds
+
+
+def _record_timeout_incident(repo: Path, incident: str, cause: str, detail: str, **owner: str) -> None:
+  """
+  Open the incident of a session time limit in settings that is malformed and was set aside.
+
+  Args:
+    repo: Absolute path to the repository whose error ledger receives the incident.
+    incident: The incident key of the setting's owner.
+    cause: The cause of the incident.
+    detail: One line naming the setting and why it was set aside.
+    **owner: The owner field of the incident, `expert` or `routine`, with its name.
+  """
+  error_ledger.record(Path(repo), {
+    IncidentKey.INCIDENT: incident,
+    IncidentKey.PHASE: IncidentPhase.OPENED,
+    IncidentKey.KIND: IncidentKind.DAEMON_ERROR,
+    IncidentKey.CAUSE: cause,
+    IncidentKey.ACTOR: IncidentActor.DISPATCHER,
+    IncidentKey.SEVERITY: IncidentSeverity.WARN,
+    IncidentKey.DETAIL: detail,
+    **owner,
+  })
+
+
+def _settle_timeout_incident(repo: Path, incident: str) -> None:
+  """
+  Close the incident of a session time limit in settings once it reads clean again.
+
+  Notes:
+    - Reads the error journal; writes nothing when the incident is not open.
+
+  Args:
+    repo: Absolute path to the repository whose error ledger holds the incident.
+    incident: The incident key of the setting's owner.
+  """
+  # limit: one journal read per clean read of a limit, bounded by the journal's retention window; keep an index of
+  # open incidents if the read rate ever makes it show
+  error_ledger.resolve_if_open(
+    Path(repo), incident, resolution = IncidentResolution.AUTO_RECOVERED,
+    kind = IncidentKind.DAEMON_ERROR, actor = IncidentActor.DISPATCHER,
+  )
 
 
 def _check_seconds(path: str, value: object) -> int:
@@ -1200,8 +1299,8 @@ def resolve_session_timeout_sec(repo: Path, expert: str) -> int:
       `timeout_sec`, otherwise `DEFAULT_TIMEOUT_SEC`.
     - A `timeout_sec` present in the expert entry that is not a positive integer is never turned into a number: it
       raises `SessionTimeoutConfigError` naming the expert.
-    - A pump routine `timeout_sec` that is not a positive integer reads as `DEFAULT_TIMEOUT_SEC` and is named in one
-      stderr line; it never raises.
+    - A pump routine `timeout_sec` that is not a positive integer reads as `DEFAULT_TIMEOUT_SEC` and is recorded in
+      the error ledger of `repo` for that routine; a later clean read closes the incident. It never raises.
     - An expert `timeout_sec` written as an install seed counts as the value the seed carries and is checked like a
       bare one; a seed whose `value` or `seeded_from` is not a positive integer raises `SessionTimeoutConfigError`
       naming the expert and the key.
@@ -1225,8 +1324,9 @@ def resolve_session_timeout_sec(repo: Path, expert: str) -> int:
   # a number, so a malformed limit is never silently replaced by a fallback.
 
   # Contract:
-  # A pump routine `timeout_sec` that is not a positive integer MUST read as `DEFAULT_TIMEOUT_SEC` and be named
-  # in one stderr line; it NEVER raises, so the routine's limit is the only one a malformed value falls back on.
+  # A pump routine `timeout_sec` that is not a positive integer MUST read as `DEFAULT_TIMEOUT_SEC` and be recorded
+  # in the error ledger of `repo` for that routine, and a later clean read closes the incident; it NEVER raises,
+  # so the routine's limit is the only one a malformed value falls back on.
 
   # Contract:
   # An expert `timeout_sec` that is an install seed, an object with exactly the keys `value` and `seeded_from`,
@@ -1248,10 +1348,12 @@ def longest_session_timeout_sec(repo: Path) -> int:
     - The result is the largest of the pump routine's limit and every well-formed registered expert limit, so it is
       never below the pump routine's own limit and never below what `resolve_session_timeout_sec` returns for any
       expert whose `timeout_sec` is well-formed.
-    - A registered expert whose `timeout_sec` is malformed is left out of the maximum and named in one stderr line;
-      the call never raises `SessionTimeoutConfigError` for it.
+    - A registered expert whose `timeout_sec` is malformed is left out of the maximum and recorded in the error
+      ledger of `repo` for that expert; a later clean read closes the incident, and the call never raises
+      `SessionTimeoutConfigError` for it.
     - A pump routine `timeout_sec` that is not a positive integer counts as `DEFAULT_TIMEOUT_SEC` in the maximum and
-      is named in one stderr line; the call never raises `SessionTimeoutConfigError` for it.
+      is recorded in the error ledger of `repo` for that routine; a later clean read closes the incident, and the
+      call never raises `SessionTimeoutConfigError` for it.
 
   Args:
     repo: Absolute path to the repository whose settings file is consulted.
@@ -1267,27 +1369,34 @@ def longest_session_timeout_sec(repo: Path) -> int:
 
   # Contract:
   # A registered expert whose `timeout_sec` is malformed, that is not a positive integer, MUST be left out of the
-  # maximum and named in one stderr line; the call NEVER raises `SessionTimeoutConfigError` for it.
+  # maximum and recorded in the error ledger of `repo` for that expert; a later clean read closes the incident,
+  # and the call NEVER raises `SessionTimeoutConfigError` for it.
 
   # Contract:
   # A pump routine `timeout_sec` that is not a positive integer MUST count as `DEFAULT_TIMEOUT_SEC` in the maximum
-  # and be named in one stderr line; the call NEVER raises `SessionTimeoutConfigError` for it.
+  # and be recorded in the error ledger of `repo` for that routine; a later clean read closes the incident, and the
+  # call NEVER raises `SessionTimeoutConfigError` for it.
 
   # every registered expert's settings block
   experts = load_section(Path(repo) / SettingsFile.REL, SettingsKey.EXPERTS)
 
   # every registered expert's own limit, beside the limit an expert without one takes; a malformed one is left
-  # out and named on stderr, so one bad entry never stops the whole queue
+  # out and recorded in the error ledger, so one bad entry never stops the whole queue
   limits = [ _pump_timeout_sec(repo) ]
   for name, entry in experts.items():
     # guard: a non-dict entry is no expert
     if not isinstance(entry, dict):
       continue
+    incident = f"{_EXPERT_TIMEOUT_PREFIX}{name}"
     try:
       own = _check_session_timeout(name, entry)
     except SessionTimeoutConfigError as error:
-      sys.stderr.write(f"[runtime] session limit of expert '{name}' ignored: {error}\n")
+      _record_timeout_incident(repo, incident, _EXPERT_TIMEOUT_CAUSE,
+                               f"session limit of expert '{name}' ignored: {error}", expert = name)
       continue
+
+    # a well-formed or absent limit closes the incident an earlier malformed one opened
+    _settle_timeout_incident(repo, incident)
     if own is not None:
       limits.append(own)
   return max(limits)
@@ -1361,7 +1470,7 @@ def _record_unpinned_model(repo: Path, expert: str, agent_ref: str | None, jdir:
     jdir: Path to the job bundle the incident references.
   """
   error_ledger.record(Path(repo), {
-    IncidentKey.INCIDENT: f"unpinned:{expert}",
+    IncidentKey.INCIDENT: f"{_UNPINNED_PREFIX}{expert}",
     IncidentKey.PHASE: IncidentPhase.OPENED,
     IncidentKey.KIND: IncidentKind.UNPINNED_MODEL,
     # waiver: closed-set cause literal shared with the routine-error classifier, not a reusable domain key
@@ -1454,7 +1563,8 @@ def list_jobs(repo: Path, *, expert: str | None = None, status: str | None = Non
       the call raise; that expert contributes no jobs.
 
   Notes:
-    - An expert queue folder that cannot be listed is named on stderr and read as empty.
+    - An expert queue folder that cannot be listed is read as empty and opens an incident in the error ledger of
+      `repo`; a later clean listing closes it.
 
   Args:
     repo: Absolute path to the repository whose queue is enumerated.
@@ -1485,7 +1595,7 @@ def list_jobs(repo: Path, *, expert: str | None = None, status: str | None = Non
     # guard: expert filter may name a queue that has never seen a dispatch
     if not edir.exists():
       continue
-    for jdir in _list_queue(edir):
+    for jdir in _list_queue(repo, edir):
       # guard: only real bundles are queue entries
       if not is_job_bundle(jdir):
         continue
@@ -1601,6 +1711,9 @@ def cancel_job(repo: Path, expert: str, job_id: str) -> None:
   Guarantees:
     - Idempotent: calling on a non-existent or already-cancelled bundle is a no-op.
 
+  Notes:
+    - Closes the job's waiting error-ledger incident, an operator-escalated one included, as `cancelled`.
+
   Args:
     repo: Absolute path to the repository that hosts the job queue.
     expert: Expert name as registered in `lazy.settings.json[experts]`.
@@ -1620,6 +1733,8 @@ def cancel_job(repo: Path, expert: str, job_id: str) -> None:
   # CANCELLED lands before the kill so a worker outcome-path racing the signal
   # finds the terminal marker already in place
   (bundle_dir / JobMarker.CANCELLED).touch()
+
+  # the claimant that still runs the job is stopped
   pid_file = bundle_dir / JobMarker.PID
   if pid_file.exists():
     try:
@@ -1629,6 +1744,10 @@ def cancel_job(repo: Path, expert: str, job_id: str) -> None:
     if pid is not None:
       _stop_claimant(pid)
   (bundle_dir / JobMarker.READY).unlink(missing_ok = True)
+
+  # a cancelled job is never run again, so whatever incident it still has open is closed now — after the stop, so
+  # the failure its claimant records while being stopped closes too
+  close_job_incident(repo, expert, job_id, IncidentResolution.CANCELLED)
 
 
 def _stop_claimant(pid: int) -> None:
@@ -1701,6 +1820,29 @@ def _kill_group(pid: int) -> None:
     pass
 
 
+def close_job_incident(repo: Path, expert: str, job_id: str, resolution: str) -> bool:
+  """
+  Close a job's incident when it is still open or waiting for an operator.
+
+  Notes:
+    - Reads the error journal and, for a waiting incident, appends one closing event to it; a journal that cannot be
+      read raises nothing and leaves the incident as it stands.
+
+  Args:
+    repo: Absolute path to the repository that hosts the job queue.
+    expert: Expert name the job belongs to.
+    job_id: Identifier of the job.
+    resolution: The resolution the closing event records.
+
+  Returns:
+    True when a closing event was written, False when the job has no waiting incident.
+  """
+  return error_ledger.resolve_if_open(
+    Path(repo), f"{_JOB_INCIDENT_PREFIX}{expert}/{job_id}", resolution = resolution, needs_operator = True,
+    expert = expert, job_id = job_id,
+  )
+
+
 def consume_job(repo: Path, expert: str, job_id: str) -> None:
   """
   Mark a job's response as applied or explicitly discarded by its consumer.
@@ -1739,6 +1881,9 @@ def consume_job(repo: Path, expert: str, job_id: str) -> None:
       that entry after a successful publish, and rolls it back — removing the `CONSUMED` marker again —
       when the publish instead discards the tick on a rebase conflict, so the job is consumed anew on a
       later tick.
+    - When the job ended in a failure for good — finished with a failed response, or marked dead — its waiting
+      error-ledger incident, an operator-escalated one included, is closed as `consumed`; a job that succeeded keeps
+      any incident it carries.
 
   Args:
     repo: Absolute path to the repository that hosts the job queue.
@@ -1798,6 +1943,18 @@ def consume_job(repo: Path, expert: str, job_id: str) -> None:
   ):
     fh.write(f"{expert}/{job_id}\n")
   (bundle_dir / JobMarker.CONSUMED).touch()
+
+  # Domain(runtime.incidents):
+  # # A failed job's incident closes when its owner takes the result
+  # A job that ended in a failure for good, or died, keeps its incident open while nobody has looked at the result.
+  # Once the owner that queued the job collects that result, the failure has reached the one who acts on it, and
+  # the incident closes, an operator-escalated one included. A job that succeeded keeps any warning it carries
+  # until it is cleaned up.
+
+  # a job that ended in a failure for good is settled by its owner taking the result
+  if (bundle_dir / JobMarker.DEAD).exists() or (
+      (bundle_dir / JobMarker.DONE).exists() and classify_response(read_response(bundle_dir)) == JobStatus.FAILED):
+    close_job_incident(repo, expert, job_id, IncidentResolution.CONSUMED)
 
 
 def read_unpushed_consumes(repo: Path) -> list[str]:
@@ -1940,7 +2097,8 @@ def retire_completed_jobs(repo: Path, expert: str, dedup_key: str) -> list[str]:
       keys contains it.
 
   Notes:
-    - An expert queue folder that cannot be listed is named on stderr and read as empty.
+    - An expert queue folder that cannot be listed is read as empty and opens an incident in the error ledger of
+      `repo`; a later clean listing closes it.
 
   Args:
     repo: Absolute path to the repository that hosts the job queue.
@@ -1968,7 +2126,7 @@ def retire_completed_jobs(repo: Path, expert: str, dedup_key: str) -> list[str]:
   # guard: no bundles for this expert yet — nothing to retire
   if not edir.exists():
     return retired
-  for jdir in _list_queue(edir):
+  for jdir in _list_queue(repo, edir):
     # guard: only real bundles are queue entries
     if not is_job_bundle(jdir):
       continue
@@ -2018,7 +2176,8 @@ def completed_dedup_jobs(repo: Path, expert: str) -> list[dict]:
   silence — a response that omits its outcome counts as failed.
 
   Notes:
-    - An expert queue folder that cannot be listed is named on stderr and read as empty.
+    - An expert queue folder that cannot be listed is read as empty and opens an incident in the error ledger of
+      `repo`; a later clean listing closes it.
 
   Args:
     repo: Absolute path to the repository that hosts the job queue.
@@ -2035,7 +2194,7 @@ def completed_dedup_jobs(repo: Path, expert: str) -> list[dict]:
   # guard: no bundles for this expert yet
   if not edir.exists():
     return out
-  for jdir in _list_queue(edir):
+  for jdir in _list_queue(repo, edir):
     # guard: only real bundles are queue entries
     if not is_job_bundle(jdir):
       continue

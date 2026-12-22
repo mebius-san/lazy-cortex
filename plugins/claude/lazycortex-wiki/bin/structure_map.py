@@ -46,10 +46,11 @@ class StructureMap:
   """
   Editor of the project-structure map's text.
 
-  Turns a batch of enter, update and remove operations on described paths into the map's new text. Each entry is
-  a line `<indent>- <path> — <description>`, the path written plain or in backticks; a directory's entries nest
-  one level under it, and siblings follow the order of their paths. The file on disk is never written — the
-  caller receives the text and lands it.
+  Turns a batch of enter, update and remove operations on described paths into the map's new text, and repairs
+  entries left on the top level that a described parent directory should hold. Each entry is a line
+  `<indent>- <path> — <description>`, the path written plain or in backticks; a directory entry may write its
+  path with or without the trailing slash. A directory's entries nest one level under it, and siblings follow
+  the order of their paths. The file on disk is never written — the caller receives the text and lands it.
 
   Guarantees:
     - A batch that is refused leaves no partial result: a `JobRefusedError` is raised and no text is returned.
@@ -143,6 +144,8 @@ class StructureMap:
     # backticks. Changing a line, whether its description, a re-entry or a directory move, keeps the spelling that
     # line already has, so a map written by hand in either style is never restyled behind its author's back; a
     # line that did not exist before is written plain. Maps are not converted: a line in backticks is simply found.
+    # A directory's entry may also write its path without the trailing slash; it is still the parent of every path
+    # under that directory, and it keeps that spelling when the directory moves.
 
     # guard: a missing map is never recreated
     if not self._path.is_file():
@@ -180,6 +183,87 @@ class StructureMap:
     # the map is line-oriented and ends with a newline
     return _NL.join(lines) + _NL
 
+  def relocate(self) -> tuple[str, list[str]]:
+    """
+    Return the map text with every top-level entry that has a described parent directory moved under it.
+
+    Repairs entries that an older release left on the top level. The map file is only read; writing the result
+    is the caller's job.
+
+    Guarantees:
+      - Running the repair on its own result moves nothing and returns the same text.
+      - Descriptions and the spelling of every path stay as they were.
+      - An entry with no described parent directory stays where it is.
+
+    Returns:
+      The complete new map text and the paths of the moved entries, in the order they were moved.
+
+    Raises:
+      JobRefusedError: With the logical category when the map file is missing; with the technical category when an
+        entry a moved line anchors to occurs more than once.
+    """
+
+    # Contract:
+    # The repair is idempotent: applied to its own result it moves nothing and returns the same text,
+    # so a caller that checks for pending work stops finding any after one run.
+
+    # Contract:
+    # The repair never rewrites operator content: the description and the path spelling of every entry
+    # come back exactly as they were, and only the position of an entry changes.
+
+    # Domain(wiki.structure):
+    # # Repairing entries left on the top level
+    # Older releases could not see a parent directory whose entry wrote its path in backticks or without the
+    # trailing slash, and put the entries under it on the top level. The repair moves each top-level entry that has
+    # a described parent directory under the nearest one, with the entries nested under it, to the place among the
+    # parent's entries that the order of their paths gives. Descriptions and the spelling of every path stay as
+    # they were, an entry with no described parent stays where it is, and a map with nothing to move comes back
+    # unchanged, so the repair can run any number of times.
+
+    # guard: a missing map is never recreated
+    if not self._path.is_file():
+      raise _job_response.JobRefusedError(
+        category = _job_response.CATEGORY_LOGICAL, reason = f"structure map not found: {self._path}",
+      )
+
+    # the map's current lines are what the repair edits
+    lines = TextFile(path = self._path).read().splitlines()
+
+    # each pass moves one misplaced entry with its subtree; a moved entry never returns to the top level
+    moved: list[str] = []
+    while (index := self._misplaced(lines)) is not None:
+      end = self._subtree_end(lines, index)
+      path = self._path_at(lines, index)
+      block = lines[index:end]
+      del lines[index:end]
+      indent, position = self._place(lines, path)
+      lines[position:position] = [ indent + line for line in block ]
+      moved.append(path)
+
+    # the map is line-oriented and ends with a newline
+    return _NL.join(lines) + _NL, moved
+
+  def _misplaced(self, lines: list[str]) -> int | None:
+    """
+    Find the first top-level entry that belongs under a described parent directory.
+
+    A parent that lies inside the entry's own subtree cannot hold it, so such an entry is not misplaced.
+
+    Args:
+      lines: Map lines.
+
+    Returns:
+      Line index of the entry, or None when no top-level entry is misplaced.
+    """
+    # a parent inside the entry's own subtree cannot hold it, so such an entry stays
+    for index, match in self._entries(lines):
+      if match.group(_G_INDENT):
+        continue
+      parent = self._parent(lines, match.group(_G_PATH))
+      if parent is not None and not index <= parent < self._subtree_end(lines, index):
+        return index
+    return None
+
   def _move_dir(self, lines: list[str], old_dir: str, new_dir: str) -> None:
     """
     Carry the entries of a renamed directory over to its new path, descriptions and path spelling intact.
@@ -189,22 +273,43 @@ class StructureMap:
       old_dir: Directory path, with trailing slash, that no longer exists.
       new_dir: Directory path, with trailing slash, that replaces it.
     """
-    # every directory entry at or under the vanished directory, parents before children
+    # every directory entry at or under the vanished directory, parents before children; the vanished directory's
+    # own entry may be written without its trailing slash, and its new path keeps that spelling
     moved = [
-      (index, match.group(_G_PATH), match.group(_G_DESCRIPTION), match.group(_G_TICK))
+      (index, self._moved_path(match.group(_G_PATH), old_dir, new_dir), match.group(_G_DESCRIPTION),
+       match.group(_G_TICK))
       for index, match in self._entries(lines)
-      if match.group(_G_PATH).endswith(_DIR_SUFFIX) and match.group(_G_PATH).startswith(old_dir)
+      if match.group(_G_PATH) + _DIR_SUFFIX == old_dir
+      or (match.group(_G_PATH).endswith(_DIR_SUFFIX) and match.group(_G_PATH).startswith(old_dir))
     ]
 
     # guard: nothing to move, or the new directory is already described
-    if not moved or any(self._count(lines, new_dir + path[len(old_dir):]) for _, path, _, _ in moved):
+    if not moved or any(self._count(lines, path) for _, path, _, _ in moved):
       return
 
     # drop the old lines bottom-up, then enter each under its new name, parents first, in its own spelling
     for index, _, _, _ in sorted(moved, reverse = True):
       del lines[index]
     for _, path, description, tick in sorted(moved, key = lambda item: len(item[1])):
-      self._enter(lines, new_dir + path[len(old_dir):], description, tick = tick)
+      self._enter(lines, path, description, tick = tick)
+
+  @staticmethod
+  def _moved_path(path: str, old_dir: str, new_dir: str) -> str:
+    """
+    Name a directory entry's path after its directory moved, in the entry's own spelling.
+
+    Args:
+      path: Path of an entry at or under the old directory, with or without its trailing slash.
+      old_dir: Directory path, with trailing slash, that no longer exists.
+      new_dir: Directory path, with trailing slash, that replaces it.
+
+    Returns:
+      The path under the new directory; the old directory's own entry written without the slash keeps it off.
+    """
+    # the old directory's own entry written without the slash names the new directory without it too
+    if path + _DIR_SUFFIX == old_dir:
+      return new_dir.removesuffix(_DIR_SUFFIX)
+    return new_dir + path[len(old_dir):]
 
   def _enter(self, lines: list[str], path: str, description: str, *, tick: str = "") -> None:
     """
@@ -225,6 +330,24 @@ class StructureMap:
       lines[index] = self._rerender(lines[index], path, description)
       return
 
+    # a new line goes where its parent and its siblings place it
+    indent, position = self._place(lines, path)
+    lines.insert(position, self._render(indent, path, description, tick = tick))
+
+  def _place(self, lines: list[str], path: str) -> tuple[str, int]:
+    """
+    Find where an entry for a path belongs, under its nearest described parent directory.
+
+    Args:
+      lines: Map lines.
+      path: Path of the entry to place.
+
+    Returns:
+      The indentation of the new line and the index it is inserted at.
+
+    Raises:
+      JobRefusedError: With the technical category when an entry the new line anchors to occurs more than once.
+    """
     # the nearest described parent directory decides the depth and the sibling set
     parent = self._parent(lines, path)
     if parent is None:
@@ -252,11 +375,14 @@ class StructureMap:
         break
     if parent is None and position == end:
       position = self._last_entry(lines) + 1
-    lines.insert(position, self._render(indent, path, description, tick = tick))
+    return indent, position
 
   def _parent(self, lines: list[str], path: str) -> int | None:
     """
     Find the nearest described directory that contains a path.
+
+    A directory entry counts whether its path is written with or without the trailing slash. An entry that names
+    the path's own directory in the other spelling is the path itself, never its parent.
 
     Args:
       lines: Map lines.
@@ -268,10 +394,12 @@ class StructureMap:
     best: int | None = None
     best_length = -1
 
-    # the longest described directory the path lies under
+    # the longest described directory the path lies under, its entry written with or without the trailing slash;
+    # an entry naming the path's own directory in the other spelling is the path itself, never its parent
+    own = path.rstrip(_DIR_SUFFIX)
     for index, match in self._entries(lines):
-      candidate = match.group(_G_PATH)
-      if candidate.endswith(_DIR_SUFFIX) and path.startswith(candidate) and path != candidate:
+      candidate = match.group(_G_PATH).rstrip(_DIR_SUFFIX)
+      if candidate and candidate != own and path.startswith(candidate + _DIR_SUFFIX):
         if len(candidate) > best_length:
           best, best_length = index, len(candidate)
     return best

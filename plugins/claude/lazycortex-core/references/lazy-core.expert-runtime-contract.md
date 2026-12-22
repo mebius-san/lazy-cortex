@@ -40,7 +40,7 @@ Do **not** push. Do **not** change branches. Do **not** run `git checkout`, `git
 **On a job branch** (your prompt says you work in an isolated git worktree on a named branch):
 
 - Base merge: before you started, the pump merged the base branch into your branch and resolved every conflict in favour of base. What the merge overrode is in `context/base-merge.json`; your protocol says what to do with it.
-- A run that leaves the branch where it found it: the job fails.
+- A run that leaves the branch where it found it: the job fails, unless your `outcome` reports `done` or `edited` with no `error` or `deferred` token; then the job succeeds with nothing to commit.
 - Exception — the dispatcher allowed a finish with nothing to commit (`allow_no_commit` in `config.json`, which you never see or touch): a job continuing an earlier round on the same branch is accepted with a clean tree and a success `outcome`, never with `error` or `deferred`.
 - Never make a commit only to move the branch.
 
@@ -66,6 +66,8 @@ Before exiting, your final `git status --porcelain` MUST be empty. If you exit w
 ## Where your files live
 
 The user message you receive lists the concrete paths for this job: the protocol(s), the literal argument values your expert was registered with, one `- source input: <rel>` / `- context input: <rel>` line per declared input followed by the line that names the working directory the `<rel>` paths are relative to, then `source/`, `context/`, `result/`, and `response.json`. `request.json` is named by the header of the block that carries its text. Use those paths verbatim — do not look up environment variables.
+
+The message also carries a `- expert name: <name>` line: the registry name your job was dispatched under. Every callout you write into a document is signed with that name as its last quoted line, `> — <name>` after a blank `>` line (`lazy-core.markdown-dispatcher-callouts` § Agent callout signatures).
 
 An input reaches you in one of two ways:
 

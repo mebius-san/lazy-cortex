@@ -9,14 +9,14 @@ Every markup shape an expert or the runtime writes into a document — a callout
 
 Grouped by the surface that writes it. Author is one of the closed set `dispatcher` (a runtime primitive, or the coordinator acting through its closed verb set), `expert` (a writer dispatched against a document), `operator` (a human editing the file by hand).
 
-The rows of the coordinator and of the review writers' own callouts are drawn in `lazy-core.markdown-dispatcher-callouts` (§ Callout and tag registry rows); the expert signals of the spec catalog — decision statement, decision candidate, asset proposal, expert-authored question — in `lazy-core.markdown-expert-signals`.
+The rows of the coordinator and of the review writers' own callouts are drawn in `lazy-core.markdown-dispatcher-callouts` (§ Callout and tag registry rows); the expert signals of the spec catalog — decision statement, decision candidate, asset proposal, expert-authored question — in `lazy-core.markdown-expert-signals`. Every callout an agent writes carries its author's signature (`lazy-core.markdown-dispatcher-callouts` § Agent callout signatures); a `dispatcher` row written by a runtime primitive carries none.
 
 ## Specs
 
 | Role | Type + tag | Author | Mandatory elements |
 |---|---|---|---|
 | Decision statement | `[!decision] #spec/decision` | expert (review writer) | thesis-line title; justification prose; optional `**Supersedes.**` line |
-| Decision candidate | `[!decision-candidate]` | executing expert | one-line thesis naming the call taken; accept/reject `- [ ]` pair |
+| Decision candidate | `[!decision-candidate]` | executing expert | one-line thesis naming the call taken; accept/reject `- [ ]` pair; the author's signature |
 | Gate flip record | `[!gate]` (flip form) | dispatcher | gate key, `— flipped <date> (<reason>)` |
 | Launch checkbox | `[!gate]` (checkbox form) | dispatcher | the rows' verb as title; one `- [ ] <label>` / `- [x] <label>` line per row; one footer behind a bare `>` |
 | Halt notice | `[!failure]` | dispatcher | `asset halted: <reason>` |

@@ -1653,6 +1653,8 @@ class DomainDoctor:
     CHECK_ROUTINE_MISMATCH: Check identifier for `wiki.domains` and the domain routines disagreeing.
     CHECK_TAG_AXIS_UNKNOWN: Check identifier for a generated doc's tag whose axis is not
       declared in `wiki.tag_axes`.
+    failure: Why the last run could not complete one of its checks, or `None` when every check completed or no
+      run has happened yet. Read-only for callers.
   """
 
   # Check identifiers (canonical names).
@@ -1677,6 +1679,9 @@ class DomainDoctor:
     self._repo = Path(repo).resolve()
     self._cfg = _domains.DomainConfig.load(self._repo)
 
+    # no run yet, so no check has failed
+    self.failure: str | None = None
+
   # ── public ────────────────────────────────────────────────────────────────
 
   def run_all(self) -> list[dict]:
@@ -1685,6 +1690,10 @@ class DomainDoctor:
 
     Guarantees:
       - The audit is report-only: no file, dictionary, generated doc, or settings entry is written.
+
+    Notes:
+      - Each run resets `failure`. A check that could not be completed leaves `failure` set to the reason, and
+        the findings of the other checks are still returned.
 
     Returns:
       List of finding dicts (`check`, `severity`, `node`, `message`,
@@ -1695,6 +1704,9 @@ class DomainDoctor:
     # Contract:
     # The domain audit is report-only: the run NEVER writes to any file, and NEVER changes
     # the dictionary, the generated docs, or the settings.
+
+    # each run judges its own checks afresh
+    self.failure = None
 
     # which domain routines are registered decides what an unconfigured repo can still report
     routines = self._registered_domain_routines()
@@ -1766,8 +1778,9 @@ class DomainDoctor:
     Report code that carries `Domain(…)` blocks while no dictionary exists to validate their groups.
 
     Notes:
-      - Asks the enabled language plugins for the blocks; a failure to learn them is reported on stderr and
-        yields no finding.
+      - Asks the enabled language plugins for the blocks; a failure to learn them is reported on stderr, sets
+        `failure`, and yields no finding.
+      - Outside a git checkout no file is tracked, so no block is found and no finding is returned.
 
     Args:
       cfg: The domain configuration whose dictionary is known to be absent, or `None` when `wiki.domains` is not
@@ -1791,12 +1804,17 @@ class DomainDoctor:
     if cfg is None and (self._repo / _domains.DEFAULT_DICTIONARY).is_file():
       return []
 
+    # guard: outside a git checkout no file is tracked, so no knowledge block is filed
+    if _wiki_locator.find_checkout_toplevel(self._repo) is None:
+      return []
+
     # the blocks of the configured scope, or of everything a language plugin reads when nothing is configured
     try:
       files = _sweep.resolve_scope(self._repo, []).files if cfg is not None else None
       blocks = _sweep.find_all_domain_blocks(self._repo, files)
     except _sweep.SweepRefusedError as error:
-      print(f"domain audit: the knowledge blocks could not be counted: {error}", file = sys.stderr)
+      self.failure = f"the knowledge blocks could not be counted: {error}"
+      print(f"domain audit: {self.failure}", file = sys.stderr)
       return []
 
     # guard: no knowledge filed yet — nothing needs a dictionary

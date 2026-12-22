@@ -1,10 +1,10 @@
 ---
 chapter_type: walkthrough
-summary: Go from a bare repo to a fully-wired Obsidian vault — tag pages, Iconize sync, diagram glue, click-to-zoom — one chained install.
-last_regen: 2026-12-20
+summary: "Go from a bare repo to a fully-wired Obsidian vault — tag pages, Iconize sync, diagram glue, click-to-zoom — one chained install."
+last_regen: 2026-12-22
 diagram_spec:
   anchor: "Journey at a glance"
-  request: "Sequence diagram showing the vault bootstrap journey: user runs /lazy-obsidian.install, which installs Dataview, chains into /lazy-obsidian.iconize-install (installs folder-notes, obsidian-icon-folder, iconize-reloader, scaffolds icon-map and repaint routine), then itself syncs and enables its CSS snippets (mermaid-fit.css, ascii-fit.css, callouts.css) in appearance.json, and finally chains into /lazy-obsidian.diagram-install (installs mermaid-popup for click-to-zoom), ending with the user reloading Obsidian and verifying."
+  request: "Sequence diagram showing the vault bootstrap journey: user runs /lazy-obsidian.install, which first installs Dataview into the vault by running the plugin-install verb directly (not via /lazy-obsidian.update-plugin), then chains into /lazy-obsidian.iconize-install (installs folder-notes, obsidian-icon-folder, iconize-reloader, scaffolds icon-map and repaint routine), then in its own snippet step syncs every CSS snippet the plugin ships (mermaid-fit.css, ascii-fit.css, callouts.css) into .obsidian/snippets/ and enables all of them in appearance.json through the snippet-enable verb, and finally chains into /lazy-obsidian.diagram-install, which only installs mermaid-popup for click-to-zoom and never syncs or enables any snippet; ending with the user reloading Obsidian and verifying."
 source_skills:
   - lazy-obsidian.install
   - lazy-obsidian.iconize-install
@@ -64,6 +64,11 @@ After this walkthrough your vault has:
 - `lazycortex-core` enabled (declared as a dependency in `plugin.json`; the
   install pattern is reused).
 
+The install detects its scope from where the plugin is enabled. This
+walkthrough assumes project scope. If the plugin is enabled only globally, the
+install syncs its rules into `~/.claude/rules/` and skips every vault step
+(tag-page template, Dataview, both chains, snippets).
+
 ## The journey
 
 ### Step 1 — Run the base install
@@ -74,8 +79,19 @@ After this walkthrough your vault has:
 
 This is the vault bootstrap entry point. It syncs any plugin rules and the
 tag-page template used by the `lazy-obsidian.gen-tag-pages` agent, then
-installs **Dataview** into `.obsidian/` via `/lazy-obsidian.update-plugin`
-(Dataview renders the `Index` section of tag pages).
+installs **Dataview** into `.obsidian/` by running the plugin's `plugin-install`
+verb directly, not through `/lazy-obsidian.update-plugin` (Dataview renders the
+`Index` section of tag pages).
+
+The rule sync is quiet: a rule missing from `.claude/rules/` is copied, a stale
+copy is overwritten from the shipped source, and a rule the plugin no longer
+ships (for example `lazy-obsidian.vault-hygiene.md` from an earlier version) is
+left in place and reported as retired. The tag-page template is different — it
+is seeded once and never touched again, so you can tailor it freely; later
+installs report it as kept-local. If Dataview cannot be fetched, the install
+records the failure and carries on: tag pages still render their `Summary`
+section, but the `Index` block stays blank until you re-run
+`/lazy-obsidian.update-plugin dataview`.
 
 From there the base install chains automatically into
 `/lazy-obsidian.iconize-install`, then syncs and enables its own CSS
@@ -92,11 +108,11 @@ later dispatch of that agent resolves a model without any extra setup.
 
 The iconize-install chain installs its three hard-dependency plugins in order —
 `folder-notes`, `obsidian-icon-folder` (Iconize itself), and the bundled
-`iconize-reloader` — by calling `/lazy-obsidian.update-plugin` for each. These
-are non-optional: iconize-sync is non-functional without all three, so the
-chain aborts rather than continuing if any one fails.
+`iconize-reloader` — by running the plugin's `plugin-install` verb directly for
+each. These are non-optional: iconize-sync is non-functional without all three,
+so the chain aborts rather than continuing if any one fails.
 
-For each plugin, `/lazy-obsidian.update-plugin`:
+For each plugin, the `plugin-install` verb:
 
 - Resolves the community registry or reads from the bundled source for
   `iconize-reloader`.
@@ -184,6 +200,12 @@ file is currently tracked the report tells you to run
 `git rm --cached .obsidian/plugins/obsidian-icon-folder/data.json` — the chain
 never does this automatically.
 
+**Closing check** — the chain ends by running the worker's version check
+(`check-versions`) and a dry-run reconcile. The dry run prints what a full sweep
+would change without applying it, so you can see the plan before you run a real
+reconcile. An `incompatible` icon-map schema status here is a drift finding:
+re-run `/lazy-obsidian.iconize-install` to resolve it.
+
 ### Step 4 — Sync and enable render snippets
 
 Back in the base install, between the two chains, it syncs every CSS snippet
@@ -220,8 +242,8 @@ fix what the reason names and re-run.
 
 ### Step 5 — Diagram chain: click-to-zoom
 
-The diagram-install chain then runs. It installs `mermaid-popup` via
-`/lazy-obsidian.update-plugin` — this adds click-to-zoom (10% zoom step per
+The diagram-install chain then runs. It installs `mermaid-popup` by running
+the `plugin-install` verb directly — this adds click-to-zoom (10% zoom step per
 scroll wheel tick) on every mermaid fence. The CSS snippets that make diagrams
 fit the editor column were already synced and enabled by the base install in
 the previous step; this chain only declares them so `appearance.json` keeps a
@@ -236,6 +258,8 @@ alone, and you can re-run `/lazy-obsidian.update-plugin mermaid-popup` later.
 Both chains and the snippet step print a structured report at the end of the
 single `/lazy-obsidian.install` invocation. Scan it for:
 
+- Any rule reported as **installed** or **refreshed** — restart Claude Code,
+  because rules are loaded at session start.
 - Any **kept-local** outcome (icon-map merge conflict or CSS snippet conflict
   you chose to keep) — note the key or region so you can reconcile it later.
 - A **refused** outcome on the Iconize frontmatter settings (Step 2) —
@@ -335,37 +359,24 @@ mermaid fences.
 %%{init: {'themeVariables':{'background':'transparent','primaryColor':'#1e3a5f','primaryBorderColor':'#4a90e2','primaryTextColor':'#fff','lineColor':'#4ae290','actorBkg':'#1e3a5f','actorBorder':'#4a90e2','actorTextColor':'#fff','actorLineColor':'#4a90e2','signalColor':'#4ae290','signalTextColor':'#000','noteBkgColor':'#5f4a1e','noteBorderColor':'#e2a14a','noteTextColor':'#fff','labelBoxBkgColor':'#5f4a1e','labelBoxBorderColor':'#e2a14a','labelTextColor':'#fff','loopTextColor':'#e2a14a'},'sequence':{'diagramPadding':5,'useMaxWidth':true}}}%%
 sequenceDiagram
   participant user as User
-  participant install as lazy-obsidian.install
-  participant iconize as lazy-obsidian.iconize-install
-  participant diagram as lazy-obsidian.diagram-install
-  participant vault as Obsidian vault
+  participant obsidianInstall as /lazy-obsidian.install
+  participant iconizeInstall as /lazy-obsidian.iconize-install
+  participant diagramInstall as /lazy-obsidian.diagram-install
+  participant vault as Vault
 
-  user->>install: run /lazy-obsidian.install
-  install->>iconize: chain into /lazy-obsidian.iconize-install
-  iconize->>vault: install folder-notes plugin
-  vault-->>iconize: folder-notes installed
-  iconize->>vault: install obsidian-icon-folder plugin
-  vault-->>iconize: obsidian-icon-folder installed
-  iconize->>vault: install iconize-reloader plugin
-  vault-->>iconize: iconize-reloader installed
-  iconize->>vault: scaffold icon-map file
-  vault-->>iconize: icon-map scaffolded
-  iconize->>vault: register repaint routine
-  vault-->>iconize: repaint routine registered
-  iconize-->>install: iconize-install complete
-  install->>diagram: chain into /lazy-obsidian.diagram-install
-  diagram->>vault: sync mermaid-fit.css
-  vault-->>diagram: mermaid-fit.css synced
-  diagram->>vault: sync ascii-fit.css
-  vault-->>diagram: ascii-fit.css synced
-  diagram->>vault: enable mermaid-fit.css in appearance.json
-  vault-->>diagram: mermaid-fit.css enabled
-  diagram->>vault: enable ascii-fit.css in appearance.json
-  vault-->>diagram: ascii-fit.css enabled
-  diagram->>vault: install mermaid-popup plugin
-  vault-->>diagram: mermaid-popup installed
-  diagram-->>install: diagram-install complete
-  install-->>user: vault bootstrap complete
-  user->>vault: verify plugins and styles in Obsidian
-  vault-->>user: plugins active, styles applied
+  user->>obsidianInstall: run /lazy-obsidian.install
+  obsidianInstall->>vault: install Dataview via plugin-install verb
+  Note over obsidianInstall,vault: runs the verb directly, not via /lazy-obsidian.update-plugin
+  obsidianInstall->>iconizeInstall: chain into iconize-install
+  iconizeInstall->>vault: install folder-notes, obsidian-icon-folder, iconize-reloader
+  iconizeInstall->>vault: scaffold icon-map and repaint routine
+  iconizeInstall-->>obsidianInstall: iconize setup done
+  obsidianInstall->>vault: sync mermaid-fit.css, ascii-fit.css, callouts.css into .obsidian/snippets/
+  obsidianInstall->>vault: enable all snippets in appearance.json via snippet-enable verb
+  obsidianInstall->>diagramInstall: chain into diagram-install
+  diagramInstall->>vault: install mermaid-popup for click-to-zoom
+  Note over diagramInstall,vault: no snippet sync, no snippet enable
+  diagramInstall-->>obsidianInstall: diagram setup done
+  obsidianInstall-->>user: bootstrap finished
+  user->>vault: reload Obsidian and verify
 ```

@@ -75,4 +75,4 @@ delivery:
 
 ## Enforcement
 
-The `dcf` phase of `chk-data` reports `comment-placement`, `block-comment`, `marker-clause`, `tool-directive` and `language`. Whether a purpose comment states a purpose, whether a waiver's reason holds and what a knowledge block says are judged in review.
+The `dcf` phase of `chk-data` reports `comment-placement`, `block-comment`, `marker-clause`, `spec-link`, `comment-markup`, `tool-directive` and `language`. Whether a purpose comment states a purpose, whether a waiver's reason holds and what a knowledge block says are judged in review.

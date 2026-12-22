@@ -463,7 +463,7 @@ No `can_commit_in_repo` here, unlike the curators: the writer returns its files 
 }
 ```
 
-**`lazy-wiki.domain-collect`** — the landing channel: every minute it lands each finished `wiki.domain-writer` job — writes every returned file — the group's folder note and the docs of its changed blocks — at the path the request names, refreshes `domains.md`, commits exactly those paths under this routine's identity, and retires the job. A job that cannot be landed (writer error, an empty or missing result file, a file the request never named, a path outside the output tree) fails the tick, which the daemon records as a routine error:
+**`lazy-wiki.domain-collect`** — the landing channel: every minute it lands each finished `wiki.domain-writer` job — writes every returned file — the group's folder note and the docs of its changed blocks — at the path the request names, refreshes `domains.md`, commits exactly those paths under this routine's identity, and retires the job. A pass takes only as many finished jobs as fit within the routine's timeout; the rest wait, finished, for the next pass. A job that cannot be landed (writer error, an empty or missing result file, a file the request never named, a path outside the output tree) fails the tick, which the daemon records as a routine error:
 
 ```json
 "lazy-wiki.domain-collect": {

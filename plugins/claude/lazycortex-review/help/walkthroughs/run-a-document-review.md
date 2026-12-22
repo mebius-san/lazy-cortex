@@ -1,7 +1,7 @@
 ---
 chapter_type: walkthrough
 summary: Take one document through a full review cycle from opt-in to finalize.
-last_regen: 2026-12-09
+last_regen: 2026-12-22
 diagram_spec:
   anchor: "How the review loop flows"
   request: "Sequence diagram showing: operator runs /lazy-review.start → banner inserted + commit → daemon dispatches expert jobs per section → operator reads suggestions and ticks approve → operator checks status via /lazy-review.status → all sections approved → operator runs /lazy-review.finalize → finalized commit with Doc-Review-Phase: finalize trailer"
@@ -10,8 +10,8 @@ source_skills:
   - lazy-review.start
   - lazy-review.status
   - lazy-review.finalize
-source_sha: f405d62254bc50d0e48b0cd74bc653d8ebc6adcf
-surface_sha: 3f215a4f5f87b989914bca1f901a4b9131cbfdcbbdafaacbfb07d11271588153
+source_sha: 5d9902bb28f58d2489e0d914adbe1f19c2c59447
+surface_sha: 87ba7524eb200db7e0248fa21b5b46322a50d19c5b2fff17057828e23f302d4c
 ---
 # Run a document through the review loop
 
@@ -77,7 +77,7 @@ Normally the loop finalizes the document on its own once every final writer has 
 - Stamps `review_result` with the terminal outcome — `approved`, or `approved-with-concerns` when validation was skipped — only when the document's approval flag is set.
 - Commits with the `Doc-Review-Phase: finalize` trailer under the bot identity, and reports `finalized: <file> (sha=<short-sha>)`.
 
-If the body still carries an unfolded `[!decision-candidate]` callout — ticked or not — or a `[!todo] #review/command` callout whose mini-plan is still unfinished, finalize refuses instead of writing anything, naming the offending line numbers. Don't delete the callout by hand to get past this: the fold belongs to the main writer round, so the fix is letting the document reopen at the main round and re-dispatch, the same way any other unfolded round is picked back up.
+If the body still carries an unfolded `[!decision-candidate]` callout — ticked or not — or a `[!todo]` callout with a non-empty body, finalize refuses instead of writing anything, naming the offending line numbers. The `[!todo]` case applies whether or not the callout still has its `#review/command` tag. Don't delete the callout by hand to get past this: the fold belongs to the main writer round, so the fix is letting the document reopen at the main round and re-dispatch, the same way any other unfolded round is picked back up.
 
 After this commit the document looks like an ordinary markdown file with no review scaffolding. The `# History` section remains as a human-readable summary of what changed across rounds.
 

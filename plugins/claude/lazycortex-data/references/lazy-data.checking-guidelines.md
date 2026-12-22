@@ -78,8 +78,12 @@ Every step goes through the runner — `chk-data` runs both phases with the cano
 | `comment-placement` | A comment that shares its line with data. | no |
 | `marker-clause` | A marker with nothing after its colon; a `limit:` clause without a comma between the ceiling and the upgrade path; a `Decision:` thesis without a dash (`—`, or `-` with whitespace before it and whitespace or the end of the line after it) between the choice and the reason; a `Contract:` line that carries text after the colon, or one with no text below it; a `Domain(…):` whose group has fewer than two segments, or a segment that is not a lowercase letter followed by lowercase letters, digits and hyphens, or whose first text line is not a `# Title`; a `Domain(unfiled):` block; a `Contract:` or `Domain(…):` block not separated by a blank line from what stands above and below it. | no |
 | `language` | A letter outside the allowed languages in a comment. | yes |
+| `spec-link` | A path to a `.md` file in a comment whose start is one of the directories `spec_link_paths` lists, with or without its trailing slash and ignoring a leading `./`; one finding per path. The `<path>#D-NNN` token on the line of a `Decision:` marker passes. Off while `spec_link_paths` is empty or absent. | no |
+| `comment-markup` | A run of exactly two backticks in a comment. A triple-backtick fence passes. | no |
 
-The comment checks — `block-comment`, `comment-placement`, `marker-clause`, `language` — run for YAML, TOML, JSONC and JSON5. JSON and JSON Lines have no comments and get none of them.
+The comment checks — `block-comment`, `comment-placement`, `marker-clause`, `language`, `spec-link`, `comment-markup` — run for YAML, TOML, JSONC and JSON5. JSON and JSON Lines have no comments and get none of them. Keys and string values are never read by these checks.
+
+The spec-link rule is opt-in. `spec-link` reads the `dcf` setting `spec_link_paths`, a list of the project's spec directories such as `["docs/specs/"]`, printed by `"${LAZYCORTEX_PYTHON:-python3}" <data-cli> config-get dcf --key spec_link_paths`; absent or empty, the check is off, and nothing is assumed by default. It reports every path to a `.md` file under one of those directories that appears in a comment of any form the format has, one finding per path. A directory matches as the whole start of the path, with or without its trailing slash: a directory met in the middle of a path, or whose name only begins like a listed one, does not count. The `<path>#D-NNN` token of a `Decision:` marker passes on the marker's own line. A mention of a spec in words, without a path, stays the review phase's call.
 
 The content of a YAML literal or folded block scalar, of a TOML multi-line string and of a JSON5 string continued over a line break is the author's own layout: the lines between its first and its last line are not checked, and its last line is checked only after the closing quotes.
 
@@ -158,11 +162,13 @@ The runner reads the optional `[data.dcf]` table of the `project.toml` nearest t
 exclude = ["fixtures/**", "docs/export/**"]
 allowed_languages = ["english"]
 max_line_length = 117
+spec_link_paths = ["docs/specs/"]
 ```
 
 - `exclude` — path globs, relative to the repository root, of files neither phase reads from a directory it walks, on top of the places that are never walked (below); no entry brings those back. A file named explicitly on the command line is still checked. Default: none; `/lazy-data.install` writes `["tests/**"]`, so the project's test fixtures stay out.
 - `allowed_languages` — languages whose letters the `language` check accepts, by name (`english`, `russian`, `greek`, …). Default: `["english"]`.
 - `max_line_length` — the limit of `line-length`. Default: 117.
+- `spec_link_paths` — the project's spec directories whose `.md` files a comment may not name by path (`spec-link`). Default: `[]`, the check is off.
 
 Some places are never walked, whatever the settings: `node_modules/`, `.venv/`, `vendor/`, `.obsidian/`, `.vscode/`, `.idea/` and the LazyCortex service folders `.state/`, `.runtime/`, `.experts/`, `.logs/` wherever they sit inside the project, `.git/`, and every file git ignores. A project that itself lies inside such a folder keeps its files. A file named explicitly on the command line is checked even when git ignores it or an `exclude` glob matches it, but never when it sits inside one of the folders listed here.
 

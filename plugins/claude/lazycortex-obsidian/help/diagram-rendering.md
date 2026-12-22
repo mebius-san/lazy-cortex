@@ -1,7 +1,7 @@
 ---
 chapter_type: block
-summary: Install click-to-zoom for mermaid diagram fences in Obsidian; fit-CSS lives in the shared install step, not here.
-last_regen: 2026-12-20
+summary: "Install click-to-zoom for mermaid diagram fences in Obsidian; fit-CSS lives in the shared install step, not here."
+last_regen: 2026-12-22
 no_diagram: true
 source_skills:
   - lazy-obsidian.diagram-install
@@ -10,9 +10,13 @@ surface_sha: 4a81947bc8e8e2f50fd7f6c879eb5c141c14b021412c86d0445a4872a3241ada
 ---
 # Diagram rendering
 
-`/lazy-obsidian.diagram-install` installs `mermaid-popup`, the community plugin that lets you click any mermaid fence in Reading Mode to zoom it. That is the only artifact this skill writes to your vault. It does **not** install or enable the CSS snippets that fit mermaid SVGs and ASCII diagrams to your editor column — `mermaid-fit.css` and `ascii-fit.css` are installed and enabled by `/lazy-obsidian.install`'s shared snippet step instead, so there is only one writer of `appearance.json`'s `enabledCssSnippets` array in a given run.
+This block solves one job: clicking a mermaid diagram in Obsidian zooms it. `/lazy-obsidian.diagram-install` installs `mermaid-popup`, the community plugin that lets you click any mermaid fence in Reading Mode to zoom it. That is the only artifact this skill writes to your vault. It does **not** install or enable the CSS snippets that fit mermaid SVGs and ASCII diagrams to your editor column — `mermaid-fit.css` and `ascii-fit.css` are installed and enabled by `/lazy-obsidian.install`'s shared snippet step instead, so there is only one writer of `appearance.json`'s `enabledCssSnippets` array in a given run.
 
 You do not need the lazycortex-diagram engine installed for this to be useful. Any vault that already contains mermaid fences benefits from the popup plugin; the engine is the recommended producer, not a requirement.
+
+## What's in this block
+
+**`/lazy-obsidian.diagram-install`** is the block's only member. It sets up click-to-zoom in one command: it finds your vault, installs or refreshes `mermaid-popup` with an opinionated zoom setting, and checks for a leftover legacy snippet from an earlier diagram skill. It is idempotent, so you can run it any time.
 
 ## When you'd use this
 
@@ -22,7 +26,7 @@ You do not need the lazycortex-diagram engine installed for this to be useful. A
 
 **Mermaid fences overflowing the column, sitting on a white box, or clipped ASCII diagrams are not this skill's job.** Those symptoms are fixed by `/lazy-obsidian.install`'s shared snippet step — run that instead.
 
-## How it fits together
+## How they work together
 
 Running `/lazy-obsidian.diagram-install` takes care of click-to-zoom in a single command. It first locates your repo root via `git rev-parse --show-toplevel` and verifies that `.obsidian/` is present — if Obsidian has never been opened in this repo, it tells you to open it once first, then re-run.
 
@@ -44,6 +48,8 @@ Finally, it checks for a legacy `mermaid-no-bg.css` snippet left behind by an ea
 
 **The run report shows `failed:<reason>` for `mermaid-popup`.** The community registry was unreachable or the plugin was not found in it. Click-to-zoom is unavailable until the plugin is installed, but diagram fit and theme color keep working through the CSS snippets once `/lazy-obsidian.install` has enabled them. Re-run `/lazy-obsidian.update-plugin mermaid-popup` when the network is back, or install the plugin from Obsidian's Community Plugins UI.
 
-## See also
+## Where this fits
+
+`/lazy-obsidian.install` owns the fit-CSS snippets and chains into this skill as part of the full vault bootstrap. Diagram authoring itself belongs to the lazycortex-diagram engine; this block only makes the result zoomable.
 
 - [Obsidian vault setup](./install-and-audit.md) — the `install-and-audit` block that owns the fit-CSS snippets and chains into this skill as part of the full vault bootstrap
