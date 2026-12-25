@@ -10,9 +10,9 @@ source_skills:
   - tst
   - lazy-js.check-style
   - lazy-js.check-style.sh
-last_regen: 2026-12-20
-source_sha: 9e71ad2a112abfa5e7a58bd4ba2e81589026ea37
-surface_sha: 06fc24ad74e39b305e6ec99a71e9f81d978722b6387d466a35d87132fc21924e
+last_regen: 2026-12-25
+source_sha: 07efebaaaa2723ed45b6a0b5628c30a8dcdd226e
+surface_sha: 09c94d6430ab619107758fedf3069d6aaad7ed8ec7cbd8ac943ba39db0370b92
 ---
 # Install the plugin and run your first check
 
@@ -21,7 +21,7 @@ This walkthrough is for a repo that has no JavaScript tooling yet. You install t
 ## Outcome
 
 - The plugin's rules are loaded from `.claude/rules/` in every session.
-- `chk-js`, `tst-js` and `cfg-js` run from your repo (and, if `~/.local/bin` is on your `PATH`, from anywhere under it).
+- `chk-js`, `tst-js`, `cfg-js` and `prf-js` run from your repo (and, if `~/.local/bin` is on your `PATH`, from anywhere under it).
 - `node_modules` holds the checker tools, and your repo has a `package.json`, `eslint.config.mjs` and `tsconfig.json` the checkers build on.
 - You have seen a change reviewed end to end and finish with zero violations.
 
@@ -39,9 +39,9 @@ This walkthrough is for a repo that has no JavaScript tooling yet. You install t
 Run `/lazy-js.install`. It is quiet and asks you almost nothing. In one pass it:
 
 - mirrors the plugin's four rules into `.claude/rules/`;
-- plants the `cfg-js`, `chk-js` and `tst-js` wrappers under `cli/`, with the shared ESLint and TypeScript base configs, and makes sure `node_modules` is gitignored;
-- installs per-user copies of the three wrappers in `~/.local/bin`;
-- creates or completes `package.json` (checker tools, Node requirement, the `lazy-js` settings) and creates `eslint.config.mjs` and `tsconfig.json` if the project has neither;
+- plants the `cfg-js`, `chk-js`, `tst-js` and `prf-js` wrappers under `cli/`, with the shared ESLint and TypeScript base configs, and makes sure `node_modules` is gitignored (`prf-js <script> [args]` profiles a program at low priority and prints a summary);
+- installs per-user copies of the four wrappers in `~/.local/bin`;
+- creates or completes `package.json` (checker tools, Node requirement, the `lazy-js` settings) and creates `eslint.config.mjs` and `tsconfig.json` if the project has neither; the settings and the `tsconfig.json` it writes leave the spec catalog in `specs/` at the project root out of the checks;
 - scaffolds overlay guideline stubs under `docs/guidelines/js/`, syncs the scaffold templates, and registers the `js.code-reviewer` expert;
 - brings `node_modules` up to date.
 

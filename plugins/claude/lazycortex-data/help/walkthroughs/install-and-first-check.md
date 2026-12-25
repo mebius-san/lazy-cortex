@@ -8,14 +8,14 @@ source_skills:
   - lazy-data.install
   - chk
   - lazy-data.check-style
-last_regen: 2026-12-17
+last_regen: 2026-12-25
 source_sha: 792caa2ac9d2cbfb2f2538660f237811a479bfaa
 surface_sha: 05d166711a18b278f27e774ffff6a6ad2714dbdab8b46b9682cfa0994fdf469c
 ---
 
 # Install and first check
 
-You have a project full of YAML, JSON and TOML files that nobody has held to a standard, and you want to know how far they are from the canon. This walkthrough takes you from a repository with no data-file checking to a first honest report on every data file in it, and then brings one file all the way clean so you know what a finished file looks like.
+You have a project full of YAML, JSON and TOML files that nobody has held to a standard, and you want to know how far they are from the canon. This walkthrough takes you from a repository with no data-file checking to a first honest report on every data file the check covers, and then brings one file all the way clean so you know what a finished file looks like.
 
 ## Outcome
 
@@ -48,6 +48,8 @@ You have a project full of YAML, JSON and TOML files that nobody has held to a s
    ```
 
    `all` runs the `dcf` phase (parsing, duplicate keys, layout, comments) and then the `yml` phase (YAML structure through yamllint). Each finding prints as `path:line: note: [check] message`, and each phase ends with a summary line, either `Success: no issues found in N source files` or `Found M issues in K of N source files`. On a project that has never been checked, expect a long list. That is the point of this step: it is the distance between your files and the canon, not a failure of the install.
+
+   Two places stay out of this report. The `exclude` list that install writes into `[data.dcf]` of `project.toml` is `["tests/**", "specs/**"]`, so neither phase reads your test fixtures or the spec catalog in the project root, with its mockups and data samples. A `specs` directory deeper in the tree is still checked, and so is any file you name on the command line. If your table already had its own `exclude` list, install leaves it as it was.
 
 4. **Read the stop line, if there is one.** The first phase that exits non-zero ends the run and prints `chk all: FAILED at <phase> — not run: <phases after it>` on standard error. The phases it names did not run, so their findings are still unknown. Fix what stopped the run, then run the command again. If the `yml` phase stops with a line naming the pinned yamllint version, go back to step 2.
 
@@ -83,6 +85,7 @@ You have a project full of YAML, JSON and TOML files that nobody has held to a s
 - **New files** start from the canon: the templates install synced into `.claude/templates/data/` give each format its skeleton.
 - **Your own rules** go in the overlay stubs under `docs/guidelines/data/`. Install never overwrites them.
 - **After every plugin update**, re-run `/lazy-data.install`; it is idempotent and refreshes what the plugin owns. If something stops working, `/lazy-data.audit` names the repair route.
+- **An older project gets the spec catalog exclusion from `/lazy-core.setup`.** Re-running install does not change an `exclude` list that is already there. `/lazy-core.setup` applies a migration step that appends your spec catalog (`specs/**`, or the directory `spec.vault_root` names) and keeps your other entries and comments. If it cannot extend the list in place, its report names the entry for you to add by hand.
 
 ## Journey at a glance
 

@@ -1,12 +1,12 @@
 ---
 chapter_type: block
-summary: Add your project's own JavaScript style rules on top of the shipped canon through guideline files under docs/guidelines/js/.
+summary: "Add your project's own JavaScript style rules on top of the shipped canon through guideline files under docs/guidelines/js/."
 no_diagram: true
 source_skills:
   - lazy-js.install
-last_regen: 2026-12-09
-source_sha: e3c3f8b111167fe1629603806e07d68a60a6b796
-surface_sha: cd4aea9551b91b57ac7e6f4c468f476160c67752996f4fcbfcbf4cd3dcd3a4bb
+last_regen: 2026-12-25
+source_sha: 07efebaaaa2723ed45b6a0b5628c30a8dcdd226e
+surface_sha: d6fd36a48478a9d784dac5195970e9a76acebd653236d30bba783f6159acadb5
 ---
 # Project overlay: your own rules on top of the canon
 
@@ -23,18 +23,19 @@ The overlay ships no code of its own. `/lazy-js.install` creates the starter fil
 - `testing_guidelines.md` for test structure, test support and unit-scope deltas.
 - `checking_guidelines.md` for deltas to the check pipeline.
 
-Each stub is a starting point for you to fill in. Write only what differs from the canon; the canon is not copied here.
+Each stub is a starting point for you to fill in. Write only what differs from the canon; the canon is not copied here. Keep the `# Project additions to <topic> guidelines` header as the first line, because the audit looks for it.
 
-**Who reads them.** The plugin's agents consult the canon first and then the overlay file for their topic:
+**Who reads them.** The plugin's agents and skills consult the canon first and then the overlay:
 
 - `lazy-js.docblock-writer`, `lazy-js.domain-writer` and `lazy-js.contract-writer` read the documenting overlay.
-- `lazy-js.test-writer` reads the testing overlay.
+- `lazy-js.test-writer` reads all four overlay files.
 - `lazy-js.code-reviewer` reads every file under `docs/guidelines/js/` and treats each clause the overlay adds as a clause to check. It never reports a violation of a canon clause your overlay has overridden.
-- `lazy-js.bug-hunter` reads the overlay files of the topics it works on, for example to learn about a test environment your project adds.
+- `lazy-js.bug-hunter` reads the testing, coding and checking overlays, for example to learn about a test environment your project adds.
+- `/lazy-js.check-style` reads the coding and documenting overlays.
 
-The always-loaded plugin rules also point at these files, so Claude is reminded of them when it edits JavaScript or tests.
+The plugin rules that load when Claude works on JavaScript or tests also point at these files, so Claude is reminded of them as it edits.
 
-**A third layer in CLAUDE.md.** For project-wide notes that do not belong to one topic, `lazy-js.docblock-writer` and `lazy-js.test-writer` also read a `## Documenting` or `## Testing` section of your `CLAUDE.md` when it exists. `/lazy-js.install` never writes to `CLAUDE.md`; the section is yours to add if you want it.
+**A third layer in CLAUDE.md.** For project-wide notes that do not belong to one topic, you can add a section to your `CLAUDE.md`. `lazy-js.docblock-writer` reads `## Documenting`, `lazy-js.test-writer` reads `## Testing`, and `/lazy-js.check-style` reads `## Style`. `/lazy-js.install` never writes to `CLAUDE.md`; these sections are yours to add if you want them.
 
 ## How they work together
 
@@ -46,12 +47,12 @@ When to reach for the overlay:
 
 - Your project adds a rule the canon does not have. Write it in the matching file; the reviewer will then enforce it.
 - Your project needs to do something differently from the canon. State the override plainly in the overlay; the writers follow it and the reviewer stops flagging the canon clause.
-- Your project declares its own check or test runner. The overlay is where that is written down; the plugin's rules treat an overlay that declares its own runner the same as a project-level runner setting.
+- Your project declares its own check or test runner. An overlay can say so in prose, and it has the same effect as a project-level runner setting. If your project also sets the `check_cmd` or `test_cmd` runner keys, those take precedence, and both must name the same command.
 
 A rule that applies to every JavaScript project belongs in the canon, not in your overlay. The overlay is only for what is specific to your repo.
 
 ## Where this fits
 
-The overlay is created by the install step described in the install-and-audit block, and its files are what the agents block's writers and reviewer consult. The audit checks the overlay stubs exist; it does not judge their content.
+The overlay is created by the install step described in the install-and-audit block, and its files are what the agents block's writers and reviewer consult. The audit checks that the four overlay files exist and open with their canonical header; it does not judge the rest of their content. A missing stub is restored by re-running `/lazy-js.install`. A header you changed in an edited file is yours to put back.
 
 The domain-groups dictionary used by `Domain(…)` blocks is not an overlay file and `/lazy-js.install` does not seed it. It is a language-neutral project registry owned by the wiki plugin, and `/lazy-wiki.knowledge-sweep` builds it when a repo adopts markers before a dictionary exists.

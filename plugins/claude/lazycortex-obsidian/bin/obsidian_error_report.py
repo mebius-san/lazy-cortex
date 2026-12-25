@@ -7,11 +7,12 @@ the core plugin. Every call is best-effort: a report that cannot be delivered is
 never fails because of it.
 
 The module remembers the incidents it opened as open through marker files under the repository's
-`.runtime/lazy-obsidian/open-incidents/` directory. A later success closes such an incident, and a success with
-nothing remembered spawns no core call at all.
+`.runtime/lazy-obsidian/open-incidents/` directory. Such an incident is closed by a later success, or once its
+subject is gone, and a close with nothing remembered spawns no core call at all.
 """
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -165,6 +166,41 @@ def report_marked_warning(repo: Path, *, cause: str, incident: str, detail: str)
   # waiver: best-effort boundary — an unwritable runtime directory must not fail the flow that reports
   except OSError:
     pass
+
+
+def list_marked(repo: Path, prefix: str) -> list[str]:
+  """
+  List the incidents under a key prefix that this plugin remembers as open.
+
+  Guarantees:
+    - Never raises; markers that cannot be read are answered as no open incident.
+    - No core verb is run, so asking what is open never spawns the core CLI.
+
+  Args:
+    repo: The repository root whose ledger holds the incidents.
+    prefix: The text a listed incident key starts with.
+
+  Returns:
+    The incident keys, sorted; empty when no such incident is remembered or the markers cannot be read.
+  """
+
+  # Contract:
+  # The call MUST NEVER raise to its caller; markers that cannot be read are answered as no open incident.
+
+  # Contract:
+  # The call runs NO core verb, so a flow that only asks what is open never spawns the core CLI.
+
+  # an unreadable runtime directory counts as no marker, so the call never raises
+  try:
+    names = os.listdir(repo / _OPEN_INCIDENTS_REL)
+  # waiver: best-effort boundary — markers that cannot be listed leave their incidents to a later run
+  except OSError:
+    return []
+
+  # the first separator of a marker name is the key's own; every later one belongs to the file name or the
+  # callback id the key ends with
+  keys = [ name.replace(_MARKER_SEPARATOR, _KEY_SEPARATOR, 1) for name in names ]
+  return sorted(key for key in keys if key.startswith(prefix))
 
 
 def resolve_marked(repo: Path, incident: str) -> None:

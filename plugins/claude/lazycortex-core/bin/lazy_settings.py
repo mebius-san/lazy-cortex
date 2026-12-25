@@ -27,7 +27,9 @@ current-shape data unchanged). For any other section the version is read from it
 through the retired-shape and ambiguous-value tables of the section's ladder module: with no retired shape it
 is current, and when an ambiguous value lies below the start the version is unknown, so the section stays as
 stored and `read_undetermined_sections` names it. A tracked section with real content gives its version
-to the overlay section.
+to the overlay section. An unstamped tracked section with real content is taken to sit on version 1, except the
+`review` one, whose version is read from its own data through the same two tables: found current it is only
+stamped, and with an unknown version it stays as stored, gives the overlay no version and is named too.
 
 Writes go to tracked. `save_section` never touches local and stamps a section only with a version the
 file's own section already stands on (the current one for a section the file does not carry yet). Callers that
@@ -86,6 +88,12 @@ RETIRED_SECTIONS = ( "repos", )
 # Sections whose every rung leaves data already in the current shape unchanged, so an overlay section of unknown
 # version may walk the whole ladder
 _REPLAYABLE_SECTIONS = frozenset({ "agent_models", "products", "spec", "terms" })
+
+# Decision: `review` alone, not every section with shape tables — its rungs seed classes and experts a current
+# section may lack on purpose, while the other sections keep the walk from version 1 their old files rely on
+
+# Tracked sections whose version is read from their own data when they carry content and no version stamp
+_DATA_DATED_TRACKED_SECTIONS = frozenset({ "review" })
 
 # Marks a key a settings layer does not record, apart from one it records as null
 _ABSENT = object()
@@ -197,21 +205,39 @@ def _find_unstamped_version(
     rewrite a value the section holds that a current section may hold too.
   """
 
+  # the tracked file gives the version when it can — the overlay section then sits on it
+  if (tracked := tracked_versions[section_key]) is not None:
+    return tracked
+  return _find_version_from_data(section_key, section)
+
+
+def _find_version_from_data(section_key: str, section: dict) -> int | None:
+  """
+  Tell the version a section's own data shows.
+
+  Args:
+    section_key: Name of the section.
+    section: The section, without a version stamp.
+
+  Returns:
+    The highest version of the oldest retired shape the section holds, or the current version when it holds none;
+    `None` when a step below that version would rewrite a value the section holds that a current section may hold
+    too.
+  """
+
   # Domain(settings.versioning):
-  # # An overlay section's age is read from its own data
+  # # A section's age is read from its own data
   # A personal overlay section with no version stamp, whose section the shared file does not carry or carries
   # as a bare version stub, has no version to inherit, so its age is read from what it holds, on every run.
+  # The shared file's review section is dated the same way when it has content and no stamp, because the
+  # upgrades of that section add review classes and experts, which a project may lack on purpose.
   # Each retired shape proves the section was written no later than the last version that still had it,
   # and the oldest such proof sets where the upgrade starts;
   # a section holding none is current. A value an upgrade rewrites but an operator may still choose today
   # proves nothing, so when a step that would rewrite it lies below the start, the age stays unknown:
   # the section is left as stored until the operator states the version it was written for.
 
-  # the tracked file gives the version when it can — the overlay section then sits on it
-  if (tracked := tracked_versions[section_key]) is not None:
-    return tracked
-
-  # otherwise the oldest retired shape the section holds sets the start; none means current
+  # the oldest retired shape the section holds sets the start; none means current
   module = _find_ladder_module(section_key)
   start = min(( version for version, holds in getattr(module, "LEGACY_SHAPES", {}).items() if holds(section) ),
               default = CURRENT_VERSIONS[section_key])
@@ -650,9 +676,12 @@ def migrate_all(path: Path | str) -> dict[str, tuple[int, int]]:
   is migrated too: retired sections are deleted from it, and every overlay section below the current
   version is walked through its ladder. A stamped overlay section walks from its own stamp, with the
   stamp advanced. An unstamped one is taken to sit on the version the tracked file's same section had
-  before this run migrated it (`1` when that section carries no stamp), and stays unstamped. When the
-  tracked file does not carry the section (the section is absent, empty or holds nothing but its version
-  stamp, or the file is missing), a replayable section walks from the first rung of its ladder, and any other
+  before this run migrated it, and stays unstamped. An unstamped tracked section with content sits on `1`,
+  except the `review` one, whose version is read from its own data: it is stamped with nothing else changed
+  when it holds no retired shape, walks from the version its oldest retired shape shows, and is left as
+  stored when the version cannot be told. When the tracked file gives the overlay section no version (the
+  section is absent, empty, holds nothing but its version stamp or is of unknown version, or the file is
+  missing), a replayable section walks from the first rung of its ladder, and any other
   section takes its version from its own data on every run: current when it holds no retired shape, and left
   as stored when the version cannot be told. An overlay section whose walk changes nothing is not rewritten.
 
@@ -660,11 +689,13 @@ def migrate_all(path: Path | str) -> dict[str, tuple[int, int]]:
     - The sibling local overlay is never created by this call.
     - The overlay never gains a section or a version stamp it did not already carry.
     - The overlay is rewritten only when something in it changed.
-    - An unstamped overlay section whose version cannot be told is left exactly as stored, neither migrated nor
-      stamped, and `read_undetermined_sections` names it.
+    - An unstamped overlay section, or an unstamped tracked `review` section, whose version cannot be told is left
+      exactly as stored, neither migrated nor stamped, and `read_undetermined_sections` names it.
     - That holds on every run, not only the first: what an earlier run wrote into the tracked file never settles the
-      version of such a section, so it stays left as stored until the overlay stamps it or the tracked file carries
-      real content for the section.
+      version of such a section, so it stays left as stored until it is stamped or, for an overlay section, the
+      tracked file carries real content of a known version for the section.
+    - An unstamped tracked `review` section with content that holds no retired shape and is of known version gains
+      its version stamp and nothing else.
 
   Args:
     path: Path to the tracked settings file. The file may be missing; in that case the overlay is
@@ -675,7 +706,7 @@ def migrate_all(path: Path | str) -> dict[str, tuple[int, int]]:
   Returns:
     Mapping from section key to `(before, after)` version tuples for every section that was upgraded
     in the tracked file or rewritten in the overlay. A section walked in both layers appears once, with
-    the tracked pair. Sections already at the target version are omitted.
+    the tracked pair. Sections already at the target version are omitted, one that was only stamped included.
 
   Raises:
     OSError: If the migrated tracked file or overlay cannot be written back to disk.
@@ -695,13 +726,17 @@ def migrate_all(path: Path | str) -> dict[str, tuple[int, int]]:
   # an overlay that needs no change is left untouched on disk.
 
   # Contract:
-  # An unstamped overlay section whose version cannot be told is left exactly as stored:
-  # it is neither migrated nor stamped, and `read_undetermined_sections` names it.
+  # An unstamped overlay section, or an unstamped tracked `review` section, whose version cannot be told
+  # is left exactly as stored: it is neither migrated nor stamped, and `read_undetermined_sections` names it.
 
   # Contract:
   # That holds on every run, not only the first: what an earlier run wrote into the tracked file never
-  # settles the version of such a section, so it stays left as stored until the overlay stamps it
-  # or the tracked file carries real content for the section.
+  # settles the version of such a section, so it stays left as stored until it is stamped or, for an
+  # overlay section, the tracked file carries real content of a known version for the section.
+
+  # Contract:
+  # An unstamped tracked `review` section with content that holds no retired shape and is of known version
+  # gains its version stamp and nothing else.
 
   # Domain(settings.versioning):
   # # Settings evolve one section at a time, only when explicitly asked
@@ -727,7 +762,8 @@ def migrate_all(path: Path | str) -> dict[str, tuple[int, int]]:
 
   # the overlay merges back over the tracked layer on read, so it is migrated alongside it, against
   # the tracked versions as they stand before this run moves them
-  overlay = _migrate_local_overlay(_local_overlay_path(path), _tracked_versions(raw))
+  tracked_versions = _tracked_versions(raw)
+  overlay = _migrate_local_overlay(_local_overlay_path(path), tracked_versions)
 
   # guard: no file on disk → nothing to migrate in it; only the overlay's walks are reported
   if raw is None:
@@ -750,8 +786,17 @@ def migrate_all(path: Path | str) -> dict[str, tuple[int, int]]:
       changed = True
       continue
 
-    # the version the section sits on, 1 when it carries no stamp
-    cur = section.get(SettingsKey.VERSION, 1)
+    # the version the section sits on: its own stamp, else the one read before anything moved
+    cur = section.get(SettingsKey.VERSION, tracked_versions[key])
+
+    # guard: the section's own data does not tell its version — it stays as stored, without a stamp
+    if cur is None:
+      continue
+
+    # one whose data shows it current gains the stamp, so later runs need not read its data again
+    if key in _DATA_DATED_TRACKED_SECTIONS and SettingsKey.VERSION not in section and cur == target:
+      section[SettingsKey.VERSION] = target
+      changed = True
 
     # guard: section already at or beyond the current version — nothing to walk
     if cur >= target:
@@ -772,25 +817,27 @@ def migrate_all(path: Path | str) -> dict[str, tuple[int, int]]:
 
 def read_undetermined_sections(path: Path | str) -> list[str]:
   """
-  Name the local overlay sections whose version `migrate_all` cannot tell and so leaves unmigrated.
+  Name the settings sections whose version `migrate_all` cannot tell and so leaves unmigrated.
 
-  Such a section carries no version stamp of its own, the tracked file holds no real content for its section to take
-  one from, and its own data does not settle it: it holds a value an upgrade step would rewrite although a current
-  section may hold the same value. Called before `migrate_all`, the answer is exactly the set that run leaves as
-  stored; the remedy for each is a version stamp in the overlay naming the version the section is written for.
+  Such a section is a local overlay section the tracked file gives no version to, or the tracked `review` section. It
+  carries no version stamp of its own, and its own data does not settle it: it holds a value an upgrade step would
+  rewrite although a current section may hold the same value. Called before `migrate_all`, the answer is exactly the
+  set that run leaves as stored; the remedy for each is a version stamp in the section naming the version it is
+  written for.
 
   Guarantees:
     - Never creates, changes or deletes either settings file.
-    - Called before `migrate_all` on the same files, names exactly the overlay sections that run leaves as stored
-      for want of a version.
-    - Running `migrate_all` never silences the answer: a section stays named on every later call until the overlay
-      stamps it or the tracked file carries real content for the section.
+    - Called before `migrate_all` on the same files, names exactly the sections that run leaves as stored for want
+      of a version, in either file.
+    - Running `migrate_all` never silences the answer: a section stays named on every later call until it is stamped
+      or, for an overlay section, the tracked file carries real content of a known version for the section.
 
   Args:
-    path: Path to the tracked settings file; the sibling `.local.json` overlay is read. Either file may be missing.
+    path: Path to the tracked settings file; the sibling `.local.json` overlay is read too. Either file may be
+      missing.
 
   Returns:
-    The undetermined section keys, in the order of `CURRENT_VERSIONS`; empty when the overlay is missing.
+    The undetermined section keys, in the order of `CURRENT_VERSIONS`; a key undetermined in both files appears once.
 
   Raises:
     ValueError: If the tracked file or the overlay is not valid JSON (a `json.JSONDecodeError`) or its top level is
@@ -801,31 +848,50 @@ def read_undetermined_sections(path: Path | str) -> list[str]:
   # This is a pure read: it never creates, changes or deletes either settings file.
 
   # Contract:
-  # Called before `migrate_all` on the same files, the keys it names are exactly the overlay sections
-  # that run leaves as stored for want of a version.
+  # Called before `migrate_all` on the same files, the keys it names are exactly the sections that run
+  # leaves as stored for want of a version, in either file.
 
   # Contract:
-  # Running `migrate_all` never silences the answer: a section stays named on every later call
-  # until the overlay stamps it or the tracked file carries real content for the section.
+  # Running `migrate_all` never silences the answer: a section stays named on every later call until it is
+  # stamped or, for an overlay section, the tracked file carries real content of a known version for the section.
 
-  path = Path(path)
-  local_path = _local_overlay_path(path)
+  found = { key for keys in _find_undetermined(Path(path)).values() for key in keys }
+  return [ key for key in CURRENT_VERSIONS if key in found ]
 
-  # guard: no overlay on disk — nothing in it can stay unmigrated
-  if not local_path.exists():
-    return []
 
+def _find_undetermined(path: Path) -> dict[Path, list[str]]:
+  """
+  Find the sections of unknown version in the tracked file and in its local overlay.
+
+  Args:
+    path: Path to the tracked settings file. It and its overlay may be missing.
+
+  Returns:
+    Mapping from each settings file that holds such a section to the section keys, in the order of
+    `CURRENT_VERSIONS`.
+
+  Raises:
+    ValueError: If either file is not valid JSON or its top level is not a JSON object.
+  """
   # the versions the overlay inherits, read from the tracked file as `migrate_all` reads it before moving it
   tracked = migrate_root_version_to_section_version(_parse_layer(path)) if path.exists() else None
   tracked_versions = _tracked_versions(tracked)
-  overlay = _parse_layer(local_path)
+  local_path = _local_overlay_path(path)
+  overlay = _parse_layer(local_path) if local_path.exists() else {}
+
+  # a tracked section with content but no version is one whose own data did not tell it
+  in_tracked = [
+    key for key in CURRENT_VERSIONS
+    if tracked is not None and _has_content(tracked.get(key)) and tracked_versions[key] is None
+  ]
 
   # an unstamped overlay section whose version neither the tracked file nor its own data gives is undetermined
-  return [
+  in_overlay = [
     key for key in CURRENT_VERSIONS
     if isinstance(section := overlay.get(key), dict) and SettingsKey.VERSION not in section
     and _find_unstamped_version(key, section, tracked_versions) is None
   ]
+  return { file: keys for file, keys in ( ( path, in_tracked ), ( local_path, in_overlay ) ) if keys }
 
 
 def _walk_ladder(section_key: str, section: dict, cur: int, target: int) -> dict:
@@ -858,6 +924,21 @@ def _walk_ladder(section_key: str, section: dict, cur: int, target: int) -> dict
   return section
 
 
+# waiver: `object` is the honest type — the value comes from a settings document as written and is narrowed with
+# isinstance inside
+def _has_content(section: object) -> bool:
+  """
+  Tell whether a section of a settings file holds anything beside its version stamp.
+
+  Args:
+    section: The section as the file holds it, or `None` when the file does not carry it.
+
+  Returns:
+    `True` for an object with at least one key other than the version stamp, `False` otherwise.
+  """
+  return isinstance(section, dict) and bool(section.keys() - { SettingsKey.VERSION })
+
+
 def _tracked_versions(raw: dict | None) -> dict[str, int | None]:
   """
   Read the version every declared section of the tracked file sits on.
@@ -867,8 +948,9 @@ def _tracked_versions(raw: dict | None) -> dict[str, int | None]:
       when the tracked file is missing.
 
   Returns:
-    Mapping from every declared section key to its version: the section's own stamp, `1` for a
-    section without one. For a section the file does not carry, the first rung of its ladder when
+    Mapping from every declared section key to its version: the section's own stamp, or `1` for a
+    section without one. An unstamped `review` section maps to the version its own data shows, `None`
+    when the data does not tell it. For a section the file does not carry, the first rung of its ladder when
     the section is replayable, and `None` otherwise. A section holding nothing but its version stamp
     counts as not carried, replayable or not, and maps the same way.
   """
@@ -890,18 +972,21 @@ def _tracked_versions(raw: dict | None) -> dict[str, int | None]:
   # about the overlay. A replayable overlay section under such a stub replays its whole ladder from the
   # first step; any other has its version read from its own content on every run, and one that still
   # cannot be told is reported on every run, not once. Only a tracked section with real content gives
-  # its version to the overlay. A walk that changes nothing leaves the overlay file untouched, and an
+  # its version to the overlay. Such a section without a stamp counts as the oldest version, except the
+  # review section, whose own content dates it; when that content does not tell the version, the
+  # overlay gets none from it. A walk that changes nothing leaves the overlay file untouched, and an
   # overlay section never gains a stamp.
 
   versions: dict[str, int | None] = {}
 
-  # a section with content sits on its own stamp, or on 1 when it has none, as the tracked walk assumes; one the
+  # a section with content sits on its own stamp, or without one on 1, unless its own data dates it; one the
   # file does not carry, or carries as a bare version stub, tells nothing about the overlay, which then starts from
   # the first rung when its whole ladder is safe to replay, and otherwise has its version read from its own data
   for key, current in CURRENT_VERSIONS.items():
     section = raw.get(key) if raw is not None else None
-    if isinstance(section, dict) and section.keys() - { SettingsKey.VERSION }:
-      versions[key] = section.get(SettingsKey.VERSION, 1)
+    if isinstance(section, dict) and _has_content(section):
+      dated = key in _DATA_DATED_TRACKED_SECTIONS and SettingsKey.VERSION not in section
+      versions[key] = _find_version_from_data(key, section) if dated else section.get(SettingsKey.VERSION, 1)
     elif key in _REPLAYABLE_SECTIONS:
       versions[key] = min(_migrations(key), default = current)
     else:
@@ -1026,8 +1111,8 @@ def save_section(path: Path | str, section_key: str, section: dict, *, stamp: bo
   # A section's version stamp is a statement that the migration ladder has already carried its
   # content up to that version. Storing a section therefore never invents that claim: content
   # saved without a stamp of its own inherits the version of the section it replaces, and stays
-  # unstamped when the replaced section was unstamped, so the next explicit migration still walks
-  # it. Only a section the file does not hold yet, whether absent or empty, has nothing for the
+  # unstamped when the replaced section was unstamped, so the next explicit migration still decides
+  # its version. Only a section the file does not hold yet, whether absent or empty, has nothing for the
   # ladder to carry forward and is stamped with the current version. A section that arrives with
   # its own stamp keeps it, and when stamping is switched off the content is stored exactly as
   # given.
@@ -1105,9 +1190,9 @@ def _cli() -> None:
 
   Brings the settings file, which defaults to `.claude/lazy.settings.json`, and its local overlay to the current
   section versions. Prints a one-line summary on stdout, followed by one line per section that moved when anything
-  moved; overlay-only rewrites count as moved. After the summary, prints one line per overlay section left
-  unmigrated for want of a version, naming the section and the version stamp to add; those sections are found
-  before the run moves anything and are not counted as up to date.
+  moved; overlay-only rewrites count as moved. After the summary, prints one line per section left unmigrated for
+  want of a version, naming the section, its file and the version stamp to add; those sections are found before the
+  run moves anything and are not counted as up to date.
 
   Raises:
     SystemExit: With code 2 after a usage line on stderr when the subcommand is missing or is not `migrate`, or
@@ -1128,14 +1213,14 @@ def _cli() -> None:
     print(f"lazy_settings.py: {target} is a directory, not a settings file", file = sys.stderr)
     sys.exit(2)
 
-  # the overlay sections this run cannot place are named before it moves the tracked versions they inherit
-  undetermined = read_undetermined_sections(target)
+  # the sections this run cannot place are found before it moves the tracked versions the overlay inherits
+  undetermined = _find_undetermined(target)
 
   # every ladder runs against the file, and the sections it moved are counted
   upgraded = migrate_all(target)
 
-  # a section left unmigrated in the overlay is not up to date, even when its tracked side moved
-  up_to_date = len(CURRENT_VERSIONS) - len(upgraded.keys() | set(undetermined))
+  # a section left unmigrated in either file is not up to date, even when its other side moved
+  up_to_date = len(CURRENT_VERSIONS) - len(upgraded.keys() | set().union(*undetermined.values()))
 
   # one-line summary for the operator, with a per-section breakdown only when something moved
   if not upgraded:
@@ -1146,13 +1231,18 @@ def _cli() -> None:
       print(f"  {key}: v{old} -> v{new}")
 
   # each section left unmigrated for want of a version gets its own line naming the fix
-  for key in undetermined:
-    print(
-        f"  unmigrated: {key} in {_local_overlay_path(target)} — it has no _version, the tracked file gives none "
-        f"(its {key} section is absent or holds only a _version), and its data does not tell the version; add "
-        f"\"_version\": <the version it is written for, {CURRENT_VERSIONS[key]} if current> to it and run migrate "
-        f"again",
-    )
+  for file, keys in undetermined.items():
+    # an overlay section could have taken its version from the tracked file, so the line says why it did not
+    for key in keys:
+      inherited = "" if file == target else (
+        f"the tracked file gives none (its {key} section is absent, holds only a _version or is of unknown "
+        f"version), "
+      )
+      print(
+          f"  unmigrated: {key} in {file} — it has no _version, {inherited}and its data does not tell the version; "
+          f"add \"_version\": <the version it is written for, {CURRENT_VERSIONS[key]} if current> to it and run "
+          f"migrate again",
+      )
 
 
 if __name__ == "__main__":

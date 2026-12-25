@@ -1,7 +1,7 @@
 ---
 chapter_type: walkthrough
 summary: "Opt an existing expert into the memory subsystem, dispatch jobs to accumulate runs, run the first reflect pass, and verify the expert's first durable notes land in .memory/."
-last_regen: 2026-12-20
+last_regen: 2026-12-25
 diagram_spec:
   anchor: "How memory grows over time"
   request: "Sequence diagram showing user invoking mark-persona, then dispatching jobs (accumulating run logs), then invoking reflect which reads run logs + existing memory notes and calls lazy-memory.write to produce .memory/<expert>/<slug>.md, committing atomically under the memory-bot identity."
@@ -10,8 +10,8 @@ source_skills:
   - lazy-memory.mark-persona
   - lazy-memory.reflect
   - lazy-memory.write
-source_sha: 61ca4e05d3976d5800180666c0f7e7746b9a13ea
-surface_sha: 9cd17b49e7a315fe6efd6a1ba9bb3220565a8c668ccfa25c56800d2e06ea8c84
+source_sha: 015d8403f1e31751008539a30ba74ba01e4cac43
+surface_sha: fd30c881a95963aa0fda23045bbfc566ddb4959a82415a0f8dc7be11f3196495
 ---
 # Add long-term memory to an existing expert
 
@@ -76,6 +76,10 @@ Run `/lazy-memory.reflect <expert>`.
 
 The skill confirms the expert carries `lazycortex-core:lazy-memory.persona-aspect`, then dispatches a `kind=reflect` job. The job payload includes recent run logs (default: 30 days back) and every existing memory note as `source[]`. The expert receives this source context, applies its persona-aspect obligations, identifies patterns worth retaining, and calls `/lazy-memory.write` once per note.
 
+Expect short notes, not summaries of past jobs. Each note is one rule or fact that the expert's next job needs, with its reason in one sentence. The limits are listed under Step 5.
+
+A reflect job that succeeds also counts as a cleaning of that expert's notes, so the weekly cleanup (see "After you're done") queues nothing for it until its notes or a plugin it works by change again.
+
 Use `--days <N>` to widen the look-back window if you want the expert to consolidate older runs:
 
 ```
@@ -95,6 +99,8 @@ The dispatch always goes through, even when the expert has no recent run logs an
 If the skill reports `<expert> is not marked persona`, run `/lazy-memory.mark-persona <expert>` (Step 1) and re-try.
 
 If the skill reports `<expert>` is unknown (not found in `lazy.settings.json[experts]`), verify the expert name or register the expert via `/lazy-core.install` first.
+
+If the expert's configuration refuses the dispatch, you get an error and no job is queued.
 
 ### Step 4 — Collect the reflect job's result
 
@@ -129,9 +135,18 @@ ls .memory/.tags/
 
 Expected state:
 
-- One or more `<slug>.md` files under `.memory/<expert>/` — each with valid frontmatter (`title`, `tags`, `type`, `summary`) and the expert's consolidated learnings as the body. The `type` field is one of `persona`, `rule`, `example`, `warning`, or `fact`; every tag carries the `memory/` prefix (e.g. `memory/auth`, `memory/patterns`).
+- One or more `<slug>.md` files under `.memory/<expert>/` — each with valid frontmatter (`title`, `tags`, `type`, `summary`) and the expert's consolidated learnings as the body. The `type` field is one of `persona`, `rule`, `example`, `warning`, or `fact`; every tag names one topic as `memory/<topic>`, with no further `/` (e.g. `memory/auth`, `memory/patterns`).
 - One `<topic>.md` per tag the expert used, under `.memory/<expert>/.tags/`, listing the notes tagged with that topic.
 - Matching entries in the global `.memory/.tags/` aggregator, pointing at the per-expert tag file.
+
+`/lazy-memory.write` holds every note to these limits. It refuses a write that breaks one, names the cause, and changes no file:
+
+- **Size.** The whole note file, frontmatter included, is at most 1024 bytes (`note-too-long`).
+- **Count.** An expert keeps at most 17 notes (`memory-full`). To add another, the expert removes a note that matters less with `--drop <slug>`, or merges two into the new one and drops both, in the same call.
+- **Language.** Title, summary and text are written in English, and a foreign word the note has to name goes in backticks (`note-not-english`).
+- **Name.** Every note has a slug of its own that says what it is about. A title that yields none needs `--slug` (`slug-missing`).
+
+The expert answers a refusal in the same run by shortening, merging, dropping or translating, then writing again. A write that is still refused does not change the outcome of its job; the expert names the refusal in its response, so look there if a note you expected is missing.
 
 Notes land already committed: `/lazy-memory.write` commits each note atomically under the `memory.<expert>` identity before returning, so the `.memory/` tree is in a clean git state as soon as the reflect job finishes. The commit always follows the expert the note was written for, even when a child agent records it from inside another expert's session. You do not need to commit these files yourself.
 
@@ -159,11 +174,17 @@ To have the daemon consolidate memory automatically without manual triggers, reg
 
 The registration skill asks for the command if you do not pass it. The routine fires every 7 days, dispatching one reflect job per persona-marked expert across the repo and skipping experts that are not persona-marked. Use `/lazy-routine.unregister name=lazy-memory.reflect-all` to remove it.
 
+This routine is separate from the built-in weekly cleanup. The cleanup checks the notes that already exist and never mines run logs for new ones.
+
 ## After you're done
 
 The expert now reads its memory notes at the start of every job. As it handles more work, the memory grows — either via notes the expert writes inline during regular jobs or via periodic reflect passes you trigger manually or via the routine above.
 
 When the expert writes a note via `/lazy-memory.write`, tag files in `.memory/<expert>/.tags/` and `.memory/.tags/` update atomically; you do not need to rebuild the index unless you hand-edit notes outside the skill (in which case run `/lazy-memory.index <expert>` to repair the tag files). When a reflect pass consolidates run logs you no longer need, pass the log paths via `--consolidate` on the write call — the skill drops them after a successful write so the `.logs/` tree stays trim.
+
+The memory is also kept small and current without any call from you. The `lazy-memory.cleanup` routine runs every Monday at 05:00, and `/lazy-core.install` registers it once at least one expert is registered. It rebuilds the tag index and queues a cleaning job for a persona expert in three cases: its notes were never cleaned, a note changed since the last successful cleaning, or a plugin it works by is now at another version. In that job the expert drops notes that are wrong, outdated, already said by its instructions or out of scope, merges duplicates, and brings the rest into the current form.
+
+The same routine removes the whole memory of a registered expert that is no longer marked persona. The notes stay in git history, and a folder holding uncommitted changes is left in place and reported as an error. Commit any note changes you want to keep in history before you turn an expert's memory off.
 
 To extend memory to another expert, start again at Step 1 with the new expert's name.
 

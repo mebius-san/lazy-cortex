@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import subprocess
 import sys
@@ -90,7 +91,13 @@ _OTHER_CHECKOUT = "not-this-checkout"
 
 # The daemon's state file, and its maps keyed by routine name.
 _STATE_REL = Path(".runtime") / "state.json"
-_ROUTINE_MAPS = ( "last_run", "git_watch" )
+_LAST_RUN = "last_run"
+_GIT_WATCH = "git_watch"
+_ROUTINE_MAPS = ( _LAST_RUN, _GIT_WATCH )
+
+# The fields of a git watch entry: the last commit read, and the commit a watch that had read nothing began at.
+_LAST_SEEN = "last_seen_sha"
+_FIRST_SEEN = "first_seen_sha"
 
 # The job store, a bundle's config file, the marker of a claimed job and the markers of a finished one.
 _JOBS_REL = Path(".experts") / ".jobs"
@@ -130,10 +137,15 @@ def migrate(repo: Path, *, dry_run: bool = False) -> dict:
   Carry a repository's settings, documents, runtime state and jobs over to the expert name `spec.asset-coordinator`.
 
   Guarantees:
-    - Only a key or a string value that equals an old name as a whole changes; everything else, and the order of keys
-      and lists, stays as read.
-    - Where both the old and the new key stand, one entry remains under the new key: the old entry's content, except
-      that a routine takes the keys install manages from the new entry.
+    - Outside the daemon's records of a renamed routine, only a key or a string value that equals an old name as a
+      whole changes; everything else, and the order of keys and lists, stays as read.
+    - Where both the old and the new key stand in the settings or the job-marker sidecar, one entry remains under the
+      new key: the old entry's content, except that a routine takes the keys install manages from the new entry.
+    - The daemon's routine state follows its own rule: where a renamed routine has a record under both names, one
+      record stands for both its last run and its watch. A record whose watch began reading afresh at or after the
+      place the other had reached yields to the other; otherwise the record run last stands. Where the standing
+      record has no entry of one kind, the other record's entry is kept. The mark of a watch that began reading
+      afresh is dropped from the renamed watch.
     - A claimed and unfinished job of the expert, or a job id present under both names, refuses the run before
       anything is written; when the daemon claims a job during the run, the jobs already moved return to their place.
     - The tracked settings and the documents of the daemon's own checkout are never written.
@@ -147,7 +159,9 @@ def migrate(repo: Path, *, dry_run: bool = False) -> dict:
 
   Returns:
     A mapping with `settings`, the settings files changed, `documents`, the documents re-signed, `runtime`, the
-    checkouts whose runtime state moved, and `daemon`, core's verdict on where this host's daemon runs.
+    checkouts where something recorded under an old name goes on under the new one, and `daemon`, core's verdict on
+    where this host's daemon runs. A checkout whose old records the new ones merely replace is not listed in
+    `runtime`, though its state is rewritten.
 
   Raises:
     RuntimeError: When a job stands in the way, the core CLI cannot be resolved or started, or a core call fails.
@@ -158,8 +172,8 @@ def migrate(repo: Path, *, dry_run: bool = False) -> dict:
   """
 
   # Contract:
-  # Only a key or a string value that equals an old name as a whole changes. Every other key and value, and the
-  # order of keys and lists, stays as read.
+  # Outside the daemon's records of a renamed routine, only a key or a string value that equals an old name as a
+  # whole changes. Every other key and value, and the order of keys and lists, stays as read.
 
   # Contract:
   # A claimed and unfinished job of the expert, or a job id present under both names, MUST refuse the run before
@@ -178,6 +192,14 @@ def migrate(repo: Path, *, dry_run: bool = False) -> dict:
   # A dry run MUST write nothing and a second run MUST change nothing; a migration step's `applies_when` predicate
   # and its rerun rely on that.
 
+  # Contract:
+  # Where a renamed routine has a record under both names in the daemon's state, one record stands for both its last
+  # run and its watch: a record whose watch began reading afresh at or after the place the other had reached yields
+  # to the other, otherwise the record run last stands. Where the standing record has no entry of one kind, the
+  # other's entry is kept, and the mark of a watch that began reading afresh is dropped. `runtime` lists only the
+  # checkouts where something recorded under an old name goes on under the new one.
+
+  # the settings root, and the other checkout the daemon may run from
   settings_root = spec_paths.require_settings_root(repo)
   daemon_state, daemon_root = _find_daemon_checkout(settings_root)
   checkouts = [ settings_root ] if daemon_root is None else [ settings_root, daemon_root ]
@@ -197,7 +219,7 @@ def migrate(repo: Path, *, dry_run: bool = False) -> dict:
           for root, rel, _args, changed in sections if changed
       ],
       _DOCUMENTS_KEY: sorted(doc.relative_to(settings_root).as_posix() for doc, _text in documents),
-      _RUNTIME_KEY: [ str(root) for root, changed in stores if changed or _old_jobs_dir(root).is_dir() ],
+      _RUNTIME_KEY: [ str(root) for root, ( _changed, moved ) in stores if moved or _old_jobs_dir(root).is_dir() ],
       _DAEMON_KEY: daemon_state,
   }
 
@@ -220,7 +242,7 @@ def migrate(repo: Path, *, dry_run: bool = False) -> dict:
 
   # limit: the daemon may rewrite these files between the read above and the write here, since no lock spans both;
   # the upgrade is a lock the daemon loop and this migration share
-  for _root, rewritten in stores:
+  for _root, ( rewritten, _moved ) in stores:
     for path, content in rewritten:
       spec_paths.write_text_atomic(path, json.dumps(content, indent = 2) + "\n")
   return result
@@ -422,7 +444,7 @@ def _join_block(lines: list[str]) -> str:
   return "".join(lines).removesuffix("\n")
 
 
-def _find_changed_stores(root: Path) -> list[tuple[Path, object]]:
+def _find_changed_stores(root: Path) -> tuple[list[tuple[Path, object]], bool]:
   """
   Work out the runtime state files of one checkout the rename changes.
 
@@ -430,19 +452,18 @@ def _find_changed_stores(root: Path) -> list[tuple[Path, object]]:
     root: The checkout.
 
   Returns:
-    Each changed file with its new content.
+    Each changed file with its new content, and whether anything recorded under an old name goes on under the new
+    one; False when all that is left are old entries the new ones replace.
 
   Raises:
     ValueError: When a state file is not one JSON object.
   """
   changed: list[tuple[Path, object]] = []
+  carried = False
 
   # the daemon's own state: a renamed routine keeps the commit it has read up to and the items it still owes
   if state := _read_store(root / _STATE_REL):
-    renamed = {
-        key: _rename_routines(value) if key in _ROUTINE_MAPS and isinstance(value, dict) else value
-        for key, value in state.items()
-    }
+    renamed, carried = _rename_routines(root, state)
     if renamed != state:
       changed.append(( root / _STATE_REL, renamed ))
 
@@ -450,29 +471,122 @@ def _find_changed_stores(root: Path) -> list[tuple[Path, object]]:
   sidecar = spec_job_markers.sidecar_path(root)
   if (markers := _read_store(sidecar)) and (moved := _rename(markers)) != markers:
     changed.append(( sidecar, moved ))
-  return changed
+    carried = True
+  return changed, carried
 
 
-def _rename_routines(entries: dict) -> dict:
+def _rename_routines(root: Path, state: dict) -> tuple[dict, bool]:
   """
-  Move a routine map's entries from the old routine names to the new ones.
+  Move the daemon's routine entries from the old routine names to the new ones.
 
   Args:
-    entries: One map of the daemon's state, keyed by routine name.
+    root: The checkout the state belongs to.
+    state: The daemon's state.
 
   Returns:
-    The map under the new names, an old entry replacing one already under the new name.
+    The state with no entry under an old name, and whether any old entry went on under the new name.
+  """
+  maps = { key: dict(state[key]) for key in _ROUTINE_MAPS if isinstance(state.get(key), dict) }
+  carried = False
+
+  # one name wins for both maps, so a routine's last run and its place in the history stay from one record
+  for old, new in _ROUTINES.items():
+    # guard: a routine that left nothing under its old name has nothing to move
+    if not any(old in entries for entries in maps.values()):
+      continue
+    old_wins = _is_old_standing(root, maps, old, new)
+    for key, entries in maps.items():
+      # guard: a map without the old name keeps what it holds
+      if old not in entries:
+        continue
+      entry = entries.pop(old)
+      if old_wins or new not in entries:
+        entries[new] = entry
+        carried = True
+
+    # the mark of a watch that began reading afresh has served its one purpose
+    watch = maps.get(_GIT_WATCH, {}).get(new)
+    if isinstance(watch, dict):
+      maps[_GIT_WATCH][new] = { name: value for name, value in watch.items() if name != _FIRST_SEEN }
+  return { **state, **maps }, carried
+
+
+def _is_old_standing(root: Path, maps: dict[str, dict], old: str, new: str) -> bool:
+  """
+  Decide whether a renamed routine goes on from its old record.
+
+  Args:
+    root: The checkout the records belong to.
+    maps: The daemon's routine maps, by map name.
+    old: The routine's old name.
+    new: The routine's new name.
+
+  Returns:
+    True when the old record stands, False when the new one does.
   """
 
   # Domain(spec.lifecycle):
-  # # A renamed watch resumes where the old one stopped
-  # A watch remembers the last commit it has read and the items it still has to retry. Under its new name it starts
-  # from that same place, even when it already began reading afresh, because the older place is the one no commit is
-  # lost from; a commit read twice wakes nothing twice.
+  # # A renamed watch loses no commit
+  # A watch remembers the last commit it has read and the items it still has to retry. After a rename a record may
+  # stand under both names. A watch that starts with no record reads nothing: it takes the newest commit as its place
+  # and notes that it began there. When one record began that way at or after the place the other had reached, the
+  # commits between the two places were read by nobody, so the other record stands, together with the items it still
+  # owes. In every other case both records come from real reading, and the one updated last stands.
 
-  # the old routines' entries are laid over whatever stands under the new names
-  kept = { name: entry for name, entry in entries.items() if name not in _ROUTINES }
-  return { **kept, **{ _ROUTINES[name]: entry for name, entry in entries.items() if name in _ROUTINES } }
+  watches = maps.get(_GIT_WATCH, {})
+  old_watch, new_watch = (
+      entry if isinstance(entry, dict) else {} for entry in ( watches.get(old), watches.get(new) )
+  )
+
+  # a record that began afresh past the other's place yields to it, whichever name it stands under
+  if _is_ancestor(root, old_watch.get(_LAST_SEEN), new_watch.get(_FIRST_SEEN)):
+    return True
+  if _is_ancestor(root, new_watch.get(_LAST_SEEN), old_watch.get(_FIRST_SEEN)):
+    return False
+
+  # neither began afresh past the other: the record updated last stands
+  runs = maps.get(_LAST_RUN, {})
+  return _parse_run_time(runs.get(old)) > _parse_run_time(runs.get(new))
+
+
+def _parse_run_time(stamp: str | float | None) -> float:
+  """
+  Read a recorded run time so that two of them compare.
+
+  Args:
+    stamp: The recorded time, or None when the routine has no record.
+
+  Returns:
+    The time in seconds; minus infinity for a record that holds no number.
+  """
+  return float(stamp) if isinstance(stamp, ( int, float )) else -math.inf
+
+
+def _is_ancestor(root: Path, earlier: str | None, later: str | None) -> bool:
+  """
+  Tell whether one commit is reachable from another.
+
+  Args:
+    root: The checkout whose history is read.
+    earlier: The commit looked for, None when there is none.
+    later: The commit the search starts at, None when there is none.
+
+  Returns:
+    True when `earlier` is `later` or an ancestor of it; False otherwise, when either is missing, and when git cannot
+    tell.
+  """
+  # guard: a place that was never recorded precedes nothing
+  if not isinstance(earlier, str) or not isinstance(later, str):
+    return False
+
+  # a commit this checkout no longer holds, or a git that cannot run, proves nothing
+  try:
+    return subprocess.run(
+        [ "git", "merge-base", "--is-ancestor", earlier, later ],
+        cwd = str(root), capture_output = True, check = False,
+    ).returncode == 0
+  except OSError:
+    return False
 
 
 def _read_store(path: Path) -> dict:

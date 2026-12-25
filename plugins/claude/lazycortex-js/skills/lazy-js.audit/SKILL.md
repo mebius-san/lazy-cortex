@@ -80,7 +80,7 @@ Outcome: `PASS` / `FAIL` (the plugin tree is incomplete; the message lists what 
 
 ## Check 4 — Wrappers and mirrors deployed
 
-Verify `<repo-root>/cli/cfg-js`, `cli/chk-js` and `cli/tst-js` exist and open with a shebang, and that the three install-managed mirrors beside them exist and equal their shipped source byte for byte: `cli/cortex/lazy_js_locator.py` (the locator the wrappers find the plugin through), `cli/eslint/lazy-js-base.mjs` and `cli/tsconfig/lazy-js-base.json` (the rule sets the project's own config files build on). A missing file means the install never ran or predates it; a differing mirror means the plugin updated since the last install or the copy was hand-edited.
+Verify `<repo-root>/cli/cfg-js`, `cli/chk-js`, `cli/tst-js` and `cli/prf-js` exist and open with a shebang, and that the three install-managed mirrors beside them exist and equal their shipped source byte for byte: `cli/cortex/lazy_js_locator.py` (the locator the wrappers find the plugin through), `cli/eslint/lazy-js-base.mjs` and `cli/tsconfig/lazy-js-base.json` (the rule sets the project's own config files build on). A missing file means the install never ran or predates it; a differing mirror means the plugin updated since the last install or the copy was hand-edited.
 
 Run:
 
@@ -260,7 +260,7 @@ Outcome: `PASS` (every seeded key present) / `WARN` (no `package.json`, no check
 
 ## Check 22 — Per-user command wrappers
 
-Observe whether `~/.local/bin/cfg-js`, `chk-js` and `tst-js` — the wrappers install Step 2b deploys — are present, equal the shipped ones and are executable. They sit outside the repository and belong to one user, and the repository's own `cli/` wrappers work without them, so this check never reports above `INFO`.
+Observe whether `~/.local/bin/cfg-js`, `chk-js`, `tst-js` and `prf-js` — the wrappers install Step 2b deploys — are present, equal the shipped ones and are executable. They sit outside the repository and belong to one user, and the repository's own `cli/` wrappers work without them, so this check never reports above `INFO`.
 
 Run:
 
@@ -268,7 +268,7 @@ Run:
 Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/js_audit_checks.py" check22 <repo-root>)
 ```
 
-Outcome: `PASS` (all three current and executable) / `INFO` (one is missing, differs from the shipped wrapper or is not executable — no action needed; `/lazy-js.install` deploys them).
+Outcome: `PASS` (all four current and executable) / `INFO` (one is missing, differs from the shipped wrapper or is not executable — no action needed; `/lazy-js.install` deploys them).
 
 ## Report
 

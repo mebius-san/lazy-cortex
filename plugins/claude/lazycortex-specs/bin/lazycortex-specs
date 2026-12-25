@@ -26,6 +26,8 @@ if str(_BIN) not in sys.path:
 _SUB_OPEN_REQUEST = "open-request"
 _SUB_REQUEST_ATTACHMENTS = "request-attachments"
 _SUB_LIST_REQUESTS = "list-requests"
+_SUB_REQUEST_INCOMING = "request-incoming"
+_SUB_ACCEPT_REQUEST = "accept-request"
 _SUB_APPLY_REQUEST = "apply-request"
 _SUB_RESOLVE_PRODUCT = "resolve-product"
 _SUB_RESOLVE_LANGUAGE = "resolve-language"
@@ -78,6 +80,7 @@ _SUB_SET_STAGE = "set-stage"
 _SUB_COMMIT_NOTE = "commit-note"
 _SUB_PROMOTE_APPROVED = "promote-approved"
 _SUB_SYNC_STATE = "sync-state"
+_SUB_SYNC_PENDING = "sync-pending"
 _SUB_BUILD_REGISTRY = "build-registry"
 _SUB_REPORT_REJECT = "report-reject"
 _SUB_SOURCE_SECTIONS = "source-sections"
@@ -91,6 +94,7 @@ _SUB_MIGRATE_REVIEW_CLASS = "migrate-review-class"
 _SUB_MIGRATE_REQUESTS = "migrate-requests"
 _SUB_MIGRATE_REQUEST_FOLDERS = "migrate-request-folders"
 _SUB_MIGRATE_REQUEST_ARCHIVE = "migrate-request-archive"
+_SUB_MIGRATE_RELEASE_PLAN_ICON = "migrate-release-plan-icon"
 _SUB_MIGRATE_PLAN_VALIDATORS = "migrate-plan-validators"
 _SUB_MIGRATE_SPEC_TOOLS = "migrate-spec-tools"
 _SUB_MIGRATE_RELEASE_DEPLOY = "migrate-release-deploy"
@@ -130,6 +134,11 @@ _USAGE = (
     "  request-attachments <doc>      print the attachments of the requests a document is written from\n"
     "  list-requests [--cwd DIR]      print the catalog's requests, the request folders without a note and the\n"
     "                                 names held by a file and a folder at once\n"
+    "  request-incoming [--ensure] [--cwd DIR]\n"
+    "                                 print where the incoming folder for requests is and whether git ignores it;\n"
+    "                                 --ensure creates it and keeps it out of git\n"
+    "  accept-request <folder> [--cwd DIR]\n"
+    "                                 take one delivery from the incoming folder into requests/ and commit it\n"
     "  resolve-product <by-key|by-path|effective|effective-by-path|ancestor-chain|own-source-conflicts|\n"
     "                  release-implementer|specialists|specialists-by-path|runners-by-path|chain-by-path> ...\n"
     "                                  resolve a product from settings, raw or with inheritance merged\n"
@@ -270,6 +279,10 @@ _USAGE = (
     "  sync-state read <product> | write <product> [--head SHA] [--today YYYY-MM-DD]\n"
     "                                  read or rewrite a product's sync-with-code checkpoint under .state/ (no\n"
     "                                  commit)\n"
+    "  sync-pending <path>... [--keep <asset>=<reason> ...] [--cwd DIR]\n"
+    "                                  list the unreleased assets under the paths that a sync with the code neither\n"
+    "                                  marked done nor kept for a reason (read-only); exits 0 when none is left, 1\n"
+    "                                  when some are, 2 on failure\n"
     "  build-registry open <release-note> --build <k> | get <path> | close <release-note> --build <k>\n"
     "                 --outcome accepted|rejected|failed | prune <release-note> | backfill <release-note>\n"
     "                                  record each build of a release with its branch and start point under\n"
@@ -342,6 +355,10 @@ _USAGE = (
     "                                  move the applied requests to requests/archive/ and rewrite every link to\n"
     "                                  them (no commit); --check exits 0 when a request would move, 1 when none\n"
     "                                  would, 2 on failure\n"
+    "  migrate-release-plan-icon [--dry-run | --check] [--cwd DIR]\n"
+    "                                  add the plan's icon to the frontmatter of every releases/plan.md without one\n"
+    "                                  (no commit); --check exits 0 when a plan would change, 1 when none would, 2\n"
+    "                                  on failure\n"
     "  migrate-source-links [--dry-run | --check] [--cwd DIR]\n"
     "                                  turn forge links into this repository's files into root links and drop\n"
     "                                  spec_source_branches (no commit); --check exits 0 when a document would\n"
@@ -433,6 +450,8 @@ _ROUTES: dict[str, tuple[str, str]] = {
     _SUB_OPEN_REQUEST: ( "open_request", _MAIN ),
     _SUB_REQUEST_ATTACHMENTS: ( "request_attachments", _MAIN ),
     _SUB_LIST_REQUESTS: ( "request_attachments", "main_list" ),
+    _SUB_REQUEST_INCOMING: ( "request_incoming", "main_incoming" ),
+    _SUB_ACCEPT_REQUEST: ( "request_incoming", "main_accept" ),
     _SUB_APPLY_REQUEST: ( "apply_request", _MAIN ),
     _SUB_RESOLVE_PRODUCT: ( "resolve_product", _MAIN ),
     _SUB_RESOLVE_LANGUAGE: ( "resolve_language", _MAIN ),
@@ -482,6 +501,7 @@ _ROUTES: dict[str, tuple[str, str]] = {
     _SUB_COMMIT_NOTE: ( "note_commit", _MAIN ),
     _SUB_PROMOTE_APPROVED: ( "promote_approved", _MAIN ),
     _SUB_SYNC_STATE: ( "sync_state", _MAIN ),
+    _SUB_SYNC_PENDING: ( "sync_pending", _MAIN ),
     _SUB_BUILD_REGISTRY: ( "build_registry", _MAIN ),
     _SUB_REPORT_REJECT: ( "report_reject", _MAIN ),
     _SUB_SOURCE_SECTIONS: ( "source_sections", _MAIN ),
@@ -495,6 +515,7 @@ _ROUTES: dict[str, tuple[str, str]] = {
     _SUB_MIGRATE_REQUESTS: ( "request_migrate", _MAIN ),
     _SUB_MIGRATE_REQUEST_FOLDERS: ( "request_folders_migrate", _MAIN ),
     _SUB_MIGRATE_REQUEST_ARCHIVE: ( "request_archive_migrate", _MAIN ),
+    _SUB_MIGRATE_RELEASE_PLAN_ICON: ( "release_plan_icon_migrate", _MAIN ),
     _SUB_MIGRATE_PLAN_VALIDATORS: ( "plan_validators_migrate", _MAIN ),
     _SUB_MIGRATE_SPEC_TOOLS: ( "spec_tools_migrate", _MAIN ),
     _SUB_MIGRATE_RELEASE_DEPLOY: ( "release_deploy_migrate", _MAIN ),

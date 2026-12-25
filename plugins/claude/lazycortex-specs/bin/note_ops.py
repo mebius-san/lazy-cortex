@@ -93,6 +93,7 @@ from spec_keys import (  # noqa: E402  # pylint: disable=import-error,wrong-impo
     AnsweredQuestionKey,
     AssetTypeKey,
     ConflictKey,
+    ContainerSignal,
     Gate,
     ReleaseKey,
     RequiresKey,
@@ -364,6 +365,10 @@ _NOTE_SCHEMA = {
     # the coherence verbs' own pair: the conflicted flag and the one-line JSON list of dismissed pairs
     ConflictKey.CONFLICTED: _Kind.BOOL,
     ConflictKey.DISMISSED: _Kind.LIST,
+    # the signal the folder icon is painted from, written on group and level notes with their stats
+    ContainerSignal.KEY: _Kind.STR,
+    # the bugs a defect's choice sent out of the release, written on the release note
+    ReleaseKey.DEFERRED: _Kind.LIST,
     # a change's cascade round, written by `promote-approved` when the change's design is approved with new content
     SpecCascadeKey.DESIGN_DIGEST: _Kind.STR,
     SpecCascadeKey.ROUND_AT: _Kind.STR,

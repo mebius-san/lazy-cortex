@@ -1,5 +1,5 @@
 ---
-version: 3.4.0
+version: 3.5.0
 description: Universal contract loaded into every expert run by lazycortex-core's expert pump. Read alongside your expert-specific protocol.
 ---
 # Expert Runtime Contract
@@ -93,7 +93,16 @@ Your aspects (zero or more behavior layers your expert opts into via its entry i
 
 **A check that fails or cannot run fails the job.** A check here is whatever verifies the work your job produced — a checker, a validator, a test run over what you changed. Such a check that fails or cannot run ends the job with `outcome: "error"` and the exact error text in `error.message`; a job with a failed check never ends in a success outcome. A check wrapper that cannot create its virtual environment inside the job's sandbox is such a check. A run whose outcome is itself the deliverable — a test of the deployed product a tester reports on — records a red result in its report, as its protocol says. A settings problem is fixed by the operator or by the plugin, never by you.
 
-**A check the sandbox refused blocks the job.** Your commands run inside a sandbox. When a check or test command prints `Operation not permitted` or `Read-only file system` for a path outside your checkout, the sandbox refused it and the check never verified your work. End the job with `outcome: "error"`, and start `error.message` with `blocked:` followed by the refused path and the command. Never report such a job as done, never ask the operator to rerun the check, and never work around the refusal. The runtime finds the refusal in your transcript and closes the job as blocked whatever you report.
+**A command excluded from the sandbox runs alone.** Your message lists the commands of `sandbox.excludedCommands`, when there are any. Each works only outside the sandbox, and it leaves the sandbox only as a `Bash` call of its own: no `&&`, `;`, `|` or newline beside it, spelled as the list spells it. In a chain it stays confined and is refused.
+
+**A check the sandbox refused blocks the job, unless the same check then runs clean.** Your commands run inside a sandbox. When a check or test command prints `Operation not permitted` or `Read-only file system` for a path outside your checkout, the sandbox refused it and the check never verified your work.
+
+- The refused call chained a command from `sandbox.excludedCommands`: run that command again as a call of its own, with the same arguments. This is how it is meant to run, not a way around the refusal. A check of the same chain that printed its success is not run again.
+- The refused path is `/dev/fd/<n>` of a `<(...)` or `>(...)` in your own command: write the data to temporary files and pass their paths. A check of the same chain that printed its success is not run again; one that did not is run again.
+- The same check then ran with the same arguments, without a refusal and without a failure: the refusal is over, and you report your work as usual.
+- Anything else: end the job with `outcome: "error"`, and start `error.message` with `blocked:` followed by the refused path and the command. Never report such a job as done, never ask the operator to rerun the check, and never work around the refusal.
+
+The runtime reads your transcript, and a refusal without such a clean run closes the job as blocked whatever you report.
 
 ## Attachments
 

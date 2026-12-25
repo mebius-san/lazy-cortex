@@ -56,7 +56,7 @@ if str(_BIN) not in sys.path:
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
 # pylint: disable-next=import-error,wrong-import-position
-from spec_keys import CoordinatorTrigger, JobMarker, PluginErrorCause  # noqa: E402
+from spec_keys import CoordinatorTrigger, JobMarker, PluginErrorCause, PluginIncident  # noqa: E402
 # waiver: same deferred sibling import as above
 # pylint: disable-next=import-error,wrong-import-position
 import error_report  # noqa: E402
@@ -121,11 +121,10 @@ _FIELD_BY_KIND = {
 # Suffix of the same-directory temp file the atomic write renames over the store.
 _TMP_SUFFIX = ".tmp"
 
-# What follows a sidecar's own name in the name of the file a corrupt sidecar is moved aside to, the format of the
-# time that ends that name, and the leading part of the incident key the move is reported under.
+# What follows a sidecar's own name in the name of the file a corrupt sidecar is moved aside to, and the format of
+# the time that ends that name.
 _CORRUPT_INFIX = ".corrupt-"
 _CORRUPT_TIME_FORMAT = "%Y-%m-%dT%H-%M-%S.%fZ"
-_CORRUPT_INCIDENT_PREFIX = "spec-sidecar-corrupt:"
 
 
 # waiver: generic over any closed-set marker class in spec_keys, not one specific class
@@ -325,21 +324,22 @@ def check_sub_schema(field: str, value: dict) -> str | None:
   return None
 
 
-def _read_store(repo: Path) -> dict[str, dict]:
+def _read_store(repo: Path, *, set_aside: bool = True) -> dict[str, dict]:
   """
   Read the whole sidecar.
 
   Args:
     repo: Repository root holding the sidecar.
+    set_aside: Whether a file that is no store is moved aside; when False it is left where it is.
 
   Returns:
-    The parsed store, or `{}` when the file is absent or was no JSON object store and was moved aside.
+    The parsed store, or `{}` when the file is absent or is no JSON object store.
 
   Raises:
     OSError: If the sidecar cannot be read for a reason other than its absence, or cannot be moved aside as no store
       for a reason other than its being gone.
   """
-  return _read_json(repo, sidecar_path(repo))
+  return _read_json(repo, sidecar_path(repo), set_aside = set_aside)
 
 
 def _write_store(repo: Path, store: Mapping[str, dict]) -> None:
@@ -424,13 +424,34 @@ def _set_aside(repo: Path, path: Path) -> bool:
     return False
 
   # the operator is told where the bytes went, on stderr and in the error ledger
-  detail = f"{path.name} is not a JSON object store; moved aside to {aside.name}, the store starts empty"
+  detail = (
+      f"{path.name} is not a JSON object store; moved aside to {aside.name}, the store starts empty; "
+      "delete that file to close this incident"
+  )
   print(f"spec_job_markers: {detail}", file = sys.stderr)
-  error_report.report_warning(
-      repo, cause = PluginErrorCause.RUNTIME_SIDECAR_CORRUPT, incident = f"{_CORRUPT_INCIDENT_PREFIX}{path.name}",
-      detail = detail,
+  error_report.report_marked_warning(
+      repo, cause = PluginErrorCause.RUNTIME_SIDECAR_CORRUPT, detail = detail,
+      incident = f"{PluginIncident.SIDECAR_CORRUPT}{path.name}",
   )
   return True
+
+
+def has_set_aside(repo: Path, name: str) -> bool:
+  """
+  Tell whether a file a corrupt sidecar was moved aside to still lies beside the sidecar.
+
+  Args:
+    repo: Repository root the sidecar belongs to.
+    name: The sidecar's file name.
+
+  Returns:
+    True while at least one such file is there.
+
+  Raises:
+    OSError: When the folder holding the sidecar cannot be read.
+  """
+  folder = sidecar_path(repo).parent
+  return folder.is_dir() and any(entry.name.startswith(f"{name}{_CORRUPT_INFIX}") for entry in folder.iterdir())
 
 
 def _write_json(path: Path, store: Mapping[str, dict]) -> None:
@@ -639,13 +660,14 @@ def _normalize_entry(stored: object) -> dict[str, dict | list | str | None]:
   return entry
 
 
-def read(repo: Path, note: Path) -> dict[str, dict | list | str | None]:
+def read(repo: Path, note: Path, *, set_aside: bool = True) -> dict[str, dict | list | str | None]:
   """
   Read one note's marker entry.
 
   Args:
     repo: Repository root holding the sidecar.
     note: The asset status folder-note's path.
+    set_aside: Whether a sidecar that is no store is moved aside; when False the call changes nothing on disk.
 
   Returns:
     The entry with every field of the closed schema present, unrecorded ones as `None`.
@@ -654,7 +676,7 @@ def read(repo: Path, note: Path) -> dict[str, dict | list | str | None]:
     OSError: If the sidecar cannot be read for a reason other than its absence, or cannot be moved aside as no store
       for a reason other than its being gone.
   """
-  return _normalize_entry(_read_store(repo).get(note_key(repo, note)))
+  return _normalize_entry(_read_store(repo, set_aside = set_aside).get(note_key(repo, note)))
 
 
 def coherence_jobs(repo: Path, note: Path) -> list[dict]:

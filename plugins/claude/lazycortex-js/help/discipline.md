@@ -1,6 +1,6 @@
 ---
 chapter_type: block
-summary: The path-scoped rules and canon guidelines that constrain how Claude writes JavaScript - style, documentation blocks, comments, tests and the check pipeline.
+summary: "The path-scoped rules and canon guidelines that constrain how Claude writes JavaScript - style, documentation blocks, comments, tests and the check pipeline."
 diagram_spec:
   anchor: "How the pieces connect"
   request: "Flow showing the four path-scoped rules (style, docblocks, tests, failing-tests) each loading when a matching file is touched, pointing to the five canon guidelines they summarise (coding, documenting, comment, testing, checking) via the guidelines index, with the project overlay in docs/guidelines/js read after the canon and winning on conflict."
@@ -15,9 +15,9 @@ source_skills:
   - lazy-js.style
   - lazy-js.testing-guidelines
   - lazy-js.tests
-last_regen: 2026-12-22
-source_sha: 455b05ac2ad5caf825c85f4638b53b17ec9ffd23
-surface_sha: 6159ea4fa6d3c2e4d28d15aa3cac38097d5354fbbdc524f362368a08e6d0036a
+last_regen: 2026-12-25
+source_sha: a5adc623ddf1618075224da9a3af5f400e84447e
+surface_sha: 892819992799a997e211de7a76cf06d55b8a6c69efbd4a058d8f8186c70fa642
 ---
 # Discipline: how Claude writes JavaScript in your project
 
@@ -25,7 +25,7 @@ Plain JavaScript with no build step has nothing between the editor and the brows
 
 ## What's in this block
 
-**Style rule (`lazy-js.style`).** Loads whenever Claude reads or edits a `.js`, `.mjs` or `.cjs` file. It is the list of the most-violated style points: 2-space indentation, a line limit set by the `max_line_length` setting in your `package.json`, double quotes, semicolons, spaces inside brackets and braces, braces on every body with `else` and `catch` on their own line, `const` by default, strict equality, boolean conditions instead of truthiness tricks, named exports only, visibility in the name (`#private`, `_protected`, public), classes preferred over loose module functions, no module-level mutable state, and `async` / `await` with the `Async` suffix. It also covers marker comments (`opt:`, `limit:`, `Decision:`, `guard:`), the `Contract:` and `Domain(...)` knowledge blocks, and the waiver comment required for any exemption. The same rule carries the Verification Order (below) and the hard prohibitions: never run `eslint`, `tsc`, `node --check` or `node --test` directly, never relax a checker rule without your explicit approval for that exact change, never fix a bug before a test reproduces it, and never write a source file in a language other than English. A few further habits ride on the same rule: the whole project is left clean, so a checker finding anywhere keeps the work open, whether or not the change opened its file and whether or not it predates the change (it is fixed, or waived with a real reason where the check allows a waiver, and a `note:` line counts as a finding); no alias, wrapper or re-export is left for a renamed symbol unless you asked for one; no production code (an extra `export`, an injection parameter) exists only for a test; and a pending `chk-js review` is never left undecided.
+**Style rule (`lazy-js.style`).** Loads whenever Claude reads or edits a `.js`, `.mjs` or `.cjs` file. It is the list of the most-violated style points: 2-space indentation, a line limit set by the `max_line_length` setting in your `package.json`, double quotes, semicolons, spaces inside brackets and braces, braces on every body with `else` and `catch` on their own line, `const` by default, strict equality, boolean conditions instead of truthiness tricks, named exports only, visibility in the name (`#private`, `_protected`, public), classes preferred over loose module functions, no module-level mutable state, and `async` / `await` with the `Async` suffix. It also covers marker comments (`opt:`, `limit:`, `Decision:`, `guard:`), the `Contract:` and `Domain(...)` knowledge blocks, and the waiver comment required for any exemption. The same rule carries the Verification Order (below) and the hard prohibitions: never run `eslint`, `tsc`, `node --check` or `node --test` directly, never run a profiler directly (profiling goes through `prf-js <script> [args]`, which runs the program at low priority and prints a summary), never relax a checker rule without your explicit approval for that exact change, never fix a bug before a test reproduces it, and never write a source file in a language other than English. A few further habits ride on the same rule: the whole project is left clean, so a checker finding anywhere keeps the work open, whether or not the change opened its file and whether or not it predates the change (it is fixed, or waived with a real reason where the check allows a waiver, and a `note:` line counts as a finding); no alias, wrapper or re-export is left for a renamed symbol unless you asked for one; no production code (an extra `export`, an injection parameter) exists only for a test; and a pending `chk-js review` is never left undecided.
 
 **Documentation-block rule (`lazy-js.docblocks`).** Loads on the same JavaScript files. It sets the shape of the JSDoc block above every class, function, method, accessor, field and type: `/**` and `*/` on their own lines, the block glued to its declaration, external behaviour only, types only inside the tag braces, tags rather than prose sections, and modifier tags (`@protected`, `@override`, `@abstract`) wherever they apply. Its central instruction is that Claude does not write these blocks by hand: it dispatches the `lazy-js.docblock-writer` agent, which applies the full documenting canon. The rule also protects your markers: `TODO:`, `TMP:`, `DBG:`, `ref:`, `opt:`, `guard:`, `limit:`, `Decision:` and `Domain(...)` comments are never stripped, reworded or relocated while surrounding blocks are edited.
 
@@ -41,7 +41,7 @@ Plain JavaScript with no build step has nothing between the editor and the brows
 
 **Testing canon (`lazy-js.testing-guidelines`).** The full reference behind the test rule: the regression-test-first and test-edit policies, tests derived from documented contracts, directory structure and naming, assertions, coverage minimums, the Paranoid Testing Strategy with its nine mandatory test types (the last three derived from `Contract:`, `Domain(...)` and `opt:` markers), isolation and cost, and reusable test patterns for temporary directories and mocked clocks.
 
-**Checking canon (`lazy-js.checking-guidelines`).** The toolchain and the verification order: what `jscf`, `cmp`, `tsc` and `eslint` each check, how the guideline review phase works, how `cfg-js` manages `node_modules`, the `js.env_source` bootstrap, and the `js.check_cmd` / `js.test_cmd` project runners.
+**Checking canon (`lazy-js.checking-guidelines`).** The toolchain and the verification order: what `jscf`, `cmp`, `tsc` and `eslint` each check, how the guideline review phase works, what the checks leave out (including the spec catalog in the project root, while a `specs` directory deeper in the tree is still checked), how to profile a program with `prf-js`, how `cfg-js` manages `node_modules`, the `js.env_source` bootstrap, and the `js.check_cmd` / `js.test_cmd` project runners.
 
 **Guidelines index (`lazy-js.guidelines-index`).** The entry point to the five canon files. It tells Claude which file to read for which job (writing code, writing docblocks, writing comments, writing tests, running checks, reviewing style) and explains project overlays.
 
@@ -65,7 +65,7 @@ If your repo declares `js.check_cmd` or `js.test_cmd` in `.claude/lazy.settings.
 
 ## Where this fits
 
-The discipline is the writing-side half of the plugin. The `chk-js` and `tst-js` runners and the `jscf` format checker enforce what the rules ask for, the writer and reviewer agents carry out the work the rules delegate, and `/lazy-js.install` puts the rules into `.claude/rules/` and the overlay stubs into `docs/guidelines/js/`. The discipline is also the JavaScript counterpart of the Python rules shipped by `lazycortex-python`, so a team using both finds the same rule in the same place.
+The discipline is the writing-side half of the plugin. The `chk-js` and `tst-js` runners and the `jscf` format checker enforce what the rules ask for, the `prf-js` runner is the one route the rules give for profiling, the writer and reviewer agents carry out the work the rules delegate, and `/lazy-js.install` puts the rules into `.claude/rules/` and the overlay stubs into `docs/guidelines/js/`. The discipline is also the JavaScript counterpart of the Python rules shipped by `lazycortex-python`, so a team using both finds the same rule in the same place.
 
 ## How the pieces connect
 

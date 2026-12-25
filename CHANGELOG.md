@@ -4,6 +4,18 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 
 ## lazycortex-core
 
+### 16.2.0 — 2026-12-25 UTC
+
+- Expert memory now stays small: a note is at most 1024 bytes of English text, an expert keeps at most 17 notes, and one write can drop older notes. A new weekly `lazy-memory.cleanup` routine has experts review their notes when the notes or their plugins change, and deletes the memory of experts without the persona aspect. Run `/lazy-core.setup` to get the routine.
+- A daemon set to pull and push no longer stops at startup when its branch and the remote have diverged; it replays its unpublished commits onto the remote branch. On a content conflict it discards those commits, after journalling their hashes and a restore command.
+- Open incidents now close by themselves once their cause is over or the file, expert or routine they concern is gone.
+- A background job whose expert has no agent installed yet now waits in the queue instead of failing, and starts once the agent is available.
+- A background job whose source file was removed by a commit is now cancelled rather than failed. A removed context file is left out and the job still runs.
+- A sandbox refusal no longer blocks a background job when the same check later runs clean in that job.
+- The daemon now clears the saved state of unregistered routines, and a new git watch records the commit it started from.
+- A migration check that crashes is now reported as a broken step instead of being read as "nothing to migrate". Migration steps may also update `package.json` and `tsconfig.json` in the repository root.
+- Setup no longer restores deliberately removed review classes and experts when the tracked `review` settings section lacks `_version`. If the version cannot be determined, the section is left unchanged and the file to stamp is named.
+
 ### 16.1.1 — 2026-12-25 UTC
 
 - A `command` routine that runs past its time limit is now asked to stop and gets up to 60 seconds to commit or restore what it is writing before it is killed. The hourly runtime doctor also restores review documents left half-written by a killed step, so the daemon can resume.
@@ -1017,6 +1029,15 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 
 ## lazycortex-specs
 
+### 24.0.0 — 2026-12-25 UTC
+
+- **Breaking:** The update adds an icon to the frontmatter of every existing release plan (`releases/plan.md`) that names none, creating the frontmatter block where there is none. The text of each plan stays as it is, and `/lazy-core.setup` applies the change.
+- New release plans now have a template that gives each release its own section. Plans written as free text are read as before.
+- Another repository can now send a request to your catalog by leaving a note and its attachments in the incoming folder, and its review opens by itself. Run `/lazy-core.setup` after the update to prepare the folder and register the routine.
+- Syncing the specs with the code no longer skips an asset in silence. The run refuses to finish until every unreleased asset it covered is marked done or kept for a stated reason.
+- Reported incidents now close once the matter is over, either when the failed step later succeeds or in a daily cleanup pass.
+- The move to the coordinator's new name no longer loses commits when routine records exist under both the old and the new name.
+
 ### 23.0.0 — 2026-12-25 UTC
 
 - **Breaking:** A request can now be a folder, so the update edits your tracked `.claude/lazy.settings.json` and, if you have one, `.claude/lazy.settings.local.json`. It teaches the request routines and review classes to pick up folder requests and to hand experts the list of attachments; `/lazy-core.setup` applies it.
@@ -1675,6 +1696,11 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 
 ## lazycortex-obsidian
 
+### 8.0.2 — 2026-12-25 UTC
+
+- Icon incidents now close on their own once their cause is gone, such as a removed icon-map, a registry file no plugin ships any more, or a callback that was deleted or is no longer used, instead of staying open for good.
+- An icon registry file that is not valid UTF-8 is now skipped and reported by name, instead of stopping all icon painting and blaming a healthy icon-map.
+
 ### 8.0.1 — 2026-12-25 UTC
 
 - `lazy-obsidian.install` no longer stops on permission prompts while syncing CSS snippets, so unattended rollouts get past this step; locally edited snippets are still merged as before.
@@ -2146,6 +2172,11 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 
 ## lazycortex-review
 
+### 6.18.2 — 2026-12-25 UTC
+
+- Review incidents now close on their own once their cause is gone: the daily sanitizer rechecks every open one, and also retires a replaced failed writer job whose document was deleted or taken out of review.
+- Install now stamps a new or empty `review` settings section with the current version, so a later setup no longer replays old migrations on it and adds experts and classes you never asked for.
+
 ### 6.18.1 — 2026-12-25 UTC
 
 - Approving many documents at once no longer leaves uncommitted changes that halt the daemon when the review watch runs out of time. Unhandled documents are picked up on the next run.
@@ -2526,6 +2557,10 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 - Initial scaffold. Unattended doc-review dispatcher — routes documents to specialist agents (shell or MCP) round-by-round; consumer plugins use the public API (rule + 4 verb skills).
 
 ## lazycortex-observe
+
+### 2.9.0 — 2026-12-25 UTC
+
+- The `LazyCortexNoMetricsScraped` alert now waits ten minutes instead of five before firing, so a short overload of the machine no longer looks like a stopped daemon.
 
 ### 2.8.0 — 2026-12-25 UTC
 
@@ -3087,6 +3122,12 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 
 ## lazycortex-python
 
+### 11.0.0 — 2026-12-25 UTC
+
+- **Breaking:** The update adds your project's spec catalog (`specs/` unless configured otherwise) to the exclude lists in `pyproject.toml` for mypy, ruff, pylint, `toi`, `pcf` and `pch`, so its documents, mockups and data samples are no longer checked. `/lazy-core.setup` applies this, keeps your other entries, and names any list you have to edit by hand; new projects get the exclusion by default.
+- New `prf-py` wrapper profiles a Python script or module at low priority and prints a summary of the costliest functions, so measuring slow code does not bog down the rest of your machine. `/lazy-python.install` deploys it, `/lazy-python.audit` checks for it, and the Python style rule now directs profiling through it.
+- Exclude entries for `pcf`, `toi` and `pch` that start with `/` now apply only from the project root, so a same-named directory elsewhere stays checked.
+
 ### 10.0.2 — 2026-12-22 UTC
 
 - The domain knowledge-blocks scan is much faster. It now maps each block's owner once per file instead of re-walking the file for every block. On a 361-file, 3289-block project the scan dropped from about 29 s to 1.9 s.
@@ -3510,6 +3551,13 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 
 ## lazycortex-wiki
 
+### 6.1.0 — 2026-12-25 UTC
+
+- Domain documents that list discrepancies are now rewritten when any file those discrepancies name changes, so fixed discrepancies no longer linger. They are also rewritten once after the update, and the weekly full pass rewrites every document that still lists one.
+- `lazy-wiki.domain-sync` can now force a rewrite of one document, one group or the whole tree with `--force`, either in your session or through the daemon with `--daemon`. It is also now selected when you ask for a document to be rewritten.
+- Wiki incidents now close on their own once their cause is gone. A terms incident that only the curator can settle gets one more curator job, then goes to you if that does not help.
+- The daily integrity pass now also runs in projects that have only a terms dictionary or a structure map. Re-run `/lazy-wiki.install` to enable it there.
+
 ### 6.0.0 — 2026-12-22 UTC
 
 - **Breaking:** The project-structure map `docs/structure.md` is rewritten on update. Older releases left entries on the top level when their parent directory was written in backticks or without a trailing `/`. Those entries now move under their described parent directory, so a query for a directory's slice finds them. Descriptions and path spellings stay as they were, and a map with nothing to move keeps its bytes. `/lazy-core.setup` applies this.
@@ -3901,6 +3949,13 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 
 ## lazycortex-js
 
+### 2.0.0 — 2026-12-25 UTC
+
+- **Breaking:** Updating adds your project's spec catalog (`specs`, or the directory your spec settings name) to the `lazy-js.jscf` and `lazy-js.pch` exclude lists in `package.json` and to `exclude` in `tsconfig.json`, so its mockups and data samples are no longer checked as project code. Your other entries, keys, comments and layout stay as they were, and any list that cannot be extended in place is named for you to edit by hand. `/lazy-core.setup` applies this change.
+- New projects leave the spec catalog out of JavaScript checks from the start, while a `specs` directory deeper in the tree is still checked.
+- A `jscf` or `pch` exclude entry that starts with `/` now matches that path from the project root only, not a same-named directory elsewhere.
+- New `prf-js` runner profiles a JavaScript script at low priority and prints its costliest functions; install adds it beside `chk-js` and `tst-js`, and audit checks that it is there.
+
 ### 1.2.2 — 2026-12-22 UTC
 
 - The JavaScript checker now flags a spec path written in a comment (`spec-link`), as the Python checker does.
@@ -3966,6 +4021,11 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 
 ## lazycortex-html
 
+### 3.0.0 — 2026-12-25 UTC
+
+- **Breaking:** Updating adds your project's spec catalog (`specs/**` unless configured otherwise) to the `exclude` list of `[html.hcf]` in `project.toml`, keeping your other entries and comments; `/lazy-core.setup` applies this change.
+- New installs keep the spec catalog, including mockups and other attachments, out of `chk-html` checks by default, while `specs` directories deeper in the project are still checked.
+
 ### 2.2.0 — 2026-12-22 UTC
 
 - The HTML checker now flags a spec path written in a comment (`spec-link`) and double backticks in a comment (`comment-markup`), as the Python checker does.
@@ -4022,6 +4082,11 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 - Initial scaffold. HTML and template markup discipline as a plugin: rules, reference guidelines, a markup checker, and the HTML language provider for other lazycortex plugins.
 
 ## lazycortex-data
+
+### 2.0.0 — 2026-12-25 UTC
+
+- **Breaking:** Updating adds your spec catalog (`specs/**`, or the directory set in `spec.vault_root`) to an existing `[data.dcf]` `exclude` list in `project.toml`, leaving everything else in the file as it was; `/lazy-core.setup` applies this and names any entry you have to add by hand.
+- New installs leave the root `specs/` catalog out of whole-project `chk-data` runs, so its mockups and data samples no longer fail a project whose own code is clean.
 
 ### 1.1.0 — 2026-12-22 UTC
 

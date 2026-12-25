@@ -483,6 +483,8 @@ class Check3ArtifactsPresent:
     ("references/lazy-python.guidelines-index.md", "index"),
     ("bin/chk", "chk aggregator"),
     ("bin/tst", "tst aggregator"),
+    ("bin/prf", "prf profiling runner"),
+    ("bin/_cpu_yield.py", "background priority lowering"),
     ("bin/cfg", "cfg venv configurator"),
     ("bin/_ensure_venv.sh", "venv resolver"),
     ("bin/_cfg_venv.sh", "shared venv configure logic"),
@@ -508,6 +510,7 @@ class Check3ArtifactsPresent:
     ("templates/cfg-wrapper.sh", "cfg-py wrapper template"),
     ("templates/chk-wrapper.sh", "chk-py wrapper template"),
     ("templates/tst-wrapper.sh", "tst-py wrapper template"),
+    ("templates/prf-wrapper.sh", "prf-py wrapper template"),
     ("templates/python/python-template.py", "python file template"),
     ("templates/python/init-template.py", "__init__.py file template"),
     ("templates/python/scaffold.entries.json", "scaffold manifest"),
@@ -535,8 +538,8 @@ class Check3ArtifactsPresent:
 # ----------------------------------------------------------------------------------------
 class Check4Wrappers:
   """
-  Verify consumer `cli/cfg-py`, `cli/chk-py` and `cli/tst-py` are deployed, open with a shebang, and have
-  substituted bin paths, and that the plugin locator they run is deployed beside them and current.
+  Verify consumer `cli/cfg-py`, `cli/chk-py`, `cli/tst-py` and `cli/prf-py` are deployed, open with a shebang, and
+  have substituted bin paths, and that the plugin locator they run is deployed beside them and current.
 
   Attributes:
     WRAPPERS: Names of the wrappers install deploys under `cli/`.
@@ -546,7 +549,7 @@ class Check4Wrappers:
     consumer_dir: Absolute path to the consumer repository root.
   """
 
-  WRAPPERS: tuple = ("cfg-py", "chk-py", "tst-py")
+  WRAPPERS: tuple = ("cfg-py", "chk-py", "tst-py", "prf-py")
   PLACEHOLDER = re.compile(r'\{\{[A-Z_]+_BIN_PATH\}\}')
   # Where install deploys the plugin locator in the consumer, in `cortex/` beside the wrappers that run it
   LOCATOR_REL = "cli/cortex/lazy_python_locator.py"

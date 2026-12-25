@@ -501,10 +501,11 @@ class RequestArchive:
     Walk the documents whose links follow a moved request.
 
     Yields:
-      Every markdown file under the content root outside hidden folders, except the attachments of requests, and
-      every upstream unit note.
+      Every markdown file under the content root outside hidden folders and the incoming folder, except the
+      attachments of requests, and every upstream unit note.
     """
     shelves = ( self._archive.parent, self._archive )
+    incoming = request_paths.incoming_dir(self._settings_root).resolve()
     for current, dirs, files in os.walk(self._content_root):
       folder = Path(current)
       own_note = f"{folder.name}{_MD_SUFFIX}"
@@ -514,7 +515,9 @@ class RequestArchive:
         dirs.clear()
         yield folder / own_note
         continue
-      dirs[:] = sorted(name for name in dirs if not name.startswith(_HIDDEN_PREFIX))
+
+      # a delivery still waiting is its sender's, byte for byte as its manifest lists it
+      dirs[:] = sorted(name for name in dirs if not name.startswith(_HIDDEN_PREFIX) and folder / name != incoming)
       yield from ( folder / name for name in sorted(files) if name.endswith(_MD_SUFFIX) )
 
     # the mirror holds foreign documents, copied byte for byte; only its unit notes are the catalog's

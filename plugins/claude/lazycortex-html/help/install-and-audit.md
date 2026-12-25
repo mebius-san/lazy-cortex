@@ -1,6 +1,6 @@
 ---
 chapter_type: block
-summary: Set up markup checking in a project with one re-runnable nine-step install, and verify the whole setup with a read-only thirteen-check audit.
+summary: "Set up markup checking in a project with one re-runnable nine-step install, and verify the whole setup with a read-only thirteen-check audit."
 diagram_spec:
   - anchor: "Install sequence"
     request: "The nine ordered steps of /lazy-html.install (rules, cli wrapper and locator, home launcher, overlay stubs, scaffold templates, djLint, agent-model tiers, reviewer expert, project.toml checker table)."
@@ -11,9 +11,9 @@ source_skills:
   - lazy-html.audit
   - html_install_phases.py
   - html_audit_checks.py
-last_regen: 2026-12-22
-source_sha: 455b05ac2ad5caf825c85f4638b53b17ec9ffd23
-surface_sha: e18e01f677e981efea6f3cc6814a11a16ae69d10b9a0d8af150c092f49d37c27
+last_regen: 2026-12-25
+source_sha: a5adc623ddf1618075224da9a3af5f400e84447e
+surface_sha: 3b76016aa40f7986dd5c16bcec96ba4100b80149fb7aebeed740c2394f6c78da
 ---
 # Install and audit the markup checking setup
 
@@ -31,7 +31,7 @@ This block gets markup checking running in a project and tells you when it stops
 6. It makes the djLint version the plugin pins a program on `PATH`. If none is there and `uv` is available, it installs it with `uv tool install`. In protected mode it installs nothing and only reports.
 7. It seeds the model tiers for the plugin's agents, so each of them resolves a model.
 8. It registers the reviewer as the expert `html.code-reviewer`, so the review phase can be dispatched from the expert runtime as well as from the checker.
-9. It completes the `[html.hcf]` table of `project.toml`, which is where `chk-html` reads its settings. It creates the file when it is absent and adds every key of the shipped defaults that the table lacks. A value already there, every other table and every comment stay as they are.
+9. It completes the `[html.hcf]` table of `project.toml`, which is where `chk-html` reads its settings. It creates the file when it is absent and adds every key of the shipped defaults that the table lacks. A newly added `exclude` key holds `["specs/**"]`, so `chk-html` leaves the spec catalog in the project root out when it walks a directory. A `specs` directory deeper in the tree is still checked, and so is any file you name on the command line. A value already there, every other table and every comment stay as they are.
 
 Everything the plugin owns (rules, wrapper, locator, launcher, templates) is compared byte for byte: absent files are installed, identical files are left alone, different files are overwritten from the shipped copy. Each write is read back before it counts. Files that are yours stay yours: overlays are never overwritten; in `lazy.settings.json` the install adds the reviewer entry and keeps only its `agent` and `aspects` fields current, and every other field and section stays as you recorded it; in `project.toml` it only adds missing keys of `[html.hcf]`.
 
@@ -40,7 +40,7 @@ Everything the plugin owns (rules, wrapper, locator, launcher, templates) is com
 1. Check 1, rule mirror integrity: both rules are in `.claude/rules/` and identical to the shipped ones.
 2. Check 2, references resolve: every `lazy-html.*` file the mirrored rules name is shipped by the plugin.
 3. Check 3, artifacts present: the plugin tree carries every file the surface needs (manifest, rules, references, agents, hook, checker scripts, wrapper and file templates).
-4. Check 4, wrappers deployed: `cli/chk-html` exists, opens with a shebang and has no unfilled placeholder, and `cli/lazy_html_locator.py` matches the shipped copy.
+4. Check 4, wrappers deployed: `cli/chk-html` exists, opens with a shebang and has no unfilled placeholder, and `cli/cortex/lazy_html_locator.py` matches the shipped copy.
 5. Check 7, overlay stub headers: each overlay opens with its `Project additions to` header.
 6. Check 8, scaffold registry entries: the project's scaffold registry file, `.claude/scaffold.registry.json`, read through the core plugin's `scaffold list` verb, carries the `lazycortex-html` key and every template the plugin declares under it, and each template file is in place under `.claude/templates/html/`. An entry under another plugin's key does not count.
 7. Check 10, edit hook manifest: the plugin's `hooks/hooks.json` parses and declares the `PostToolUse` hook that checks an edited file. The hook registers itself when the plugin is enabled, so there is nothing to verify in your project.
@@ -54,6 +54,8 @@ Everything the plugin owns (rules, wrapper, locator, launcher, templates) is com
 ## How they work together
 
 On a fresh project you run `/lazy-html.install` once and then `/lazy-html.audit` to confirm. After a plugin update you run the install again, because an update can add rules, templates, settings keys or checks the project does not have yet; the audit will tell you which pieces went stale if you would rather look first.
+
+A re-run of install does not change an `exclude` list you already have. If your project was set up before the spec catalog was excluded by default, run `/lazy-core.setup` after updating the plugin. Its migration step appends the catalog to the list and keeps your other entries, comments and layout. The catalog is the directory that `spec.vault_root` in `.claude/lazy.settings.json` names, or `specs` when it names none. If the list cannot be extended in place, the step names the entry for you to add by hand and stays owed until you do.
 
 When the audit reports something, the repair route is on the same line. The common ones:
 

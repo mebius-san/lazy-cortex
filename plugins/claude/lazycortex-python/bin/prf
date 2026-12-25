@@ -1,0 +1,136 @@
+#!/usr/bin/env bash
+# prf — profiling runner for the lazycortex-python plugin (`prf-py`).
+#
+# Runs a program under cProfile at the priority of background work and prints its costliest
+# functions. Sources the venv resolver (verifies the project venv, configuring it from
+# pyproject.toml when missing or stale and allowed) and the optional project-env bootstrap
+# (python.env_source in .claude/lazy.settings.json), then runs the program from the caller's
+# working directory with the arguments as given.
+#
+# After the program's own output the summary goes to stdout: the 30 functions with the largest
+# cumulative time, costliest first. The profile itself is written to a temporary directory and
+# removed, so nothing is left in the working directory. A program that dies with an uncaught
+# exception is summarised too, and the run then exits non-zero.
+#
+# Priority: `bin/_cpu_yield.py` lowers the process to niceness 10 (the below-normal class on
+# Windows) before the program starts, and every process the program starts inherits it. A run
+# that is already nicer is left as it is.
+#
+# Usage:
+#   prf <script> [arg...]        # profile a script
+#   prf -m <module> [arg...]     # profile a module
+#   prf --help                   # print this usage
+#
+# Exit codes: cProfile's own — 0 when the program ends, also through sys.exit with any code, 1 when
+# it dies with an exception; 1 as well for a refused command line, one line on stderr naming the cause.
+#
+# In a daemon expert job, LAZYCORTEX_JOB_CACHE_DIR sends every tool cache into the job cache
+# directory (see _job_cache.sh); outside a job it is absent and changes nothing. One more variable
+# changes the run:
+#
+#   LAZYCORTEX_PRF_PASSTHROUGH_PY   set to anything but empty or `0`: passthrough mode, for a
+#       project's own tool that calls this one. Every argument goes to `python -m cProfile` as
+#       given — no check, no help shortcut, no summary of this runner; the only addition is the
+#       lowered priority.
+#
+# Runs standalone from a bare terminal — CLAUDE_PLUGIN_ROOT / CLAUDE_PLUGIN_DATA are not read.
+set -e
+set -u
+set -o pipefail
+
+# directory containing the script
+script_dir="$(cd "$(dirname "$0")" && pwd)"
+
+# in a daemon expert job, every tool cache goes to the job cache directory the pump names
+source "$script_dir/_job_cache.sh"
+
+# how many functions the summary lists
+summary_rows=30
+
+function print_help() {
+  echo "profile a Python program via cProfile, at low priority"
+  echo "usage: prf <script> [arg...]"
+  echo "       prf -m <module> [arg...]"
+  echo
+  echo "  <script>   the Python file to profile"
+  echo "  <module>   the module to profile, as python -m takes it"
+  echo "  [arg...]   arguments of the program, passed on unchanged"
+  echo
+  echo "  --help     this help"
+  echo
+  echo "environment:"
+  echo "  LAZYCORTEX_PRF_PASSTHROUGH_PY   anything but empty or 0: every argument goes to cProfile as given"
+  echo
+}
+
+# passthrough mode: LAZYCORTEX_PRF_PASSTHROUGH_PY set to anything but empty or `0`
+passthrough=0
+if [ -n "${LAZYCORTEX_PRF_PASSTHROUGH_PY:-}" ] && [ "${LAZYCORTEX_PRF_PASSTHROUGH_PY}" != "0" ]; then
+  passthrough=1
+fi
+
+# the command line is checked only when this runner is the endpoint, and before the environment is
+# prepared, so a refused call costs nothing; in passthrough mode "$@" stays untouched for cProfile
+if [ "$passthrough" -eq 0 ]; then
+  case "${1-}" in
+    -h|--help)
+      print_help
+      exit 0
+      ;;
+    -m)
+      if [ -z "${2-}" ]; then
+        echo "prf: -m needs a module name" >&2
+        exit 1
+      fi
+      ;;
+    -*)
+      echo "prf: unknown option before the program: $1" >&2
+      exit 1
+      ;;
+    *)
+      if [ "$#" -eq 0 ]; then
+        echo "prf: name a script, or -m and a module, to profile (prf --help)" >&2
+        exit 1
+      fi
+      if [ ! -f "$1" ]; then
+        echo "prf: no such script: $1" >&2
+        exit 1
+      fi
+      ;;
+  esac
+fi
+
+# the project venv puts its `python` first on PATH
+source "$script_dir/_ensure_venv.sh"
+
+# Optional project-env bootstrap (python.env_source) — must run after the venv is active and
+# before the program starts, in this same shell so exports are inherited.
+source "$script_dir/_ensure_env.sh"
+
+# passthrough mode: the caller's arguments reach cProfile as given, with only the priority lowered
+if [ "$passthrough" -eq 1 ]; then
+  exec python "$script_dir/_cpu_yield.py" -m cProfile "$@"
+fi
+
+# the profile lives in a directory of its own that goes away with this run
+profile_dir="$(mktemp -d)"
+trap 'rm -rf "$profile_dir"' EXIT
+profile="$profile_dir/profile"
+
+# cProfile writes the profile also when the program raises, so the summary follows in both cases
+status=0
+python "$script_dir/_cpu_yield.py" -m cProfile -o "$profile" "$@" || status=$?
+
+# a program that ended without cleaning up, killed or through os._exit, leaves no profile
+if [ ! -s "$profile" ]; then
+  echo "prf: the program left no profile, so there is no summary" >&2
+  if [ "$status" -eq 0 ]; then
+    status=1
+  fi
+  exit "$status"
+fi
+
+# the summary, read by an interpreter that takes no module from the caller's directory (-P)
+python -P -c 'import pstats, sys
+pstats.Stats(sys.argv[1]).sort_stats("cumulative").print_stats(int(sys.argv[2]))' "$profile" "$summary_rows"
+exit "$status"

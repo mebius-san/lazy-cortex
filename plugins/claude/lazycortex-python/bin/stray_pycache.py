@@ -63,6 +63,9 @@ _ENCODING = "utf-8"
 # Separator of the parts of a POSIX path, as git and the exclude entries spell it
 _SEP = "/"
 
+# Prefix ruff's exclude lists give an entry that lies in the project root
+_HERE = "./"
+
 # A directory holding this entry is a checkout of its own, a nested repository or a submodule, and is not entered
 _GIT_MARK = ".git"
 
@@ -299,7 +302,7 @@ class StrayPycacheCheck:
     Args:
       rel: Project-relative path to judge.
       entries: Exclude entries; one without a separator matches a path component by name, one with a separator
-        matches a path prefix.
+        matches a path prefix, in which a leading `./` stands for the project root.
       venv: Configured venv directory, or `None` when there is none.
 
     Returns:
@@ -312,8 +315,10 @@ class StrayPycacheCheck:
     # any depth, and so is the configured venv wherever it lies in the project. The `exclude` lists of mypy and
     # ruff, the `extend-exclude` list of ruff and the `ignore` list of pylint also take paths out of the check. An
     # entry without a slash matches any path component by name, and wildcards are allowed in it. An entry with a
-    # slash matches the project-relative path and everything under it. The exclude lists of the project's own style
-    # and annotation checkers are deliberately not used: they leave out the tests, whose bytecode is still stray.
+    # slash matches the project-relative path and everything under it. A leading `./` makes an entry name a path in
+    # the project root, so even a single name written that way does not cover a directory of the same name deeper in
+    # the tree. The exclude lists of the project's own style and annotation checkers are deliberately not used: they
+    # leave out the tests, whose bytecode is still stray.
 
     # the default venv and git's store, matched by name at any depth
     parts = PurePosixPath(rel).parts
@@ -329,7 +334,11 @@ class StrayPycacheCheck:
       if _SEP not in entry:
         if any(fnmatch.fnmatch(part, entry) for part in parts):
           return True
-      elif rel == entry or rel.startswith(entry + _SEP) or fnmatch.fnmatch(rel, entry + _SEP + "*"):
+        continue
+
+      # ruff writes an entry of the project root with a leading `./`; the judged path carries none
+      prefix = entry.removeprefix(_HERE)
+      if rel == prefix or rel.startswith(prefix + _SEP) or fnmatch.fnmatch(rel, prefix + _SEP + "*"):
         return True
     return False
 

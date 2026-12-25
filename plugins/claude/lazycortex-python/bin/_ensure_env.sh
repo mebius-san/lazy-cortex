@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# _ensure_env.sh — optional project-environment bootstrap for chk / tst.
+# _ensure_env.sh — optional project-environment bootstrap for chk / tst / prf.
 #
 # Sources a repo-declared shell script named by `python.env_source` in
 # <settings-root>/.claude/lazy.settings.json, so any environment that script sets up
@@ -23,7 +23,7 @@
 # reads that one, a linked worktree its own. Outside git, or when the locator
 # cannot run, the cwd.
 #
-# Sourced (not executed) by chk / tst AFTER _ensure_venv.sh, so `python` resolves
+# Sourced (not executed) by chk / tst / prf AFTER _ensure_venv.sh, so `python` resolves
 # to the just-activated venv interpreter and the exports land in the shell that
 # execs pytest / the checker. `python`, not `python3`: a Windows venv's Scripts/
 # carries only python.exe.

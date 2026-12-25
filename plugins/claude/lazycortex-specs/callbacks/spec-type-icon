@@ -11,7 +11,8 @@ the pair its kind gives it — the same pair a fresh scaffold would have written
 The answer is composed from the plugin's own type resolvers, in the product scope the note's path
 falls under: a catalog root from the shipped `catalog` entry, a product from its settings record
 with the shipped `product` entry behind it, an asset's status note from the type it declares, and
-a typed document from its document type. Anything else is declined.
+a typed document from its document type. A product's release plan declares nothing about itself, so
+it is known by its place alone. Anything else is declined.
 
 Any error, unreadable settings, or unrecognized shape returns `{}`. Never raises.
 """
@@ -36,11 +37,13 @@ if TYPE_CHECKING:
 # waiver: filesystem path idiom — `bin` is this plugin's own fixed layout token
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "bin"))
 
-# waiver: these three imports must follow the sys.path bootstrap above, so they cannot sit with
+# waiver: these imports must follow the sys.path bootstrap above, so they cannot sit with
 # the stdlib block; pcf reads the resulting layout as code between imports
 import asset_types
+import release_plan
 import resolve_product
 import spec_doc_types
+from spec_keys import ReleasePlanKey
 
 
 class Key:
@@ -150,6 +153,12 @@ def type_pair(root: Path, path: str, frontmatter: dict) -> tuple[str, str] | Non
   doc_type = frontmatter.get(Key.DOC_TYPE)
   if doc_type:
     return spec_doc_types.icon_color(root, doc_type, product_key)
+
+  # the release plan is the operator's plain text and carries no key naming its kind, so only its place tells it
+  # from any other file of that name
+  if Path(path).name == ReleasePlanKey.FILE and \
+      root / path in release_plan.find_all_plan_files(root, resolve_product.read_runtime_products(root)).values():
+    return ReleasePlanKey.ICON, ReleasePlanKey.COLOR
   return None
 
 

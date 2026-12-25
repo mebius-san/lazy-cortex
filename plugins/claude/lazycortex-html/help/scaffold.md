@@ -1,6 +1,6 @@
 ---
 chapter_type: block
-summary: File skeletons that start every new page, Jinja template, fragment and stylesheet from the markup canon's structure.
+summary: "File skeletons that start every new page, Jinja template, fragment and stylesheet from the markup canon's structure."
 no_diagram: false
 diagram_spec:
   anchor: "Which skeleton a new file starts from"
@@ -11,7 +11,7 @@ source_skills:
   - html/markup-template.html
   - html/scaffold.entries.json
   - html/stylesheet-template.css
-last_regen: 2026-12-03
+last_regen: 2026-12-25
 source_sha: cee258d2e21ce920d5256ba991e469d7adb16d58
 surface_sha: 852af9a33854c62a34ef9f3cbc96ca78a8e28472f48164fbe5fb6b0422090aa2
 ---
@@ -39,7 +39,7 @@ The skeletons are synced into `.claude/templates/html/` of your project when you
 
 When you ask Claude to create a new file whose path matches a registered pattern, it reads the matching skeleton first and starts from it instead of composing the file from memory. When several patterns match one path, the most specific one wins: a `.html` file under `partials/` starts from the fragment skeleton and not from the plain page, and an `.html` file under `templates/` starts from the Jinja skeleton.
 
-Starting from a skeleton does not replace the check. Finish the new file as you would any other: run `chk-html` on it, or let the edit hook report findings after the write, and use `/lazy-html.check-style` after a batch of edits. The skeleton gets the structure right; the checker confirms the content you added to it still follows the canon.
+Starting from a skeleton does not replace the check. Finish the new file as you would any other: run `chk-html` on it, or let the edit hook report findings after the write, and use `/lazy-html.check-style` after a batch of edits. The skeleton gets the structure right; the checker confirms the content you added to it still follows the canon. The exception is the spec catalog in the project root (`specs/`, unless your project names another directory for it): install leaves it out of the check, so a mockup you create there still starts from a skeleton but is not checked.
 
 The skeletons are deliberately small. Replace the placeholder titles, class names, entries and values with your own, and delete what the page does not need. Per-project additions to the canon belong in the overlay guidelines, not in the skeletons themselves.
 

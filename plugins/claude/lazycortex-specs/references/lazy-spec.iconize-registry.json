@@ -380,6 +380,15 @@
         "callback": "spec-type-icon"
       },
       "priority": 147
+    },
+    {
+      "when": {
+        "path_glob": "**/releases/plan.md"
+      },
+      "resolve": {
+        "callback": "spec-type-icon"
+      },
+      "priority": 146
     }
   ]
 }

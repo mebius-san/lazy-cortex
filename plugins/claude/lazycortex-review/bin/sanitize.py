@@ -29,8 +29,10 @@ finding with any doubt in it reads as not-a-problem and is left exactly as found
 - **Review without a document**: a sidecar entry keys a path that no longer exists on disk.
   Repair: drop the entry.
 
+After the repairs, the sweep closes each waiting error-ledger incident of the review whose cause is gone.
+
 Every repair is runtime-sidecar state or a job dispatch — nothing here writes or commits a
-tracked file. One failing document never stops the rest of the sweep; failures are folded into
+tracked file. One failing document or incident never stops the rest of the sweep; failures are folded into
 the summary's `error` field and the exit code, as the error-ledger contract requires.
 """
 from __future__ import annotations
@@ -61,6 +63,10 @@ import collect_ops as _collect_ops  # noqa: E402  # pylint: disable=import-error
 # sys.path
 # pylint: disable-next=import-error,wrong-import-position
 import review_coordinator_dispatch as _coordinator_dispatch  # noqa: E402
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
+# pylint: disable-next=import-error,wrong-import-position
+import review_incident_recheck as _incident_recheck  # noqa: E402
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
 import review_stall as _review_stall  # noqa: E402  # pylint: disable=import-error,wrong-import-position
@@ -107,8 +113,8 @@ _DEDUP_HINT = "sanitize"
 
 # Stderr trace of one document the sweep skipped or failed on, filled with the document and the error.
 SKIP_TRACE_TEMPLATE = "sanitize: {subject}: {error}\n"
-# The summary's `error` field, filled with the failed-document count and their comma-joined names.
-FAILURE_SUMMARY_TEMPLATE = "{count} document(s) failed to sanitize: {names}"
+# The summary's `error` field, filled with the count and the joined names of the failed documents and incidents.
+FAILURE_SUMMARY_TEMPLATE = "{count} document(s) or incident(s) failed to sanitize: {names}"
 
 
 def _find_job_bundle_dir(repo: Path, job_id: str) -> Path | None:
@@ -478,11 +484,14 @@ def _find_all_review_active_docs(repo: Path) -> list[Path]:
 
 def sanitize(repo: Path) -> dict:
   """
-  Run the four stuck-state repairs across the repository and summarize what was applied.
+  Run the four stuck-state repairs, close the settled review incidents, and summarize what was applied.
 
   Guarantees:
     - A repair failure on one document never aborts the sweep; every other document is
       still processed, and the failure is folded into the returned summary's `error` field.
+
+  Notes:
+    - The incidents are closed last, after the repairs had their chance to close their own.
 
   Args:
     repo: Repository root.
@@ -491,8 +500,8 @@ def sanitize(repo: Path) -> dict:
     `{"cleared": N, "lost_wakes": N, "lost_coordinators": N, "orphaned": N}` counting sidecar
     entries dropped for vanished documents, lost writer wakes re-raised, coordinators actually
     dispatched again after a lost wake (a refused dispatch is not counted), and orphaned reviews
-    re-dispatched; carries an additional `error` field
-    when one or more documents failed to process.
+    re-dispatched; carries an additional `error` field when one or more documents failed to process, or an
+    incident's check or close failed.
   """
 
   # Contract:
@@ -562,6 +571,9 @@ def sanitize(repo: Path) -> dict:
       sys.stderr.write(SKIP_TRACE_TEMPLATE.format(subject = doc, error = error))
       failed.append(str(doc))
 
+  # the review incidents whose cause is gone, after the repairs above had their chance to close their own
+  failed += _incident_recheck.close_settled_incidents(repo)
+
   # the "error" field is additive — a clean sweep's summary stays exactly the four counts
   # waiver: 'cleared'/'lost_wakes'/'lost_coordinators'/'orphaned' are this sweep's own wire-shape keys, not
   # keys.py-promoted constants
@@ -585,7 +597,7 @@ def main(argv: list[str]) -> int:
       directory sits in.
 
   Returns:
-    Exit code: 0 when the sweep completed cleanly, 1 when at least one document failed.
+    Exit code: 0 when the sweep completed cleanly, 1 when at least one document or incident failed.
   """
   # waiver: argparse CLI signature, not a domain key
   parser = argparse.ArgumentParser(prog = "lazycortex-review sanitize")

@@ -36,9 +36,6 @@ if str(_BIN) not in sys.path:
 import coordinator_dispatch  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime
 # via sys.path
-import error_report  # noqa: E402  # pylint: disable=import-error,wrong-import-position
-# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime
-# via sys.path
 import flip_gate  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime
 # via sys.path
@@ -80,9 +77,6 @@ _GROUP_NOTE = "group_note"
 _CONTAINERS = "containers"
 _MD_SUFFIX = ".md"
 _SPEC_PATH_KEY = "spec_path"
-
-# The error-ledger incident a member wake that raised after a landed scaffold, refresh, include or defer opens.
-_MEMBER_WAKE_INCIDENT = "spec-scaffold-member-wakes"
 
 # Refusal and usage messages
 _MSG_EMPTY_DELTA = "the delta is empty: no approved, unreleased asset to carry"
@@ -294,8 +288,8 @@ def _wake_members(repo: Path, notes: list[Path]) -> None:
   # waiver: the scaffold is already committed — no failure waking a member may change its outcome
   except Exception as error:
     sys.stderr.write(f"release-scaffold: member wake failed after the commit: {error}\n")
-    error_report.report_warning(repo, cause = PluginErrorCause.RELEASE_MEMBER_WAKE_FAILED,
-                                incident = _MEMBER_WAKE_INCIDENT, detail = f"{error}")
+    coordinator_dispatch.report_failed_wakes(repo, notes, detail = f"{error}",
+                                             cause = PluginErrorCause.RELEASE_MEMBER_WAKE_FAILED)
 
 
 def _create_refusal(reason: str) -> dict:

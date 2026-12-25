@@ -1,0 +1,6 @@
+{
+  "version": 1,
+  "templates": {
+    ".claude/templates/specs/release-plan-template.md": ["**/releases/plan.md"]
+  }
+}

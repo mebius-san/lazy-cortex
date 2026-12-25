@@ -13,9 +13,9 @@ source_skills:
   - lazy-data.comment-guidelines
   - lazy-data.checking-guidelines
   - lazy-data.guidelines-index
-last_regen: 2026-12-22
-source_sha: 455b05ac2ad5caf825c85f4638b53b17ec9ffd23
-surface_sha: aaf38a00d722f8a91b769d31c5e12bca3fbb335aac746e60b48d2a6ffd01c3d6
+last_regen: 2026-12-25
+source_sha: a5adc623ddf1618075224da9a3af5f400e84447e
+surface_sha: 7cfd54439971929b67ad63e333c18ac22776b1563c1528f1e050ace689ddcb3c
 ---
 
 # Data-file discipline
@@ -63,7 +63,7 @@ For a review of a unit of work that spans intermediate commits, `chk-data review
 
 A project that keeps its own check aggregator declares it once, and that command replaces `chk-data` at every step.
 
-Some places are never walked when a directory is checked: dependency and editor folders (`node_modules/`, `.venv/`, `vendor/`, `.obsidian/`, `.vscode/`, `.idea/`), the LazyCortex service folders (`.state/`, `.runtime/`, `.experts/`, `.logs/`), `.git/` and every file git ignores. The install step also seeds `exclude = ["tests/**"]` so test fixtures stay out of the walk. A file named explicitly on the command line is still checked, except inside those never-walked folders.
+Some places are never walked when a directory is checked: dependency and editor folders (`node_modules/`, `.venv/`, `vendor/`, `.obsidian/`, `.vscode/`, `.idea/`), the LazyCortex service folders (`.state/`, `.runtime/`, `.experts/`, `.logs/`), `.git/` and every file git ignores. The install step also seeds `exclude = ["tests/**", "specs/**"]`, so test fixtures and the spec catalog in the project root stay out of the walk, while a `specs` directory deeper in the tree is still checked. A project installed before the catalog entry existed gets it when you run `/lazy-core.setup`, which adds the directory `spec.vault_root` names, else `specs`; if it cannot extend your list in place, it names the entry for you to add by hand. A file named explicitly on the command line is still checked, except inside those never-walked folders.
 
 A few prohibitions are worth knowing as a user. Claude never runs yamllint directly, because the plugin applies its own rule set and waiver mechanism, and it passes `-q` on every run. The `yml` phase finds yamllint at the pinned version on `PATH`, or through `uvx`; with neither it stops with a line naming the version and both install routes rather than passing silently. It never disables or relaxes a check (an `exclude` entry, an extra allowed language, a higher line limit, a change to `spec_link_paths`) without your explicit approval for that exact change; when the data is right and the check is wrong, it proposes a narrow waiver and asks. It never removes, rewords or moves a marker comment that is already in a file without your approval. It never writes a `Domain(…):` or `Contract:` block by hand: those go through the `lazy-data.domain-writer` and `lazy-data.contract-writer` agents. And it never leaves a pending review undecided: when `chk-data review` exits 2, Claude either dispatches the reviewer agent and renders its findings, or, when it cannot dispatch the agent in its current context, asks you what to do with that scope. How many review rounds run is set by the rule of the session or the job, not by the check.
 

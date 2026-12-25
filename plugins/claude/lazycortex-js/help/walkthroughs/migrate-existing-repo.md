@@ -1,6 +1,6 @@
 ---
 chapter_type: walkthrough
-summary: Adopt the JavaScript discipline in a repo whose code already drifted - install, surface every violation, fix in chunks, then backfill Domain and Contract markers.
+summary: "Adopt the JavaScript discipline in a repo whose code already drifted - install, surface every violation, fix in chunks, then backfill Domain and Contract markers."
 diagram_spec:
   anchor: "How the migration flows"
   request: "Flow of migrating an existing JavaScript repo: /lazy-js.install sets up rules, wrappers, config and node_modules; chk-js all -q reports the first failing phase of jscf, cmp, tsc, eslint; a loop fixes one chunk, re-runs the gate and commits until chk-js all -q is clean; then /lazy-wiki.knowledge-sweep dispatches lazy-js.domain-writer and lazy-js.contract-writer per file, verifies and commits the markers."
@@ -10,9 +10,9 @@ source_skills:
   - jscf
   - lazy-js.domain-writer
   - lazy-js.contract-writer
-last_regen: 2026-12-22
-source_sha: 9e71ad2a112abfa5e7a58bd4ba2e81589026ea37
-surface_sha: 1c909f096131b4e54053cd4c91d7a18762fda3992061ffb6e515baf894c5895d
+last_regen: 2026-12-25
+source_sha: 07efebaaaa2723ed45b6a0b5628c30a8dcdd226e
+surface_sha: f2171a665d5133661c17e84089bf0491adc2179ee85a00aaf7c79ae344e85e6a
 ---
 # Migrate an existing repo to the JavaScript discipline
 
@@ -35,7 +35,9 @@ This walkthrough is for a repo that already has JavaScript - written before the 
 
 ### Step 1 - Install the tooling
 
-Run `/lazy-js.install`. It mirrors the plugin rules into `.claude/rules/`, plants the `cfg-js`, `chk-js` and `tst-js` wrappers and the shared ESLint and TypeScript base configs under `cli/`, completes `package.json`, creates `eslint.config.mjs` and `tsconfig.json` only if the project has none, scaffolds overlay stubs under `docs/guidelines/js/`, and brings `node_modules` up to date. Existing config files are never rewritten.
+Run `/lazy-js.install`. It mirrors the plugin rules into `.claude/rules/`, plants the `cfg-js`, `chk-js`, `tst-js` and `prf-js` wrappers and the shared ESLint and TypeScript base configs under `cli/`, completes `package.json`, creates `eslint.config.mjs` and `tsconfig.json` only if the project has none, scaffolds overlay stubs under `docs/guidelines/js/`, and brings `node_modules` up to date. Existing config files are never rewritten.
+
+The exclude lists that install creates leave out the spec catalog, the `specs` directory in the project root, so the mockups and data samples attached to your specs do not count as project code. A `specs` directory deeper in the tree is still checked. Install never extends a list you already have. If your repo has a spec catalog and its own lists, run `/lazy-core.setup`: it applies a migration step that adds the catalog to the `lazy-js` lists in `package.json` and to `exclude` in `tsconfig.json`, and names any list you have to extend by hand. That step also follows `spec.vault_root` when your catalog lives in another directory.
 
 Read the report. A `package-manual-edit` line names an edit the install would not guess at; make it and re-run, which is safe. A `kept-local` line means a checker tool you pinned at another version stays as you pinned it. If the report says the module type is not `module`, note it: the canon's sources are ES modules, and the install never changes a declared type.
 
@@ -94,7 +96,7 @@ Run `chk-js all -q` and `tst-js -q` once more over the whole repo. In a repo tha
 
 - Any `Domain(unfiled):` block the sweep left parked keeps showing up as a finding until you file it. Re-run `/lazy-wiki.knowledge-sweep` after the dictionary gains the group, or dispatch `lazy-js.domain-writer` with `refile=true` on one file.
 - New code starts from the scaffold templates and is held to the same gate by the hook and by `/lazy-js.check-style` before each commit.
-- Re-run `/lazy-js.install` after every plugin update; it refreshes the mirrored rules and wrappers and leaves your configuration alone.
+- Run `/lazy-core.setup` after every plugin update. It runs each plugin's install, `/lazy-js.install` among them, which refreshes the mirrored rules and wrappers and keeps every configuration value you have. It then applies any pending migration step, which may add entries to your configuration.
 - If the tooling later seems broken, run `/lazy-js.audit`. It is read-only and names a repair route for each finding.
 - To add project-specific style on top of the canon, use the overlay stubs the install created under `docs/guidelines/js/`.
 

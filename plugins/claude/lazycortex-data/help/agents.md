@@ -8,7 +8,7 @@ source_skills:
   - lazy-data.code-reviewer
   - lazy-data.domain-writer
   - lazy-data.contract-writer
-last_regen: 2026-12-17
+last_regen: 2026-12-25
 source_sha: 6a1cdd31b22edf6a05d34d084bf9fa441609d6cf
 surface_sha: fc43b11d353591f29e91b04dd5ba3134194fb902dab0aa9c2ae05d5703472416
 ---

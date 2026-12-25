@@ -302,7 +302,7 @@ The rules query the host's Prometheus data source by its UID, which the step fin
 
 The step writes one file, `lazycortex-runtime.yaml`, and nothing else: no contact point, no notification policy, no `grafana.ini`. Its rule UIDs never change, so a re-run updates the rules instead of adding copies.
 
-It installs two rules. `LazyCortexCriticalIncident` fires once per open incident of severity `crit` — a stopped daemon, a dead job, a daemon error — and closes when the error ledger closes the incident. A daemon stopped by a subscription limit lifts the stop itself, so that incident is `info` and raises no alert. `LazyCortexNoMetricsScraped` fires when Prometheus cannot read a daemon's metrics, which would leave the first rule blind. The file also carries `deleteRules` entries for the rules earlier versions installed, so Grafana drops them on the same restart. The step installs the rules again on a host where `/lazy-observe.uninstall` retired them.
+It installs two rules. `LazyCortexCriticalIncident` fires once per open incident of severity `crit` — a stopped daemon, a dead job, a daemon error — and closes when the error ledger closes the incident. A daemon stopped by a subscription limit lifts the stop itself, so that incident is `info` and raises no alert. `LazyCortexNoMetricsScraped` fires when Prometheus cannot read a daemon's metrics for 10 minutes, which would leave the first rule blind. The file also carries `deleteRules` entries for the rules earlier versions installed, so Grafana drops them on the same restart. The step installs the rules again on a host where `/lazy-observe.uninstall` retired them.
 
 A host with no Grafana provisioning directory is not an error: report the skip and move on.
 

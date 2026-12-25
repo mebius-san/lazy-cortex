@@ -1,15 +1,15 @@
 ---
 chapter_type: walkthrough
-summary: Layer your project's own documentation-block rules on top of the shipped canon and confirm the writer agent honors them.
+summary: "Layer your project's own documentation-block rules on top of the shipped canon and confirm the writer agent honors them."
 diagram_spec:
   anchor: "How the overlay reaches the documentation block"
   request: "Sequence of the journey: the install writes the overlay stub once, you add a project rule to it, the docblock writer reads the canon and then the overlay (and the CLAUDE.md Documenting section when present), writes the blocks, and the check run confirms the result"
 source_skills:
   - lazy-js.docblock-writer
   - lazy-js.install
-last_regen: 2026-12-09
-source_sha: 6b775f7f91bb1ee2fec376da10b05146a658d60e
-surface_sha: 241293d24a8717804e7846c11923cbf30c858657f0beefd475b474af8b0af643
+last_regen: 2026-12-25
+source_sha: 07efebaaaa2723ed45b6a0b5628c30a8dcdd226e
+surface_sha: e4bf6a808d3b011b664f6f58b79c5a683b31af7d0ed9d5c656c9ee57cc10a0ea
 ---
 # Add a project rule on top of the canon
 

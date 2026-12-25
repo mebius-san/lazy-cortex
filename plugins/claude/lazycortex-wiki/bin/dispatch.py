@@ -95,6 +95,13 @@ class CoreDispatch:
     KIND_LINK: Payload `kind` value requesting node linking.
     KIND_DOMAIN_SPEC: Payload `kind` value requesting a domain-spec (re)generation.
     KIND_NORMALIZE_TAGS: Payload `kind` value requesting a surface's tag-value canon.
+    INCIDENT_RETIRE_PREFIX: Prefix of the incident key a failed retire of finished jobs folds under, followed by the
+      expert.
+    CAUSE_TERMS_OPERATOR_NEEDED: Stable cause a document's terms incident carries once a second curator job left it
+      open.
+    ROW_INCIDENT: Field of a ledger row holding the incident key.
+    ROW_CAUSE: Field of a ledger row holding the last reported cause.
+    ROW_DETAIL: Field of a ledger row holding the last reported detail.
     CAUSE_TERMS_REFUSED: Stable cause reported for every refused terms-curator operation and unmatched entry of a
       terms-write call that hands errors back, the first call as well as a final one.
     INCIDENT_TERMS_PREFIX: Prefix of the incident key such a report folds under, followed by the terms scope id, a
@@ -228,6 +235,28 @@ class CoreDispatch:
   _ARG_RESOLVE        = "--resolve"
   _KIND_PLUGIN_ERROR  = "plugin_error"
 
+  # `error-list` verb, its state flag, and the row fields and the states of an incident still waiting for a close.
+  _CMD_ERROR_LIST = "error-list"
+  _ARG_STATE      = "--state"
+  _STATE_ALL      = "all"
+  _ROW_STATE      = "state"
+  _STATES_WAITING = frozenset({ "open", "needs_operator" })
+  ROW_INCIDENT    = "incident"
+  ROW_CAUSE       = "cause"
+  ROW_DETAIL      = "detail"
+
+  # Field of an open-incident record: the text fragments the incident was opened over.
+  _MARK_EVIDENCE = "evidence"
+
+  # Repo-relative directory of the records of the documents a recheck gave one more curator job, and the field that
+  # holds the job's dedup key. The record belongs to the document and not to an incident, because the job itself may
+  # close one incident of the document and open another.
+  _REQUEUED_REL   = ".runtime/lazy-wiki/terms-rechecks"
+  _MARK_DEDUP_KEY = "dedup_key"
+
+  # A dedup key no job is ever queued under, so a retire under it only proves that core answers.
+  _PROBE_DEDUP_KEY = "wiki-retire-probe"
+
   # Severities a report may carry: `warn` for a failure the work went on past, `info` for one the runtime still
   # handles itself.
   SEVERITY_WARN = "warn"
@@ -243,8 +272,8 @@ class CoreDispatch:
   # Repo-relative directory of the markers this plugin keeps for the ledger incidents it opened and has not closed,
   # so a success learns whether it has anything to close without spawning core.
   # opt: a marker exists only while the core ledger holds its incident open, which stays true because this plugin
-  # is the only writer of every incident it marks; an incident closed by anyone else leaves a stale marker that
-  # sends one extra, harmless resolve on the next close of the same key and is then removed.
+  # is the only writer of every incident it marks; an incident closed by anyone else leaves a stale marker, which
+  # the daily recheck removes, and until then it sends at most one extra, harmless resolve.
   _OPEN_INCIDENTS_REL = ".runtime/lazy-wiki/open-incidents"
 
   # The name of an incident's open-incident record: the first `:` of the key becomes a dot, as record names always
@@ -262,7 +291,11 @@ class CoreDispatch:
   # Stable cause a failed retire of finished jobs reports, and the incident-key prefix it folds under,
   # followed by the expert whose jobs were not retired.
   _CAUSE_RETIRE_FAILED     = "retire-finished-failed"
-  _INCIDENT_RETIRE_PREFIX  = "wiki-retire:"
+  INCIDENT_RETIRE_PREFIX   = "wiki-retire:"
+
+  # Stable cause an incident of one document carries once a second curator job left it open, so only the operator can
+  # settle it.
+  CAUSE_TERMS_OPERATOR_NEEDED = "terms-operator-needed"
 
   # Stable cause a refused terms-curator operation reports, and the incident-key prefix it folds under, followed
   # by the terms scope and the document the error concerns.
@@ -1059,6 +1092,47 @@ class CoreDispatch:
     # A queued job that holds several keys contributes every one of them, so a node queued inside a batch job is
     # recognised by its own key.
 
+    # only a job nobody claimed yet will still read its source as it stands when it is claimed
+    return self._query_dedup_keys(repo, expert, frozenset({ self._STATUS_QUEUED }))
+
+  # ------------------------------------------------------------------
+  def query_unfinished_dedup_keys(self, *, repo: Path, expert: str) -> set[str]:
+    """
+    Return the dedup keys of one expert's jobs that have not finished, queued and running alike.
+
+    Args:
+      repo: Absolute path to the repository root.
+      expert: Expert name whose queue is read.
+
+    Returns:
+      The keys of the unfinished jobs, a batch job contributing every key it holds. Empty when core answered with
+      anything but a JSON array.
+
+    Raises:
+      RuntimeError: When the core subprocess exits non-zero.
+      json.JSONDecodeError: When the core subprocess stdout is not valid JSON.
+      UnicodeDecodeError: When the core subprocess stdout is not valid UTF-8 text.
+    """
+    return self._query_dedup_keys(repo, expert, self._UNFINISHED_STATUSES)
+
+  # ------------------------------------------------------------------
+  def _query_dedup_keys(self, repo: Path, expert: str, statuses: frozenset[str]) -> set[str]:
+    """
+    Return the dedup keys of one expert's jobs in any of the given statuses.
+
+    Args:
+      repo: Absolute path to the repository root.
+      expert: Expert name whose queue is read.
+      statuses: Job statuses that count.
+
+    Returns:
+      Every key held by a job in one of the statuses; empty when core answered with anything but a JSON array.
+
+    Raises:
+      RuntimeError: When the core subprocess exits non-zero.
+      json.JSONDecodeError: When the core subprocess stdout is not valid JSON.
+      UnicodeDecodeError: When the core subprocess stdout is not valid UTF-8 text.
+    """
     listing = self._run_core(
       [ self._CMD_LIST_JOBS, self._ARG_EXPERT, expert, self._ARG_WITH_DEDUP_KEY, self._ARG_CWD, str(repo) ],
       {}, repo,
@@ -1068,15 +1142,15 @@ class CoreDispatch:
     if not isinstance(listing, list):
       return set()
 
-    # only a job nobody claimed yet will still read its source as it stands when it is claimed
+    # the keys of every job in a wanted status
     keys: set[str] = set()
     for entry in listing:
       # guard: an entry that is not an object names no job
       if not isinstance(entry, dict):
         continue
 
-      # a claimed job is left out
-      if entry.get(self._JOB_STATUS) != self._STATUS_QUEUED:
+      # a job in any other status is left out
+      if entry.get(self._JOB_STATUS) not in statuses:
         continue
 
       # a batch job holds every key of its list, a one-node job its one string
@@ -1424,7 +1498,7 @@ class CoreDispatch:
     # fails, the ask still goes out and simply meets the old request, as it did before.
 
     # the expert's retire incident
-    incident = f"{self._INCIDENT_RETIRE_PREFIX}{bundle[self._JOB_EXPERT]}"
+    incident = f"{self.INCIDENT_RETIRE_PREFIX}{bundle[self._JOB_EXPERT]}"
 
     # a failed retire must not stop the dispatch — it goes to the error ledger and is marked open here, and the
     # dispatch's own answer reports what happened to the request
@@ -1520,6 +1594,268 @@ class CoreDispatch:
       self._clear_mark(marker)
 
   # ------------------------------------------------------------------
+  def close_incident(self, repo: Path, incident: str) -> bool:
+    """
+    Close an incident of the core error ledger, whether or not it is remembered as open here.
+
+    Notes:
+      - Once core accepts the close, the incident is no longer remembered as open for the repository.
+      - A close that core did not accept leaves what is remembered as it stands.
+      - A close that ran out of its time limit is remembered by `has_timed_out`.
+
+    Args:
+      repo: Absolute path to the repository root whose ledger holds the incident.
+      incident: Stable incident key to close.
+
+    Returns:
+      `True` when core accepted the close, `False` otherwise.
+    """
+    # the record goes only once core took the close
+    if not self._resolve_incident(repo, incident):
+      return False
+    self._clear_mark(self._incident_marker(repo, incident))
+    return True
+
+  # ------------------------------------------------------------------
+  def query_waiting_incidents(self, repo: Path) -> list[dict]:
+    """
+    List the incidents of the repository's error ledger that still wait for a close, whoever opened them.
+
+    Args:
+      repo: Absolute path to the repository root.
+
+    Returns:
+      The ledger rows of the incidents that are open or wait for the operator.
+
+    Raises:
+      RuntimeError: When the core subprocess exits non-zero.
+      ValueError: When core answered with anything but a JSON array.
+      json.JSONDecodeError: When the core subprocess stdout is not valid JSON.
+      UnicodeDecodeError: When the core subprocess stdout is not valid UTF-8 text.
+    """
+    # the ledger folds its journal once for every state, and the closed incidents are dropped here
+    listing = self._run_core([ self._CMD_ERROR_LIST, self._ARG_STATE, self._STATE_ALL ], {}, repo)
+
+    # guard: an answer that is no list says nothing about what waits, and must not read as an empty ledger
+    if not isinstance(listing, list):
+      raise ValueError(f"error-list answered with {type(listing).__name__}, not a list")
+    return [
+      row for row in listing
+      if isinstance(row, dict) and row.get(self._ROW_STATE) in self._STATES_WAITING
+      and isinstance(row.get(self.ROW_INCIDENT), str)
+    ]
+
+  # ------------------------------------------------------------------
+  def probe_retire(self, repo: Path, expert: str) -> None:
+    """
+    Prove that core retires finished jobs of an expert, retiring none.
+
+    Args:
+      repo: Absolute path to the repository root.
+      expert: Expert name whose retire is probed.
+
+    Raises:
+      RuntimeError: When the core subprocess exits non-zero.
+      json.JSONDecodeError: When the core subprocess stdout is not valid JSON.
+      UnicodeDecodeError: When the core subprocess stdout is not valid UTF-8 text.
+    """
+    self._call_core(
+      self._CMD_RETIRE, { self._JOB_EXPERT: expert, self._JOB_DEDUP_KEY: self._PROBE_DEDUP_KEY }, repo,
+    )
+
+  # ------------------------------------------------------------------
+  @classmethod
+  def note_incident_evidence(cls, repo: Path, incident: str, fragments: list[str]) -> None:
+    """
+    Remember the text fragments an incident was opened over, replacing the ones remembered before.
+
+    Notes:
+      - Writes the incident's open record, creating it when missing, so the incident then counts as remembered open.
+
+    Args:
+      repo: Absolute path to the repository root.
+      incident: Stable incident key in the core error ledger.
+      fragments: The text fragments to remember; an empty list remembers none.
+
+    Raises:
+      OSError: When the record cannot be written.
+    """
+    marker = cls._incident_marker(repo, incident)
+    cls._write_mark(marker, { **cls._read_mark(marker), cls._MARK_EVIDENCE: list(fragments) })
+
+  # ------------------------------------------------------------------
+  @classmethod
+  def read_incident_evidence(cls, repo: Path, incident: str) -> list[str]:
+    """
+    Return the text fragments an incident was opened over; empty when none are remembered.
+
+    Args:
+      repo: Absolute path to the repository root.
+      incident: Stable incident key in the core error ledger.
+
+    Returns:
+      The remembered fragments.
+    """
+    fragments = cls._read_mark(cls._incident_marker(repo, incident)).get(cls._MARK_EVIDENCE)
+    return [ item for item in fragments if isinstance(item, str) ] if isinstance(fragments, list) else []
+
+  # ------------------------------------------------------------------
+  @classmethod
+  def mark_document_requeued(cls, repo: Path, dedup_key: str) -> None:
+    """
+    Remember that a document has had its one more curator job.
+
+    Args:
+      repo: Absolute path to the repository root.
+      dedup_key: Dedup key the document's job is queued under.
+
+    Raises:
+      OSError: When the record cannot be written.
+    """
+    cls._write_mark(cls._requeue_marker(repo, dedup_key), { cls._MARK_DEDUP_KEY: dedup_key })
+
+  # ------------------------------------------------------------------
+  @classmethod
+  def is_document_requeued(cls, repo: Path, dedup_key: str) -> bool:
+    """
+    Tell whether a document has had its one more curator job.
+
+    Args:
+      repo: Absolute path to the repository root.
+      dedup_key: Dedup key the document's job is queued under.
+
+    Returns:
+      `True` when the job is remembered for the document, `False` otherwise.
+    """
+    return cls._requeue_marker(repo, dedup_key).is_file()
+
+  # ------------------------------------------------------------------
+  def forget_requeued_documents(self, repo: Path, held: set[str]) -> None:
+    """
+    Forget the one more curator job of every document that no longer waits for anything.
+
+    Notes:
+      - A document whose job has not finished stays remembered, since that job may open an incident again.
+      - Reads the curator's queue only when some record is a candidate for removal.
+
+    Args:
+      repo: Absolute path to the repository root.
+      held: Dedup keys of the documents that still have a waiting incident.
+
+    Raises:
+      RuntimeError: When the core subprocess exits non-zero.
+      OSError: When a record cannot be removed.
+      ValueError: When the core subprocess stdout is not valid JSON text.
+    """
+    folder = Path(repo) / self._REQUEUED_REL
+
+    # guard: no document was ever given a further job
+    if not folder.is_dir():
+      return
+    kept = { self._requeue_marker(repo, key) for key in held }
+    stale = [ marker for marker in folder.iterdir() if marker not in kept ]
+
+    # guard: every remembered document still waits, so the queue is not read
+    if not stale:
+      return
+
+    # a job still queued or running may open an incident again, so its document stays remembered
+    unfinished = self.query_unfinished_dedup_keys(repo = repo, expert = self.EXPERT_TERMS_CURATOR)
+    for marker in stale:
+      if self._read_mark(marker).get(self._MARK_DEDUP_KEY) not in unfinished:
+        marker.unlink(missing_ok = True)
+
+  # ------------------------------------------------------------------
+  @classmethod
+  def find_open_marks(cls, repo: Path) -> dict[Path, int]:
+    """
+    List the open-incident records of a repository with the time each was last written.
+
+    Args:
+      repo: Absolute path to the repository root.
+
+    Returns:
+      The modification time in nanoseconds by record path; empty when the records cannot be read.
+    """
+    # a directory that is missing or cannot be read remembers nothing
+    try:
+      return { marker: marker.stat().st_mtime_ns for marker in (Path(repo) / cls._OPEN_INCIDENTS_REL).iterdir() }
+    except OSError:
+      return {}
+
+  # ------------------------------------------------------------------
+  @classmethod
+  def forget_closed_incidents(cls, repo: Path, marks: dict[Path, int], waiting: set[str]) -> None:
+    """
+    Forget the incidents that somebody else closed in the ledger.
+
+    Notes:
+      - A record written since it was listed belongs to an incident opened again meanwhile and stays.
+
+    Args:
+      repo: Absolute path to the repository root.
+      marks: The open-incident records as `find_open_marks` listed them before the ledger was read.
+      waiting: Keys of the incidents the ledger still holds open.
+    """
+    kept = { cls._incident_marker(repo, key) for key in waiting }
+    listed = cls.find_open_marks(repo)
+    for marker, written in marks.items():
+      if marker not in kept and listed.get(marker) == written:
+        cls._clear_mark(marker)
+
+  # ------------------------------------------------------------------
+  @classmethod
+  def has_open_incidents(cls, repo: Path) -> bool:
+    """
+    Tell whether any incident is remembered as open for a repository.
+
+    Args:
+      repo: Absolute path to the repository root.
+
+    Returns:
+      `True` when at least one incident is remembered, `False` when none is or the records cannot be read.
+    """
+    # a directory that is missing or cannot be read remembers nothing
+    try:
+      return any((Path(repo) / cls._OPEN_INCIDENTS_REL).iterdir())
+    except OSError:
+      return False
+
+  # ------------------------------------------------------------------
+  @staticmethod
+  def _read_mark(marker: Path) -> dict:
+    """
+    Read what an open-incident record holds; empty for a missing, empty or unreadable one.
+
+    Args:
+      marker: Path of the open-incident record.
+
+    Returns:
+      The record's object; empty also when it holds no JSON object.
+    """
+    try:
+      held = json.loads(marker.read_text(encoding = _ENCODING))
+    except (OSError, ValueError):
+      return {}
+    return held if isinstance(held, dict) else {}
+
+  # ------------------------------------------------------------------
+  @staticmethod
+  def _write_mark(marker: Path, held: dict) -> None:
+    """
+    Write what an open-incident record holds, creating the record when it is missing.
+
+    Args:
+      marker: Path of the open-incident record.
+      held: The object to store, replacing what the record held.
+
+    Raises:
+      OSError: When the record or its directory cannot be written.
+    """
+    marker.parent.mkdir(parents = True, exist_ok = True)
+    marker.write_text(json.dumps(held, ensure_ascii = False), encoding = _ENCODING)
+
+  # ------------------------------------------------------------------
   @classmethod
   def is_incident_open(cls, repo: Path, incident: str) -> bool:
     """
@@ -1558,21 +1894,50 @@ class CoreDispatch:
     Returns:
       The path of the open-incident record; it exists only while the incident is remembered as open.
     """
+    return Path(repo) / cls._OPEN_INCIDENTS_REL / cls._marker_name(incident)
+
+  # ------------------------------------------------------------------
+  @classmethod
+  def _requeue_marker(cls, repo: Path, dedup_key: str) -> Path:
+    """
+    Locate the record that tells whether a document has had its one more curator job.
+
+    Args:
+      repo: Absolute path to the repository root.
+      dedup_key: Dedup key the document's job is queued under.
+
+    Returns:
+      The path of the record, named by the same rule as an open-incident record.
+    """
+    return Path(repo) / cls._REQUEUED_REL / cls._marker_name(dedup_key)
+
+  # ------------------------------------------------------------------
+  @classmethod
+  def _marker_name(cls, key: str) -> str:
+    """
+    Return the file name a key's record is kept under.
+
+    Args:
+      key: Incident key or dedup key.
+
+    Returns:
+      The key made safe for a file name on every host, at most 255 bytes long.
+    """
     # the key's prefix, a dot for its first colon, and the rest made filename-safe on every host
-    prefix, colon, rest = incident.partition(":")
+    prefix, colon, rest = key.partition(":")
     name = (
       prefix.translate(cls._MARKER_UNSAFE) + (colon and cls._MARKER_SEPARATOR) + rest.translate(cls._MARKER_UNSAFE)
     ).encode("utf-8")
 
     # a name too long for a file keeps its readable start, cut on a whole character, and the digest of the whole key
     if len(name) > cls._MARKER_NAME_MAX:
-      digest = cls._MARKER_DIGEST + hashlib.sha256(incident.encode("utf-8")).hexdigest()
+      digest = cls._MARKER_DIGEST + hashlib.sha256(key.encode("utf-8")).hexdigest()
       # waiver: `ignore` is the stdlib codec error-handler name, which drops the character the byte cut split
       kept = name[: cls._MARKER_NAME_MAX - len(digest)].decode("utf-8", errors = "ignore")
-      return Path(repo) / cls._OPEN_INCIDENTS_REL / (kept + digest)
+      return kept + digest
 
     # a name that fits is the encoded key itself
-    return Path(repo) / cls._OPEN_INCIDENTS_REL / name.decode("utf-8")
+    return name.decode("utf-8")
 
   # ------------------------------------------------------------------
   @staticmethod

@@ -10,8 +10,8 @@ source_skills:
   - lazy-observe.install
   - lazy-observe.uninstall
   - lazy-observe.audit
-source_sha: 7a045082003fc81e6334a4db9c84ccaadd778734
-surface_sha: 675e036081678d4c1eced1f3854f92a6d7992700352ac810a598b961aa144904
+source_sha: b30f282593988e2a6a31aa233abbb4cedcfdb023
+surface_sha: 4212e4c91f5b52f7b6e75e05327b682dbc3030b080f78d951e40a2fcd4824d55
 ---
 # Troubleshooting
 

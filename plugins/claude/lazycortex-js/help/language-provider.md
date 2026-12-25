@@ -1,6 +1,6 @@
 ---
 chapter_type: block
-summary: How enabling lazycortex-js makes JavaScript sources readable to other lazycortex plugins that collect Domain and Contract comment blocks.
+summary: "How enabling lazycortex-js makes JavaScript sources readable to other lazycortex plugins that collect Domain and Contract comment blocks."
 diagram_spec:
   anchor: "How a request is answered"
   request: "A tool sends the plugin a list of JavaScript files and marker headers; the plugin reads each file, hands the readable ones to a Node parser in one batch, and answers per file with readable, parsed and blocks; a file that cannot be read gets no blocks, a file the parser rejects keeps its blocks without a symbol and with a whole-file digest, and a parser that cannot run fails the whole request."
@@ -8,9 +8,9 @@ source_skills:
   - js-blocks-parse.cjs
   - js_blocks.py
   - lazycortex-js
-last_regen: 2026-12-09
-source_sha: 9ccbab11d148516abb2f561becc5f17d835df0bb
-surface_sha: c2288c7329f047d4d44395869e5f50ad845f67c0f043df85ea44d2ef9adad382
+last_regen: 2026-12-25
+source_sha: a5adc623ddf1618075224da9a3af5f400e84447e
+surface_sha: 9ac630b8be465349a6028262310c4d792bc6850fa08acf63246c0300819bd4ae
 ---
 # Language provider: JavaScript as a language other plugins can read
 

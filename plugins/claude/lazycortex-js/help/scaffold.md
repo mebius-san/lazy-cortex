@@ -1,6 +1,6 @@
 ---
 chapter_type: block
-summary: Canonical skeletons for JavaScript source, test and index files, so every new file Claude writes starts from the project's style.
+summary: "Canonical skeletons for JavaScript source, test and index files, so every new file Claude writes starts from the project's style."
 diagram_spec:
   anchor: "Which template answers which file"
   request: "Decision tree: a new JavaScript file is about to be written. If it is named index.js, the index template applies. Otherwise, if it matches *.test.js or *.test.mjs, the test template applies. Otherwise, if it is a .js or .mjs file, the source template applies. A .cjs file has no template."
@@ -9,7 +9,7 @@ source_skills:
   - js/js-template.js
   - js/scaffold.entries.json
   - js/test-template.test.js.template
-last_regen: 2026-12-03
+last_regen: 2026-12-25
 source_sha: 66a521c0084cf75317c2ba71834294c340455cfd
 surface_sha: 9753fdafc4bd21130e67078ece67390741b3f682365a1b01ea6ee66258484834
 ---
@@ -35,13 +35,13 @@ The three templates cover the three shapes of file a JavaScript project has, and
 
 The flow is the same each time:
 
-1. You run `/lazy-js.install`. It copies the templates into `.claude/templates/js/` and registers them in `lazy-core.scaffold.md`. Re-running the install syncs them again, so a plugin update reaches your project the same way.
+1. You run `/lazy-js.install`. It copies the templates into `.claude/templates/js/` and registers them in the project's scaffold registry. Re-running the install syncs them again, so a plugin update reaches your project the same way.
 2. You ask Claude for a new file, or Claude decides it needs one. Before writing, it reads the template that matches the path.
 3. Claude replaces every angle-bracket placeholder with real content, deletes the authoring comment block at the top, and removes every import line it does not need.
 
 Each template's authoring comment names the guideline section it encodes, so the skeleton and the canon stay tied together. Your own project rules still apply on top: the skeletons are the canon's shape, and a project overlay under `docs/guidelines/js/` overrides the canon where the two disagree.
 
-A scaffolded file is not exempt from checking. Once the placeholders are filled, the usual `chk-js` gate and the review phase judge it like any other file, and a leftover placeholder or authoring comment is a finding rather than a finished file.
+A scaffolded file is not exempt from checking. Once the placeholders are filled, the usual `chk-js` gate and the review phase judge it like any other file. Do not count on the gate to catch a leftover angle-bracket placeholder: a file is finished only when every placeholder is filled and the authoring comment is gone.
 
 ## Where this fits
 

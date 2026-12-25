@@ -356,7 +356,7 @@ Silent when every identity is canonical or no `git_author` blocks exist.
 
 **Sanitizer-routine registration (same pass, same finding style).** The state sanitizers only run when their routines are registered, and an install that predates them leaves a repo silently unsanitized whether a daemon supervises it or the operator ticks it by hand. Check per enabled plugin (enabled-set per `${CLAUDE_PLUGIN_ROOT}/references/lazy-core.setup-phases-contract.md`):
 
-- `lazycortex-core` → `routines["lazy-core.autocheckup"]` present.
+- `lazycortex-core` → `routines["lazy-core.autocheckup"]` and `routines["lazy-memory.cleanup"]` present.
 - `lazycortex-review` (with a `review` settings section) → `routines["lazy-review.sanitize"]` present.
 - `lazycortex-wiki` (with a non-empty `wiki.scopes`) → `routines["lazy-wiki.doctor-apply"]` present.
 

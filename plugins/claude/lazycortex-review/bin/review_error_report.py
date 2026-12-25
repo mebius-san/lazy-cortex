@@ -1,8 +1,8 @@
 """
 Error-ledger reporting for the review plugin — one caller-side seam over the core `error-record` verb.
 
-Every failure a `lazycortex-review` worker reports in-band goes through here, and here only ever calls
-`lazycortex-core error-record` (dev.plugin-boundaries § 1c): the journal, the incident folding and the metrics
+Every failure a `lazycortex-review` worker reports in-band goes through here, and here only ever calls the
+`lazycortex-core` error-ledger verbs (dev.plugin-boundaries § 1c): the journal, the incident folding and the metrics
 belong to the core plugin, and this module knows nothing about them beyond the wire contract. Every call is
 best-effort: a report that cannot be delivered is dropped, and the flow that reports never fails because of it.
 
@@ -12,6 +12,7 @@ The module also remembers the incidents it opened as open, through marker files 
 """
 from __future__ import annotations
 
+import json
 import subprocess
 import sys
 from pathlib import Path
@@ -32,6 +33,14 @@ import git_ops as _git_ops  # noqa: E402  # pylint: disable=import-error,wrong-i
 
 # The core CLI subcommand that opens or closes an incident.
 _RECORD = "error-record"
+# The core CLI subcommand that lists incidents, its arguments for every state, and the fields and values of a row
+# that tell an incident still waiting for a close.
+_LIST = "error-list"
+_STATE_FLAG = "--state"
+_STATE_ALL = "all"
+_ROW_INCIDENT = "incident"
+_ROW_STATE = "state"
+_STATES_WAITING = frozenset({ "open", "needs_operator" })
 # The event-kind flag.
 _KIND_FLAG = "--kind"
 # The cause flag.
@@ -265,11 +274,61 @@ def resolve_marked(repo: Path, incident: str) -> None:
   if not remembered:
     return
 
-  # the success is the proof the condition cleared; the marker goes only once core took the close
+  # the success is the proof the condition cleared
+  close_incident(repo, incident)
+
+
+def close_incident(repo: Path, incident: str) -> bool:
+  """
+  Close an incident in the core ledger, whether or not a marker remembers it as open.
+
+  Notes:
+    - Runs the core CLI; once core accepts the close, the incident's marker file under the repository's
+      `.runtime/lazy-review/open-incidents/` directory is deleted when there is one.
+    - Never raises: a close that cannot be delivered, and a marker that cannot be deleted, are passed over.
+
+  Args:
+    repo: The repository root whose ledger holds the incident.
+    incident: The key of the incident to close.
+
+  Returns:
+    `True` when core accepted the close, `False` otherwise.
+  """
+  # guard: the marker goes only once core took the close
   done = _run_core(repo, _RECORD, _INCIDENT_FLAG, incident, _RESOLVE_FLAG)
-  if done is not None and done.returncode == 0:
-    try:
-      marker.unlink(missing_ok = True)
-    # waiver: best-effort boundary — a stale marker only costs one more resolve on the next success
-    except OSError:
-      pass
+  if done is None or done.returncode != 0:
+    return False
+  try:
+    _incident_marker(repo, incident).unlink(missing_ok = True)
+  # waiver: best-effort boundary — a stale marker only costs one more resolve on the next success
+  except OSError:
+    pass
+  return True
+
+
+def query_waiting_incidents(repo: Path) -> list[str]:
+  """
+  List the keys of the incidents in the repository's ledger that still wait for a close, whoever opened them.
+
+  Notes:
+    - Runs the core CLI and changes nothing; never raises.
+
+  Args:
+    repo: The repository root whose ledger is read.
+
+  Returns:
+    The keys of the incidents that are open or wait for the operator; empty when the ledger cannot be read.
+  """
+  done = _run_core(repo, _LIST, _STATE_FLAG, _STATE_ALL)
+
+  # guard: a ledger that cannot be read names no incident
+  if done is None or done.returncode != 0:
+    return []
+  try:
+    rows = json.loads(done.stdout)
+  except ValueError:
+    return []
+  return [
+      row[_ROW_INCIDENT] for row in ( rows if isinstance(rows, list) else [] )
+      if isinstance(row, dict) and row.get(_ROW_STATE) in _STATES_WAITING and isinstance(row.get(_ROW_INCIDENT), str)
+  ]

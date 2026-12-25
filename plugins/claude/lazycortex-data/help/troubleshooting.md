@@ -11,7 +11,7 @@ diagram_spec:
 source_skills:
   - lazy-data.install
   - lazy-data.check-style
-last_regen: 2026-12-17
+last_regen: 2026-12-25
 source_sha: 792caa2ac9d2cbfb2f2538660f237811a479bfaa
 surface_sha: 1fb65a512fdd703d9ee8ead99c190fb223c72943fde37098de2522fe79f70e2b
 ---

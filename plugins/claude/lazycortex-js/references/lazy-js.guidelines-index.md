@@ -39,7 +39,7 @@ JavaScript form of the conventions `lazycortex-python` ships for Python, so
 a reader of both finds the same rule in the same place. A few notes for
 readers adopting them in their own project:
 
-- **CLI tool names.** `chk-js`, `tst-js` and `cfg-js` are the runners this plugin installs into a project's `cli/` folder. A project that declares its own check or test command in its settings uses that command wherever these names appear in `lazy-js.checking-guidelines.md` and `lazy-js.testing-guidelines.md`.
+- **CLI tool names.** `chk-js`, `tst-js`, `prf-js` and `cfg-js` are the runners this plugin installs into a project's `cli/` folder. A project that declares its own check or test command in its settings uses that command wherever these names appear in `lazy-js.checking-guidelines.md` and `lazy-js.testing-guidelines.md`.
 - **Copyright header.** The `Copyright Headers` section in `lazy-js.coding-guidelines.md` describes the shape of a standard header; adapt the owner and license text to match your project's license, or leave the header out when the project has none.
 - **Marker comment system.** `TODO:`, `TMP:`, `DBG:`, `ref:`, `opt:`, `guard:`, `limit:`, `Decision:`, `Domain(…):`, `// Contract:`, `// waiver:` are project-wide conventions imported with the rules, spelled the same in every language. The `jscf` phase of `chk-js` checks their shape, and the plugin's `knowledge-blocks` verb hands the `Domain(…):` and `Contract:` blocks to the tooling that publishes them.
 - **Type checking.** Types are written in documentation blocks and checked by `tsc` over the plain JavaScript sources; nothing is compiled, and no TypeScript source file is part of a project that follows these guidelines.

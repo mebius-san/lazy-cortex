@@ -1,6 +1,6 @@
 ---
 chapter_type: block
-summary: The markup canon Claude follows on every HTML, template and CSS file — two always-on rules plus the reference guidelines behind them.
+summary: "The markup canon Claude follows on every HTML, template and CSS file — two always-on rules plus the reference guidelines behind them."
 diagram_spec:
   anchor: "How the canon layers load"
   request: "Show what Claude reads when it touches an HTML, template or CSS file: the two path-scoped rules load automatically, they point to four reference guidelines read before a non-trivial change, and the project overlay under docs/guidelines/html is read last and overrides the canon on conflict."
@@ -12,9 +12,9 @@ source_skills:
   - lazy-html.guidelines-index
   - lazy-html.markup-guidelines
   - lazy-html.style
-last_regen: 2026-12-22
-source_sha: 455b05ac2ad5caf825c85f4638b53b17ec9ffd23
-surface_sha: 9821968c11ceeb83588728abfdf1ff66c86d953112c1abefb96d38af90c36dd0
+last_regen: 2026-12-25
+source_sha: a5adc623ddf1618075224da9a3af5f400e84447e
+surface_sha: 4dc342bdb6d7345a81b3f77c0461128dc71210100c0e69df66b5f3905d4b386a
 ---
 # Markup discipline: one canon for pages, templates and CSS
 
@@ -98,6 +98,8 @@ The style rule fixes when each check runs, so that scope matches the moment of t
 The `spec-link` check is opt-in. It runs only when `spec_link_paths` lists your spec directories (for example `docs/specs/`); with the key absent or empty it is off, and nothing is assumed by default.
 
 A project that ships its own check aggregator can declare it through the `html.check_cmd` setting. That command then replaces `chk-html` at every step above, the review included; the order stays the same.
+
+Some files are never checked: files git ignores, `node_modules/`, `.venv/`, `vendor/`, `.obsidian/` and `*.min.css`. The install step also seeds `exclude = ["specs/**"]`, so the spec catalog in the project root, interface mockups included, stays out of the check, while a `specs` directory deeper in the tree is still checked. A project installed before the catalog entry existed gets it when you run `/lazy-core.setup`, which adds the directory `spec.vault_root` names, else `specs`; if it cannot extend your list in place, it names the entry for you to add by hand.
 
 ### The guideline review
 

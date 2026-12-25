@@ -23,6 +23,8 @@ from constants import JobConfigKey  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 from expert_runtime import dispatch_job, lookup_expert  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
+from memory_state import PERSONA_ASPECT  # pylint: disable=import-error
+# waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 from provider_env import ProviderConfigError  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 from plugin_locator import query_repo_root  # pylint: disable=import-error
@@ -34,8 +36,6 @@ if TYPE_CHECKING:
   from pathlib import Path
 
 
-# waiver: the aspect reference that marks an expert as persona-bearing, fixed by the lazy-memory contract
-PERSONA_ASPECT = "lazycortex-core:lazy-memory.persona-aspect"
 # waiver: run-log and memory-note roots, fixed by the lazy-log / lazy-memory layout, not domain keys
 _LOG_ROOT = ".logs/claude"
 # waiver: run-log and memory-note roots, fixed by the lazy-log / lazy-memory layout, not domain keys

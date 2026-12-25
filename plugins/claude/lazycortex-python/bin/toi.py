@@ -729,9 +729,19 @@ def main() -> None:
   # the target's full location, whether as a single directory name, a name with a trailing
   # separator, a multi-segment fragment, or a directory above the working directory. An explicitly
   # requested location is therefore never silently skipped by a broader configured rule.
+  # A configured exclusion that starts with a slash is the one form that is not matched anywhere in
+  # a location. It names a path from the project root, the directory of the project file, and covers
+  # only locations that begin with that path, so a directory of the same name elsewhere stays
+  # checked. The spec catalog in the project root is left out of the checks in this form. Such an
+  # entry hides a targeted location when the location begins with its path.
 
   # get excludes from config, CLI args can extend the list
   scan_excludes = list(config.get('exclude', []))
+
+  # an entry that starts with a slash covers that path of the project only, not every path containing its text
+  project_root = python_locator.find_nearest_dir(Path.cwd(), 'pyproject.toml')
+  if project_root is not None:
+    scan_excludes = py_sources.anchor_excludes(scan_excludes, str(project_root), base_path)
 
   # when a specific path is targeted, drop config exclusions that match the target
   # so that explicitly requested directories (e.g. tests/) are not silently skipped

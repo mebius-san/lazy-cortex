@@ -23,8 +23,8 @@ source_skills:
   - lazy-spec.sync-with-code
   - lazy-spec.upstream-run
   - lazy-spec.audit
-source_sha: 0007c75cde8be241660986ccf7a59f312283c7fd
-surface_sha: f16dbb76628198c379f52939b5854a1665ff0da04fe7e259bbf3995145b53b61
+source_sha: 33c02e3cf6346aafb72f2fbf4e399d03c4d45e22
+surface_sha: ecc80dc7ebab8996025c0ce2f42dcc81ab6899f47d3e66fb1f0885e54c3606e1
 ---
 # Troubleshooting
 
@@ -50,7 +50,7 @@ surface_sha: f16dbb76628198c379f52939b5854a1665ff0da04fe7e259bbf3995145b53b61
 
 ## `/lazy-spec.install` reports `refreshed` for a routine you already registered
 
-**Symptom**: A repeat install run reports `refreshed` (rather than `unchanged`) for one of the plugin's routines (`lazy-spec.gate-tick`, `lazy-spec.asset-coordinator-watch`, `lazy-spec.asset-coordinator-deletes`, `lazy-spec.release-plan-watch`, `lazy-spec.collect`, `lazy-spec.runtime-gc`, `lazy-spec.request-open`, `lazy-spec.request-apply`, or `lazy-spec.upstream-tick`), even though you already ran install before.
+**Symptom**: A repeat install run reports `refreshed` (rather than `unchanged`) for one of the plugin's routines (`lazy-spec.gate-tick`, `lazy-spec.asset-coordinator-watch`, `lazy-spec.asset-coordinator-deletes`, `lazy-spec.release-plan-watch`, `lazy-spec.collect`, `lazy-spec.runtime-gc`, `lazy-spec.request-open`, `lazy-spec.request-incoming`, `lazy-spec.request-apply`, or `lazy-spec.upstream-tick`), even though you already ran install before.
 
 **Likely cause**: Re-running `/lazy-spec.install` no longer leaves an existing routine alone — every registration step calls the routine registrar in reconcile mode. Install-managed keys (the routine type, its path mask or `path_filter`, its frontmatter filter, its `command:` worker) are rewritten to the current shipped shape on every run; the keys that are genuinely yours — `interval_sec`, `timeout_sec`, `priority`, `cron`, `branch`, `hooks_enabled`, `ignore_halt`, and a hand-set `group` — are left exactly as they stand. `refreshed` means one of the managed keys had drifted from what the plugin currently ships (an older filter shape, a narrower glob, a stale worker) and reconcile corrected it; `unchanged` means nothing needed correcting. `lazy-spec.collect` is the postman routine that delivers a finished expert job's terminal marker back into the asset's status folder-note. `lazy-spec.upstream-tick` runs the unattended `upstream/` fetch/detect pass on a schedule — install only registers it once at least one source is configured under `spec.upstream`, skipping silently otherwise.
 
@@ -145,6 +145,26 @@ surface_sha: f16dbb76628198c379f52939b5854a1665ff0da04fe7e259bbf3995145b53b61
 **Likely cause**: `lazycortex-experts` is not installed here, so install left the work-journal playbook (`lazy-experts.work-journal-job`) out of the `protocols` of the classes whose document is a record of work: `system-test-plan`, `test-plan`, `code-report`, `test-report` and `bug`. Their writers carry no writing aspect, so without it nothing states how an entry of such a record is worded.
 
 **Fix**: Install `lazycortex-experts`, then re-run `/lazy-spec.install`; a class already on record gains the playbook on that run.
+
+---
+
+## `/lazy-spec.install` reports `incoming-refused`
+
+**Symptom**: The install run reports `incoming-refused:<reason>` and does not register the `lazy-spec.request-incoming` routine. The rest of the install goes on.
+
+**Likely cause**: The incoming folder, where other repositories leave requests, could not be prepared. Most often the `spec.request_incoming_dir` setting names a refused place: the `requests/` folder itself, a folder around it, or a place in its archive.
+
+**Fix**: Read the reason. Point `spec.request_incoming_dir` at another place, or remove the setting to use the default `requests/.incoming` under the spec catalog, then re-run `/lazy-spec.install`.
+
+---
+
+## `/lazy-spec.install` reports a failed template sync
+
+**Symptom**: The install run reports a template as `failed`, or the template registry status as `collision` or `error`, with a message. The run goes on with the next step.
+
+**Likely cause**: The release plan template could not be copied into the project's templates or registered there, so a new `releases/plan.md` has no template to start from.
+
+**Fix**: Read the message the run reports, settle what it names, then re-run `/lazy-spec.install`.
 
 ---
 
@@ -337,6 +357,16 @@ surface_sha: f16dbb76628198c379f52939b5854a1665ff0da04fe7e259bbf3995145b53b61
 **Likely cause**: That note cannot be read or written, is not UTF-8 text, or holds a code fence that was opened and never closed above the place the new sections go. Exit `2` is an error under every flag, never a clean result. A note that fails to read refuses the whole run before any note is written; a note that fails to write leaves the notes processed before it already rewritten.
 
 **Fix**: Settle the note the error names — fix its permissions, repair the file's encoding, or close the open code fence — then run the step again (`/lazy-core.migrate`, or the verb named in the previous entry). Notes already rewritten are left as they are, and the re-run adds only what is still missing.
+
+---
+
+## A release plan has no icon
+
+**Symptom**: A product's `releases/plan.md` stands in the file explorer without an icon, while the other documents of the catalog have one.
+
+**Likely cause**: The plan was written before release plans carried an icon.
+
+**Fix**: Run `/lazy-core.setup` after updating the plugin, or run `/lazy-core.migrate`. The migration step `035-release-plan-icon` adds the icon to the frontmatter of every plan that names none and leaves the plan's text as it is. It never commits, so read the diff and commit it yourself. If the step exits with code `2`, the catalog or a plan cannot be read; fix what standard error names and run it again.
 
 ---
 
@@ -587,6 +617,30 @@ surface_sha: f16dbb76628198c379f52939b5854a1665ff0da04fe7e259bbf3995145b53b61
 **Likely cause**: A folder request is read only through the note that carries the folder's name, so a differently named note is never opened as a request. A request name has to be unique across the file form and the folder form.
 
 **Fix**: For the WARN, name the note after its folder. For the FAIL, rename one of the two requests. These are your own files, so rename them yourself, then re-run `/lazy-spec.audit`.
+
+---
+
+## A request delivered from another repository never appears in `requests/`
+
+**Symptom**: Another repository left a folder in the incoming folder, and no new request shows up. The folder may still sit there, may have moved to `_quarantine/errors/` inside the incoming folder, or may be gone.
+
+**Likely cause**: It depends on where the folder is.
+
+1. It still sits in the incoming folder. It does not yet match its `.folder-manifest.json`, or it supplements a request that itself still waits there, or the `lazy-spec.request-incoming` routine is not registered.
+2. It is in `_quarantine/errors/`. The delivery could not be taken, and an incident carries the reason. Examples are a missing note `<name>/<name>.md`, no `request_id` in its frontmatter, an unknown `request_supplement_to`, a supplement to a single-file request, or a file that git ignores.
+3. It is gone. The catalog already holds that `request_id`, so nothing is created. A supplement to a request not applied yet creates no new request either: its files land in a subfolder of that request.
+
+**Fix**: For a waiting folder, have the sender finish the delivery, writing the manifest last, or run `/lazy-spec.install` to register the routine. For a quarantined folder, fix what the incident names and move the folder back into the incoming folder, or delete it. Either move closes the incident. For a repeated delivery there is nothing to do.
+
+---
+
+## `/lazy-spec.audit` reports a problem with the incoming folder
+
+**Symptom**: The audit reports a FAIL or a WARN about the incoming folder: it is missing, git does not ignore it, it sits in a refused place, or its routine watches another folder.
+
+**Likely cause**: Install has not run since the incoming folder appeared, or `spec.request_incoming_dir` changed afterwards. A folder inside the repository that git does not ignore is a FAIL, because the first delivery would halt the runtime.
+
+**Fix**: Run `/lazy-spec.install`, which creates the folder, adds it to `.gitignore` when needed, and points the routine at it. For a refused place, change or remove `spec.request_incoming_dir` first.
 
 ---
 
@@ -910,11 +964,21 @@ surface_sha: f16dbb76628198c379f52939b5854a1665ff0da04fe7e259bbf3995145b53b61
 
 ---
 
+## `/lazy-spec.sync-with-code` will not finish or commit: assets have no verdict
+
+**Symptom**: The run's `sync-pending` check exits `1` and lists asset folders, and the run goes back to those assets instead of finishing or committing. This happens even for a sync of a single asset, or when you allowed the commit in advance.
+
+**Likely cause**: Every unreleased asset the sync covered has to end either marked done or left as it is for a named reason. The listed assets have neither yet, for example because they were never compared with the code. Released and cancelled assets, releases, research, and assets of a design-only product with no release owner above it owe no verdict.
+
+**Fix**: Let the run compare each listed asset with the code, then mark it done or keep it with its reason, such as partly implemented, no code, or left by you. An exit code of `2` means something else: a path or an asset name is misspelled, a reason is empty, or the settings cannot be read. Standard error names which; correct it and the check is repeated.
+
+---
+
 ## A document `/lazy-spec.sync-with-code` created is already approved and no coordinator or review reacts to it
 
 **Symptom**: After a sync run, an asset the run created (or a document it created inside an asset) exists, but no coordinator wake or review picks it up, and the asset's documents read `approved` while its note reads `spec_design_done: true`, `spec_released: true` and `spec_state: done`.
 
-**Likely cause**: This is by design. Every document the run creates is written at `spec_stage: draft`, and because its code already exists, the run then marks the new asset done: its stage-bearing documents move to `approved` (a `cancelled` one stays), `spec_design_done` and `spec_released` close, the asset's `# History` records `lazy-spec.sync-with-code · released: the code implements this asset` in place of a release tag, and `spec_state` reads `done`. No release, version or tag is created. An asset the scan reports as `[PARTIAL]` (only part of what its documents describe works), a cancelled asset, an asset you answered `leave` for, and an asset with no status folder-note are not marked; they keep the statuses they had (the next sync marks a note-less asset once its note exists). Editing an existing document never changes its stage until its asset is marked.
+**Likely cause**: This is by design. Every document the run creates is written at `spec_stage: draft`, and because its code already exists, the run then marks the new asset done: its stage-bearing documents move to `approved` (a `cancelled` one stays), `spec_design_done` and `spec_released` close, the asset's `# History` records `lazy-spec.sync-with-code · released: the code implements this asset` in place of a release tag, and `spec_state` reads `done`. No release, version or tag is created. An asset the scan reports as `[PARTIAL]` (only part of what its documents describe works), a cancelled asset, an asset you answered `leave` for, and an asset with no status folder-note are not marked; they keep the statuses they had (the run gives a note-less folder its status note and then comes back to mark it or record why it stays). Editing an existing document never changes its stage until its asset is marked.
 
 **Fix**: Nothing to do for a `[DONE]` asset. For a `[PARTIAL]` asset, finish the code and run `/lazy-spec.sync-with-code` again. If a document could not be approved, the run reports the verb's `reason` and leaves that asset's gates alone; settle the reason (see the `/lazy-spec.set-stage` entries) and sync again.
 

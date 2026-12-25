@@ -68,8 +68,8 @@ import spec_paths  # noqa: E402  # pylint: disable=import-error,wrong-import-pos
 # sys.path
 # pylint: disable-next=import-error,wrong-import-position
 from spec_keys import (  # noqa: E402
-    AssetState, AssetTypeKey, Gate, HistoryEvent, LevelDoc, MemberBuildState, PluginErrorCause, ReleaseConfigKey,
-    ReleaseKey, SpecMomentKey, SpecStateKey, Stage, StageKey,
+    AssetState, AssetTypeKey, Gate, HistoryEvent, LevelDoc, MemberBuildState, PluginErrorCause, PluginIncident,
+    ReleaseConfigKey, ReleaseKey, SpecMomentKey, SpecStateKey, Stage, StageKey,
 )
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
@@ -88,11 +88,6 @@ PUBLISH_NAME = "lazy-spec.release-publish"
 
 # The name the publish reports a failure on stderr under
 _PUBLISH_LOG = "release-publish"
-
-# Prefixes of the error-ledger incidents a failed wake after a landed publish opens, each completed with the
-# release folder's repo-relative path.
-_OWNER_WAKE_INCIDENT_PREFIX = "spec-publish-owner-wake:"
-_MEMBER_WAKE_INCIDENT_PREFIX = "spec-publish-member-wakes:"
 
 # Refusal messages
 _MSG_PUBLISHED = "release is already published"
@@ -701,9 +696,9 @@ def publish(repo: Path, release_note: Path, *, today: str | None = None) -> dict
   # waiver: the publish is already committed — no failure finding or waking the owner may change its outcome
   except Exception as error:
     sys.stderr.write(f"{_PUBLISH_LOG}: owner wake failed after the publish: {error}\n")
-    error_report.report_warning(
+    error_report.report_marked_warning(
         repo, cause = PluginErrorCause.RELEASE_OWNER_WAKE_FAILED,
-        incident = f"{_OWNER_WAKE_INCIDENT_PREFIX}{release_rel}", detail = f"{error}",
+        incident = f"{PluginIncident.PUBLISH_OWNER_WAKE}{release_rel}", detail = f"{error}",
     )
 
   # the products whose features needed a released asset are told as well; the call reports its own failures
@@ -715,10 +710,8 @@ def publish(repo: Path, release_note: Path, *, today: str | None = None) -> dict
   # waiver: the publish is already committed — no failure waking a member may change its outcome
   except Exception as error:
     sys.stderr.write(f"{_PUBLISH_LOG}: member wake failed after the publish: {error}\n")
-    error_report.report_warning(
-        repo, cause = PluginErrorCause.RELEASE_MEMBER_WAKE_FAILED,
-        incident = f"{_MEMBER_WAKE_INCIDENT_PREFIX}{release_rel}", detail = f"{error}",
-    )
+    coordinator_dispatch.report_failed_wakes(repo, written_members, detail = f"{error}",
+                                             cause = PluginErrorCause.RELEASE_MEMBER_WAKE_FAILED)
 
   # the published outcome: the version, the assets it carried and the manifest written for it
   return {

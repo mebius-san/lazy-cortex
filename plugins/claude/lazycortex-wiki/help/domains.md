@@ -1,7 +1,7 @@
 ---
 chapter_type: block
 summary: "Query a generated reference tree built from code's Domain(…) comments — one document, one section or one term at a time, never the whole tree."
-last_regen: 2026-12-22
+last_regen: 2026-12-25
 diagram_spec:
   anchor: "How the domain tree stays current"
   request: "Flow diagram: code Domain(…)/Contract: comments feed domain-plan detection, which dispatches the domain-spec writer per changed group to write the group's folder note and the documents of its changed comments under docs/domains/<group folder>/, then orphan removal, anchor and link repair and the domains.md index rebuild; /lazy-wiki.domains reads that generated tree to answer group, document, section and term queries."
@@ -10,8 +10,8 @@ source_skills:
   - lazy-wiki.domains
   - lazy-wiki.domain-sync
   - lazy-wiki.domain-spec-writer
-source_sha: 7e448951c2799701119b759fa8870407312bd5a4
-surface_sha: cd248d5e8f6e89a2b19b5425bef2171a85c09d8ce22f962b5f96c766a58e4696
+source_sha: c9239508c2f1736fb4a12b1910ee77b2aa34a979
+surface_sha: e0296848dd0975584f5ea2c37faab67885706f88f8da87c2f2167718b4dc460e
 ---
 # Domain knowledge lookup
 
@@ -26,6 +26,7 @@ The tree itself is generated, not hand-written. Each group is a folder: a folder
 - Getting an overview of a domain group — which documents it holds and how they relate — before diving into a bigger task.
 - Finding out where a comment in the code and the code's actual behaviour disagree.
 - Refreshing the generated docs right after `Domain(…)` markers changed, when you're not waiting for the background routines.
+- Rewriting a document that counts as current, when you want it written anew.
 
 ## How it fits together
 
@@ -49,7 +50,7 @@ A document is the size of its comment. Under the title and a short caption it ca
 - **Unfinished** — one bullet for each `TODO:` or `TMP:` note standing in the code the comment describes: the note quoted verbatim, what the code does now, and the anchor. A note written at the end of a line of code counts too. When the code under a note also departs from what the comment states, that disagreement is named in the note's bullet rather than under Discrepancies, which holds only disagreements in code no such note covers. Left out when the code carries no note.
 - **Related** — links to the group's folder note first, then sibling documents, then documents or folder notes of other groups, each with a one-line gloss.
 
-The document has no section that lists terms. A concept the document introduces is defined by one sentence at its first use instead. The explaining sections never mention file paths, class names or line numbers; only Contracts, Discrepancies and Unfinished carry anchors. Formulas are recorded in math notation. A document with discrepancies is tagged `domains/discrepancy`, and one with unfinished notes is tagged `domains/unfinished`; the tags are stamped for you from the sections. The `domains.md` index lists those documents under its own `Discrepancies` and `Unfinished` sections, so you can see every known comment-versus-code disagreement and every piece of unfinished code in one place. Where the two disagree, the code is the truth.
+The document has no section that lists terms. A concept the document introduces is defined by one sentence at its first use instead. The explaining sections never mention file paths, class names or line numbers; only Contracts, Discrepancies and Unfinished carry anchors. Formulas are recorded in math notation. A discrepancy's anchor names the file that holds the contradicting code, and a change to that file gets the document rewritten, so a fixed disagreement does not stay listed. A document with discrepancies is tagged `domains/discrepancy`, and one with unfinished notes is tagged `domains/unfinished`; the tags are stamped for you from the sections. The `domains.md` index lists those documents under its own `Discrepancies` and `Unfinished` sections, so you can see every known comment-versus-code disagreement and every piece of unfinished code in one place. Where the two disagree, the code is the truth.
 
 A group's folder note carries an overview of the group, its `Documents` list (every document of the group, in reading order) and, when the group genuinely relates to others, a `Related` list of their folder notes. A folder note never carries a `Discrepancies` or an `Unfinished` section.
 
@@ -64,7 +65,7 @@ When you're not running the daemon, or you just changed a batch of markers and w
 Before you run it, the plugin must be installed (`/lazy-wiki.install`) and the domain tree configured (`/lazy-wiki.configure domains`). Keep the working tree clean for the output paths: the run writes and commits the generated documents and `domains.md`.
 
 1. **Plan** — detects which groups changed since the last generation. If nothing changed, the run reports the tree as in sync and stops. The plan also reports groups used in code but missing from the dictionary (they are never generated) and comments that don't open with a `# # <title>` line (they have no document; each is named by file and line).
-2. **Write** — dispatches the domain-spec writer once per changed group. It writes the group's folder note plus a document for every comment whose knowledge changed. The skill checks that every returned file exists and is non-empty before landing any of a group's files; a group with a missing file is skipped whole and picked up on the next run, so you never get a folder note describing documents that weren't rewritten.
+2. **Write** — dispatches the domain-spec writer once per changed group. It writes the group's folder note plus every document that is out of date, for example because its comment's knowledge changed or a file named in its discrepancies did. The skill checks that every returned file exists and is non-empty before landing any of a group's files; a group with a missing file is skipped whole and picked up on the next run, so you never get a folder note describing documents that weren't rewritten.
 3. **Remove orphans** — deletes documents whose comment was removed or retitled, whose group no longer has any comments, whose group left the dictionary, or that are a leftover of the earlier one-file-per-group layout. Docs deleted because their group left the dictionary are named in the report, so an unintended deletion is visible in the run that made it.
 4. **Repair** — fixes what needs no writer: contract anchors whose file moved, `Related` links whose target no longer exists, `Contracts` bullets citing a guarantee no attributed contract accounts for, and `Discrepancies` bullets of a current document whose quoted claim its comment no longer makes.
 5. **Rebuild the index** — regenerates `domains.md` from the whole tree.
@@ -73,6 +74,22 @@ Before you run it, the plugin must be installed (`/lazy-wiki.install`) and the d
 If a file is refused when it is placed into the tree (for example, the writer returned it empty), the sync surfaces the reason, restores whatever it had already placed for that group, and moves on; the group is detected again on the next run. When nothing changed byte for byte, the run reports the commit as unchanged and creates no empty commit.
 
 The report ends with the unknown groups, the untitled comments, the unlisted-group deletions, every discrepancy the writers found (comment claim, code behaviour, anchor), and every unfinished note they listed (note, code behaviour, anchor).
+
+## Rewriting documents that count as current
+
+A plain sync rewrites only what is out of date. To have documents written anew regardless, add `--force` with a target:
+
+- `/lazy-wiki.domain-sync --force <document path>` rewrites that one document. The path is relative to the directory that holds the `.claude/lazy.settings.json` declaring your domain tree.
+- `/lazy-wiki.domain-sync --force <group-key>` rewrites every document of that group.
+- `/lazy-wiki.domain-sync --force --all` rewrites the whole tree.
+
+`--force` always needs one of these targets. On its own it stops and names the three forms, and never assumes `--all`. Every form also writes the folder note of each group it touches, along with that group's documents that are out of date anyway. A forced run that stops halfway leaves the documents it did not reach as they were.
+
+Add `--daemon` to any of the three forms to queue the rewrite for the runtime daemon instead of writing in your session, for example `/lazy-wiki.domain-sync --force --all --daemon`. The run reports how many groups it queued, and the daemon places and commits their documents later. It can also report that:
+
+- The daemon runs in another checkout, so nothing was queued here. The report names that host and path; run the same command there.
+- Some groups already have a writer job waiting. Repeat the command once that job has finished.
+- Some groups were held back because a code file with their comments could not be read.
 
 ## Tags, language and captions
 
@@ -84,11 +101,12 @@ Source comments stay English regardless of the project's documentation language 
 
 - **First-time setup** — run `/lazy-wiki.configure domains` to point the plugin at your code globs, dictionary, output directory, and target language; nothing works until this is done.
 - **Forcing an immediate refresh** — run `/lazy-wiki.domain-sync` instead of waiting for the background routines, e.g. right after a batch of `Domain(…)` edits or a terminology sweep.
+- **`--force` is refused with "names no document or group"** — the document path is not relative to the directory holding `.claude/lazy.settings.json`, or the document's comment has left the code; take the path from the `domains.md` index, or name the group key.
 - **A group reports "not in the domain tree"** — the group key is new, misspelled, or not yet generated; check the group list in the `domains.md` index.
 - **A group reports "not a document of"** — the slug names no file in the group's folder; take it from the folder note's Documents list.
 - **A group reports "not a section of this document"** — only Principles, Mechanics and Related always exist; Contracts, Discrepancies and Unfinished exist only when the document has such content; re-query with a section the answer listed.
 - **New groups show up as "unknown"** during a sync — the dictionary doesn't list them yet. Add the group to the dictionary via `/lazy-wiki.configure domains`, or run `/lazy-wiki.knowledge-sweep`, which grows the dictionary with you and refiles code markers under the accepted groups.
-- **A sync lists code files as unreadable** — the wiki reads code only through the enabled language plugins, and no enabled plugin answered for those files (none claims the extension, the plugin failed, or the file could not be opened). The documents of the groups those files name are held back, never deleted. Enable the language plugin that claims the extension (for example `lazycortex-python` for `.py`, `lazycortex-js` for `.js`) or repair the file, then sync again.
+- **A sync lists code files as unreadable** — the wiki reads code only through the enabled language plugins, and no enabled plugin answered for those files (none claims the extension, the plugin failed, or the file could not be opened). The documents of the groups those files name are held back, never deleted, and a forced rewrite aimed at such a group rewrites nothing of it. Enable the language plugin that claims the extension (for example `lazycortex-python` for `.py`, `lazycortex-js` for `.js`) or repair the file, then sync again.
 - **A comment has no document** — a sync reports it as untitled because it doesn't open with a `# # <title>` line; add the title line to the comment in the code and sync again.
 - **Documents vanished after a sync** — the report names them under the unlisted-group deletions: their group left the dictionary. Restore the group key and sync again to bring them back, or accept the removal and refile the code's comments under the new name with `/lazy-wiki.knowledge-sweep`.
 - **`/lazy-wiki.audit` reports a domain doc using an axis your project never declared** — a generated doc's `tags:` frontmatter carries a `wiki/<axis>/…` tag whose axis isn't in `wiki.tag_axes`. That's not fixed by re-running the sync; extend the axis vocabulary via `/lazy-wiki.configure vault`, or treat it as a typo and let the next regeneration replace the tag once the doc's coverage genuinely changes.

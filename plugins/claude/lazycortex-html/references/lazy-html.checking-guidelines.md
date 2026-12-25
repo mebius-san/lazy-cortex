@@ -163,7 +163,7 @@ max_line_length = 117
 spec_link_paths = ["docs/specs/"]
 ```
 
-- `exclude` — path globs, relative to the project root, of files neither phase reads. Default: none. Files git ignores, `node_modules/`, `.venv/`, `vendor/`, `.obsidian/` and `*.min.css` are always left out.
+- `exclude` — path globs, relative to the project root, of files neither phase reads. Default: none; `/lazy-html.install` writes `["specs/**"]`, so the project's spec catalog stays out, while a `specs` directory deeper in the tree is still checked. Files git ignores, `node_modules/`, `.venv/`, `vendor/`, `.obsidian/` and `*.min.css` are always left out.
 - `allowed_languages` — languages whose letters the `language` check accepts, by name (`english`, `russian`, `greek`, …). Default: `["english"]`.
 - `max_line_length` — the limit of `line-length`. Default: 117.
 - `spec_link_paths` — the project's spec directories, relative to the project root, whose `.md` files no comment may name (`spec-link`). Default: none, which turns the check off.

@@ -1,6 +1,6 @@
 ---
 chapter_type: walkthrough
-summary: Install lazycortex-html, run the whole-project markup check once, then bring one file clean with the guided check-style pass.
+summary: "Install lazycortex-html, run the whole-project markup check once, then bring one file clean with the guided check-style pass."
 diagram_spec:
   anchor: "The install-and-first-check path"
   request: "Linear path of the first markup check: /lazy-html.install deploys the rules, the chk-html wrapper, the overlay stubs, the file templates and the pinned djLint; chk-html all -q checks the whole project and prints findings or exits 0; /lazy-html.check-style on one file runs the manual read, chk-html all, the guideline review by the lazy-html.code-reviewer agent, the fixes and a re-verify, ending with a clean file"
@@ -9,7 +9,7 @@ source_skills:
   - chk
   - lazy-html.check-style
   - lazy-html.check-style.sh
-last_regen: 2026-12-10
+last_regen: 2026-12-25
 source_sha: 792caa2ac9d2cbfb2f2538660f237811a479bfaa
 surface_sha: 599eb5b8505e95796323656d41e5372906cb7117fe7cd79b394785745c7f2267
 ---
@@ -70,6 +70,8 @@ bash ./cli/chk-html all -q
 
 With no path, it checks every file in the project that carries one of the plugin's extensions and that git does not ignore. It runs two phases in order: the `hcf` phase (layout, comments, naming, template conventions, CSS rules) and then the `djl` phase (djLint under the canon's rule set). Each finding prints as `<path>:<line>: note: [<check>] <message>`, and each phase ends with a summary line: `Success: no issues found in <N> files` when it is clean, or a count of findings and files when it is not.
 
+The project's spec catalog stays out of this report. The `exclude` list that install writes into `[html.hcf]` of `project.toml` is `["specs/**"]`, so neither phase reads the spec catalog in the project root, with its mockups and data samples. A `specs` directory deeper in the tree is still checked, and so is any file you name on the command line. If your table already had its own `exclude` list, install leaves it as it was.
+
 Read the result by the summary lines first and the exit code second:
 
 - The `hcf` phase never changes the exit code because of findings. Its summary line is the signal, so read it even when the run exits 0.
@@ -113,6 +115,7 @@ The hook runs only the `hcf` phase on the one file. It does not replace the whol
 - Re-run `/lazy-html.install` after every plugin update. It refreshes the mirrored rules, the wrapper and the templates, and leaves your overlays alone.
 - Put project-specific additions to the canon in the overlays under `docs/guidelines/html/`. They are read after the canon and override it on conflict.
 - If the installed pieces ever look out of step, `/lazy-html.audit` checks them without changing anything.
+- An older project gets the spec catalog exclusion from `/lazy-core.setup`. Re-running install does not change an `exclude` list that is already there. `/lazy-core.setup` applies a migration step that appends your spec catalog (`specs/**`, or the directory `spec.vault_root` names) and keeps your other entries and comments. If it cannot extend the list in place, its report names the entry for you to add by hand.
 
 ## The install-and-first-check path
 

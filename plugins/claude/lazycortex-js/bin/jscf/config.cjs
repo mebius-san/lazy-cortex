@@ -341,24 +341,62 @@ class JscfConfig
   /**
    * List the path parts the settings exclude from a scan.
    *
-   * @returns {string[]} The excludes as written in the settings; empty when the setting is absent or not a list.
+   * An exclude that starts with a slash covers that path of the project only and comes back with the project root in
+   * front of it, spelled as the target spells it; any other exclude comes back as written.
+   *
+   * Guarantees:
+   *   - With a project root known, an exclude that starts with a slash is returned anchored at that root, spelled
+   *     as the target spells it, so it matches the start of the scanned paths even across a symbolic link.
+   *
+   * @param {string} targetPath - Absolute path of the target being scanned.
+   * @returns {string[]} The excludes of the settings; empty when the setting is absent or not a list.
    */
-  listExcludes() {
-    return JscfConfig.readStrings(this.values, JscfConfig.EXCLUDE_KEY);
+  listExcludes(targetPath) {
+    // Contract:
+    // With a project root known, an exclude that starts with a slash is a path from that root and is returned
+    // anchored at it, spelled the way `targetPath` spells it, so that it matches the start of the paths scanned
+    // under the target even across a symbolic link.
+
+    const excludes = JscfConfig.readStrings(this.values, JscfConfig.EXCLUDE_KEY);
+
+    // guard: without a project there is no root to put in front of an exclude
+    if (this.projectRoot === null) {
+      return excludes;
+    }
+
+    // links are resolved, so a target reached through one is still placed inside the project
+    const realRoot = nodeFs.realpathSync(this.projectRoot);
+    const realTarget = nodeFs.existsSync(targetPath) ? nodeFs.realpathSync(targetPath) : targetPath;
+    return excludes.map((exclude) => {
+      // guard: an exclude without a leading slash is a plain part of a path
+      if (!exclude.startsWith("/")) {
+        return exclude;
+      }
+
+      // the scanned files are spelled under the target: an exclude that covers it all becomes the target itself, and
+      // one that lies below it takes the target's spelling
+      const covered = `${realRoot}${exclude}`;
+      if (`${realTarget}/`.startsWith(covered)) {
+        return targetPath;
+      }
+      return covered.startsWith(`${realTarget}/`) ? `${targetPath}${covered.slice(realTarget.length)}` : covered;
+    });
   }
 
 
   /**
    * List the excludes that still apply to a scan of one target.
    *
-   * An exclude that names one of the path segments of the target relative to the run's directory is left out, so a
-   * directory that was asked for explicitly is never hidden by an exclude naming it. An exclude written with a
-   * trailing slash names the same directory as one written without it.
+   * An exclude that names one of the path segments of the target relative to the run's directory is left out, and so
+   * is an exclude starting with a slash that covers the target. A directory that was asked for explicitly is thus
+   * never hidden by either. A segment is named alike with and without a trailing slash.
    *
    * Guarantees:
    *   - An exclude that names one of the target's path segments, compared without a trailing slash, is never
    *     returned.
-   *   - An exclude that names none of the target's path segments is returned unchanged.
+   *   - An exclude that starts with a slash and covers the target is never returned.
+   *   - An exclude that does not start with a slash and names none of the target's path segments is returned
+   *     unchanged.
    *   - The returned excludes keep the order of the settings.
    *
    * @param {string} cwd - Directory the run was started in; the target is spelled relative to it.
@@ -367,14 +405,16 @@ class JscfConfig
    */
   listExcludesFor(cwd, targetPath) {
     // Contract:
-    // An exclude of the settings that names one of the path segments of the target relative to `cwd`,
-    // compared without a trailing slash, is NEVER returned, so a directory asked for explicitly is never
-    // hidden by an exclude naming it.
+    // An exclude of the settings that names one of the path segments of the target relative to `cwd`, compared
+    // without a trailing slash, is NEVER returned. An exclude that starts with a slash is a path from the project
+    // root, and one that covers the target is NEVER returned either. A directory asked for explicitly is thus
+    // never hidden by either.
 
     // an exclude written with a trailing slash names a directory, and is compared without the slash
     const targetParts = path.relative(cwd, targetPath).split(path.sep);
     const slashes = OverrideGlob.TRAILING_SLASH_RE;
-    return this.listExcludes().filter((exclude) => !targetParts.includes(exclude.replace(slashes, "")));
+    return this.listExcludes(targetPath).filter((exclude) => !targetParts.includes(exclude.replace(slashes, ""))
+      && !(exclude.startsWith("/") && `${targetPath}/`.startsWith(exclude)));
   }
 
 

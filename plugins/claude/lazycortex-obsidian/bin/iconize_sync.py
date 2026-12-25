@@ -106,6 +106,9 @@ BOT_NAME = "lazy-obsidian.repaint"
 BOT_EMAIL = "lazy-obsidian.repaint@bot.invalid"
 ICON_COMMIT_TRAILER = "Lazy-Bot: lazy-obsidian.repaint"
 
+# The text every incident key of this worker starts with, whatever kind it is (`icon_keys.IncidentKey`).
+_OWN_INCIDENTS = "iconize"
+
 # The git pathspec magic that makes one path match itself only, never as a glob.
 _LITERAL_PATHSPEC = ":(literal)"
 
@@ -618,7 +621,10 @@ def _load_icon_map_or_inert(vault: Path, override: str | None) -> dict | None:
   Notes:
     - An icon-map that exists but fails to load is also reported to the core error ledger as a warning
       incident; a vault with no icon-map at all reports nothing.
-    - A successful load closes an earlier incident of that failure.
+    - A successful load closes an earlier incident of that failure, with or without an explicit path.
+    - Only a successful load without an explicit path closes the incidents of callbacks no rule can call any more.
+    - When there is no icon-map file to load and no explicit path is given, every incident the worker still remembers
+      as open is closed; an explicit path that names no file closes nothing.
 
   Args:
     vault: Resolved vault root.
@@ -633,8 +639,24 @@ def _load_icon_map_or_inert(vault: Path, override: str | None) -> dict | None:
   # # Icons are cosmetic and never block a commit
   # Painting icons is decoration, so a vault whose icon-map is missing, invalid, or malformed must never be
   # prevented from committing because of it. Every icon hook context in that situation goes inert: it
-  # succeeds without doing anything and says why on the error stream, so a curious operator can find the
+  # succeeds without painting anything and says why on the error stream, so a curious operator can find the
   # cause by removing the stderr redirection instead of finding a silently dead hook.
+
+  # Domain(runtime.incidents):
+  # # An icon incident ends when its subject is gone
+  # A failure of icon painting stays open until the step that failed succeeds. Some subjects disappear instead,
+  # and their step never runs again, so the disappearance closes the incident. A run either finds the vault's
+  # own icon-map or is pointed at a particular one. A vault with no icon-map of its own paints and checks
+  # nothing, so a run that was not pointed at a particular map then closes every icon incident still remembered
+  # as open. A run pointed at a named map that is not there closes nothing, because it says nothing about the
+  # vault's own map. An icon-map that exists but fails to load is not a gone subject: it is a failure of its
+  # own. The incident of a plugin's rule file closes once no visible plugin ships a file of that name, and a
+  # run pointed at a particular map judges this too, provided the map loads. The incident of an external check
+  # closes once no rule in force names the check, or once its script is gone from every place such a rule looks
+  # for it. Only a run that was not pointed at a particular map judges an external check gone. Absence counts
+  # only when the view is complete. When no plugin is found at all, the search is broken and proves nothing
+  # about any rule file or external check. While a rule file is dropped as unusable, its rules are missing from
+  # the set, so no external check is judged gone.
 
   # any load failure is reported to the ledger and turned into None rather than propagated
   repo = _find_repo_root(vault)
@@ -650,11 +672,79 @@ def _load_icon_map_or_inert(vault: Path, override: str | None) -> dict | None:
       obsidian_error_report.report_marked_warning(repo, cause = PluginErrorCause.ICON_MAP_UNUSABLE,
                                                   incident = IncidentKey.ICON_MAP,
                                                   detail = f"{type(error).__name__}: {error}")
+    elif not override:
+      # with no map nothing is painted or checked again, so no later success could close what is still open; a map
+      # the caller named says nothing about the vault's own
+      for incident in obsidian_error_report.list_marked(repo, _OWN_INCIDENTS):
+        obsidian_error_report.resolve_marked(repo, incident)
     return None
 
   # a map that loads proves an earlier load failure cleared
   obsidian_error_report.resolve_marked(repo, IncidentKey.ICON_MAP)
+  if not override:
+    _close_gone_callbacks(repo, vault, composed)
   return composed
+
+
+def _close_gone_callbacks(repo: Path, vault: Path, icon_map: dict) -> None:
+  """
+  Close the incidents of the callbacks no rule can call any more.
+
+  Notes:
+    - A callback can still be called only while a rule names it and its script sits in the vault's callback
+      directory or in that of the plugin shipping the rule.
+    - Closing runs the core CLI and drops the memory of the incident as open.
+    - With no callback incident remembered as open, nothing is closed and the core CLI is not run.
+    - Nothing is closed while the rule set is incomplete, meaning a dropped plugin registry is still remembered as
+      an open incident or no plugin is found at all; a callback missing from such a set may still be in use.
+
+  Args:
+    repo: The repository root whose error ledger holds the incidents.
+    vault: Resolved vault root.
+    icon_map: Composed icon-map dict with the plugin-registry layers folded in.
+  """
+  # guard: no callback incident is remembered as open, so there is nothing to look up
+  if not (remembered := obsidian_error_report.list_marked(repo, IncidentKey.CALLBACK_PREFIX)):
+    return
+
+  # guard: a dropped registry, or a resolve that found no plugin at all, leaves rules out, and a callback missing
+  # from an incomplete rule set may still be in use
+  if (obsidian_error_report.list_marked(repo, IncidentKey.REGISTRY_PREFIX)
+      or not any(resolve_plugin_roots_by_stage(vault).values())):
+    return
+
+  # a callback is alive when a rule names it and its script is where that rule looks for it
+  alive: set[str] = set()
+  for matcher in icon_map[MapKey.MATCHERS]:
+    homes = [ _callback_dir(vault) ]
+    if isinstance(matcher, dict) and matcher.get(_MATCHER_CB_ROOT):
+      # waiver: filesystem path idiom (callbacks/)
+      homes.append(Path(matcher[_MATCHER_CB_ROOT]) / "callbacks")
+    alive.update(name for name in _find_callback_ids(matcher) if any((home / name).is_file() for home in homes))
+
+  # a callback that is not alive never answers again, so its incident is closed here
+  for incident in remembered:
+    if incident.removeprefix(IncidentKey.CALLBACK_PREFIX) not in alive:
+      obsidian_error_report.resolve_marked(repo, incident)
+
+
+def _find_callback_ids(node: object) -> set[str]:
+  """
+  Find every callback a rule names, at any depth of it.
+
+  Args:
+    node: The rule, or any value inside it.
+
+  Returns:
+    The callback ids; empty when the rule names none.
+  """
+  if isinstance(node, dict):
+    found = { value for key, value in node.items() if key == MapKey.CALLBACK and isinstance(value, str) }
+    return found.union(*( _find_callback_ids(value) for value in node.values() ))
+  if isinstance(node, list):
+    return set().union(*( _find_callback_ids(value) for value in node ))
+  # any other value names nothing
+  return set()
 
 
 def _read_frontmatter_for(vault: Path, vault_rel: str) -> dict:
@@ -2356,7 +2446,7 @@ def _load_registry_or_none(repo: Path, path: Path) -> dict | None:
   try:
     # waiver: stdlib encoding-mode idiom
     reg = json.loads(path.read_text(encoding = "utf-8"))
-  except (OSError, json.JSONDecodeError) as error:
+  except (OSError, UnicodeDecodeError, json.JSONDecodeError) as error:
     _drop_registry(repo, path, REGISTRY_UNREADABLE.format(path = path, error = error, skipped = REGISTRY_SKIPPED))
     return None
 
@@ -2573,6 +2663,7 @@ def load_plugin_registries(vault: Path) -> list[tuple[str, Path, dict]]:
     - Writes one diagnostic line to standard error when no plugin registry file is found; a registry that
       was found but failed to load counts as found and adds no line.
     - A registry file that fails to load is dropped and reported to the core error ledger as a warning incident.
+    - Closes the incident of a dropped file no visible plugin ships any more, unless no plugin was found at all.
     - Writes one line to standard error naming every exported plugin directory that is not on disk, whether or
       not a registry loads.
 
@@ -2607,7 +2698,7 @@ def load_plugin_registries(vault: Path) -> list[tuple[str, Path, dict]]:
 
   # collect every registry file each visible plugin root ships
   out: list[tuple[str, Path, dict]] = []
-  seen_registry = False
+  seen_files: set[str] = set()
   repo = _find_repo_root(vault)
   by_stage = resolve_plugin_roots_by_stage(vault)
   for root in [ root for stage in RESOLVE_ORDER for root in by_stage[stage] ]:
@@ -2623,7 +2714,7 @@ def load_plugin_registries(vault: Path) -> list[tuple[str, Path, dict]]:
         continue
 
       # a registry file was found, whether or not it loads
-      seen_registry = True
+      seen_files.add(name)
       reg = _load_registry_or_none(repo, refs / name)
       if reg is not None:
         out.append(( plugin_root_name(root), root, reg ))
@@ -2640,8 +2731,15 @@ def load_plugin_registries(vault: Path) -> list[tuple[str, Path, dict]]:
 
   # with no registry file at all, the error stream says whether the resolve broke or the plugins ship none; a
   # registry that was found and dropped has already said so itself
-  if not seen_registry:
+  if not seen_files:
     sys.stderr.write(format_resolve_diagnostic(by_stage))
+
+  # a dropped registry no plugin ships any more never loads again, so its incident is closed here; a resolve that
+  # found no plugin at all is broken and proves nothing about any file
+  if any(by_stage.values()):
+    for incident in obsidian_error_report.list_marked(repo, IncidentKey.REGISTRY_PREFIX):
+      if incident.removeprefix(IncidentKey.REGISTRY_PREFIX) not in seen_files:
+        obsidian_error_report.resolve_marked(repo, incident)
 
   # deterministic layer order: plugin name, then the per-root filename order above
   out.sort(key = lambda triple: triple[0])

@@ -44,6 +44,7 @@
   "release-plan.waits-unplanned": "ждёт {asset}: ни один релиз продукта `{product}` его пока не несёт",
   "report-verdict.rejected": "Не принята",
   "report-verdict.rejected-to-plan": "Не принята. Замечания внесены в план",
+  "request.follows": "Этот запрос продолжает [[{wikilink}]], который уже применён.",
   "stats.asset.few": "ассета",
   "stats.asset.many": "ассетов",
   "stats.asset.one": "ассет",

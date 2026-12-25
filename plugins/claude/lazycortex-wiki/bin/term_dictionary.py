@@ -858,6 +858,21 @@ class TermDictionary:
       )
 
   @staticmethod
+  def is_skip_refusal(entry: dict) -> bool:
+    """
+    Tell whether a refused operation is a link refused over one of its `skip` fragments.
+
+    Args:
+      entry: Refused-operation record with the operation as sent and the reason.
+
+    Returns:
+      `True` for a `relink` refused over its `skip`, `False` for any other refusal.
+    """
+    # the fragment check is the only one whose reason opens with the key it judged
+    operation = entry[REFUSED_OPERATION]
+    return operation.get(_OP) == _OP_RELINK and str(entry[REFUSED_REASON]).startswith(f"{_OP_SKIP} ")
+
+  @staticmethod
   def _validate_skip(operation: dict) -> None:
     """
     Refuse an operation whose places kept plain are malformed or do not hold its word.

@@ -163,8 +163,8 @@ def _clear_probe_recoverable_halt(repo: Path) -> bool:
   # outage — the repository itself is fine, only the connection to it failed at that moment —
   # so both self-recover once a probe of the remote answers again, and only after the halt has
   # aged past a one-hour gate that gives the operator and the daemon's own retry a fair chance
-  # first. Diverged history, rejected pushes, invalid routine configuration, and a post-tick
-  # publish whose rebase onto the remote refused to even start — an untracked file sits where an
+  # first. Diverged history, rejected pushes, invalid routine configuration, and a rebase of the
+  # daemon's commits onto the remote that refused to even start — an untracked file sits where an
   # operator commit must land — describe real, persistent repository or configuration state
   # instead of a passing outage; a reachable remote says nothing about the file in the way and no
   # probe changes what is true about it, so they always wait for the operator to resolve.

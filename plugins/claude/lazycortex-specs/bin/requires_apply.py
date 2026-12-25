@@ -55,7 +55,7 @@ import spec_paths  # noqa: E402  # pylint: disable=import-error,wrong-import-pos
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
 # pylint: disable-next=import-error,wrong-import-position
-from spec_keys import JobMarker, PluginErrorCause, RequiresKey  # noqa: E402
+from spec_keys import JobMarker, PluginErrorCause, PluginIncident, RequiresKey  # noqa: E402
 
 
 _ENCODING = "utf-8"
@@ -67,9 +67,6 @@ _AUTHOR = "lazy-spec.requires"
 _JOBS_BASE = ".experts/.jobs"
 _REQUEST_FILE = "request.json"
 _RESULT_DIR = "result"
-
-# The prefix of the incident a failed search is reported under, completed with the note's path
-_INCIDENT_PREFIX = "spec-requires:"
 
 # The summary's fields
 _REQUIRES = "requires"
@@ -153,7 +150,7 @@ def land(repo: Path, note: Path) -> dict:
     return { _STATUS: _STATUS_RUNNING }
 
   # a finished search's answer goes into the note; any other end leaves the note as it was
-  incident = f"{_INCIDENT_PREFIX}{note.relative_to(repo).as_posix()}"
+  incident = f"{PluginIncident.REQUIRES_APPLY}{note.relative_to(repo).as_posix()}"
   try:
     # guard: only a search that finished has an answer
     if marker != gate_tick.JOB_MARKER_DONE:

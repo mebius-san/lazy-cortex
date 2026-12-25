@@ -12,7 +12,7 @@ source_skills:
   - data/json5-template.json5
   - data/jsonl-template.jsonl
   - data/scaffold.entries.json
-last_regen: 2026-12-17
+last_regen: 2026-12-25
 source_sha: 3a9c67460f2c9c5f69c8927e4439e20a61383492
 surface_sha: 57fe27e04448d87049ab32d39be827f725177fb49cad84b2ce9d835679499342
 ---
@@ -52,7 +52,7 @@ After the per-template lines comes the registry outcome, one of `registered`, `u
 
 The templates belong to the plugin. Install overwrites a differing copy without asking, so do not tailor them in place: a change there is lost on the next install. Project-specific rules for how your data files should look belong in the overlays under `docs/guidelines/data/`, which install scaffolds as stubs and never overwrites.
 
-Re-run `/lazy-data.install` whenever a template is missing or stale, for example after a plugin update. It is idempotent and asks nothing. `/lazy-data.audit` has a check on this block (the scaffold registry entries): it passes when the registry carries the plugin's key, every pattern from the list is registered under it, and each template file exists. A missing rule, key, entry or file shows as a warning, and the route it names is a re-run of `/lazy-data.install`. A scaffold rule file that cannot be read as UTF-8 text is a failure that you fix by hand, because that file holds your own entries.
+Re-run `/lazy-data.install` whenever a template is missing or stale, for example after a plugin update. It is idempotent and asks nothing. `/lazy-data.audit` has a check on this block (the scaffold registry entries): it passes when the registry carries the plugin's key, every pattern from the list is registered under it, and each template file exists. A missing registry file, key, entry or template file shows as a warning, and the route it names is a re-run of `/lazy-data.install`. A scaffold registry file that cannot be read as a registry is a failure that you fix by hand, because that file holds your own entries.
 
 If a template step exits with a write that did not verify, a file under `.claude/templates/data/` is write-protected. Unlock it and re-run install.
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# _job_cache.sh — tool caches of a daemon expert job, for cfg / chk / tst.
+# _job_cache.sh — tool caches of a daemon expert job, for cfg / chk / tst / prf.
 #
 # A daemon expert job runs confined: it may write its checkout and the daemon's write root, and
 # nothing else. The expert pump names the write root's cache directory in LAZYCORTEX_JOB_CACHE_DIR
@@ -14,7 +14,7 @@
 # Neither tool reads a project setting for its cache, so no command-line flag is needed. With the
 # variable unset or empty, nothing is exported: a manual run is exactly as before.
 #
-# Sourced (not executed) by cfg, chk and tst before anything else runs, so every helper they start
+# Sourced (not executed) by cfg, chk, tst and prf before anything else runs, so every helper they start
 # inherits the exports.
 
 if [ -n "${LAZYCORTEX_JOB_CACHE_DIR:-}" ]; then

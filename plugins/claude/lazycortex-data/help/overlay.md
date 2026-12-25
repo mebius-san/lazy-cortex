@@ -9,7 +9,7 @@ source_skills:
   - lazy-data.yaml-guidelines
   - lazy-data.json-guidelines
   - lazy-data.toml-guidelines
-last_regen: 2026-12-17
+last_regen: 2026-12-25
 source_sha: 12cb59ea7c664cc888564ce039b7416d002b8f26
 surface_sha: 556d5b5f4a3e577da445384e5b39ae7b68d173031e262c3146c867e5cd6d30a3
 ---

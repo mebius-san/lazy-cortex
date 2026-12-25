@@ -8,7 +8,7 @@ source_skills:
   - lazy-data.check-style.sh
   - hooks.json
   - data_check_style_hook.py
-last_regen: 2026-12-17
+last_regen: 2026-12-25
 source_sha: f1f3a777067a0862f3fe2ecb11323951085ebc6c
 surface_sha: 96935959fbaf5776b133ec0c68a5cddf9343ccf998a8f6457a71a5f3b704ce23
 ---
@@ -35,7 +35,7 @@ When Claude edits a data file, the manifest fires the shim, the shim passes the 
 
 The hook never blocks an edit and never changes a file or the git index. A file that is gone, a file the checker cannot read or parse (an edit that is still in progress), a checker that fails to start as a process, and a checker that runs out of time all end quietly with no output. The checker itself is limited to 10 seconds, which keeps the hook inside the 30-second limit of the manifest.
 
-To keep a path out of the on-edit check, use the `exclude` globs in the `[data.dcf]` table of the nearest `project.toml`; the hook honours them. This differs from naming a file to `chk-data` by hand: a file you name explicitly is still checked, while an edit under an excluded path is checked by nothing. The `[data.dcf]` table is added by `/lazy-data.install`, and `/lazy-data.audit` verifies the hook manifest.
+To keep a path out of the on-edit check, use the `exclude` globs in the `[data.dcf]` table of the nearest `project.toml`; the hook honours them. This differs from naming a file to `chk-data` by hand: a file you name explicitly is still checked, while an edit under an excluded path is checked by nothing. The `[data.dcf]` table is added by `/lazy-data.install`, and `/lazy-data.audit` verifies the hook manifest. The list that install writes holds `tests/**` and `specs/**`, so an edit to a test fixture, or to a mockup or data sample in the spec catalog at the project root, is not checked; a `specs` directory deeper in the tree still is. A project set up before the catalog entry existed gets it from `/lazy-core.setup`.
 
 The hook runs only the `dcf` phase: parsing of the JSON family and TOML, duplicate keys, layout and comments. The `yml` phase (yamllint) and the guideline review are not part of it. For those, run `chk-data all -q` or `/lazy-data.check-style`, described in the checkers block.
 

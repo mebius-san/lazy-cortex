@@ -22,12 +22,16 @@ A failure an exit code cannot express — a skipped item, a partial batch, a ste
 
 ```
 "${LAZYCORTEX_PYTHON:-python3}" <core-cli> error-record --kind plugin_error --cause <stable-id> \
-  --incident <key> [--severity info|warn|error|crit] [--detail "<one line>"]
+  --incident <key> [--subject <file>] [--severity info|warn|error|crit] [--detail "<one line>"]
 ```
 
 `--severity` says how soon the operator must act: `crit` for a stopped daemon or a lost job, `error` for work that failed, `warn` for a failure the work went on past, `info` for one the runtime still handles itself. Without it the level follows the kind and the cause, and a `plugin_error` reads as `warn`.
 
-A later success closes the incident with `error-record --incident <key> --resolve`.
+Every reported incident needs a way to close that does not depend on the session that reported it. The answer's `closes` field names what will close this one:
+
+1. `source` — the report came from a run of a `schedule` routine. The routine's next clean run that does not report the key again closes the incident, so the routine reports the failure on every run while it lasts.
+2. `subject` — `--subject` named a file of the repository. The incident closes when the file is gone.
+3. Neither — only `error-record --incident <key> --resolve` closes it, and the command says so on stderr. The reporting code calls it when the failed step succeeds. A routine that handles one item per run, a `git`, `md-scan` or `inbox` one, and an interval routine always need this call.
 
 ## 3. The cause is stable, the detail varies
 

@@ -1,7 +1,7 @@
 ---
 chapter_type: walkthrough
-summary: Register a documentation-guideline clause in the project overlay, then confirm lazy-python.docstring-writer honors it in the generated docstring.
-last_regen: 2026-12-17
+summary: "Register a documentation-guideline clause in the project overlay, then confirm lazy-python.docstring-writer honors it in the generated docstring."
+last_regen: 2026-12-25
 diagram_spec:
   - anchor: "Registration and dispatch"
     request: "Sequence diagram, registration and dispatch: the user registers an extra_docstring_sections entry (name/style/anchor/ref_exempt) plus optional d2_exempt_marker_attrs / private_name_allowlist in the pyproject.toml [tool.pcf] block, writes the section's content rules in the overlay docs/guidelines/python/documenting_guidelines.md, and dispatches the lazy-python.docstring-writer agent. Participants: user, pyproject.toml [tool.pcf] block, overlay documenting_guidelines.md, docstring-writer agent."
@@ -16,8 +16,8 @@ source_skills:
   - lazy-python.install
   - lazy-python.docstring-writer
   - lazy-python.coding-guidelines
-source_sha: f868c71810e559dea3f7a0f6641eeb445aa13e5e
-surface_sha: 4728542663bae1943670f1aa4f45baf568a65f33fb9d937d9ab42b497501a163
+source_sha: 07efebaaaa2723ed45b6a0b5628c30a8dcdd226e
+surface_sha: 925826c4d8b93b7500a9b13bbac42aa3895b6f426c421ed3762670981f6352ca
 ---
 # Add a project-specific documentation-guideline clause and confirm the docstring writer honors it
 

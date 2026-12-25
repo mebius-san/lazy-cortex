@@ -14,9 +14,10 @@ for Python projects that adopt these conventions.
 | mypy   | Static type checking                     | `chk-py`                  |
 | pylint | Deep static analysis                     | `chk-py`                  |
 | pytest | Test runner                              | `tst-py`                  |
+| cProfile | Profiler                               | `prf-py`                  |
 | py_compile | Fast syntax / bytecode-compile check | `chk-py` (the `cmp` phase) |
 
-These are the tools the wrappers drive, not commands to type: every one of them runs inside `chk-py` / `tst-py`, in pipeline order and with shared config. Run the wrappers from the project root; tool configuration lives in `pyproject.toml` under `[tool.ruff]`, `[tool.ruff.lint]`, `[tool.mypy]`, `[tool.pylint]`, and `[tool.pytest.ini_options]`.
+These are the tools the wrappers drive, not commands to type: every one of them runs inside `chk-py` / `tst-py` / `prf-py`, in pipeline order and with shared config. Run the wrappers from the project root; tool configuration lives in `pyproject.toml` under `[tool.ruff]`, `[tool.ruff.lint]`, `[tool.mypy]`, `[tool.pylint]`, and `[tool.pytest.ini_options]`.
 
 ## Verification order after changes (MANDATORY)
 
@@ -110,6 +111,13 @@ When a checker complains: fix the root cause. If the code is right and the check
 
 The `toi` phase has one check, `type-only-import`: an import whose name is used only inside annotations, and, under `-v`, an empty-reason waiver on such an import. It prints its findings in the same line format and the same summary line as `pcf`.
 
+### Entries of the exclude lists (`pcf`, `toi`, `pch`)
+
+- An entry of `exclude` in `[tool.pcf]`, `[tool.toi]` or `[tool.pch]` is a substring of a path, so `trials/` leaves out a `trials` directory at any depth.
+- An entry that starts with `/` covers that path from the directory of the `pyproject.toml` only: `/specs/` is the `specs` directory in the project root, and `tests/specs/` is still checked. Written without the closing slash, `/specs` also covers `specs_old.py` beside it.
+- A path named on the command line is checked although an entry covers it.
+- The seeded lists of `mypy`, `ruff`, `pylint`, `toi`, `pcf` and `pch` leave out the project's spec catalog in the root, each in its own tool's spelling: `^specs/`, `./specs`, `^specs/.+`, and `/specs/` for the last three.
+
 ## Guideline review phase
 
 `chk review` is the LLM-side counterpart to the deterministic checkers. `pcf` and `toi` validate what an AST walk can prove; the review phase validates what it cannot — whether a purpose comment actually states a purpose, logical-block separation, naming semantics by prefix, guideline conformance of new or changed code.
@@ -171,7 +179,7 @@ Python keeps bytecode next to the code, in `__pycache__/`, unless `PYTHONPYCACHE
 - A call of Python with `-I` passes `-X pycache_prefix="$PYTHONPYCACHEPREFIX"`: `-I` ignores every `PYTHON*` variable, and without the flag the bytecode lands next to the code.
 - The project venv carries `00-lazy-python-bytecode.pth` in its `site-packages`, written by `cfg-py` and by `/lazy-python.install`: at every start of the venv's interpreter, `-I` included, it sets the bytecode prefix to `${XDG_CACHE_HOME:-$HOME/.cache}/python-bytecode` unless one is already set. A run of another interpreter is not covered; the `pyc` phase catches what it leaves.
 - Phase `pyc` of `chk-py`, last in the `all` sequence; run alone as `chk-py pyc -q`. It checks the whole project, whatever paths are given.
-- The phase fails on every `__pycache__` directory of the project outside `.git/`, `node_modules/`, the venv (`.venv/`, or `[tool.lazy-python].venv` when it lies inside the project), a directory git ignores as a whole, a nested repository or submodule, and the paths of `[tool.mypy].exclude`, `[tool.ruff].exclude`, `[tool.ruff].extend-exclude` and `[tool.pylint].ignore`. An entry without `/` matches a path component by name; an entry with `/` matches a project-relative path prefix.
+- The phase fails on every `__pycache__` directory of the project outside `.git/`, `node_modules/`, the venv (`.venv/`, or `[tool.lazy-python].venv` when it lies inside the project), a directory git ignores as a whole, a nested repository or submodule, and the paths of `[tool.mypy].exclude`, `[tool.ruff].exclude`, `[tool.ruff].extend-exclude` and `[tool.pylint].ignore`. An entry without `/` matches a path component by name; an entry with `/` matches a project-relative path prefix, and a leading `./`, ruff's way to name a path of the project root, is read the same way.
 - The failure lists the directories and names the cause; with `PYTHONPYCACHEPREFIX` unset it also advises setting it. Fix the call that wrote them, then delete the directories.
 - `stray-pycache-check = false` under `[tool.lazy-python]` in `pyproject.toml` turns the phase off; absent or `true`, it runs.
 
@@ -249,6 +257,21 @@ A test run is background work, and several runs started at once from different s
 
 - **Lowered priority.** Every pytest process — the controller and each xdist worker — lowers its own scheduling priority, and the subprocesses the tests spawn inherit it. On macOS and Linux the process raises its niceness to `10`; on Windows it moves to the below-normal priority class. A process already running at a lower priority keeps it, and a refusal by the system never fails the run.
 - **Capped automatic worker count.** With `-n auto` (or `-n logical`) xdist gets one worker per CPU minus two, and never fewer than one. From Python 3.13 the CPUs counted are those available to the process; an older interpreter counts every CPU of the machine. An explicit `-n <number>` is taken as given, and so is a count named in the `PYTEST_XDIST_AUTO_NUM_WORKERS` environment variable.
+
+## Profiling (`prf-py`)
+
+- Run by `prf-py`; the runner activates the venv and sources the project environment itself, and the program runs in the directory the command is started from.
+- Invocations:
+  - A script:   `prf-py <script> [arg ...]`
+  - A module:   `prf-py -m <module> [arg ...]`
+- The program runs under `cProfile`. After its own output comes a summary sorted by cumulative time, capped at the 30 costliest functions. No profile file is left in the working directory.
+- Everything after the script or the module name goes to the program as given, `-q` and `--help` included.
+- The profiled program runs at low priority, by the same measure as a test run (*CPU yield* above), and every process it starts inherits it. Low priority stretches the wall-clock time on a loaded machine, so compare functions within one run rather than absolute times between runs.
+- Exit codes: `0` the program ended, `1` the program raised an exception or the run could not start (its cause is on stderr). `cProfile` does not pass on the code of a `sys.exit(<code>)`.
+
+### A project's own runner calling `prf-py`
+
+A project that profiles through its own command calls `prf-py` from it instead of calling the profiler, so the low priority reaches that project too. `LAZYCORTEX_PRF_PASSTHROUGH_PY`, set by the calling command to anything but empty or `0`, turns on passthrough mode: every argument goes to `python -m cProfile` as given, with no check, no help shortcut and no added summary. The only addition is the lowered priority. Passthrough mode is for a runner, never for an agent.
 
 ## Performance / property-based tests
 

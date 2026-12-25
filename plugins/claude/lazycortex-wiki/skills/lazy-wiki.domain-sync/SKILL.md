@@ -1,6 +1,6 @@
 ---
 name: lazy-wiki.domain-sync
-description: "Use when the domain-spec tree needs regenerating right now — this checkout runs no runtime daemon, domain markers or the dictionary just changed and the operator wants the docs current, or a `/lazy-wiki.knowledge-sweep` backfill has landed. An optional group key limits the run to one group; reading the tree is `/lazy-wiki.domains`."
+description: "Use when the domain-spec tree needs regenerating right now — this checkout runs no runtime daemon, markers or the dictionary just changed, a `/lazy-wiki.knowledge-sweep` backfill has landed, or a document must be rewritten. A group key limits the run to one group; `--force` rewrites documents that count as current. Reading the tree is `/lazy-wiki.domains`."
 allowed-tools: Read, Bash("${LAZYCORTEX_PYTHON:-python3}" *), Bash(date -u *), Bash(git *), Bash(wc *), Bash(mkdir -p *), Bash(rm *), Write, Agent
 ---
 # lazy-wiki.domain-sync
@@ -8,6 +8,20 @@ allowed-tools: Read, Bash("${LAZYCORTEX_PYTHON:-python3}" *), Bash(date -u *), B
 Regenerate the domain-spec tree without the runtime daemon — entirely in the current Claude Code session. The deterministic core (`domain-plan`, `domain-apply-index`) decides *what* changed; this skill orchestrates by dispatching the `lazy-wiki.domain-spec-writer` agent as a synchronous subagent in **tail-off mode** (`tail: false`) per changed group. There are **no job dirs** — each writer reads its group's payload from a file `domain-payload` writes, writes the group's folder note and the docs of its changed blocks into a scratch directory under `.runtime/`, and stops; this skill lands each returned file through `domain-land` (the same landing primitive the daemon's `domain-collect` uses) and owns orphan removal, the mechanical repairs, the single index rebuild, and the single commit. The tree holds one folder per dictionary group, opened by a folder note named like the folder, with one document per `Domain(…)` block inside. The daemon path (`lazy-wiki.domain-scan` git routine + `lazy-wiki.domain-full` weekly schedule dispatching jobs, `lazy-wiki.domain-collect` landing them) runs the same detect through `domain-tick`.
 
 Invocation: `/lazy-wiki.domain-sync [<group-key>]` — with a group key, only that group's folder is written and cleaned; the index is still rebuilt from the whole tree.
+
+A forced invocation rewrites documents the plan counts as current. It has three forms:
+
+- `/lazy-wiki.domain-sync --force <document path>` — rewrites that one document; the path is relative to `<settings-root>`.
+- `/lazy-wiki.domain-sync --force <group-key>` — rewrites every document of that group.
+- `/lazy-wiki.domain-sync --force --all` — rewrites the whole tree.
+
+Rules of a forced invocation:
+
+- `--force` comes with neither a target nor `--all`: name the three forms and stop; never assume `--all`.
+- `<force-args>` below is the invocation's `--force …` arguments exactly as given, without `--daemon`; it is empty for an unforced run.
+- `--daemon` is added to any of the three forms: the documents are queued for the runtime daemon instead of being written in this session (Step 1).
+- Every form also writes the folder note of each group it touches, and the documents of that group that are out of date anyway.
+- The stored `domain_hash` changes only when a document lands, so a forced run that stops halfway leaves the rest of the tree as it was.
 
 Prerequisites: `/lazy-wiki.install` has run and `wiki.domains` is configured (via `/lazy-wiki.configure domains`). The working tree should be clean for the output paths — this skill writes and commits doc files and `domains.md`.
 
@@ -28,19 +42,37 @@ This skill has 6 ordered steps. The executing agent MUST NOT skip, merge, reorde
 
 ## Step 1 — Compute the domain plan
 
-Compute `<settings-root>`, the directory whose settings declare the domain tree, via `Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/wiki_locator.py" settings-root)` — the nearest directory holding `.claude/lazy.settings.json` from the working directory upward within its checkout, the checkout's root when none is nearer; the domain tree, its documents and every `--repo` below hang off it. Compute `<repo-root>`, the checkout's root that holds the run's scratch under `.runtime/`, via `Bash(git rev-parse --show-toplevel)`. Then run — with `--group <group-key>` appended when the invocation named one:
+Compute `<settings-root>`, the directory whose settings declare the domain tree, via `Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/wiki_locator.py" settings-root)` — the nearest directory holding `.claude/lazy.settings.json` from the working directory upward within its checkout, the checkout's root when none is nearer; the domain tree, its documents and every `--repo` below hang off it. Compute `<repo-root>`, the checkout's root that holds the run's scratch under `.runtime/`, via `Bash(git rev-parse --show-toplevel)`. An invocation with `--daemon` runs this one command instead of the plan:
+
+```
+Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-wiki" domain-tick <force-args> --repo <settings-root>)
+```
+
+- Exit 0: `dispatched` is the number of groups queued; `lazy-wiki.domain-collect` lands and commits their documents. A group under `held_groups` was not queued, because a code file with its blocks could not be read. Outcome `queued:<n>`.
+- `deferred_to` in the JSON: the daemon runs in another checkout, so nothing was queued here. Name that host and path and the same command to run there. Outcome `deferred`.
+- `already_queued` or `failed_groups` in the JSON: name these groups; the first already have a writer job waiting, so the command is repeated once it has landed. Outcome `partly-queued:<n>`.
+- Any other non-zero exit: surface stderr. Outcome `failed`.
+
+Mark Steps 2–6 `skipped` with the outcome `daemon`, and go to the Report step.
+
+Every other invocation runs the plan — with `--group <group-key>` appended when the invocation named one, or `<force-args>` when it was forced:
 
 ```
 Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-wiki" domain-plan --repo <settings-root>)
 ```
 
-A non-zero exit means `wiki.domains` is not configured — surface the message, point at `/lazy-wiki.configure domains`, and stop.
+A non-zero exit stops the run. Surface the message, and add:
+
+- `wiki.domains` is not configured: point at `/lazy-wiki.configure domains`.
+- The `--force` arguments are incomplete, or the target names no document or group: name the three forced forms.
 
 Parse the JSON. The fields this skill acts on: `changed_groups` (each entry: `group`, `folder_note_path`, `docs` — every document of the group with its `slug` and `doc_path` — and `stale_docs`, the slugs whose document must be rewritten), `orphaned_docs` with `orphan_reasons`, `unlisted_docs`, `anchor_fixes`, `link_fixes`, `contract_drops`, `discrepancy_drops`, `unknown_groups`, `untitled_blocks`, `index_needs_update`. Report any `unknown_groups` verbatim (groups used in code but absent from the dictionary — this run never generates them) and any `untitled_blocks` (blocks whose first body line is not a `# # <title>` line, so they have no document; name each by `path:line`).
 
 `unlisted_docs` is the subset of `orphaned_docs` whose group the dictionary no longer lists. Carry it to the Report step and name every path there, so a deletion the operator did not intend is visible in the same run that made it. `orphan_reasons` gives each orphan's cause: `no-blocks`, `group-unlisted`, `block-gone` (its block was removed or retitled), `legacy-layout` (the one-document-per-group file the previous layout left beside the group folder).
 
-If `changed_groups`, `orphaned_docs`, `anchor_fixes`, `link_fixes`, `contract_drops` and `discrepancy_drops` are all empty and `index_needs_update` is false, the tree is in sync — report `empty-set`, mark Steps 2–6 `skipped` with outcome `empty-set`, and go to the Report step.
+`held_groups`, present only when there are any, names the groups this run cannot rewrite because a code file with their blocks could not be read (`unreadable`). Name them in the Report step with those files. A forced run whose target lies in a held group rewrote nothing of it: say so, and never report the tree as in sync.
+
+If `changed_groups`, `orphaned_docs`, `anchor_fixes`, `link_fixes`, `contract_drops` and `discrepancy_drops` are all empty and `index_needs_update` is false and there are no `held_groups`, the tree is in sync — report `empty-set`, mark Steps 2–6 `skipped` with outcome `empty-set`, and go to the Report step.
 
 Outcome: `planned: changed=<n> orphaned=<m> unknown=<k> untitled=<u>`.
 
@@ -49,7 +81,7 @@ Outcome: `planned: changed=<n> orphaned=<m> unknown=<k> untitled=<u>`.
 For each entry in `changed_groups`, write its payload to the gitignored runtime area:
 
 ```
-Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-wiki" domain-payload --group <group> --out <repo-root>/.runtime/lazy-wiki.domain-sync/<group>/payload.json --repo <settings-root>)
+Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-wiki" domain-payload --group <group> <force-args> --out <repo-root>/.runtime/lazy-wiki.domain-sync/<group>/payload.json --repo <settings-root>)
 ```
 
 It prints `{"payload": <path>, "files": [<names>]}` — `files` are the file names the writer must return: the folder note's first, then every stale doc's. Create the writer's output directory with `Bash(mkdir -p <repo-root>/.runtime/lazy-wiki.domain-sync/<group>/out)`, then dispatch the writer synchronously — **no job dir**:
@@ -65,7 +97,7 @@ Before landing anything, confirm that every name in `files` exists in the output
 Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-wiki" domain-land <path> --from <repo-root>/.runtime/lazy-wiki.domain-sync/<group>/out/<name> --payload <the printed payload path> --repo <settings-root>)
 ```
 
-`domain-land` writes only a doc inside a group folder of the output tree, and stamps the doc's `domain_hash` from the payload and the explainer line under its H1; it refuses (exit 1, reason on stderr) an empty return, a return without a `domain_hash` frontmatter key or an H1, a path the payload names no digest for, or a path outside the tree, and writes nothing then. When the writer reports an error, surface it and skip the group. When a landing still refuses after the check above, surface the reason, restore every file of that group this step already landed with `Bash(git restore --worktree -- <path>)` (or `Bash(rm <path>)` for a path that did not exist before), and continue; the group is re-detected on the next run. Track every landed path for the Step 6 commit, and register each path that did not exist before with `Bash(git add -N <path>)` so the commit pathspec can see it. Carry the discrepancies and the unfinished notes each writer reported to the Report step.
+`domain-land` writes only a doc inside a group folder of the output tree, and stamps the doc's `domain_hash`, from the payload and the files its discrepancies name, and the explainer line under its H1; it refuses (exit 1, reason on stderr) an empty return, a return without a `domain_hash` frontmatter key or an H1, a path the payload names no digest for, or a path outside the tree, and writes nothing then. When the writer reports an error, surface it and skip the group. When a landing still refuses after the check above, surface the reason, restore every file of that group this step already landed with `Bash(git restore --worktree -- <path>)` (or `Bash(rm <path>)` for a path that did not exist before), and continue; the group is re-detected on the next run. Track every landed path for the Step 6 commit, and register each path that did not exist before with `Bash(git add -N <path>)` so the commit pathspec can see it. Carry the discrepancies and the unfinished notes each writer reported to the Report step.
 
 Outcome: `written:<n groups>/<m files>` (or `empty-set`).
 
@@ -121,6 +153,7 @@ One line per task in the canonical list, with its outcome word. A missing line i
 
 ## Failure modes
 
+- **`--force` is refused with "names no document or group"** — the path is not relative to the directory holding `.claude/lazy.settings.json`, or the document's block has left the code → take the path from `domains.md`, or name the group key.
 - **`domain-plan` exits non-zero saying wiki.domains is not configured** — the `wiki.domains` section is missing from `lazy.settings.json` → run `/lazy-wiki.configure domains`, then re-run.
 - **A writer subagent reports an error or returns too few files** — unreadable source file or malformed payload → the group is skipped this run and re-detected on the next; surface the message and continue.
 - **`domain-land` refuses a returned file** — the writer left it empty or without a `domain_hash` frontmatter key or an H1, or the plan's path is not inside a group folder of the output tree → nothing is written for that file; surface the stderr reason, continue, and re-run to regenerate it.

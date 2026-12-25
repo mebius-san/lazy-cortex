@@ -1,7 +1,7 @@
 ---
 chapter_type: troubleshooting
 summary: "Common failure modes across lazycortex-wiki skills — symptoms, likely causes, and fixes."
-last_regen: 2026-12-22
+last_regen: 2026-12-25
 no_diagram: true
 source_skills:
   - lazy-wiki.install
@@ -14,8 +14,8 @@ source_skills:
   - lazy-wiki.domains
   - lazy-wiki.domain-sync
   - lazy-wiki.knowledge-sweep
-source_sha: 7e448951c2799701119b759fa8870407312bd5a4
-surface_sha: 99bcfb5193229a0f5c4638cad9fcee3c4a34dd1459202eddca4d6445ca0ff246
+source_sha: cfa3d936d4f8c8dab40b8e4bc1ded7cd7d0b1c06
+surface_sha: 4d5aeee1e193247e4cf3fef36c3b22037006e89538bf92fb67a37f61904b1c6e
 ---
 # Troubleshooting
 
@@ -85,9 +85,19 @@ surface_sha: 99bcfb5193229a0f5c4638cad9fcee3c4a34dd1459202eddca4d6445ca0ff246
 
 **Symptom**: `/lazy-wiki.install` completes, but nodes never get curated on their own after a commit — the wiki only updates when you run `/lazy-wiki.relink` by hand.
 
-**Likely cause**: One of two things. First, the wiki has no scope yet. Install registers the `wiki.curator` expert and the five wiki routines — one that reacts to changed files, one that prunes links to deleted files, one that does a weekly full rescan, one that runs a daily deterministic sanitizer over the wiki CLI's fixable findings, and one that consolidates tag values weekly — only while at least one scope exists. With no scope the wiki is off: install prints a line saying so, and the scan, prune and relink routines and the curator are not registered (the sanitizer stays only until the leftovers of a removed scope are cleared, or for the domain tree). Second, once a scope exists, the missing piece is a daemon to fire the routines: a registered routine only ticks on its own once the project's background daemon is running and supervising this checkout.
+**Likely cause**: One of two things. First, the wiki has no scope yet. With at least one scope, install registers the `wiki.curator` expert and the five wiki routines — one that reacts to changed files, one that prunes links to deleted files, one that does a weekly full rescan, one that runs a daily integrity pass, and one that consolidates tag values weekly. With no scope the wiki is off: install prints a line saying so, and the scan, prune and relink routines and the curator are not registered. The daily pass stays only while leftovers of a removed scope or an open wiki incident wait, or when a domain tree, a terms scope or a structure map is configured. The weekly tag consolidation stays only for the domain tree. Second, once a scope exists, the missing piece is a daemon to fire the routines: a registered routine only ticks on its own once the project's background daemon is running and supervising this checkout.
 
 **Fix**: With no scope, run `/lazy-wiki.configure` to add one — creating the first scope runs install for you and registers the routines and the curator; removing the last scope through the same wizard takes them away again. With a scope in place, tick the routines by hand right away with `/lazy-runtime.tick`, or make it durable by setting `daemon.enabled` and `daemon.run_here` by running `/lazy-core.daemon-setup`, which records them in the tracked `lazy.settings.json` and installs a supervisor. Until then, `/lazy-wiki.relink <scope-id>` still brings one scope fully up to date on demand.
+
+---
+
+## A wiki incident stays open in a terms-only or structure-only project
+
+**Symptom**: A project with a terms scope or a structure map, but no wiki scope, keeps a wiki incident open in the error ledger after its cause is gone.
+
+**Likely cause**: The daily `lazy-wiki.doctor-apply` routine closes such incidents, and it is not registered in this project. An install run by an earlier version of the plugin did not keep it for a terms scope or a structure map.
+
+**Fix**: Re-run `/lazy-wiki.install`, which registers the routine. The routine fires on its own only while the project's daemon is running; without one, tick it with `/lazy-runtime.tick`.
 
 ---
 
@@ -507,7 +517,27 @@ surface_sha: 99bcfb5193229a0f5c4638cad9fcee3c4a34dd1459202eddca4d6445ca0ff246
 
 **Likely cause**: The wiki reads code only through the enabled language plugins. A file that no plugin answered for — no enabled plugin claims its extension, the plugin failed, or it could not read the file — is listed when a `Domain(…)` header appears anywhere in its text or when it cannot be opened at all. A file that names no group is not listed.
 
-**Fix**: Nothing is deleted: the documents of the groups the file names are held back, not removed. Enable the language plugin that claims the file's extension in this repo (for example `lazycortex-python` for `.py`, `lazycortex-js` for `.js`), or repair the file, then re-run `/lazy-wiki.domain-sync`.
+**Fix**: Nothing is deleted: the documents of the groups the file names are held back, not removed, and the report names those groups under `held_groups`. A forced run does not rewrite a held group either. Enable the language plugin that claims the file's extension in this repo (for example `lazycortex-python` for `.py`, `lazycortex-js` for `.js`), or repair the file, then re-run `/lazy-wiki.domain-sync`.
+
+---
+
+## `/lazy-wiki.domain-sync --force` is refused
+
+**Symptom**: A forced run stops without rewriting anything. It says that `--force` needs a document path, a group key, or `--all`, or that the target names no document or group.
+
+**Likely cause**: The target is missing, or it matches nothing. A document path must be relative to the directory that holds `.claude/lazy.settings.json`. A document whose block has left the code cannot be forced.
+
+**Fix**: Name one target in one of the three forms: `/lazy-wiki.domain-sync --force <document path>`, `/lazy-wiki.domain-sync --force <group-key>` or `/lazy-wiki.domain-sync --force --all`. Take the path from `domains.md` in the output tree, or use the group key.
+
+---
+
+## `/lazy-wiki.domain-sync --daemon` reports `deferred` or `partly-queued`
+
+**Symptom**: A forced run with `--daemon` queues nothing and ends with `deferred`, or queues only some groups and ends with `partly-queued`.
+
+**Likely cause**: With `deferred`, the daemon runs from another checkout, so a queue written here would never be read. With `partly-queued`, some groups already have a writer job waiting, or their job could not be queued; the report names them.
+
+**Fix**: For `deferred`, run the same command in the checkout on the host and path the report names. For a group with a job already waiting, repeat the command after that job has landed, because the waiting job may not include your forced documents. For a group whose job could not be queued, fix the cause in the error output and repeat the command. You can also drop `--daemon` to write the documents in your session.
 
 ---
 
@@ -557,7 +587,7 @@ surface_sha: 99bcfb5193229a0f5c4638cad9fcee3c4a34dd1459202eddca4d6445ca0ff246
 
 **Likely cause**: An idempotent re-run produced no byte changes to any group doc or `domains.md`. This happens when the tree is already fully in sync with the code's `Domain(…)` blocks and the dictionary.
 
-**Fix**: No action needed. If you expected changes, confirm the code actually carries the `Domain(…)` blocks you expect, and that `/lazy-wiki.configure domains`'s code globs still reach the files you edited.
+**Fix**: No action needed. If you expected changes, confirm the code actually carries the `Domain(…)` blocks you expect, and that `/lazy-wiki.configure domains`'s code globs still reach the files you edited. To rewrite a document that counts as current, run `/lazy-wiki.domain-sync --force` with a document path, a group key or `--all`.
 
 ---
 

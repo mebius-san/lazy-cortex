@@ -2,8 +2,8 @@
 lazy-memory.write worker — atomic note + tag-index regen + consolidate drops + commit.
 
 Reads frontmatter from the body, validates, writes the note, regenerates
-every touched tag file (local + global), drops --consolidate paths, and
-finalizes the change with one atomic git commit under the memory-bot
+every touched tag file (local + global), removes the --drop notes and the
+--consolidate paths, and finalizes the change with one atomic git commit under the memory-bot
 identity of the expert the worker was invoked for (`memory.<expert>` / `memory.<expert>@<bot-domain>`).
 The expert that called this worker does NOT commit the memory paths
 itself — the subsystem owns its own git visibility.
@@ -12,13 +12,15 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import subprocess
 import sys
+import unicodedata
 from pathlib import Path
 
 from typing import TYPE_CHECKING
 if TYPE_CHECKING:
-  pass
+  from collections.abc import Sequence
 
 
 # resolve the shared memory_runtime helpers from this flat bin/ directory
@@ -31,9 +33,14 @@ if str(_BIN) not in sys.path:
 # sys.path
 # pylint: disable-next=import-error,wrong-import-position
 from memory_runtime import (  # noqa: E402
-  FrontmatterError, slugify, resolve_slug, validate_frontmatter,
-  topic_from_tag, _read_note_frontmatter, regen_touched_tags,
+  TAG_PREFIX, FrontmatterError, slugify, resolve_slug, validate_frontmatter,
+  topic_from_tag, _iter_notes, _read_note_frontmatter,
+  regen_touched_tags,
 )
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
+# pylint: disable-next=import-error,wrong-import-position
+from constants import MemoryFrontmatterKey, RepoDir  # noqa: E402
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
 import settings_cli  # noqa: E402  # pylint: disable=import-error,wrong-import-position
@@ -44,11 +51,10 @@ from plugin_locator import query_repo_root  # noqa: E402  # pylint: disable=impo
 
 class WriteError(Exception):
   """
-  Error raised by the lazy-memory.write worker.
+  Refusal or failure of a memory write or removal.
 
-  The exception message starts with a stable category prefix (e.g. `frontmatter-invalid:`,
-  `consolidate-out-of-scope:`, `consolidate-io-error:`) that the calling skill matches on to
-  decide how to report the failure to the operator.
+  The exception message starts with a stable category prefix (e.g. `note-too-long:`) that the calling skill matches
+  on to decide how to report the failure to the operator.
   """
 
 
@@ -171,6 +177,24 @@ _EMAIL_KEY = "email"
 # The per-path pathspec magic that makes git take one path as written. A git call that writes or can run
 # a hook marks each path with it, because the global `--literal-pathspecs` option reaches the hooks' environment.
 _LITERAL_MAGIC = ":(literal)"
+# The longest note file, frontmatter included, in bytes.
+_MAX_NOTE_BYTES = 1024
+# The most notes one expert keeps.
+_MAX_NOTES = 17
+# A file name a note may be given.
+_SLUG_RE = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
+# The name a title without a single usable letter collapses to, which tells nothing about the note.
+_NO_SLUG = "untitled"
+# The markdown suffix of a note.
+_NOTE_SUFFIX = ".md"
+# Quoted code, which may hold any language: a fenced block, then a span on one line.
+_CODE_RE = re.compile(
+  r"^[ ]*(`{3,}|~{3,})[^\n]*\n.*?^[ ]*\1[`~]*[ ]*$"
+  r"|(`+)(?!`)[^\n]+?(?<!`)\2(?!`)", re.MULTILINE | re.DOTALL)
+# How the Unicode names of the letters English prose may hold begin: accented Latin, and signs that count as letters.
+_LATIN_NAMES = (
+  "LATIN ", "MODIFIER LETTER ", "MICRO SIGN", "FEMININE ORDINAL ", "MASCULINE ORDINAL ", "INFORMATION SOURCE",
+)
 
 
 def _mark_literal(paths: list[str]) -> list[str]:
@@ -521,165 +545,294 @@ def _atomic_commit_memory(repo: Path,
   return sha.stdout.decode("ascii").strip() if sha.returncode == 0 else None
 
 
-def write_note(repo: Path, expert: str, body: str,
-               slug_override: str | None, consolidate: list[str]) -> tuple[Path, str, list[Path]]:
+def write_note(repo: Path, expert: str, body: str, slug_override: str | None, consolidate: list[str],
+               *, drop: Sequence[str] = ()) -> tuple[Path | None, str, list[Path]]:
   """
-  Persist a memory note for one expert and refresh the tag indexes it touches.
-
-  The note body's frontmatter is parsed and validated before any filesystem change; on any
-  validation failure no files are written and no consolidate targets are removed. After a
-  successful write, every tag file affected by the union of the note's previous and current
-  tags is regenerated, and each consolidate target is best-effort deleted (a missing target
-  is logged to stderr and does not abort the call). Git state is not touched here — the
-  caller is responsible for committing the returned path set under the memory-bot identity.
+  Persist a memory note for one expert, remove the notes it replaces, and refresh the tag indexes this touches.
 
   Guarantees:
-    - Validation completes before any filesystem write; on failure, no note file is
-      written and no consolidate target is removed.
-    - Every tag file for a topic in the note's previous or current tags is regenerated.
-    - Git state is never touched; committing the returned paths under the memory-bot
-      identity is entirely the caller's responsibility.
+    - Every check passes before anything is written or removed; a refused call changes no file.
+    - The note limit never refuses a call that replaces an existing note, only removes notes, or leaves fewer
+      notes than there were.
+    - Every tag file for a topic of the note, of its previous version or of a removed note is regenerated.
+    - Git state is never touched; committing the returned paths under the memory-bot identity is entirely the
+      caller's responsibility.
+
+  Notes:
+    - A consolidate target that is missing is reported to stderr and does not abort the call.
 
   Args:
     repo: Absolute path to the repository root.
     expert: Expert identifier whose memory directory receives the note.
-    body: Full note text including its opening YAML frontmatter block.
+    body: Full note text including its opening YAML frontmatter block; blank text writes no note and is accepted
+      only together with `drop`.
     slug_override: Explicit slug to use for the note filename; when `None` the slug is derived
       from the frontmatter title and deduplicated against existing notes.
     consolidate: Repo-relative or absolute paths to remove after the note is written. Each
       path must resolve under `.logs/` or `.memory/`.
+    drop: Slugs of the expert's own notes to remove.
 
   Returns:
-    A tuple of (note_path, title, touched_paths). `title` is the frontmatter title used in
-    the commit subject. `touched_paths` is every path the caller must commit: the note
-    itself, each regenerated tag file (local + global), and each consolidate target (a path
-    that no longer exists on disk after this call is a deletion to commit).
+    A tuple of (note_path, title, touched_paths). `note_path` is None when the call only removed notes. `title` is
+    the frontmatter title, or a line naming the removed notes, and serves as the commit subject. `touched_paths` is
+    every path the caller must commit: the note, each regenerated tag file (local + global), and each removed file
+    (a path that no longer exists on disk after this call is a deletion to commit).
 
   Raises:
-    WriteError: If any consolidate path escapes the allowed roots, the frontmatter is missing
-      or invalid, or a consolidate target fails to delete for a reason other than not being
-      present.
+    WriteError: If the call is refused (a consolidate path outside the allowed roots or naming a folder, an
+      invalid frontmatter, an unusable slug, a note to remove that does not exist or is the one being written,
+      prose that is not English, a note that is too long, a memory that is full), or if a file to remove cannot be
+      deleted for a reason other than its absence.
+    OSError: If the note or a tag file cannot be written.
   """
   repo = Path(repo)
 
   # Contract:
-  # All validation — consolidate-path safety and frontmatter well-formedness — MUST
-  # complete before any filesystem write; on any validation failure, no note file is
-  # written and no consolidate target is removed.
+  # Every check MUST pass before any file is written or removed; a refused call changes nothing on disk.
 
-  # validate consolidate paths up front; refuse the whole op if any
-  # would escape .logs/ or .memory/.
-  for c in consolidate:
-    cp = Path(c) if Path(c).is_absolute() else (repo / c)
+  # Domain(runtime.memory):
+  # # Limits of an expert's memory
+  # A note is at most one kilobyte with its frontmatter, and an expert keeps at most seventeen notes, so the
+  # whole memory stays small enough to be worth reading before every job. A note over the size is refused, and the
+  # expert shortens it in the same run. A new note beyond the count is refused until the expert drops or
+  # merges an old one, because only the expert can tell which note matters less. Rewriting a note in place and
+  # removing notes are always possible, and so is any change that leaves fewer notes than there were. A memory from
+  # before the limits can therefore always be brought under them.
 
+  # refuse the whole op if any consolidate path would escape .logs/ or .memory/
+  removed = [ Path(c) if Path(c).is_absolute() else repo / c for c in consolidate ]
+  for given, path in zip(consolidate, removed, strict = True):
     # guard: refuse the whole op when any consolidate target escapes the safe roots
-    if not _is_safe_consolidate_path(repo, cp):
-      raise WriteError(f"consolidate-out-of-scope: {c}")
+    if not _is_safe_consolidate_path(repo, path):
+      raise WriteError(f"consolidate-out-of-scope: {given}")
 
-  # parse and validate the frontmatter block embedded in the body
-  fm, _ = _parse_body_frontmatter(body)
-  try:
-    validate_frontmatter(fm)
-  except FrontmatterError as e:
-    raise WriteError(f"frontmatter-invalid: {e}") from e
+    # guard: a folder cannot be removed as a file, and the attempt would fail only after the note is written
+    if path.is_dir() and not path.is_symlink():
+      raise WriteError(f"consolidate-not-a-file: {given}")
 
-  # resolve the per-expert memory directory and ensure it exists
+  # the notes the expert has now, against which the new note and the drops are judged
   # waiver: filesystem path/filename idiom, not a domain constant
   memory_root = repo / ".memory"
   expert_dir = memory_root / expert
-  expert_dir.mkdir(parents = True, exist_ok = True)
+  existing = { note.stem for note in _iter_notes(expert_dir) }
 
-  # resolve the note slug — honor an explicit override, otherwise derive + deduplicate
-  # waiver: memory-note frontmatter key (canonical home is the note format), not a reusable cross-module key
-  base = slug_override or slugify(fm["title"])
-  slug = base
-  if slug_override is None:
-    slug = resolve_slug(expert_dir, base)
-  note_path = expert_dir / f"{slug}.md"
+  # the notes to drop are the expert's own
+  for slug in drop:
+    # guard: only a note the expert has can be dropped, so no name leads out of its folder
+    if slug not in existing:
+      raise WriteError(f"drop-missing: {slug}: {expert} has no such note")
+  dropped = [ expert_dir / f"{slug}{_NOTE_SUFFIX}" for slug in dict.fromkeys(drop) ]
+
+  # a call without a body only removes notes; with one, the note passes every check here
+  note_path, title, topics = None, f"drop {', '.join(dict.fromkeys(drop))}", set()
+  text = body if body.endswith("\n") else body + "\n"
+  if body.strip() or not drop:
+    fields = _validate_text(text)
+    title = str(fields[MemoryFrontmatterKey.TITLE])
+    slug = _choose_slug(expert_dir, title, slug_override, existing)
+    note_path = expert_dir / f"{slug}{_NOTE_SUFFIX}"
+    gone = { path.resolve() for path in (*removed, *dropped) }
+
+    # two names that differ only in case are one file on a case-insensitive disk
+    is_removed = note_path.exists() and any(path.exists() and path.samefile(note_path) for path in gone)
+
+    # guard: a call cannot both write and remove one note
+    if is_removed or note_path.resolve() in gone:
+      raise WriteError(f"drop-conflict: {slug}: the call writes this very note")
+    kept = { name for name in existing if (expert_dir / f"{name}{_NOTE_SUFFIX}").resolve() not in gone }
+
+    # Contract:
+    # The note limit NEVER refuses a call that replaces an existing note, only removes notes, or leaves fewer notes
+    # than there were, so a memory over the limit can always be brought under it.
+
+    # guard: a new note needs a free place, unless the call leaves fewer notes than there were
+    if slug not in existing and len(kept) + 1 > _MAX_NOTES and len(kept) + 1 >= len(existing):
+      raise WriteError(
+        f"memory-full: {expert} would hold {len(kept) + 1} notes, the limit is {_MAX_NOTES}. In this same run "
+        "remove a note that matters less with --drop <slug>, or merge two notes into this one and drop both, then "
+        f"write again. Notes now: {', '.join(sorted(kept))}")
+    topics = _read_topics(note_path) | { topic_from_tag(tag) for tag in fields[MemoryFrontmatterKey.TAGS] }
 
   # Contract:
-  # Every tag file for a topic in either the note's previous tags or its current tags
-  # MUST be regenerated, so a topic dropped from the note never resolves through a stale
-  # tag file.
+  # Every tag file for a topic of the note, of its previous version, or of a note this call removes MUST be
+  # regenerated, so no index line outlives the note it names.
 
-  # capture old tags BEFORE overwriting so we can regenerate retagged files.
-  old_tags: list[str] = []
-  if note_path.exists():
-    prev_fm = _read_note_frontmatter(note_path)
-    if prev_fm:
-      # waiver: memory-note frontmatter key (canonical home is the note format), not a reusable cross-module key
-      prev = prev_fm.get("tags") or []
-      if isinstance(prev, str):
-        prev = [ prev ]
-      old_tags = list(prev)
+  # the topics of every note that goes, by the expert that owns it, are read while the note is still there
+  touched = { expert: topics }
+  for path in (*dropped, *removed):
+    if (owner := _find_owner(memory_root, path)) is not None:
+      touched.setdefault(owner, set()).update(_read_topics(path))
 
-  # write the note body, ensuring a trailing newline
-  note_path.write_text(body if body.endswith("\n") else body + "\n", encoding = "utf-8")
-
-  # regenerate every tag touched by this write — union of old and new tags.
-  touched_topics = set()
-  # waiver: memory-note frontmatter key (canonical home is the note format), not a reusable cross-module key
-  for tag in (fm["tags"] + old_tags):
+  # everything is checked: the note is written, then the removed files go
+  if note_path is not None:
+    expert_dir.mkdir(parents = True, exist_ok = True)
+    note_path.write_text(text, encoding = "utf-8")
+  for path in (*dropped, *removed):
     try:
-      touched_topics.add(topic_from_tag(tag))
-    except ValueError:
-      continue
-  regen_touched_tags(memory_root, expert, touched_topics)
-
-  # drop consolidate targets — best-effort skip on missing.
-  consolidate_paths: list[Path] = []
-  for c in consolidate:
-    cp = Path(c) if Path(c).is_absolute() else (repo / c)
-    consolidate_paths.append(cp)
-    try:
-      cp.unlink()
+      path.unlink()
     except FileNotFoundError:
-      sys.stderr.write(f"consolidate-target-missing: {c}\n")
+      sys.stderr.write(f"consolidate-target-missing: {path}\n")
     except OSError as e:
-      raise WriteError(f"consolidate-io-error: {c}: {e}") from e
+      raise WriteError(f"consolidate-io-error: {path}: {e}") from e
 
   # Contract:
   # `write_note` NEVER touches git state; committing the returned paths under the
   # memory-bot identity is entirely the caller's responsibility.
 
-  # touched paths the caller must commit: the note + every regenerated tag
-  # file (local + global, for the union of old and new tags) + every
-  # consolidate target (deletion or missing — the commit's pathspec
-  # handles both).
-  touched_paths: list[Path] = [note_path]
-  for topic in touched_topics:
-    # waiver: filesystem path/filename idiom, not a domain constant
-    touched_paths.append(memory_root / expert / ".tags" / f"{topic}.md")
-    # waiver: filesystem path/filename idiom, not a domain constant
-    touched_paths.append(memory_root / ".tags" / f"{topic}.md")
-  touched_paths.extend(consolidate_paths)
-  # waiver: memory-note frontmatter key (canonical home is the note format), not a reusable cross-module key
-  return (note_path, fm["title"], touched_paths)
+  # the caller commits the note, every regenerated tag file and every removed file; a path that is gone is a deletion
+  paths = [ *([ note_path ] if note_path is not None else []), *dropped, *removed ]
+  for owner, names in touched.items():
+    regen_touched_tags(memory_root, owner, sorted(names))
+    paths.extend(
+      holder / RepoDir.TAGS / f"{topic}{_NOTE_SUFFIX}"
+      for topic in sorted(names) for holder in ( memory_root / owner, memory_root ))
+  return ( note_path, title, list(dict.fromkeys(paths)) )
+
+
+def _validate_text(text: str) -> dict:
+  """
+  Check the text of a note: its frontmatter, its language and its size.
+
+  Args:
+    text: The whole note as it would be written.
+
+  Returns:
+    The parsed frontmatter.
+
+  Raises:
+    WriteError: If the frontmatter is missing or invalid, the prose is not English, or the note is too long; the
+      message names what is wrong.
+  """
+  fields, prose = _parse_body_frontmatter(text)
+  try:
+    validate_frontmatter(fields)
+  except FrontmatterError as e:
+    raise WriteError(f"frontmatter-invalid: {e}") from e
+
+  # Domain(runtime.memory):
+  # # Language of a memory note
+  # Notes are written in English whatever language the work was in, so every expert can read every note. A letter
+  # of another script in the title, the summary or the text therefore refuses the note. Words quoted as code are
+  # exempt, because a note may have to name a foreign word exactly.
+
+  # quoted code is not prose, so it may name a word of any language
+  written = "\n".join([
+    str(fields[MemoryFrontmatterKey.TITLE]), str(fields[MemoryFrontmatterKey.SUMMARY]), prose ])
+  foreign = [ char for char in _CODE_RE.sub(" ", written) if _is_foreign_letter(char) ]
+
+  # guard: the prose is not English
+  if foreign:
+    raise WriteError(
+      f"note-not-english: the prose holds {foreign[0]!r}. Write title, summary and text in English and put a "
+      "quoted foreign word in backticks, then write again in this same run")
+
+  # guard: the note is an essay, not a rule
+  if (size := len(text.encode())) > _MAX_NOTE_BYTES:
+    raise WriteError(
+      f"note-too-long: {size} bytes with frontmatter, the limit is {_MAX_NOTE_BYTES}. Shorten it to the rule and "
+      "its reason, then write again in this same run")
+  return fields
+
+
+def _is_foreign_letter(char: str) -> bool:
+  """
+  Tell whether a character is a letter of a script other than Latin.
+
+  Args:
+    char: One character.
+
+  Returns:
+    True for a letter that English prose has no use for.
+  """
+  return char.isalpha() and not unicodedata.name(char, "").startswith(_LATIN_NAMES)
+
+
+def _choose_slug(expert_dir: Path, title: str, given: str | None, existing: set[str]) -> str:
+  """
+  Choose the file name of a note.
+
+  Args:
+    expert_dir: The expert's memory folder.
+    title: The note's title.
+    given: The slug the caller asked for, or None to derive one from the title.
+    existing: Slugs of the notes the expert has.
+
+  Returns:
+    The slug: the given one, or a free one made of the title.
+
+  Raises:
+    WriteError: If the given slug is neither a plain slug nor the name of an existing note, if the slug is the
+      placeholder `untitled`, or if none was given and the title holds nothing a slug can be made of.
+  """
+  slug = given if given is not None else slugify(title)
+
+  # guard: an old note keeps its name whatever it looks like, any other name must be a plain slug that says something
+  if slug == _NO_SLUG or not (_SLUG_RE.fullmatch(slug) or slug in existing):
+    raise WriteError(
+      f"slug-missing: {slug!r} names no note. Give the note a name of its own with --slug <words-joined-by-dashes>, "
+      "then write again in this same run")
+  return slug if given is not None else resolve_slug(expert_dir, slug)
+
+
+def _find_owner(memory_root: Path, path: Path) -> str | None:
+  """
+  Find the expert whose memory a file is a note of.
+
+  Args:
+    memory_root: Root of the expert-memory tree.
+    path: The file.
+
+  Returns:
+    The expert's name, or None when the file is no note.
+  """
+  holder = path.resolve().parent
+  is_note = holder.parent == memory_root.resolve() and not holder.name.startswith(".")
+  return holder.name if is_note and path.suffix == _NOTE_SUFFIX else None
+
+
+def _read_topics(note: Path) -> set[str]:
+  """
+  Read the topics a note on disk is indexed under.
+
+  Args:
+    note: The note file.
+
+  Returns:
+    Its topics, empty when the note does not exist or carries no readable tags.
+  """
+  tags = (_read_note_frontmatter(note) or {}).get(MemoryFrontmatterKey.TAGS) or []
+  return {
+    topic_from_tag(tag) for tag in ([ tags ] if isinstance(tags, str) else tags) if tag.startswith(TAG_PREFIX) }
 
 
 def _main(argv: list[str]) -> int:
   """
-  Command-line entry point for the lazy-memory.write worker.
+  Run the lazy-memory.write worker from the command line, changing one expert's memory in a commit of its own.
 
-  Reads the note body from standard input, writes it for the given expert, then commits the
-  resulting paths atomically under the memory-bot identity derived from the expert
-  (`memory.<expert>` / `memory.<expert>@<bot-domain>`). The resolved note path is printed
-  to stdout on success (followed by a tab and the commit SHA when a commit landed, or the
-  literal token `no-commit` when the write was a byte-identical no-op); failures print the
-  error category to stderr. The commit identity is resolved before anything is written, so a failure to
-  resolve it changes no file.
+  The note body comes from standard input. The commit is made under the memory-bot identity of the expert
+  (`memory.<expert>` / `memory.<expert>@<bot-domain>`).
+
+  Notes:
+    - The commit identity is resolved before anything is written, so a failure to resolve it changes no file.
+    - A success prints one line to stdout: the note path, or `-` when the call only removed notes, then a tab and
+      the commit SHA, or `no-commit` when no commit was made.
+    - A refusal or a failed commit prints its category to stderr; after a failed commit the changes stay in the
+      worktree.
 
   Args:
-    argv: Argument vector without the program name. Supports the positional `expert`,
-      optional `--slug`, repeatable `--consolidate`, and `--repo`, a directory inside the repository (default:
+    argv: Argument vector without the program name. Supports the positional `expert`, optional `--slug`,
+      repeatable `--consolidate` and `--drop`, and `--repo`, a directory inside the repository (default:
       `$LAZY_REPO_ROOT`, then the working directory); the note lands at the root of the checkout that directory
       sits in, a linked worktree's own root inside one.
 
   Returns:
-    `0` on a successful write (with or without a commit), `2` when the worker raises
-    `WriteError`.
+    `0` on success, with or without a commit; `2` when the change is refused or cannot be committed.
+
+  Raises:
+    SystemExit: On an argument error, with exit code 2, raised by the argument parser.
+    OSError: If the note or a tag file cannot be written.
   """
-  # parse the CLI surface — expert positional + optional slug + repeatable consolidate
+  # the command line names the expert, the slug, and what the call removes
   parser = argparse.ArgumentParser()
   # waiver: argparse CLI signature, not a domain key
   parser.add_argument("expert")
@@ -687,6 +840,8 @@ def _main(argv: list[str]) -> int:
   parser.add_argument("--slug", default = None)
   # waiver: argparse CLI signature, not a domain key
   parser.add_argument("--consolidate", action = "append", default = [])
+  # waiver: argparse CLI signature, not a domain key
+  parser.add_argument("--drop", action = "append", default = [])
   # waiver: argparse CLI signature, not a domain key
   parser.add_argument("--repo", default = None)
   args = parser.parse_args(argv)
@@ -698,7 +853,7 @@ def _main(argv: list[str]) -> int:
   try:
     identity = _resolve_memory_bot_identity(repo, args.expert)
     note_path, title, touched_paths = write_note(
-      repo, args.expert, body, args.slug, args.consolidate,
+      repo, args.expert, body, args.slug, args.consolidate, drop = args.drop,
     )
   except WriteError as e:
     sys.stderr.write(f"{e}\n")
@@ -710,7 +865,7 @@ def _main(argv: list[str]) -> int:
   except WriteError as e:
     sys.stderr.write(f"{e}\n")
     return 2
-  print(f"{note_path}\t{sha or 'no-commit'}")
+  print(f"{note_path or '-'}\t{sha or 'no-commit'}")
   return 0
 
 

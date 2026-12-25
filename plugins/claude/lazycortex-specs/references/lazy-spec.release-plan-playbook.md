@@ -10,7 +10,7 @@ Read this file on a wake of a product that owns releases, and only when `release
 
 ## 1. What the plan is
 
-The operator writes the plan in plain text: a paragraph per release, the active release on top, the next ones below. A paragraph names assets in the operator's own words and describes kinds of assets. The text is the operator's. You never edit it, and you never ask the operator to rewrite it as links, keys or tables.
+The operator writes the plan in plain text: a section per release under its own heading, as the template of a new plan lays it out, or simply a paragraph per release; the active release on top, the next ones below. Both are read the same way. A section names assets in the operator's own words and describes kinds of assets. The text is the operator's. You never edit it, and you never ask the operator to rewrite it as links, keys or tables. The file's frontmatter holds its icon and is no part of the plan.
 
 ## 2. Read the text
 

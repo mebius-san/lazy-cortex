@@ -34,7 +34,13 @@ from agent_frontmatter import agent_takes_aspects, read_agent_frontmatter  # pyl
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 import runtime_state  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
+import memory_state  # pylint: disable=import-error
+# waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 from lazy_settings import load_section  # pylint: disable=import-error
+# waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
+from job_hold import JobHeldError, settle_agent  # pylint: disable=import-error
+# waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
+import incident_closers  # pylint: disable=import-error
 # waiver: ReferenceError is reference_resolver's domain exception, not the builtin
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 from reference_resolver import resolve, ReferenceError  # pylint: disable=import-error,redefined-builtin
@@ -77,7 +83,9 @@ import autoupdate_lock  # pylint: disable=import-error
 from daemon_write_root import DaemonWriteRoot  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 # pylint: disable-next=import-error
-from sandbox_denial import find_check_denials, find_excluded_in_chain, find_substitution_paths
+from sandbox_denial import find_excluded_in_chain, find_substitution_paths
+# waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
+from sandbox_recovery import find_standing_denials  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 import spawn_teardown  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
@@ -154,7 +162,7 @@ _FORBIDDEN_COMMIT_FAILURE = (
 _LEGACY_BUNDLE_FAILURE = (
   "job was queued before its inputs were listed in request.json and never runs; it must be dispatched again"
 )
-# The fault of a declared input a commit removed before the claim.
+# The fault of a declared source input a commit removed before the claim.
 _REMOVED_INPUT_FAULT = "{bucket}/: declared path {rel!r} was removed by commit {sha}"
 # The line the pump reports a job cancelled at claim with; the fault follows the job's name.
 _REMOVED_INPUT_NOTE = "{expert}/{job}: {fault} — job cancelled, nothing to do\n"
@@ -275,6 +283,12 @@ _SUBSTITUTION_REMEDY = (
   "a /dev/fd path is a process substitution `<(...)` or `>(...)` of the command `{command}`, which the sandbox "
   "refuses; the job must run that command without it, writing the data to temporary files under $TMPDIR and passing "
   "their paths; "
+)
+
+# The heading a job's prompt puts over the commands excluded from the sandbox
+_EXCLUDED_COMMANDS_RULE = (
+  "These commands (`sandbox.excludedCommands`) work only outside the sandbox. Run each as a Bash call of its own, "
+  "spelled as listed, never chained with `&&`, `;`, `|` or a newline:"
 )
 
 # Runtime bookkeeping files the dead-job record leaves out of the expert's partial output.
@@ -2259,8 +2273,8 @@ def _find_sandbox_denial(repo: Path, stdout: str, worktree_dir: Path | None) -> 
 
   Returns:
     One line naming the refused locations and the check that met them, with the remedy that fits the refusal; None
-    when the run was not confined (no recorded sandbox file, or the confinement switched off) or no check of the run
-    was refused.
+    when the run was not confined (no recorded sandbox file, or the confinement switched off), no check of the run
+    was refused, or every refused one ran clean later in the same run.
   """
 
   # Domain(runtime.job-execution):
@@ -2285,8 +2299,9 @@ def _find_sandbox_denial(repo: Path, stdout: str, worktree_dir: Path | None) -> 
   project = [ str(repo), *worktree ]
   granted = [ *sandbox_scope.load_granted_write(repo), *worktree ]
 
-  # guard: no check of the run met a refusal
-  denials = find_check_denials(stdout, granted)
+  # guard: no check of the run met a refusal, or each that did ran clean later in the same run
+  excluded = sandbox_scope.load_excluded_commands(repo)
+  denials = find_standing_denials(stdout, granted, excluded = excluded, project_dir = worktree_dir or repo)
   if not denials:
     return None
 
@@ -2308,7 +2323,6 @@ def _find_sandbox_denial(repo: Path, stdout: str, worktree_dir: Path | None) -> 
     return f"{head}{release}"
 
   # a chained excluded command stayed confined: the job must run it as a call of its own
-  excluded = sandbox_scope.load_excluded_commands(repo)
   chained = next((found for denial, _ in others
                   if (found := find_excluded_in_chain(denial.command, excluded))), None)
   if chained is not None:
@@ -2608,7 +2622,8 @@ def pump(repo: Path) -> dict:
 
   Guarantees:
     - Spawns at most one Claude expert process per call, regardless of how many jobs are READY; a job later in
-      the queue order gets the turn only when every earlier one failed before its claim and could not be closed.
+      the queue order gets the turn only when every earlier one is held for want of an agent, or failed before its
+      claim and could not be closed.
     - Serves the READY job of the expert with the lowest priority number first (`experts[<key>].priority`; absent
       or non-integer counts as 100), the oldest READY job among experts of equal priority; a job of a
       higher-number expert is never served while a READY job of a lower-number expert is eligible.
@@ -2670,7 +2685,11 @@ def pump(repo: Path) -> dict:
       `response.transient-<n>.json`, never deleted and never over an existing copy, so a claimant that dies is
       never finalized from that stale response.
     - An exception raised while one job is processed does not escape: the job is closed as a logical failure whose
-      message names the exception, and the call returns its normal summary.
+      message names the exception, and the call returns its normal summary. A fault of the checkout or the host,
+      and a job whose expert has no agent yet, are exempt, as the next two items state.
+    - A job whose expert has no agent yet, because the settings do not list the expert or its agent file is not
+      there, is not closed: it stays READY and unclaimed, with no attempt spent and one open incident, and the
+      next READY job gets the turn.
     - A fault of the checkout or the host — an unusable daemon setting, a settings file that cannot be prepared,
       an expert binary missing from PATH, a malformed `models` settings block (the block itself, a provider entry
       or a tier) — is raised as the pump's environment error, and the job is left as it stands: queued and
@@ -2728,7 +2747,7 @@ def pump(repo: Path) -> dict:
   # Contract:
   # A single call MUST spawn at most one Claude expert process, even when several jobs are
   # READY across the queue. A job later in the queue order gets the turn only when every earlier
-  # one failed before its claim and could not be closed.
+  # one is held for want of an agent, or failed before its claim and could not be closed.
 
   # Contract:
   # The READY job of the expert with the lowest priority number MUST be served first: the priority
@@ -2829,7 +2848,13 @@ def pump(repo: Path) -> dict:
   # An exception raised while one job is being processed MUST NOT escape the call. The job is
   # closed as a logical failure whose message names the exception, and the call returns its
   # normal summary, so the next call serves the next READY job instead of dying on the same one.
-  # The one exception is a fault of the checkout or the host, which is raised instead.
+  # Two cases are exempt: a fault of the checkout or the host is raised instead, and a job whose expert has no
+  # agent yet stays READY and unclaimed while the next READY job gets the turn.
+
+  # Contract:
+  # A READY job whose expert has no agent yet, because the settings do not list the expert or its agent file is
+  # not there, MUST NOT be closed as failed: it stays READY and unclaimed, spends no attempt, has one open
+  # incident, and NEVER stops the READY job behind it from being served.
 
   # Contract:
   # A fault of the checkout or the host — an unusable daemon setting, a settings file that cannot
@@ -3001,6 +3026,9 @@ def pump(repo: Path) -> dict:
           # waiver: pump-summary subkeys, mirroring the sibling forbidden-commit halt summary below
           summary["halt_reason"] = standing[HaltKey.REASON] if standing else HaltReason.RATE_LIMIT
         return summary
+      except JobHeldError:
+        # the job waits in the queue for its expert's agent and spawned nothing — the next READY job gets the turn
+        continue
       except _PumpEnvironmentError as error:
         # the checkout's own fault would fail every job the same way — the job stays queued, and with
         # no other job lost the fault goes up as it is
@@ -3178,7 +3206,7 @@ class _JobInputsError(Exception):
 
 class _JobInputRemovedError(Exception):
   """
-  A claimed job's declared input that a commit removed from the work tree.
+  A claimed job's declared source input that a commit removed from the work tree.
 
   The job has nothing left to act on; the message names the input and the commit.
   """
@@ -3356,11 +3384,12 @@ def _claim_inputs(inputs: list[dict], work_root: Path) -> list[dict]:
     work_root: The expert's working directory, where declared source and context inputs are read.
 
   Returns:
-    The entries to deliver, in request order; an optional input missing from the working directory is left out.
+    The entries to deliver, in request order. An optional input missing from the working directory is left out, and
+    so is a context input a commit removed.
 
   Raises:
-    _JobInputRemovedError: If a required declared input is missing from the working directory and a commit removed
-      it.
+    _JobInputRemovedError: If a required declared source input is missing from the working directory and a commit
+      removed it.
     _JobInputsError: If a required declared input is not a path string, escapes the working directory or does not
       exist for any reason other than a removing commit.
   """
@@ -3383,21 +3412,28 @@ def _claim_inputs(inputs: list[dict], work_root: Path) -> list[dict]:
         continue
 
     # Domain(runtime.job-execution):
-    # # Job cancelled when its input was removed
-    # A job exists for the files it was dispatched over. When a required file it names is gone from the working
-    # tree and the history reachable from the current head holds a commit that deleted it, the operator removed
-    # what the job was for, and nothing is left to do. Such a job is cancelled at claim: it ends marked
+    # # Job cancelled when its source was removed
+    # A job exists for the source files it was dispatched over. When a required source file is gone from the
+    # working tree and the history reachable from the current head holds a commit that deleted it, the operator
+    # removed what the job was for, and nothing is left to do. Such a job is cancelled at claim: it ends marked
     # cancelled, no error is written, no incident reaches the error ledger, and no session is started for it.
+    # A context file only helps the work. When a commit removed one, the document the job is about still stands,
+    # so the job runs without that file.
     # The removal must be provable. A file that the current head still tracks but the tree lacks, a file that
     # no commit ever deleted, and any case where git cannot answer are losses nobody explains, so the job fails
     # as a logical error with an incident, as for any other missing input. An optional input never reaches
     # this rule: its absence only drops it from the job.
 
-    # guard: a required input a commit removed leaves the job nothing to act on — it is cancelled, not failed
+    # an input a commit removed is no fault: what it means for the job depends on what the input was
     if (
       isinstance(rel, str) and (work_root / rel).resolve().is_relative_to(work_root.resolve())
       and not (work_root / rel).exists() and (sha := _find_removing_commit(rel, work_root)) is not None
     ):
+      # a removed context file only helped the work, so the job runs without it
+      if entry[JobInputKey.KIND] == JobInputKind.CONTEXT:
+        continue
+
+      # a removed source leaves the job nothing to act on — it is cancelled, not failed
       raise _JobInputRemovedError(
         _REMOVED_INPUT_FAULT.format(bucket = entry[JobInputKey.KIND], rel = rel, sha = sha),
       )
@@ -3414,7 +3450,7 @@ def _claim_or_close(jdir: Path, expert_name: str, inputs: list[dict], work_root:
   Check a claimed job's declared inputs and close the job when they leave it nothing to run.
 
   Notes:
-    - A job cancelled for a removed input gets its cancelled marker, loses its ready marker and is reported on
+    - A job cancelled for a removed source input gets its cancelled marker, loses its ready marker and is reported on
       stderr; it records no error and raises no incident, and the incident an earlier attempt left open or
       waiting on the operator is closed as cancelled.
     - A job failed for any other input fault gets a logical error written into its job directory.
@@ -3427,7 +3463,7 @@ def _claim_or_close(jdir: Path, expert_name: str, inputs: list[dict], work_root:
 
   Returns:
     The entries to deliver, or None when the job was closed: cancelled because a commit removed one of its
-    inputs, or failed as a logical error for any other fault of an input.
+    source inputs, or failed as a logical error for any other fault of an input.
   """
   # the check itself decides between running, cancelling and failing
   try:
@@ -3730,6 +3766,7 @@ def _format_embedded_block(label: str, path: str, text: str) -> str:
 
 def _compose_user_prompt(
     jdir: Path, *, links: list[_InputLink], arguments: dict, work_root: Path, cfg: dict,
+    excluded: list[str] | None = None,
 ) -> str:
   """
   Compose the user-facing prompt that drives the expert spawn.
@@ -3739,11 +3776,8 @@ def _compose_user_prompt(
   with a note giving the reason. The job's request is delivered as a block holding its text, headed by the path of
   `request.json` and left without the runtime's own keys, placed after the protocol and aspect blocks and before
   the source and context blocks; a request that cannot be read as a JSON object stays a path line with a note
-  giving the reason. The prompt also names the expert's registry name, the name every callout it writes is signed
-  with, lists the job's arguments, names the job's files and where the expert writes
-  its outcome, tells the expert its session may end with its turn, so it must not end a turn to wait for subagents
-  or background tasks and must write its outcome before its last turn ends, and carries a no-commit clause when the
-  per-job config forbids commits inside the repository.
+  giving the reason. Besides the input, the prompt tells the expert what its job and session require of it, from
+  the identity it signs with to the limits it works under.
 
   Args:
     jdir: Path to the job directory the prompt addresses.
@@ -3752,6 +3786,8 @@ def _compose_user_prompt(
     work_root: The expert's working directory the declared inputs are named relative to and embedded files are
       read from.
     cfg: Parsed `config.json` of the job, read for whether the job may commit in the repository.
+    excluded: The command patterns the operator took out of the confinement the job runs in; None or empty when there
+      are none, or when the job is not confined.
 
   Returns:
     The composed multi-line prompt text.
@@ -3837,6 +3873,10 @@ def _compose_user_prompt(
     "",
     _TURN_END_RULE,
   ])
+
+  # the commands that must stand alone are named before the first one is run, not after a refusal
+  if excluded:
+    prompt_lines.extend([ "", _EXCLUDED_COMMANDS_RULE, *(f"- `{pattern}`" for pattern in excluded) ])
 
   # a rejected previous attempt left its reason behind — the re-spawn is told what was
   # wrong with it, since repeating the same prompt would only reproduce the same answer
@@ -5029,15 +5069,18 @@ def _process_one(repo: Path, expert_name: str, jdir: Path) -> None:
   malformed expert `timeout_sec` closes the job as a logical error before the claim is written, and nothing is
   spawned.
 
+  A job whose expert has no agent yet is not run: it stays queued and unclaimed. A job that waited so, or whose
+  recorded agent is gone, runs on the settings its expert has now, with what its own dispatch decided kept.
+
   A job's input reaches the expert as the links its request lists: a path line, or a block of the file's text when
   the link is marked to be embedded. A request with no list of links, as in a bundle queued in the old form, closes
-  the job as a logical error. A declared input that is missing fails the job unless it is optional, in which case
-  it is left out. A job whose required declared input a commit removed is cancelled at claim, with no error and no
-  new incident, and an incident an earlier attempt left is closed as cancelled, while any other input fault
-  closes it as a logical error. A job carrying a computed input has its
-  command run at claim, after the input check and before the spawn, in the working directory and under the job's
-  time limit. A command that cannot be resolved or started, runs past the time limit, exits non-zero, or prints
-  nothing closes the job as a logical error before the claim is written, and nothing is spawned.
+  the job as a logical error. A declared input that is missing fails the job unless it is optional, or a context
+  input a commit removed: either is left out. A job whose required source input a commit removed is cancelled at
+  claim, with no error and no new incident, and an incident an earlier attempt left is closed as cancelled, while
+  any other input fault closes it as a logical error. A job carrying a computed input has its command run at claim,
+  after the input check and before the spawn, in the working directory and under the job's time limit. A command that
+  cannot be resolved or started, runs past the time limit, exits non-zero, or prints nothing closes the job as a
+  logical error before the claim is written, and nothing is spawned.
 
   A session stopped at its spend limit is retried while `daemon.budget_max_retries` (none when absent) lasts, then
   closed as a logical error. Neither kind of stop spends the transient-error budget, and the runtime is never
@@ -5070,6 +5113,10 @@ def _process_one(repo: Path, expert_name: str, jdir: Path) -> None:
       instructions, replacing any copy an earlier spawn left.
     - Writes the output of each computed input into the bundle's `source/` or `context/` at claim, replacing any
       copy an earlier attempt left.
+    - Rewrites the job's `config.json` when the job takes its expert's current settings, and records or closes the
+      incident of a held job.
+    - After a successful run of a scheduled routine's job, closes the incidents an earlier run of that routine
+      reported and this one did not.
 
   Args:
     repo: Repository root the spawn runs inside.
@@ -5077,6 +5124,7 @@ def _process_one(repo: Path, expert_name: str, jdir: Path) -> None:
     jdir: Path to the job directory being processed.
 
   Raises:
+    JobHeldError: When the expert has no agent to run on yet; the job is left queued and unclaimed.
     _ExpertDirtyTreeError: When the expert exited cleanly but left uncommitted changes.
     _ExpertForbiddenCommitError: When a job barred from committing in the repository committed on the shared
       checkout; the job has been closed as a logical error and the daemon-wide halt has been raised.
@@ -5162,6 +5210,22 @@ def _process_one(repo: Path, expert_name: str, jdir: Path) -> None:
     _write_error(jdir, JobErrorCategory.LOGICAL, f"unreadable config.json: {error}")
     return
 
+  # guard: a job once found to have committed although barred is failed for good and never runs again
+  if commit_guard.is_tainted(jdir):
+    _write_error(jdir, JobErrorCategory.LOGICAL, _FORBIDDEN_COMMIT_FAILURE)
+    return
+
+  # a job whose expert has no agent yet stays queued; settings that name a broken expert still fail it
+  try:
+    cfg, agent_path = settle_agent(
+      repo, expert_name, jdir, cfg,
+      # waiver: cross-module reference-category token, not an internal key
+      find_agent = lambda ref: resolve(ref, category = "agents", repo = repo),
+    )
+  except (ProviderConfigError, ModelLimitsConfigError, SessionTimeoutConfigError, ValueError) as error:
+    _write_error(jdir, JobErrorCategory.LOGICAL, str(error))
+    return
+
   # the job config names the agent plus the reference sets composed onto it
   agent_ref = cfg.get(JobConfigKey.AGENT)
   aspects_refs   = cfg.get(JobConfigKey.ASPECTS) or []
@@ -5170,14 +5234,9 @@ def _process_one(repo: Path, expert_name: str, jdir: Path) -> None:
   setting_sources = cfg.get(JobConfigKey.SETTING_SOURCES)
 
   # guard: agent reference must be present in config
-  if not agent_ref:
+  if not agent_ref or agent_path is None:
     # waiver: one-off human-facing message
     _write_error(jdir, JobErrorCategory.LOGICAL, "config.json: missing agent")
-    return
-
-  # guard: a job once found to have committed although barred is failed for good and never runs again
-  if commit_guard.is_tainted(jdir):
-    _write_error(jdir, JobErrorCategory.LOGICAL, _FORBIDDEN_COMMIT_FAILURE)
     return
 
   # empty protocols + empty aspects is a valid config. Specific-domain
@@ -5198,9 +5257,7 @@ def _process_one(repo: Path, expert_name: str, jdir: Path) -> None:
     # the provider and the model come from the expert's settings as they stand now, not the dispatch record
     model, provider = _resolve_spawn_target(repo, expert_name, cfg)
 
-    # the agent file and every protocol file the job names
-    # waiver: cross-module reference-category token, not an internal key
-    agent_path = resolve(agent_ref, category = "agents", repo = repo)
+    # every protocol file the job names
     protocol_paths = [
       # waiver: cross-module reference-category token, not an internal key
       resolve(ref, category = "protocols", repo = repo) for ref in protocols_refs
@@ -5369,6 +5426,8 @@ def _process_one(repo: Path, expert_name: str, jdir: Path) -> None:
     git_author = cfg.get(JobConfigKey.GIT_AUTHOR) or {}
     # an isolated job's agent runs git with the bootstrap's byproducts ignored; every other job inherits as is
     env = os.environ.copy() if worktree_dir is None else _isolation_git_env(worktree_dir, os.environ)
+    # what the job reports about itself is filed under the scheduled routine it is a run of
+    env.update(incident_closers.build_source_env(cfg.get(JobConfigKey.ROUTINE), jdir.name))
     # waiver: environment-variable name, not a domain key
     env["GIT_AUTHOR_NAME"]  = git_author.get("name",  "")
     # waiver: environment-variable name, not a domain key
@@ -5434,6 +5493,7 @@ def _process_one(repo: Path, expert_name: str, jdir: Path) -> None:
     prompt = _compose_user_prompt(
       jdir, links = _build_links(jdir, delivered, protocol_paths = protocol_paths, aspect_paths = aspect_paths),
       arguments = arguments, work_root = work_root, cfg = cfg,
+      excluded = sandbox_scope.load_excluded_commands(repo) if sandbox_scope.is_confining(repo) else None,
     )
 
     # an isolated job carries its commit obligation in the prompt, worded by the branch as this attempt finds it —
@@ -5666,12 +5726,13 @@ def _process_one(repo: Path, expert_name: str, jdir: Path) -> None:
     # Domain(runtime.job-execution):
     # # A check the confinement refused blocks the job
     # A check that the confinement stopped from writing never verified the work, whatever the job reports about it,
-    # and the job cannot widen its own confinement. Such a job closes as blocked, naming the refused place, and is
-    # never retried, since a retry would meet the same wall. The block replaces whatever the job reported, success
-    # and failure alike, so a pipeline never moves on past unverified work, and the failure reaches the error ledger
-    # under a cause of its own.
+    # and the job cannot widen its own confinement. Unless the same check ran clean later in the same job, such a job
+    # closes as blocked, naming the refused place, and is never retried, since a retry would meet the same wall. The
+    # block replaces whatever the job reported, success and failure alike, so a pipeline never moves on past
+    # unverified work, and the failure reaches the error ledger under a cause of its own.
 
-    # guard: a run whose check the sandbox refused is blocked whatever its exit; a retry would meet the same refusal
+    # guard: a run whose check the sandbox refused, with no clean run of it later, is blocked whatever its exit; a
+    # retry would meet the same refusal
     if (denial := _find_sandbox_denial(repo, stdout or "", worktree_dir)) is not None:
       _write_error(jdir, JobErrorCategory.SANDBOX_DENIED, denial)
       return
@@ -5782,6 +5843,13 @@ def _process_one(repo: Path, expert_name: str, jdir: Path) -> None:
 
       # a successful retry closes the failure of the attempt before it at once
       _close_retried_incident(repo, jdir)
+
+      # a clean run of a scheduled routine ends what an earlier run of it reported and this one did not
+      if cfg.get(JobConfigKey.ROUTINE) and is_success(read_response(jdir)):
+        incident_closers.close_unrepeated(repo, cfg[JobConfigKey.ROUTINE], jdir.name)
+
+      # a reflect job that succeeded settles the reasons its expert's memory had for a cleaning
+      _record_reflected(repo, expert_name, jdir, cfg, worktree_dir)
       return
 
     # Domain(runtime.providers):
@@ -6998,9 +7066,10 @@ def _log_job_attempt(repo: Path, expert_name: str, jdir: Path, started_monotonic
   """
   Record the outcome of one job-processing attempt in the runtime job log.
 
-  Classifies the job directory as it stands after the attempt: a DONE marker maps to
-  done/failed via the response outcome; anything else is an attempt-level error that
-  leaves the job queued for retry. Best-effort — a logging failure never affects the tick.
+  Classifies the job directory as it stands after the attempt: a CANCELLED marker maps to
+  cancelled whatever else the directory carries; a DONE marker maps to done/failed via the
+  response outcome; anything else is an attempt-level error that leaves the job queued for
+  retry. Best-effort — a logging failure never affects the tick.
 
   Args:
     repo: Repository root whose log directory receives the record.
@@ -7010,7 +7079,9 @@ def _log_job_attempt(repo: Path, expert_name: str, jdir: Path, started_monotonic
   """
   try:
     outcome = JobLogOutcome.ERROR
-    if (jdir / JobMarker.DONE).exists():
+    if (jdir / JobMarker.CANCELLED).exists():
+      outcome = JobLogOutcome.CANCELLED
+    elif (jdir / JobMarker.DONE).exists():
       outcome = _classify_finished(jdir)
     _append_jobs_log(
       repo, expert_name, jdir.name, outcome,
@@ -7238,6 +7309,35 @@ def _write_error(jdir: Path, category: str, message: str, *, budget: tuple[str, 
   # every path records the ledger incident: a transient failure with a retry due is still the runtime's to handle
   _record_job_error(jdir, category, message,
                     severity = IncidentSeverity.INFO if retry else _closed_job_severity(category))
+
+
+def _record_reflected(repo: Path, expert: str, jdir: Path, cfg: dict, worktree_dir: Path | None) -> None:
+  """
+  Record a successful reflect job, so the weekly memory cleanup knows what state the notes were judged in.
+
+  Notes:
+    - A job of another kind, or a `reflect` job that did not succeed, records nothing.
+    - A record that cannot be written costs one more cleaning, so it is reported to stderr and the job stays done.
+
+  Args:
+    repo: Repository root.
+    expert: Expert name.
+    jdir: Job bundle directory.
+    cfg: The job's configuration.
+    worktree_dir: The job's own worktree, or None for a job of the shared tree.
+  """
+  try:
+    request = json.loads((jdir / JobFile.REQUEST).read_text(encoding = "utf-8"))
+
+    # guard: another kind of job, or a reflect job that failed, says nothing about the notes
+    if request.get(memory_state.KIND_KEY) != memory_state.REFLECT_KIND or not is_success(read_response(jdir)):
+      return
+
+    # a job queued before versions were recorded is judged by the versions of now
+    versions = cfg.get(JobConfigKey.PLUGIN_VERSIONS) or memory_state.read_dependencies(repo, expert, cfg)
+    memory_state.record_cleaned(repo, worktree_dir or repo, expert, versions)
+  except (OSError, ValueError, AttributeError) as error:
+    print(f"expert_pump: cleaning of {expert} memory not recorded: {error}", file = sys.stderr)
 
 
 def _close_retried_incident(repo: Path, jdir: Path) -> None:

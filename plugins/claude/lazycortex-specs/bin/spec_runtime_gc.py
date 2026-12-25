@@ -6,6 +6,8 @@ dispatch cursors and the stage-lag record. A note that is deleted or moved leave
 sweep drops every row whose note no longer exists and journals each drop as one JSON line under
 `.logs/lazy-spec/runtime-gc.jsonl`. The job-marker sidecar is not touched — `gate-tick` owns those markers.
 
+The same run closes the plugin's own error-ledger incidents whose matter is over (`incident_sweep.py`).
+
 A failure on one sidecar is recorded in the summary and never stops the other; the verb then exits 1, so the
 daemon records the routine as failed.
 """
@@ -31,6 +33,9 @@ if str(_BIN) not in sys.path:
 import coordinator_dispatch  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
+import incident_sweep  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
 import spec_locator  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
@@ -48,6 +53,7 @@ _ERROR_KEY = "error"
 _TIME_KEY = "time"
 _SIDECAR_KEY = "sidecar"
 _KEY_KEY = "key"
+_INCIDENTS_KEY = "incidents"
 
 # The journal's time stamp precision and the file mode that appends to it.
 _TIMESPEC = "seconds"
@@ -69,7 +75,7 @@ def journal_path(repo: Path) -> Path:
 
 def sweep(repo: Path, *, dry_run: bool = False) -> dict:
   """
-  Drop every sidecar row whose note no longer exists, and report what was dropped per sidecar.
+  Drop every sidecar row whose note no longer exists, close the incidents whose matter is over, and report both.
 
   Guarantees:
     - A failure on one sidecar never stops the sweep of the other.
@@ -81,7 +87,8 @@ def sweep(repo: Path, *, dry_run: bool = False) -> dict:
 
   Returns:
     `{"dry_run": <bool>, "sidecars": {<sidecar file name>: {"dropped": [<note key>, ...]}}}`, one entry per
-    swept sidecar; an entry whose sidecar failed also carries `"error": "<text>"`.
+    swept sidecar; an entry whose sidecar failed also carries `"error": "<text>"`. `incidents` lists the keys of the
+    incidents the run closed, on a dry run those it judged over.
   """
 
   # Contract:
@@ -112,7 +119,10 @@ def sweep(repo: Path, *, dry_run: bool = False) -> dict:
     # waiver: this sweep's per-sidecar error boundary — one failing sidecar must not stop the other
     except Exception as error:  # pylint: disable=broad-exception-caught
       entry[_ERROR_KEY] = f"{type(error).__name__}: {error}"
-  return { _DRY_RUN_KEY: dry_run, _SIDECARS_KEY: sidecars }
+
+  # the incidents go last, judged against the tree as it stands
+  incidents = incident_sweep.sweep(repo, dry_run = dry_run)
+  return { _DRY_RUN_KEY: dry_run, _SIDECARS_KEY: sidecars, _INCIDENTS_KEY: incidents }
 
 
 def _vanished(repo: Path) -> Callable[[str], bool]:

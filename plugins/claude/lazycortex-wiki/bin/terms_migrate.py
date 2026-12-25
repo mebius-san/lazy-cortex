@@ -125,12 +125,12 @@ KEY_HOST: Final = "host"
 KEY_PATH: Final = "path"
 
 # Verdict keys and states of core's daemon gate check.
-_RUN_HERE_STATE: Final = "state"
-_STATES_QUEUE: Final = frozenset({ "run-here", "unset" })
-_STATES_DEFER: Final = frozenset({ "not-this-checkout", "not-this-host" })
+RUN_HERE_STATE: Final = "state"
+STATES_QUEUE: Final = frozenset({ "run-here", "unset" })
+STATES_DEFER: Final = frozenset({ "not-this-checkout", "not-this-host" })
 
 # The status `dispatch-job` answers when a job under the same key is still active.
-_STATUS_ALREADY_QUEUED: Final = "already-queued"
+STATUS_ALREADY_QUEUED: Final = "already-queued"
 _KEY_STATUS: Final = "status"
 
 # The sweep's dedup-key prefix, the separator after the scope id, and the separator before a part number.
@@ -1742,14 +1742,14 @@ class TermsSweep:
       raise TermsVerbError(f"daemon gate check failed: {error}", report = report) from error
 
     # the daemon runs in another checkout: its queue is the one the jobs must reach, so the sweep defers to it
-    if verdict.get(_RUN_HERE_STATE) in _STATES_DEFER:
+    if verdict.get(RUN_HERE_STATE) in STATES_DEFER:
       report[KEY_DEFERRED_TO] = { KEY_HOST: verdict.get(KEY_HOST), KEY_PATH: verdict.get(KEY_PATH) }
       self._mark_all(listed, mark = mark)
       return report
 
     # guard: a gate that cannot be read leaves no checkout to queue in
-    if verdict.get(_RUN_HERE_STATE) not in _STATES_QUEUE:
-      raise TermsVerbError(f"daemon gate check answered {verdict.get(_RUN_HERE_STATE)!r}", report = report)
+    if verdict.get(RUN_HERE_STATE) not in STATES_QUEUE:
+      raise TermsVerbError(f"daemon gate check answered {verdict.get(RUN_HERE_STATE)!r}", report = report)
 
     # one job per unit; a job already active under the key is counted, never queued twice
     for unit in units:
@@ -1759,7 +1759,7 @@ class TermsSweep:
         )
       except ( RuntimeError, ValueError, OSError ) as error:
         raise TermsVerbError(f"queueing {unit.dedup_key} failed: {error}", report = report) from error
-      counter = KEY_ALREADY_QUEUED if answer.get(_KEY_STATUS) == _STATUS_ALREADY_QUEUED else KEY_QUEUED
+      counter = KEY_ALREADY_QUEUED if answer.get(_KEY_STATUS) == STATUS_ALREADY_QUEUED else KEY_QUEUED
       report[counter] += 1
 
     # the marker is written only once every job is queued

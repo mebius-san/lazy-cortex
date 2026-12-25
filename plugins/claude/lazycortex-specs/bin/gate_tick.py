@@ -127,7 +127,7 @@ from spec_keys import (  # noqa: E402  # pylint: disable=import-error,wrong-impo
     HistoryEvent,
     JobMarker,
     LevelDoc,
-    PluginErrorCause,
+    PluginErrorCause, PluginIncident,
     Section,
     SpecCoordinatorDocStateKey,
     SpecHaltKey,
@@ -159,9 +159,8 @@ _SPEC_CLI_NAME = "lazycortex-specs"
 _NOTE_CHECK_SUBVERB = "note-check"
 _COHERENCE_APPLY_SUBVERB = "coherence-apply"
 
-# The verb landing a finished search for the assets a feature needs, and the prefix of its failure's incident
+# The verb landing a finished search for the assets a feature needs
 _REQUIRES_APPLY_SUBVERB = "requires-apply"
-_REQUIRES_INCIDENT_PREFIX = "spec-requires:"
 
 # The `coherence-apply` verb's flags naming the note whose history takes the check's line, the line and its day.
 COHERENCE_HISTORY_NOTE_FLAG = "--history-note"
@@ -204,12 +203,6 @@ _LANDING_ACTION_KEY = "action"
 _LANDING_EMPTY = "empty"
 _LANDING_REFUSED = "refused"
 _LANDING_REASON_KEY = "reason"
-
-# Prefix of the error-ledger incident a refused landing opens, completed with `<expert>/<job_id>`.
-_LANDING_INCIDENT_PREFIX = "landing-refused:"
-
-# Prefix of the error-ledger incident a coherence apply that failed opens, completed with `<expert>/<job_id>`.
-_COHERENCE_INCIDENT_PREFIX = "spec-coherence-apply:"
 
 # The `coherence-apply` verb's summary key counting the conflicts it hung.
 _CONFLICTS_KEY = "conflicts"
@@ -622,17 +615,18 @@ def _apply_coherence_result(repo_root: Path, job_dir: Path, *, note: Path, line:
     )
     answer = json.loads(proc.stdout)
   except (OSError, json.JSONDecodeError) as error:
-    _report_coherence_failure(repo_root, job_dir, f"{error}")
+    _report_coherence_failure(repo_root, job_dir, note = note, detail = f"{error}")
     return None
 
   # guard: a refused result hangs nothing, and the refusal goes where any landing failure goes
   if proc.returncode != 0 or not isinstance(answer, dict) or not isinstance(answer.get(_CONFLICTS_KEY), int):
-    _report_coherence_failure(repo_root, job_dir, f"{proc.stdout.strip()} {proc.stderr.strip()}")
+    _report_coherence_failure(repo_root, job_dir, note = note,
+                              detail = f"{proc.stdout.strip()} {proc.stderr.strip()}")
     return None
   return answer[_CONFLICTS_KEY]
 
 
-def _report_coherence_failure(repo_root: Path, job_dir: Path, detail: str) -> None:
+def _report_coherence_failure(repo_root: Path, job_dir: Path, *, note: Path, detail: str) -> None:
   """
   Report a coherence check whose result could not be applied, on stderr and, usually, to the error ledger.
 
@@ -646,6 +640,7 @@ def _report_coherence_failure(repo_root: Path, job_dir: Path, detail: str) -> No
   Args:
     repo_root: The repository root whose ledger records the failure.
     job_dir: The finished coherence job's bundle directory.
+    note: The folder-note tracking the check.
     detail: One line saying why the apply failed.
   """
   sys.stderr.write(f"gate-tick: coherence-apply {job_dir.name}: {detail}\n")
@@ -657,10 +652,37 @@ def _report_coherence_failure(repo_root: Path, job_dir: Path, detail: str) -> No
     return
 
   # the asset goes on past the failure, so it reaches the ledger as a warning, one incident per job
-  error_report.report_warning(
+  error_report.report_marked_warning(
       repo_root, cause = PluginErrorCause.COHERENCE_APPLY_FAILED,
-      incident = f"{_COHERENCE_INCIDENT_PREFIX}{job_dir.parent.name}/{job_dir.name}", detail = detail,
+      incident = f"{PluginIncident.COHERENCE_APPLY}{_to_rel(repo_root, note)}/{job_dir.name}", detail = detail,
   )
+
+
+def _to_rel(repo_root: Path, note: Path) -> str:
+  """
+  Render a note's repo-relative path for an incident key.
+
+  Args:
+    repo_root: The repository root.
+    note: The note.
+
+  Returns:
+    The path relative to the root; the path as given when it lies outside.
+  """
+  return (note.relative_to(repo_root) if note.is_relative_to(repo_root) else note).as_posix()
+
+
+def _close_incidents_of(repo_root: Path, family: str, note: Path) -> None:
+  """
+  Close every incident of one family a note's earlier jobs opened.
+
+  Args:
+    repo_root: The repository root.
+    family: The `PluginIncident` family, whose keys name the note and then the job.
+    note: The note.
+  """
+  for incident in error_report.find_all_open_incidents(repo_root, f"{family}{_to_rel(repo_root, note)}/"):
+    error_report.resolve_marked(repo_root, incident)
 
 
 def _poll_coherence_jobs(asset_note: Path, repo_root: Path, today_str: str) -> list[dict]:
@@ -669,6 +691,7 @@ def _poll_coherence_jobs(asset_note: Path, repo_root: Path, today_str: str) -> l
 
   Notes:
     - The note's launch-checkbox and coordinator jobs and its pending wake are left as they are.
+    - A check whose apply succeeds closes the incidents earlier failed applies of the note's checks opened.
     - A check whose apply succeeded owes no further line, because the apply records the check's own History line in
       its commit, and a cancelled check owes none either; both leave the list at once.
     - A failed or dead check stays on the note's list, carrying its failure line, until that line stands in the
@@ -771,6 +794,7 @@ def _poll_coherence_jobs(asset_note: Path, repo_root: Path, today_str: str) -> l
         line = note_explainers.history_line(asset_note, HistoryEvent.COHERENCE_FAILED, doc = doc, job_id = job_id)
       else:
         record[_CONFLICTS_KEY] = count
+        _close_incidents_of(repo_root, PluginIncident.COHERENCE_APPLY, asset_note)
     elif marker == JOB_MARKER_DEAD:
       line = note_explainers.history_line(asset_note, HistoryEvent.COHERENCE_FAILED, doc = doc, job_id = job_id)
 
@@ -871,8 +895,8 @@ def _land_requires_job(asset_note: Path, repo_root: Path) -> None:
   if failure:
     sys.stderr.write(f"gate-tick: requires-apply {asset_note.name}: {failure}\n")
     error_report.report_marked_warning(
-        repo_root, cause = PluginErrorCause.REQUIRES_APPLY_FAILED,
-        incident = f"{_REQUIRES_INCIDENT_PREFIX}{asset_note.relative_to(repo_root).as_posix()}", detail = failure,
+        repo_root, cause = PluginErrorCause.REQUIRES_APPLY_FAILED, detail = failure,
+        incident = f"{PluginIncident.REQUIRES_APPLY}{asset_note.relative_to(repo_root).as_posix()}",
     )
 
 
@@ -1064,7 +1088,8 @@ def apply_job_marker(
   halt the asset, appending a persistent `[!failure]` callout to `# Gates` that stays until an
   operator resolves it by hand, and leave the job bundle in place for diagnostics; a refused
   delivery is additionally reported as a `plugin_error` warning to the core error ledger,
-  fire-and-forget. Deciding what happens next on the asset — dispatching a replacement job,
+  fire-and-forget, and a later result delivered or legitimately empty closes the asset's refused-delivery
+  incidents. Deciding what happens next on the asset — dispatching a replacement job,
   reacting to the halt — is `spec.asset-coordinator`'s call; this pass only records the terminal outcome. The tracked
   job is retired, the wake raised and `last_job` recorded only once the halt is committed, so a failed commit
   leaves the job tracked, with the folder-note put back to its text when putting it back succeeds.
@@ -1234,11 +1259,14 @@ def apply_job_marker(
       halt_reason = HaltReason.LANDING_REFUSED.format(
           job_id = job_id, label = checkbox_label, reason = landing.get(_LANDING_REASON_KEY),
       )
-      error_report.report_warning(
-          repo_root, cause = PluginErrorCause.LANDING_REFUSED,
-          incident = f"{_LANDING_INCIDENT_PREFIX}{expert}/{job_id}", detail = halt_reason,
+      error_report.report_marked_warning(
+          repo_root, cause = PluginErrorCause.LANDING_REFUSED, detail = halt_reason,
+          incident = f"{PluginIncident.LANDING_REFUSED}{_to_rel(repo_root, asset_note)}/{expert}/{job_id}",
       )
     else:
+      # a result that found its place ends the matter an earlier refused one left on this asset
+      _close_incidents_of(repo_root, PluginIncident.LANDING_REFUSED, asset_note)
+
       # retire the bundle so its dedup key frees for a retry — same move the coordinator-job
       # branch already makes; the bundle's files stay on disk for the coordinator's wake to read
       gate_dispatch.consume_stale_job(repo_root, expert, job_id)

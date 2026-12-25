@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# _job_cache.sh — tool caches of a daemon expert job, for chk / tst.
+# _job_cache.sh — tool caches of a daemon expert job, for chk / tst / prf.
 #
 # A daemon expert job runs confined: it may write its checkout and the daemon's write root, and
 # nothing else. The expert pump names the write root's cache directory in LAZYCORTEX_JOB_CACHE_DIR
@@ -23,7 +23,7 @@
 # uses the project's own cache settings exactly as before. Splice the arrays with the guarded
 # expansion `${arr[@]+"${arr[@]}"}` — bash 3.2 under `set -u` rejects a bare empty one.
 #
-# Sourced (not executed) by chk and tst before the venv resolver, so a venv `uv` configures uses the
+# Sourced (not executed) by chk, tst and prf before the venv resolver, so a venv `uv` configures uses the
 # job's cache too.
 
 _job_ruff_args=()

@@ -1,6 +1,6 @@
 ---
 chapter_type: faq
-summary: Quick answers about setting up, running and understanding markup checks with lazycortex-html.
+summary: "Quick answers about setting up, running and understanding markup checks with lazycortex-html."
 no_diagram: true
 source_skills:
   - lazy-html.audit
@@ -10,11 +10,17 @@ source_skills:
   - lazy-html.domain-writer
   - lazy-html.help
   - lazy-html.install
-last_regen: 2026-12-22
+last_regen: 2026-12-25
 source_sha: 455b05ac2ad5caf825c85f4638b53b17ec9ffd23
 surface_sha: ede4278fc884804c9fbbd8fd3b5f88abb67e251c37d20deee4c8d1dbfe278f10
 ---
 # Frequently asked questions
+
+## Which files does the plugin check?
+
+Files that end in `.html`, `.htm`, `.html.j2`, `.html.jinja`, `.html.jinja2` or `.css`. Minified `*.min.css` files, `node_modules/`, `.venv/`, `vendor/`, `.obsidian/` and every file git ignores are left out. `/lazy-html.install` also writes `exclude = ["specs/**"]` into the `[html.hcf]` table of `project.toml`, so the spec catalog in the project root, with its mockups, stays out of the check. A `specs` directory deeper in the tree is still checked, and so is a file you name explicitly on the command line. A project that already has its own `exclude` list gets the catalog entry when you run `/lazy-core.setup` after the update; that step adds the directory `spec.vault_root` names, or `specs` when it names none. If it cannot extend your list in place, its report names the entry for you to add by hand.
+
+---
 
 ## How do I set up markup checking in a project?
 

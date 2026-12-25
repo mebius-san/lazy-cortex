@@ -1,6 +1,6 @@
 ---
 chapter_type: walkthrough
-summary: Have lazy-js.test-writer produce a test file for a new class from the testing guidelines, then verify it with chk-js and tst-js.
+summary: "Have lazy-js.test-writer produce a test file for a new class from the testing guidelines, then verify it with chk-js and tst-js."
 diagram_spec:
   anchor: "Test-writing flow at a glance"
   request: "Sequence of the journey: you dispatch lazy-js.test-writer for a class; it reads the guidelines, overlays and the production file, identifies targets, writes the test file, adds comments, flags contract mismatches, then runs chk-js on the test file, chk-js on the whole project, and tst-js on the module; it reports a Status of done or blocked."
@@ -8,7 +8,7 @@ source_skills:
   - lazy-js.test-writer
   - lazy-js.testing-guidelines
   - tst
-last_regen: 2026-12-17
+last_regen: 2026-12-25
 source_sha: 8ae55fac44fb469fd20e82199c75dde0c035b51d
 surface_sha: 4a9a679952486fd0d8144f1e1e4c278f98542f5f504b68c464b6f196ef3f8203
 ---
@@ -76,7 +76,7 @@ It runs, in order, and fixes what it finds in its own test file:
 
 If your repo declares its own aggregator as `js.check_cmd` / `js.test_cmd`, the agent uses that in place of the plugin runners.
 
-Verification gate: the steps above end in `clean`, or `N-violations-fixed` after the agent corrected its own findings. Anything else, such as a runner that cannot start or a missing production file, ends the report with an `error:` line carrying the exact text, not a partial report.
+Verification gate: the steps above end in `clean`, in `N-violations-fixed` after the agent corrected its own findings, or in `N-left-red` when the flagged contract mismatches from step 5 stay red on purpose. A step that cannot be carried out at all, such as a runner that cannot start or a missing production file, ends the report with an `error:` line carrying the exact text, not a partial report.
 
 ### 7. Read the report
 

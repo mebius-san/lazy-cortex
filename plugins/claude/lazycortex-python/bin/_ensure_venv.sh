@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Shared venv resolver for chk / tst.
+# Shared venv resolver for chk / tst / prf.
 #
 # Verifies the project venv and activates it; configures it (creates / updates) only
 # when it is missing or unusable and installing is allowed. The configure logic, the

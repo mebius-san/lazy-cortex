@@ -1,6 +1,6 @@
 ---
 chapter_type: troubleshooting
-summary: Common failures when installing lazycortex-html and checking markup with chk-html and check-style — symptoms, likely causes, fixes.
+summary: "Common failures when installing lazycortex-html and checking markup with chk-html and check-style — symptoms, likely causes, fixes."
 diagram_spec:
   - anchor: "Symptoms during install"
     request: "Decision tree routing by observed symptom during /lazy-html.install: split on the symptom (exit 2 on repo root, missing rules file, failed copy, PATH warning, write-protected template, djLint via uvx or missing, no tier entries, expert failed, project.toml manual edit). Each leaf names the troubleshooting entry that solves it."
@@ -11,7 +11,7 @@ diagram_spec:
 source_skills:
   - lazy-html.check-style
   - lazy-html.install
-last_regen: 2026-12-10
+last_regen: 2026-12-25
 source_sha: 792caa2ac9d2cbfb2f2538660f237811a479bfaa
 surface_sha: d317fbc276816447a86ba985d775d78791a137b2d62f847b728fb9d10b727025
 ---

@@ -138,7 +138,7 @@ from spec_keys import (  # noqa: E402  # pylint: disable=import-error,wrong-impo
     Gate,
     JobMarker,
     LevelDoc,
-    PluginErrorCause,
+    PluginErrorCause, PluginIncident,
     ReleaseKey,
     ReleasePlanKey,
     ReviewResultValue,
@@ -251,24 +251,6 @@ _RECHECK_ERROR = "error"
 _RECHECK_EXIT_FAILED = 2
 # The dispatch answers the `recheck-state` verb exits 0 on: a queued recheck, or one the note has no use for.
 _RECHECK_ACCEPTED = frozenset({ TickAction.DISPATCHED, TickAction.NOOP })
-# Prefix of the error-ledger incident key a failed release-owner, release-member or materialized-asset wake opens,
-# followed by the woken note's path
-_WAKE_INCIDENT_PREFIX = "spec-wake:"
-
-# The prefix of the incident a search for needed assets that could not be queued is reported under
-_REQUIRES_INCIDENT_PREFIX = "spec-requires-dispatch:"
-# The prefix of the incident a failed lookup of the products waiting for an asset is reported under
-_WAITING_INCIDENT_PREFIX = "spec-waiting-owners:"
-# Prefix of the error-ledger incident key a failed lookup of the changes waiting for a target opens, followed by the
-# target's folder path; kept apart from the release-start wake's key on the same folder
-_CASCADE_LOOKUP_INCIDENT_PREFIX = "spec-cascade-lookup:"
-# Prefix of the error-ledger incident key a queued job that could not be cancelled opens, followed by the job's
-# `<expert>/<job_id>`
-_CANCEL_INCIDENT_PREFIX = "spec-job-cancel:"
-# Prefix of the error-ledger incident key a cancel-failure incident's job whose state could not be read opens,
-# followed by the job's `<expert>/<job_id>`; kept apart from the cancel prefix so the sweep never takes it for one
-_JOB_STATE_INCIDENT_PREFIX = "spec-job-state:"
-
 # The raised wakes a tick with no trigger of its own redeems against the asset's current state
 _REDEEMED_WAKES = frozenset({ JobMarker.JOB_DONE, JobMarker.DECLINED, JobMarker.TICK_PENDING })
 # The raised wakes any dispatch of the asset consumes, whichever trigger won, since none waits for a trigger of its
@@ -1951,7 +1933,7 @@ def wake_release_members(repo_root: Path, members: list[Path], *, today: str | N
 
   # one wake per member, each with its own incident, so one broken member never strands the rest
   for member in members:
-    incident = f"{_WAKE_INCIDENT_PREFIX}{_to_rel_path(repo_root, member)}"
+    incident = f"{PluginIncident.WAKE}{_to_rel_path(repo_root, member)}"
     try:
       coordinator_dispatch(member, {}, today = today, release_member = True)
     # waiver: best-effort boundary — the release's own commit has landed, so a failed wake is reported, not raised
@@ -1993,7 +1975,7 @@ def wake_materialized_assets(repo_root: Path, notes: list[Path], *, today: str |
 
   # one wake per note, each with its own incident, so one broken asset never strands the rest
   for note in notes:
-    incident = f"{_WAKE_INCIDENT_PREFIX}{_to_rel_path(repo_root, note)}"
+    incident = f"{PluginIncident.WAKE}{_to_rel_path(repo_root, note)}"
     try:
       coordinator_dispatch(note, {}, today = today, asset_materialized = True)
     # waiver: best-effort boundary — the materializing commit has landed, so a failed wake is reported, not raised
@@ -2178,7 +2160,7 @@ def _dispatch_owner_wake(repo_root: Path,
   """
   # the upward hop itself: a published release names no asset, an approval carries the asset's folder relative to
   # the owner's root; one incident per level note folds every failed wake of that owner
-  incident = f"{_WAKE_INCIDENT_PREFIX}{_to_rel_path(repo_root, level_note)}"
+  incident = f"{PluginIncident.WAKE}{_to_rel_path(repo_root, level_note)}"
   try:
     dispatch(level_note, target_dir, today)
   # waiver: best-effort boundary — the change that raised the wake has landed, so a failed wake is reported, not
@@ -2230,7 +2212,7 @@ def _queue_requires_search(repo_root: Path, note: Path) -> None:
     repo_root: The repository root the product records resolve under.
     note: The asset's status note.
   """
-  incident = f"{_REQUIRES_INCIDENT_PREFIX}{_to_rel_path(repo_root, note)}"
+  incident = f"{PluginIncident.REQUIRES_DISPATCH}{_to_rel_path(repo_root, note)}"
   try:
     requires_dispatch.dispatch(repo_root, note)
   # waiver: best-effort boundary — the approval has landed, so a search that cannot be queued is reported, not raised
@@ -2249,6 +2231,7 @@ def _wake_waiting_owners(repo_root: Path, notes: list[Path], *, today: str | Non
 
   Notes:
     - A failed lookup or wake is reported as a warning to the core error ledger and never raised.
+    - A failed lookup is one incident per asset, closed by the next lookup that covers that asset.
 
   Args:
     repo_root: The repository root the product records resolve under.
@@ -2264,26 +2247,26 @@ def _wake_waiting_owners(repo_root: Path, notes: list[Path], *, today: str | Non
   # failure to tell one never stops the others and never undoes the change.
 
   # an asset still in play goes on being awaited
-  settled = [ note for note in notes if note.is_file() and any(
-      flip_gate.is_true(flip_gate.parse_frontmatter(spec_paths.read_text(note))[0], gate)
-      for gate in ( Gate.RELEASED, Gate.SPEC_CANCELLED )) ]
+  settled = [ note for note in notes if is_closed(note) ]
 
   # guard: nobody is told about assets that are all still in play
   if not settled:
     return
 
-  # who waits; a lookup that fails is one incident per asset, closed by the next lookup that goes through
-  incident = f"{_WAITING_INCIDENT_PREFIX}{_to_rel_path(repo_root, settled[0])}"
+  # who waits; a lookup that fails is one incident per asset, closed by the next lookup that covers the asset
+  incidents = [ f"{PluginIncident.WAITING_OWNERS}{_to_rel_path(repo_root, note)}" for note in settled ]
   try:
     registry = resolve_product.read_runtime_products(repo_root)
     owners = [ _resolve_product_note_path(repo_root, registry[key])
                for key in release_delta.find_all_waiting_owners(repo_root, settled, products = registry) ]
   # waiver: best-effort boundary — the change has landed, so a failed lookup is reported, not raised
   except Exception as error:
-    error_report.report_marked_warning(repo_root, cause = PluginErrorCause.RELEASE_OWNER_WAKE_FAILED,
-                                       incident = incident, detail = f"{error}")
+    for incident in incidents:
+      error_report.report_marked_warning(repo_root, cause = PluginErrorCause.RELEASE_OWNER_WAKE_FAILED,
+                                         incident = incident, detail = f"{error}")
     return
-  error_report.resolve_marked(repo_root, incident)
+  for incident in incidents:
+    error_report.resolve_marked(repo_root, incident)
 
   # one wake per waiting product, each with its own incident
   for owner_note in owners:
@@ -2306,6 +2289,110 @@ def wake_waiting_owners(repo_root: Path, released: list[Path], *, today: str | N
     today: Optional ISO date forwarded into the level notes' own `# History` lines.
   """
   _wake_waiting_owners(repo_root, released, today = today)
+
+
+def report_failed_wakes(repo_root: Path, notes: list[Path], *, cause: str, detail: str) -> None:
+  """
+  Report notes whose coordinators could not be woken, one incident per note.
+
+  Guarantees:
+    - Never raises, so a flow reports a failed wake after its own commit without changing its outcome.
+    - Each note gets an incident of its own in the `PluginIncident.WAKE` family, which a later successful wake of
+      that note, or a coordinator job put in place for it, closes.
+
+  Args:
+    repo_root: The repository root the notes live under.
+    notes: The notes whose coordinators were to be woken.
+    cause: The `PluginErrorCause` the wakes failed under.
+    detail: One line saying why they failed.
+  """
+
+  # Contract:
+  # The call NEVER raises. Each note gets an incident of its own in the `PluginIncident.WAKE` family, which a later
+  # successful wake of that note, or a coordinator job put in place for it, closes.
+
+  # the family every wake reports under, so the next job queued for a note closes the note's incident
+  for note in notes:
+    error_report.report_marked_warning(
+        repo_root, cause = cause, detail = detail,
+        incident = f"{PluginIncident.WAKE}{_to_rel_path(repo_root, note)}",
+    )
+
+
+def retry_failed_wake(repo_root: Path, incident: str) -> None:
+  """
+  Tell again whom a landed change has to wake, for an incident a failed lookup or a failed wake opened.
+
+  Guarantees:
+    - A lookup that goes through wakes whoever it finds and closes the incident, and so does a wake of a released or
+      cancelled asset; one that fails again leaves the incident open.
+
+  Args:
+    repo_root: The repository root.
+    incident: An open incident of the `WAKE`, `PUBLISH_OWNER_WAKE`, `RELEASE_LOOKUP`, `WAITING_OWNERS` or
+      `CASCADE_LOOKUP` family; a `WAKE` of an asset still in play is left to the asset's own next wake.
+
+  Raises:
+    spec_paths.VaultRootError: When the spec content root cannot be resolved.
+  """
+
+  # Contract:
+  # A lookup that goes through wakes whoever it finds and closes the incident, and so does a wake of a released or
+  # cancelled asset; one that fails again leaves the incident open.
+
+  # the incident names its family and the place that was looked up
+  family, _, subject = incident.partition(":")
+  place = repo_root / subject
+
+  # a released or cancelled asset has no wake of its own coming, so the one it is owed is raised here, the way its
+  # release raises it; the call closes the incident itself, a release's own note included, which is owed none
+  if f"{family}:" == PluginIncident.WAKE:
+    if is_closed(place):
+      wake_release_members(repo_root, [ place ], today = None)
+    return
+
+  # a target's waiting changes are looked up by its folder; the call closes the incident itself
+  if f"{family}:" == PluginIncident.CASCADE_LOOKUP:
+    _wake_waiting_changes(repo_root, place, today = None)
+    return
+
+  # the same holds for the open release an asset's change concerns, told whether or not it still lists the asset,
+  # since the change may be the very one that took the asset out
+  if f"{family}:" == PluginIncident.RELEASE_LOOKUP:
+    key, _owner_note = _resolve_release_hops(repo_root, place.parent)
+    _wake_open_release(repo_root, place, key = key, members_only = False, today = None)
+    return
+
+  # and for the products waiting for a released or cancelled asset
+  if f"{family}:" == PluginIncident.WAITING_OWNERS:
+    _wake_waiting_owners(repo_root, [ place ], today = None)
+    return
+
+  # the owner of a published release
+  try:
+    wake_release_owner_on_publish(repo_root, place, today = None)
+  # waiver: best-effort boundary — a lookup that still fails keeps its incident open, which is the report
+  except Exception as error:
+    sys.stderr.write(f"coordinator-dispatch: {incident}: still failing: {error}\n")
+    return
+  error_report.resolve_marked(repo_root, incident)
+
+
+def is_closed(note: Path) -> bool:
+  """
+  Tell whether an asset is released or cancelled.
+
+  Args:
+    note: The asset's status note.
+
+  Returns:
+    True when the note says so; False otherwise, and for a note that does not exist.
+  """
+  # guard: a note that is not there says nothing
+  if not note.is_file():
+    return False
+  values = flip_gate.parse_frontmatter(spec_paths.read_text(note))[0]
+  return any(flip_gate.is_true(values, gate) for gate in ( Gate.RELEASED, Gate.SPEC_CANCELLED ))
 
 
 def wake_asset_owner(repo_root: Path, asset_dir: Path, *, today: str | None) -> None:
@@ -2407,7 +2494,6 @@ def _is_release_member(repo_root: Path, release_note: Path, asset_note: Path) ->
 
 
 def _wake_open_release(repo_root: Path,
-                       asset_dir: Path,
                        asset_note: Path,
                        *,
                        key: str | None,
@@ -2417,12 +2503,11 @@ def _wake_open_release(repo_root: Path,
   Wake the open release of an asset's release owner with the `release-start` hop, best-effort.
 
   Notes:
-    - A failure is reported to the error ledger, one incident per note, and never raised; a successful wake closes
-      the release note's incident.
+    - A failed lookup of the release is one incident per asset, a failed wake one per release note; neither is
+      raised, and the next one that goes through closes its incident.
 
   Args:
     repo_root: The repository root the product records resolve under.
-    asset_dir: The asset folder.
     asset_note: The asset's status note.
     key: The key of the product the asset belongs to, resolved before the asset's own record was written; None
       for an asset outside any registered product, which no release carries.
@@ -2430,21 +2515,38 @@ def _wake_open_release(repo_root: Path,
       or not it does, for a change that moves the asset into or out of the release's delta.
     today: Optional ISO date forwarded into the release note's own `# History` line.
   """
-  # the open release of the asset's release owner, woken when it carries the asset or when the asset's change
-  # reaches the delta; best-effort, one incident per note
-  release_note = None
+  # the open release of the asset's release owner, when it carries the asset or when the asset's change reaches the
+  # delta; a lookup that fails is one incident per asset, closed by the asset's next lookup that goes through
+  lookup_incident = f"{PluginIncident.RELEASE_LOOKUP}{_to_rel_path(repo_root, asset_note)}"
   try:
     release_note = release_delta.find_open_release(repo_root, key) if key else None
-    if release_note is not None and (not members_only or _is_release_member(repo_root, release_note, asset_note)):
-      coordinator_dispatch(release_note, {}, today = today, release_start = True)
-      error_report.resolve_marked(repo_root, f"{_WAKE_INCIDENT_PREFIX}{_to_rel_path(repo_root, release_note)}")
-  # waiver: best-effort boundary — the asset's own change has landed, so a failed wake is reported, not raised
+    if release_note is not None and members_only and not _is_release_member(repo_root, release_note, asset_note):
+      release_note = None
+  # waiver: best-effort boundary — the asset's own change has landed, so a failed lookup is reported, not raised
   except Exception as error:
-    woken = _to_rel_path(repo_root, release_note) if release_note is not None else _to_rel_path(repo_root, asset_dir)
     error_report.report_marked_warning(
-        repo_root, cause = PluginErrorCause.RELEASE_START_WAKE_FAILED, incident = f"{_WAKE_INCIDENT_PREFIX}{woken}",
+        repo_root, cause = PluginErrorCause.RELEASE_START_WAKE_FAILED, incident = lookup_incident,
         detail = f"{CoordinatorTrigger.RELEASE_START}: {error}",
     )
+    return
+  error_report.resolve_marked(repo_root, lookup_incident)
+
+  # guard: no open release is concerned by the change
+  if release_note is None:
+    return
+
+  # the wake itself is one incident per release note
+  incident = f"{PluginIncident.WAKE}{_to_rel_path(repo_root, release_note)}"
+  try:
+    coordinator_dispatch(release_note, {}, today = today, release_start = True)
+  # waiver: best-effort boundary — the asset's own change has landed, so a failed wake is reported, not raised
+  except Exception as error:
+    error_report.report_marked_warning(
+        repo_root, cause = PluginErrorCause.RELEASE_START_WAKE_FAILED, incident = incident,
+        detail = f"{CoordinatorTrigger.RELEASE_START}: {error}",
+    )
+    return
+  error_report.resolve_marked(repo_root, incident)
 
 
 def _find_all_waiting_changes(repo_root: Path, target_dir: Path) -> list[tuple[Path, str]]:
@@ -2528,7 +2630,7 @@ def _wake_waiting_changes(repo_root: Path, target_dir: Path, *, today: str | Non
   # later. A failure to tell one change is noted and never stops the others or undoes the approval.
 
   # the changes waiting for this target; a catalog that cannot be read is noted against the target
-  target_incident = f"{_CASCADE_LOOKUP_INCIDENT_PREFIX}{_to_rel_path(repo_root, target_dir)}"
+  target_incident = f"{PluginIncident.CASCADE_LOOKUP}{_to_rel_path(repo_root, target_dir)}"
   try:
     waiting = _find_all_waiting_changes(repo_root, target_dir)
   # waiver: best-effort boundary — the target's own change has landed, so a failed lookup is reported, not raised
@@ -2542,7 +2644,7 @@ def _wake_waiting_changes(repo_root: Path, target_dir: Path, *, today: str | Non
 
   # one wake per change, each with its own incident, so one broken change never strands the rest
   for change_note, token in waiting:
-    incident = f"{_WAKE_INCIDENT_PREFIX}{_to_rel_path(repo_root, change_note)}"
+    incident = f"{PluginIncident.WAKE}{_to_rel_path(repo_root, change_note)}"
     try:
       coordinator_dispatch(change_note, {}, today = today, cascade_target = token)
     # waiver: best-effort boundary — the target's own change has landed, so a failed wake is reported, not raised
@@ -2601,7 +2703,7 @@ def _wake_on_accepted_verdict(repo_root: Path,
 
   # the open release of the asset's release owner, woken when it carries the asset and no crossing told it already
   if not release_woken:
-    _wake_open_release(repo_root, asset_dir, asset_note, key = key, today = today)
+    _wake_open_release(repo_root, asset_note, key = key, today = today)
 
   # a re-approved start document crosses no gate, so the owner hears of it here unless a crossing already told it
   if start_reapproved and not owner_woken:
@@ -2978,29 +3080,41 @@ def _cancel_incident(expert: str, job_id: str) -> str:
   Returns:
     The incident key, `spec-job-cancel:<expert>/<job_id>`.
   """
-  return f"{_CANCEL_INCIDENT_PREFIX}{expert}/{job_id}"
+  return f"{PluginIncident.JOB_CANCEL}{expert}/{job_id}"
 
 
-def _close_settled_cancel_incidents(repo_root: Path) -> None:
+def close_settled_cancel_incidents(repo_root: Path) -> None:
   """
   Close every remembered cancel-failure incident whose job has ended or whose bundle is gone.
 
   A job still queued or running keeps its incident open until a later call settles it.
 
-  Notes:
+  Guarantees:
     - Never raises: an incident whose job state cannot be read stays open and is named on stderr, and the
       remaining incidents are still handled.
+
+  Notes:
     - An unreadable job state is also reported to the error ledger as a warning under the cause
       `CANCELLED_JOB_STATE_UNREADABLE`, one incident per job, remembered as open. A later call that reads that
-      job's state closes that skip incident.
+      job's state closes that incident, whether or not the job's cancel incident is still open.
 
   Args:
     repo_root: The repository root holding the job queue and the remembered incidents.
   """
-  for incident in error_report.find_all_open_incidents(repo_root, _CANCEL_INCIDENT_PREFIX):
-    job = incident[len(_CANCEL_INCIDENT_PREFIX):]
+
+  # Contract:
+  # The call NEVER raises: an incident whose job state cannot be read stays open and is named on stderr, and the
+  # remaining incidents are still handled.
+
+  # the jobs either family names: a cancel failure closed by another path must not strand the unread state beside it
+  jobs = {
+      incident[len(family):] for family in ( PluginIncident.JOB_CANCEL, PluginIncident.JOB_STATE )
+      for incident in error_report.find_all_open_incidents(repo_root, family)
+  }
+  for job in sorted(jobs):
+    incident = f"{PluginIncident.JOB_CANCEL}{job}"
     expert, _, job_id = job.rpartition("/")
-    state_incident = f"{_JOB_STATE_INCIDENT_PREFIX}{job}"
+    state_incident = f"{PluginIncident.JOB_STATE}{job}"
 
     # guard: a job that reached a terminal marker no longer waits to be cancelled, and one whose bundle is gone
     # never will; a job whose state cannot be read is unknown, so its matter stays open for a later call and the
@@ -3213,6 +3327,8 @@ def coordinator_dispatch(asset_note: Path,  # pylint: disable=too-many-branches
       answers `noop`; on a change busy with a job it is kept as a declined wake and redeemed once that job finishes.
 
   Notes:
+    - A call that puts a coordinator job in place for the note closes the incident an earlier failed wake of the
+      note opened.
     - A raise here does not lose the wake it carried: a non-zero exit from this CLI invocation is caught by
       `dispatch_git`'s command shape, which records the item and retries it, ahead of any fresh item, on the next
       tick — self-healing until the exception stops recurring, or the item's sha becomes unreachable, in which
@@ -3365,7 +3481,7 @@ def coordinator_dispatch(asset_note: Path,  # pylint: disable=too-many-branches
   repo_root = flip_gate.repo_root(asset_dir)
 
   # a cancel an earlier tick could not make stops being an open matter once its job has ended or is gone
-  _close_settled_cancel_incidents(repo_root)
+  close_settled_cancel_incidents(repo_root)
 
   # a manual wake (lazy-spec.drive's path-only item) carries neither `sha` nor `author_email` —
   # derive both from the newest commit touching the path, so the operator-author check, the
@@ -3929,7 +4045,7 @@ def coordinator_dispatch(asset_note: Path,  # pylint: disable=too-many-branches
     # a member's cancellation, or a crossing that moves the asset into or out of the delta, changes what the open
     # release builds, so that release is told too
     if member_cancel_crossed or delta_crossed:
-      _wake_open_release(repo_root, asset_dir, asset_note, key = hop_key, members_only = not delta_crossed,
+      _wake_open_release(repo_root, asset_note, key = hop_key, members_only = not delta_crossed,
                          today = today)
     return { TickAction.ACTION: TickAction.NOOP }
 
@@ -4228,6 +4344,9 @@ def coordinator_dispatch(asset_note: Path,  # pylint: disable=too-many-branches
     # remembered this spawns nothing
     error_report.resolve_marked(repo_root, _cancel_incident(expert, job_id))
 
+    # the job reads the note as it now stands, so a wake an earlier change could not deliver is owed no more
+    error_report.resolve_marked(repo_root, f"{PluginIncident.WAKE}{_to_rel_path(repo_root, asset_note)}")
+
     # the cursor moves so the handled item's commit never re-fires a later lookback — a retired
     # trigger counts as handled too
     _stamp_dispatch_cursor(repo_root, asset_note, item.get(_ITEM_SHA))
@@ -4244,7 +4363,7 @@ def coordinator_dispatch(asset_note: Path,  # pylint: disable=too-many-branches
     # a member's cancellation, or a crossing that moves the asset into or out of the delta, changes what the open
     # release builds, so that release is told too
     if member_cancel_crossed or delta_crossed:
-      _wake_open_release(repo_root, asset_dir, asset_note, key = hop_key, members_only = not delta_crossed,
+      _wake_open_release(repo_root, asset_note, key = hop_key, members_only = not delta_crossed,
                          today = today)
 
     # an accepted verdict wakes the open release carrying the asset, and the owner on a re-approved start

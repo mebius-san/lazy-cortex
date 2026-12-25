@@ -179,7 +179,8 @@ def classify_runs(commands: list[str], runs: list[BashRun], granted: list[str]) 
     - A command the session never ran verbatim is `not-run`.
     - A command whose output names a refused location outside the write allowlist is `denied`, with those
       locations, whatever its exit status.
-    - Otherwise a command the tool reported as failed is `fail`, and any other is `pass`.
+    - Otherwise a command the tool reported as failed, or whose end the session did not see, is `fail`, and any
+      other is `pass`.
     - When the session ran a command more than once, its last run decides.
 
   Args:
@@ -194,8 +195,8 @@ def classify_runs(commands: list[str], runs: list[BashRun], granted: list[str]) 
 
   # Contract:
   # A command never run verbatim is `not-run`; one whose output names a refused location outside
-  # the allowlist is `denied` whatever its exit; else a failed run is `fail` and any other `pass`;
-  # the last run of a repeated command decides.
+  # the allowlist is `denied` whatever its exit; else a run that failed, or whose end the session did
+  # not see, is `fail` and any other `pass`; the last run of a repeated command decides.
 
   # the last run of each command line decides its verdict
   last = { run.command.strip(): run for run in runs }
@@ -211,7 +212,7 @@ def classify_runs(commands: list[str], runs: list[BashRun], granted: list[str]) 
       status = CheckStatus.NOT_RUN
     elif denied:
       status = CheckStatus.DENIED
-    elif run.is_error:
+    elif run.is_error or not run.is_finished:
       status = CheckStatus.FAIL
     else:
       status = CheckStatus.PASS

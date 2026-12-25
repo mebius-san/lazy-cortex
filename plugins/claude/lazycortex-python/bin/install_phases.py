@@ -361,9 +361,10 @@ class Phase1MirrorRules(BaseInstallPhase):
 # ----------------------------------------------------------------------------------------
 class Phase2Wrappers(BaseInstallPhase):
   """
-  Install phase that writes byte-for-byte copies of the `cfg-py`, `chk-py` and `tst-py` wrapper scripts, the
-  `cortex/lazy_python_locator.py` they and the shim locate the plugin through, and the `mypy/protected_access.py`
-  plugin shim into the consumer's `cli/` directory and ensures `.venv` is listed in the consumer's `.gitignore`.
+  Install phase that writes byte-for-byte copies of the `cfg-py`, `chk-py`, `tst-py` and `prf-py` wrapper scripts,
+  the `cortex/lazy_python_locator.py` they and the shim locate the plugin through, and the
+  `mypy/protected_access.py` plugin shim into the consumer's `cli/` directory and ensures `.venv` is listed in the
+  consumer's `.gitignore`.
 
   Guarantees:
     - Leaves a `.gitignore` with a `.venv` or `/.venv` line byte-for-byte untouched; a directory-only `.venv/` or
@@ -390,6 +391,7 @@ class Phase2Wrappers(BaseInstallPhase):
     ("templates/cfg-wrapper.sh", "cfg-py"),
     ("templates/chk-wrapper.sh", "chk-py"),
     ("templates/tst-wrapper.sh", "tst-py"),
+    ("templates/prf-wrapper.sh", "prf-py"),
     ("templates/mypy-protected-access-shim.py", "mypy/protected_access.py"),
     ("bin/python_locator.py", "cortex/lazy_python_locator.py"),
   )
@@ -418,8 +420,8 @@ class Phase2Wrappers(BaseInstallPhase):
 
   def run(self) -> int:
     """
-    Write the `cfg-py`, `chk-py` and `tst-py` wrappers, the plugin locator and the `mypy/protected_access.py` shim
-    to the consumer's `cli/` directory and update `.gitignore`.
+    Write the `cfg-py`, `chk-py`, `tst-py` and `prf-py` wrappers, the plugin locator and the
+    `mypy/protected_access.py` shim to the consumer's `cli/` directory and update `.gitignore`.
 
     Guarantees:
       - Leaves a `.gitignore` with a `.venv` or `/.venv` line byte-for-byte untouched; a `.venv/` or `/.venv/` line
@@ -542,7 +544,7 @@ class Phase2Wrappers(BaseInstallPhase):
 # ----------------------------------------------------------------------------------------
 class HomeWrappersPhase(BaseInstallPhase):
   """
-  Install phase that writes `cfg-py`, `chk-py` and `tst-py` into `$HOME/.local/bin`.
+  Install phase that writes `cfg-py`, `chk-py`, `tst-py` and `prf-py` into `$HOME/.local/bin`.
 
   These are the only files this plugin ever marks executable: they live outside every
   vault, so no mode-blind git client can strip the bit, and they find the repo's own
@@ -566,6 +568,7 @@ class HomeWrappersPhase(BaseInstallPhase):
     ("cfg-home-wrapper.sh", "cfg-py"),
     ("chk-home-wrapper.sh", "chk-py"),
     ("tst-home-wrapper.sh", "tst-py"),
+    ("prf-home-wrapper.sh", "prf-py"),
   )
 
 

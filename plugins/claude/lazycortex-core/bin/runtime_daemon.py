@@ -27,7 +27,7 @@ from pathlib import Path
 from lazy_settings import load_section  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 # pylint: disable-next=import-error
-from plugin_locator import find_git_common_dir, installed_plugin_root, query_repo_root
+from plugin_locator import find_checkout_toplevel, find_git_common_dir, installed_plugin_root, query_repo_root
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 import error_ledger  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
@@ -40,6 +40,10 @@ import daemon_registry  # pylint: disable=import-error
 import metrics  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 import expert_runtime  # pylint: disable=import-error
+# waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
+import incident_closers  # pylint: disable=import-error
+# waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
+import routine_state_cleanup  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 import runtime_gc  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
@@ -63,9 +67,10 @@ import rate_limit_flag  # pylint: disable=import-error
 from rate_limit_flag import is_date  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 from constants import (  # pylint: disable=import-error
-  PUMP_ROUTINE, DaemonKey, EnvVar, GitConfigKey, HaltKey, HaltReason, IncidentActor, IncidentKey, IncidentKind,
-  IncidentPhase, IncidentResolution, IncidentSeverity, IncidentState, InboxGuardKey, JobConfigKey, PluginFile,
-  RoutineKey, RoutineType, RuntimeFile, SettingsFile, SettingsKey, StateKey, TickResultKey,
+  PUMP_ROUTINE, DaemonKey, DiscardedCommitKey, EnvVar, GitConfigKey, HaltKey, HaltReason, IncidentActor,
+  IncidentKey, IncidentKind, IncidentPhase, IncidentResolution, IncidentSeverity, IncidentState, InboxGuardKey,
+  JobConfigKey, PluginFile, RoutineKey, RoutineType, RuntimeFile, SettingsFile, SettingsKey, StateKey,
+  TickResultKey,
 )
 
 from typing import TYPE_CHECKING
@@ -234,8 +239,8 @@ class GitPullDivergedError(RuntimeError):
   Raised when the daemon's pre-iteration git sync detects divergent histories.
 
   Signals that local `HEAD` and `origin/<branch>` share a common ancestor that is neither side, meaning
-  both ends carry commits the other does not. The daemon's branch is contractually exclusive to the
-  daemon, so divergence is treated as unsafe-to-resolve and requires human intervention.
+  both ends carry commits the other does not, in a repository whose daemon pulls but never pushes. Such
+  a daemon has no publish that would replay the local commits, so they are the operator's to place.
   """
 
 
@@ -251,12 +256,13 @@ class GitPushFailedError(RuntimeError):
 
 class GitRebaseNotStartedError(RuntimeError):
   """
-  Raised when the daemon's post-iteration publish cannot even start replaying its commits onto origin.
+  Raised when the unpublished commits can be neither replayed onto origin nor discarded.
 
-  Signals that git refused the rebase before any rebase began — for example an untracked file in the
-  daemon's checkout sits where an operator commit must land. Nothing was replayed, so nothing is
-  discarded: the daemon's commits stay local and the daemon halts until an operator clears the cause.
-  The message carries git's own error output.
+  Signals that the replay did not start, stopped for a reason other than a content conflict, or met a
+  conflict whose discard could not be journalled — for example an untracked file in the daemon's checkout
+  sits where a commit must land, or another rebase is already underway. The commits stay local and the
+  daemon halts until an operator clears the cause. The message names the cause, with git's own error
+  output when git reported one.
   """
 
 
@@ -1021,7 +1027,7 @@ def _halt_daemon(
   Writes a `daemon_halted` block into `state.json` when one is not already present, so an earlier
   halt with more specific attribution (e.g. expert + job_id) is kept, and logs the trigger detail
   to the runtime log so the operator running `/lazy-runtime.recover` can correlate the halt with a
-  routine result entry.
+  routine result entry. A log that cannot be written is reported on stderr and the halt is still recorded.
 
   Args:
     repo_root: Absolute path to the repository the daemon is driving.
@@ -1030,10 +1036,14 @@ def _halt_daemon(
     triggered_by: Routine or internal step that surfaced the halt condition.
     detail: Human-readable description routed into the routine log entry.
   """
-  _log_routine_result(repo_root, {
-    TickResultKey.NAME: triggered_by, TickResultKey.EXIT: -1, TickResultKey.DURATION_SEC: 0.0,
-    TickResultKey.ERROR: f"{reason}: {detail}",
-  })
+  # a journal that cannot be written never keeps the halt itself from being recorded
+  try:
+    _log_routine_result(repo_root, {
+      TickResultKey.NAME: triggered_by, TickResultKey.EXIT: -1, TickResultKey.DURATION_SEC: 0.0,
+      TickResultKey.ERROR: f"{reason}: {detail}",
+    })
+  except OSError as e:
+    sys.stderr.write(f"runtime daemon: halt {reason} not journalled: {e}\n")
 
   # guard: keep the earlier, more-specific halt attribution
   if StateKey.DAEMON_HALTED in state:
@@ -1526,6 +1536,10 @@ def run_iteration(repo_root: Path, *, push: bool = True, only: str | None = None
       through and the `cleanup_failed` incident after a cleanup that came through. It also closes, as
       `unregistered`, every waiting `routine:<name>` incident whose routine is no longer in the registry, an
       operator-escalated one included; a routine still registered, even with a broken entry, keeps its incident.
+    - When unpublished commits conflict with origin, all of them are discarded, whoever authored them. Before
+      that the day's runtime journal gets a record with the hash of the discarded tip, every discarded commit
+      with its author and subject, and the `git branch` command that restores them; when the record cannot be
+      written, nothing is discarded and the daemon halts.
 
   Notes:
     - A `routine_error` incident's `detail` keeps the end of the routine's failure text.
@@ -1538,6 +1552,11 @@ def run_iteration(repo_root: Path, *, push: bool = True, only: str | None = None
     - The pre-iteration git sync is itself skipped while halted on `uncommitted_changes` — its
       base-branch checkout would otherwise silently move a `workspace: branch` job's checkout
       (and any WIP left on it) back to base before the operator ever triages the halt.
+    - Commits an earlier pass left unpublished are replayed onto origin's new tip at the start of a pass that
+      publishes; a conflict discards them. When a halt stands at that moment, on a manual tick, over an
+      uncommitted change to a tracked file, or while a forbidden commit may be among them, they stay as they are
+      and the pass publishes nothing. A pass that skips the sync over an `uncommitted_changes` halt, or that finds
+      no divergence at its start, still runs its closing publish.
     - Routines flagged `ignore_halt: true` (typically the autonomous doctor) run even while the
       system is stuck so they can triage and fix the halt condition — including, per the point
       above, while the pre-iteration git sync is being skipped.
@@ -1646,7 +1665,8 @@ def run_iteration(repo_root: Path, *, push: bool = True, only: str | None = None
   registry.pop(SettingsKey.VERSION, None)
 
   # every registered routine, a broken entry included, keeps its incidents; the hourly cleanup closes the rest
-  registered = set(registry)
+  entries = dict(registry)
+  registered = set(entries)
 
   # a malformed entry is filtered out before any scheduling decision reads it, and halts the daemon;
   # re-read the halt from the mutated state so this iteration's stuck-system filter sees it
@@ -1711,6 +1731,18 @@ def run_iteration(repo_root: Path, *, push: bool = True, only: str | None = None
 
       # a routine that left the registry never ticks again, so its incidents are closed here
       _close_unregistered_routines(repo_root, registered)
+
+      # so do the incidents of everything else that is gone: an expert, a queue folder, the checkout's old name
+      incident_closers.close_gone_subjects(
+        repo_root, registered, load_section(repo_root / SettingsFile.REL, SettingsKey.EXPERTS),
+      )
+
+      # an incident of the daemon another process recorded is seen once the open set is read anew
+      _OPEN_DAEMON_CAUSES.pop(repo_root, None)
+
+      # its scheduling state goes too, but not while a halt stands: the settings may be the thing being repaired
+      if halt is None:
+        routine_state_cleanup.drop_unregistered(repo_root, entries)
       _maybe_prune_errors(repo_root)
     # waiver: the cleanup's own boundary catches every failure type on purpose — it reads operator
     # settings and old files, and none of their faults is a reason to skip the routines
@@ -1727,12 +1759,31 @@ def run_iteration(repo_root: Path, *, push: bool = True, only: str | None = None
   # what is there. Every OTHER halt reason still runs `_git_pre` normally — the tree is
   # presumed clean for them. (Isolated jobs never touch this checkout since the worktree
   # conversion, so a job branch being checked out here is no longer a case that exists.)
+
+  # Contract:
+  # When unpublished commits conflict with origin, all of them are discarded, whoever authored them.
+  # Before that the day's runtime journal gets a record with the hash of the discarded tip, every
+  # discarded commit with its author and subject, and the `git branch` command that restores them;
+  # when the record cannot be written, nothing is discarded and the daemon halts.
+
+  # a pass publishes unless its caller defers the push or its unpublished commits have to stay where they are
+  publishing = push
   if not (halt and halt.get(HaltKey.REASON) == HaltReason.UNCOMMITTED_CHANGES):
     try:
-      _git_pre(repo_root, daemon.get(DaemonKey.GIT))
+      # commits an earlier pass left unpublished move onto origin's new tip; while they may not be moved the pass
+      # works on them as they stand and publishes nothing, so no conflict can discard them
+      if _git_pre(repo_root, daemon.get(DaemonKey.GIT)) and not _replay_unpublished(
+        repo_root, daemon[DaemonKey.GIT], allowed = push and halt is None,
+      ):
+        publishing = False
+        halt = _adopt_raised_halt(repo_root, state)
     except GitPullDivergedError as e:
       # waiver: daemon error/trigger token, not an internal key
       _halt_daemon(repo_root, state, HaltReason.GIT_PULL_DIVERGED, "_git_pre", str(e))
+      return
+    except GitRebaseNotStartedError as e:
+      # waiver: daemon error/trigger token, not an internal key
+      _halt_daemon(repo_root, state, HaltReason.GIT_REBASE_NOT_STARTED, "_git_pre", str(e))
       return
     except Exception as e:
       _log_routine_result(repo_root, {
@@ -1772,7 +1823,9 @@ def run_iteration(repo_root: Path, *, push: bool = True, only: str | None = None
   # proves the routine left it clean. Only the routines wait: the runtime's own git
   # synchronization at the start of a cycle — repairing the index, switching to the base branch,
   # fetching and fast-forwarding — runs before the tree is looked at and does not depend on it,
-  # except while the runtime is already halted over uncommitted changes.
+  # except while the runtime is already halted over uncommitted changes. One step of it does look:
+  # the runtime's own unpublished commits are replayed onto the remote's tip only while no tracked
+  # file carries an uncommitted change, and otherwise wait for a later cycle.
 
   # pre-iteration tree check — daemon does NOT run routines while the working tree has uncommitted
   # changes; the operator may be mid-edit, or another process (a manual git op, a hand-run consumer
@@ -1926,16 +1979,17 @@ def run_iteration(repo_root: Path, *, push: bool = True, only: str | None = None
     # push conflict discards only its own commits and never this one's; the tail push below still
     # covers commits that land between routines (an asynchronous job of the pump, for one). The
     # publish sits after the dirty-tree check above on purpose: a halted iteration never pushes.
-    if push and head_before is not None and _read_head_sha(repo_root) != head_before:
+    if publishing and head_before is not None and _read_head_sha(repo_root) != head_before:
       if _publish_tick(repo_root, state, daemon.get(DaemonKey.GIT)):
         halted_this_iter = True
         break
 
   # a halted iteration leaves the tree alone rather than pushing partial work; a manual tick
-  # (push=False) never publishes — commits stay local until the operator says otherwise; nor does any
-  # pass while a barred job's commit waits for the operator
+  # (push=False) never publishes — commits stay local until the operator says otherwise; nor does a pass
+  # that could not move the unpublished commits onto origin's tip, nor any pass while a barred job's commit
+  # waits for the operator
   # waiver: daemon error/trigger token, not an internal key
-  if not halted_this_iter and push and not _is_publish_held(repo_root, None, triggered_by = "_git_post"):
+  if not halted_this_iter and publishing and not _is_publish_held(repo_root, None, triggered_by = "_git_post"):
     _publish_tick(repo_root, state, daemon.get(DaemonKey.GIT))
 
   # loop-detect — bound the cost of a buggy state machine that commits forever as the same bot;
@@ -2894,10 +2948,10 @@ def _open_daemon_causes(repo_root: Path) -> set[str]:
     repo_root: Repository root the daemon is driving.
 
   Returns:
-    The live set this process keeps current; read from the ledger on first use.
+    The live set this process keeps current; read from the ledger on first use after each hourly cleanup.
   """
-  # opt: the set is read once per process and kept current by every record and close made through this module;
-  # a close made elsewhere is caught by the journal check at settle time
+  # opt: the set is read once an hour and kept current by every record and close made through this module;
+  # a record made elsewhere is picked up by the next read, a close by the journal check at settle time
   if repo_root not in _OPEN_DAEMON_CAUSES:
     prefix = _daemon_incident_key(repo_root, "")
     _OPEN_DAEMON_CAUSES[repo_root] = {
@@ -3595,23 +3649,26 @@ def _repair_lagging_index(repo_root: Path) -> None:
   })
 
 
-def _git_pre(repo_root: Path, git_cfg: dict | None) -> None:
+def _git_pre(repo_root: Path, git_cfg: dict | None) -> bool:
   """
   Perform the daemon's pre-iteration git synchronization.
 
   Checks out the operator's base branch without resetting it, then optionally fast-forwards from the
-  remote when settings request pull or pull/push. Divergent histories trigger an explicit halt path
-  rather than a silent merge or rebase. The remote-touching commands absorb a transient unreachable
-  remote through `_run_git_remote`; only a remote down for the whole backoff window reaches the
-  caller as a failure.
+  remote when settings request pull or pull/push. Divergent histories are reported to the caller when the
+  daemon publishes, and are an error when it does not. The remote-touching commands absorb a transient
+  unreachable remote; only a remote down for the whole backoff window reaches the caller as a failure.
 
   Args:
     repo_root: Absolute path to the repository the daemon is driving.
     git_cfg: Sub-section of `daemon.git` from `lazy.settings.json`, or `None` to disable sync.
 
+  Returns:
+    `True` when histories diverged and the unpublished local commits still have to move onto the remote's tip.
+    `False` when local needs nothing more.
+
   Raises:
-    GitPullDivergedError: When local `HEAD` and `origin/<base_branch>` have diverged — both sides carry
-      commits the other does not.
+    GitPullDivergedError: When local `HEAD` and `origin/<base_branch>` have diverged and the settings let the
+      daemon pull but not push.
     subprocess.CalledProcessError: When an underlying git invocation fails for any other reason.
   """
   # heal a sync-displaced index first — a resurrected pre-commit index would otherwise read
@@ -3627,7 +3684,7 @@ def _git_pre(repo_root: Path, git_cfg: dict | None) -> None:
 
   # guard: git sync disabled
   if not git_cfg:
-    return
+    return False
   base_branch = git_cfg[GitConfigKey.BASE_BRANCH]
 
   # move to the operator's base branch — plain checkout, never `-B`: the daemon rides the branch and
@@ -3640,31 +3697,110 @@ def _git_pre(repo_root: Path, git_cfg: dict | None) -> None:
 
   # guard: remote sync not requested
   if git_cfg.get(GitConfigKey.REMOTE_SYNC) not in ( "pull", "pull_push" ):
-    return
+    return False
   _run_git_remote(repo_root, [ "fetch", "origin", base_branch ])
   local = _run_git_capture(repo_root, [ "rev-parse", "HEAD" ])
   remote = _run_git_capture(repo_root, [ "rev-parse", f"origin/{base_branch}" ])
 
   # local and remote already in sync leave nothing to do
   if local == remote:
-    return
+    return False
   base = _run_git_capture(repo_root, [ "merge-base", "HEAD", f"origin/{base_branch}" ])
 
   # local is an ancestor of remote → fast-forward pull is safe (operator pushed ahead)
   if base == local:
     _run_git_remote(repo_root, [ "pull", "--ff-only", "origin", base_branch ])
     _repair_lagging_index(repo_root)
-    return
+    return False
 
   # remote is an ancestor of local — nothing to pull; the unpushed routine commits from a prior
   # tick are _git_post's to push
   if base == remote:
-    return
+    return False
 
-  # otherwise histories diverged
-  raise GitPullDivergedError(
-    f"local HEAD {local[:8]} and origin/{base_branch} {remote[:8]} have diverged"
-  )
+  # guard: histories diverged and this daemon never pushes, so no step of its own would publish a replay
+  # waiver: daemon error/trigger token, not an internal key
+  if git_cfg.get(GitConfigKey.REMOTE_SYNC) != "pull_push":
+    raise GitPullDivergedError(
+      f"local HEAD {local[:8]} and origin/{base_branch} {remote[:8]} have diverged"
+    )
+
+  # an earlier pass committed without publishing (the daemon restarted in between) and origin moved on;
+  # whether the commits may be moved now is the caller's to decide
+  return True
+
+
+def _replay_unpublished(repo_root: Path, git_cfg: dict, *, allowed: bool) -> bool:
+  """
+  Move the commits an earlier pass left unpublished onto origin's tip, when nothing forbids touching them.
+
+  Notes:
+    - A real conflict discards the commits exactly as a post-tick publish does (see `_replay_onto_origin`), and
+      local is then on origin's tip.
+
+  Args:
+    repo_root: Absolute path to the repository the daemon is driving.
+    git_cfg: Sub-section of `daemon.git` from `lazy.settings.json`.
+    allowed: Whether this pass may move or discard local commits at all.
+
+  Returns:
+    `True` when local no longer diverges from origin. `False` when the commits were left as they stand: the pass
+    may not touch them, a tracked file carries an uncommitted change, or a forbidden commit may be among them.
+
+  Raises:
+    GitRebaseNotStartedError: When the commits can be neither replayed nor discarded; they stay local.
+    subprocess.CalledProcessError: When an underlying git invocation fails for any other reason.
+  """
+
+  # Domain(runtime.git-safety):
+  # # When unpublished commits wait instead of being replayed
+  # Replaying the daemon's unpublished commits may end in discarding them, so at the start of a cycle
+  # it happens only when nobody else has a say in them. While a halt stands, an operator has been told
+  # that the commits are still there and may be deciding what to do with them. A cycle run by hand
+  # promises to leave its commits local. An uncommitted change to a tracked file is somebody's work in
+  # progress. A commit by a job that had no right to commit waits for the operator's verdict. In each
+  # of these cases the commits stay exactly where they are, the cycle goes on with them without
+  # publishing anything and without a halt of its own, and a later cycle replays them once the reason
+  # is gone. A tree nobody could read, or one with more uncommitted entries than the check lists, counts
+  # as holding such a change. An untracked file does not hold the replay: when it is in the way, git stops
+  # and the commits are kept.
+
+  # guard: a halt waits for the operator, or a manual tick runs, and neither may move a local commit
+  if not allowed:
+    return False
+
+  # guard: somebody is mid-edit on a tracked file, or the tree could not be read; the replay waits. Only an
+  # untracked entry is passed over: git stops at one that is in the way, and the commits are kept
+  # waiver: git CLI vocabulary, not a domain constant
+  if any(not line.startswith("??") for line in check_working_tree(repo_root) or []):
+    return False
+
+  # guard: a conflict discards local commits, so none is touched while a barred job's commit may be among them
+  # waiver: daemon error/trigger token, not an internal key
+  if _is_publish_held(repo_root, None, triggered_by = "_git_pre"):
+    return False
+
+  # replayed or discarded, local now stands on origin's tip; the replayed commits are _git_post's to push
+  # waiver: daemon error/trigger token, not an internal key
+  _replay_onto_origin(repo_root, git_cfg[GitConfigKey.BASE_BRANCH], triggered_by = "_git_pre")
+  return True
+
+
+def _adopt_raised_halt(repo_root: Path, state: dict) -> dict | None:
+  """
+  Bring a halt written to disk since the state was loaded into the in-memory state.
+
+  Args:
+    repo_root: Absolute path to the repository the daemon is driving.
+    state: In-memory copy of the daemon's persisted state; gains the halt block when one stands on disk.
+
+  Returns:
+    The halt block that stands now, or `None` when no halt stands.
+  """
+  # the judgement of a barred job's commit writes its halt straight to disk
+  if (halt := runtime_state.get_halted(repo_root)) is not None:
+    state[StateKey.DAEMON_HALTED] = halt
+  return state.get(StateKey.DAEMON_HALTED)
 
 
 def _run_post_push_hook(repo_root: Path, git_cfg: dict, branch: str, old_sha: str) -> None:
@@ -3737,8 +3873,8 @@ def _git_post(repo_root: Path, git_cfg: dict | None) -> None:
   Raises:
     GitPushFailedError: When every retry attempt fails to publish the routine commit to
       `origin/<branch>`.
-    GitRebaseNotStartedError: When git refuses to start the rebase onto origin, so no tick is discarded
-      and the daemon's commits stay local.
+    GitRebaseNotStartedError: When the unpublished commits can be neither replayed onto origin nor discarded;
+      they stay local.
     subprocess.CalledProcessError: When an underlying git invocation fails outside the rebase /
       push retry paths.
   """
@@ -3794,8 +3930,8 @@ def _publish_branch(repo_root: Path, git_cfg: dict, branch: str) -> bool:
 
   Raises:
     GitPushFailedError: When every attempt is exhausted without publishing.
-    GitRebaseNotStartedError: When git refuses to start the rebase onto origin; its message carries git's
-      stderr.
+    GitRebaseNotStartedError: When the unpublished commits can be neither replayed onto origin nor discarded;
+      its message names the cause.
     subprocess.CalledProcessError: When an underlying git invocation fails outside the retry paths
       (for example an unreachable remote, which is not retried here since re-fetching over a dead
       transport cannot help).
@@ -3834,52 +3970,10 @@ def _publish_branch(repo_root: Path, git_cfg: dict, branch: str) -> bool:
     if base == local:
       return True
 
-    # Domain(runtime.git-safety):
-    # # Operator conflict discards the daemon's own tick
-    # When publishing finds that an operator commit landed on the branch in the same window as
-    # the daemon's own commits, replaying the daemon's commits on top of the operator's is tried
-    # first and published if it goes cleanly. When the replay fails, the two causes are told apart
-    # by whether a replay is actually underway. If it started and stopped on content that both
-    # sides touched, that is a real conflict, and it is never resolved automatically: the daemon's
-    # whole tick is discarded, the branch is reset back to what the operator published, and every
-    # consequence that assumed the discarded commits had landed is unwound: the work items they
-    # consumed are marked unconsumed again, and any watch position they had advanced is wound back
-    # to the last point both sides agree on. Nothing about the discard touches the operator's own
-    # history — only the daemon's own untested rebase is thrown away — and the discarded work
-    # simply runs again on a later cycle against the now-current branch. If the replay could not
-    # even start, for example because an untracked file in the daemon's checkout sits where a file
-    # from the operator must land, nothing was replayed and so nothing is discarded or reset: the
-    # daemon's own commits stay local and unpublished, and the daemon halts, naming that the
-    # replay could not start together with git's own reason, until an operator clears the cause.
-
     # histories diverged within the tick (operator pushed a commit while the routine was running);
-    # try to rebase our local commits onto the new origin tip
-    try:
-      _run_git(repo_root, [ "rebase", f"origin/{branch}" ])
-    except subprocess.CalledProcessError as e:
-      # guard: git refused to start the rebase (e.g. an untracked file in the way) — nothing was
-      # replayed, so nothing is aborted, reset or discarded; the commits stay local and the caller halts
-      if not _query_rebase_in_progress(repo_root):
-        # waiver: stdlib decode-error mode, not a domain constant
-        stderr = (e.stderr or b"").decode(errors = "replace").strip()
-        raise GitRebaseNotStartedError(f"rebase onto origin/{branch} could not start: {stderr}") from e
-
-      # real conflict — the rebase stopped on content both sides touched; abort it, hard-reset to
-      # origin (discarding this tick's work) and log the discard. A git-watch routine rescans from its
-      # rewound cursor on the next tick; an interval routine retries at its next interval, its
-      # `last_run` having already advanced
-      _run_git(repo_root, [ "rebase", "--abort" ])
-      _run_git(repo_root, [ "reset", "--hard", f"origin/{branch}" ])
-
-      # the discarded commits carried consumed job results and moved git-watch cursors past what
-      # origin knows; both are wound back so the discarded work is landed again rather than lost
-      rolled = expert_runtime.rollback_unpushed_consumes(repo_root)
-      rewound = _rewind_git_watch_cursors(repo_root, base)
-      _log_routine_result(repo_root, {
-        TickResultKey.NAME: "_git_post", TickResultKey.EXIT: 0, TickResultKey.DURATION_SEC: 0.0,
-        TickResultKey.ERROR: "tick discarded: operator-conflict",
-        TickResultKey.NOTE: f"rolled back {len(rolled)} consume(s), rewound {len(rewound)} git-watch cursor(s)",
-      })
+    # a replay that conflicts discards the tick, which leaves nothing to push
+    # waiver: daemon error/trigger token, not an internal key
+    if not _replay_onto_origin(repo_root, branch, triggered_by = "_git_post"):
       return False
 
     # rebase clean — push the rebased commits
@@ -3902,6 +3996,152 @@ def _publish_branch(repo_root: Path, git_cfg: dict, branch: str) -> bool:
   )
 
 
+def _replay_onto_origin(repo_root: Path, branch: str, *, triggered_by: str) -> bool:
+  """
+  Move the unpublished local commits onto the fetched tip of origin, or discard them on a real conflict.
+
+  Notes:
+    - A discard takes every commit origin does not have, whoever authored it. The day's runtime journal first
+      gets the hash of the discarded tip, the list of discarded commits and the command that restores them.
+    - A discard hard-resets local to origin and un-marks the consumed jobs recorded since the last publish.
+    - Both a replay and a discard wind back every git-watch cursor that sat on a local commit, so its routine
+      scans again from the last commit both sides share and may see a replayed commit twice.
+    - Nothing is pushed.
+
+  Args:
+    repo_root: Absolute path to the repository the daemon is driving.
+    branch: Name of the branch whose histories diverged.
+    triggered_by: Name of the sync step the discard is journalled under.
+
+  Returns:
+    `True` when the local commits now sit on origin's tip; `False` when they were discarded because the rebase
+    stopped on a real content conflict with operator commits.
+
+  Raises:
+    GitRebaseNotStartedError: When the rebase onto origin does not start, stops without a content conflict, or
+      stops on a conflict whose discard cannot be journalled, or when another rebase is already underway in the
+      checkout. The message carries the cause; the local commits are back where they were.
+    subprocess.CalledProcessError: When git cannot answer about the histories or fails to undo a stopped rebase.
+  """
+
+  # Domain(runtime.git-safety):
+  # # Operator conflict discards the daemon's own tick
+  # An operator commit may land on the branch in the same window as the daemon's own unpublished
+  # commits. Publishing finds that, and so does the synchronization at the start of a cycle when the
+  # daemon restarted between committing and publishing; both resolve it the same way. Replaying the
+  # daemon's commits on top of the operator's is tried first, and they are published if it goes
+  # cleanly. A daemon set up only to receive commits never publishes, so there the divergence stops it
+  # until an operator places the local commits. When the replay fails, the two causes are told apart
+  # by whether the replay stopped on content that both sides touched. If it did, that is a real
+  # conflict, and it is never resolved automatically: the branch is reset back to what is
+  # published, and every consequence that assumed the discarded commits had landed is unwound: the
+  # work items they consumed are marked unconsumed again, and any watch position they had advanced
+  # is wound back to the last point both sides agree on. The discard takes every unpublished commit
+  # in the checkout, whoever made it, merges included, because the daemon cannot tell its own
+  # commits from others; an operator's work reaches that checkout by publishing, never by committing
+  # there. The commits are not lost: before the reset the runtime journal of the day records the hash
+  # of the discarded tip, the hash, author and subject of every discarded commit, and the command
+  # that puts them on a branch again. When that record cannot be written, nothing is discarded and
+  # the daemon halts. The published history is never touched, and the discarded work of the daemon
+  # runs again on a later cycle against the now-current branch. If the replay could not start, or
+  # stopped for any other reason, for example because an untracked file in the checkout sits where a
+  # commit must land or because git could not create a commit, it is undone and nothing is discarded:
+  # the commits stay local and unpublished, and the daemon halts with git's own reason until an
+  # operator clears the cause. A replay somebody else left unfinished in the checkout counts the same
+  # way and is never aborted. A replay that went through gives the commits new identities, so a watch
+  # position on one of them is wound back too: its routine may see such a commit twice, and never
+  # misses the operator's. A watch over another repository keeps its position: nothing moved there.
+
+  # guard: a rebase already underway is the operator's; taken for this one it would be aborted and reset away
+  if _query_rebase_in_progress(repo_root):
+    raise GitRebaseNotStartedError(f"rebase onto origin/{branch} could not start: another rebase is in progress")
+  base = _run_git_capture(repo_root, [ "merge-base", "HEAD", f"origin/{branch}" ])
+
+  # try to rebase our local commits onto the new origin tip; autostash stays off whatever the operator's git
+  # config says, because a stashed edit put back by the abort would be erased by the reset below
+  try:
+    _run_git(repo_root, [ "rebase", "--no-autostash", f"origin/{branch}" ])
+  except subprocess.CalledProcessError as e:
+    # waiver: stdlib decode-error mode, not a domain constant
+    stderr = (e.stderr or b"").decode(errors = "replace").strip()
+
+    # guard: git refused to start the rebase (e.g. an untracked file in the way) — nothing was
+    # replayed, so nothing is aborted, reset or discarded; the commits stay local and the caller halts
+    if not _query_rebase_in_progress(repo_root):
+      raise GitRebaseNotStartedError(f"rebase onto origin/{branch} could not start: {stderr}") from e
+
+    # only an unmerged path proves a content conflict; it is read before the abort clears it
+    unmerged = _run_git_capture(
+      # waiver: git CLI vocabulary and stdlib decode-error mode, not domain constants
+      repo_root, [ "ls-files", "-z", "--unmerged" ], errors = "surrogateescape", raw = True,
+    )
+    _run_git(repo_root, [ "rebase", "--abort" ])
+
+    # guard: the rebase stopped for another reason (an untracked file under a later commit, a commit git could
+    # not create) — the abort brought the commits back, and the caller halts
+    if not unmerged:
+      raise GitRebaseNotStartedError(
+        f"rebase onto origin/{branch} stopped without a content conflict: {stderr}"
+      ) from e
+
+    # real conflict — record what is about to go, then hard-reset to origin. A git-watch routine rescans
+    # from its rewound cursor on the next tick; an interval routine retries at its next interval, its
+    # `last_run` having already advanced
+    try:
+      _journal_discard(repo_root, branch, triggered_by = triggered_by)
+    except OSError as error:
+      raise GitRebaseNotStartedError(
+        f"rebase onto origin/{branch} hit a conflict, and the discard could not be journalled: {error}"
+      ) from error
+    _run_git(repo_root, [ "reset", "--hard", f"origin/{branch}" ])
+
+    # the discarded commits carried consumed job results and moved git-watch cursors past what
+    # origin knows; both are wound back so the discarded work is landed again rather than lost
+    rolled = expert_runtime.rollback_unpushed_consumes(repo_root)
+    rewound = _rewind_git_watch_cursors(repo_root, base, triggered_by = triggered_by)
+    _log_routine_result(repo_root, {
+      TickResultKey.NAME: triggered_by, TickResultKey.EXIT: 0, TickResultKey.DURATION_SEC: 0.0,
+      TickResultKey.ERROR: "tick discarded: operator-conflict",
+      TickResultKey.NOTE: f"rolled back {len(rolled)} consume(s), rewound {len(rewound)} git-watch cursor(s)",
+    })
+    return False
+
+  # the replay went through — the local commits now sit on origin's tip under new hashes, still unpublished;
+  # a cursor left on an old hash would make its routine skip the operator's commits
+  _rewind_git_watch_cursors(repo_root, base, triggered_by = triggered_by)
+  return True
+
+
+def _journal_discard(repo_root: Path, branch: str, *, triggered_by: str) -> None:
+  """
+  Record in the runtime journal the local commits a sync step is about to discard.
+
+  Args:
+    repo_root: Absolute path to the repository the daemon is driving.
+    branch: Name of the branch whose local commits origin does not have.
+    triggered_by: Name of the sync step the record is journalled under.
+
+  Raises:
+    OSError: When the journal cannot be written.
+    subprocess.CalledProcessError: When git cannot list the commits.
+  """
+  tip = _run_git_capture(repo_root, [ "rev-parse", "HEAD" ])
+
+  # hash, author and subject never hold a NUL, so it separates the fields of one commit line; signature lines the
+  # operator's git config may ask for would break that format
+  lines = _run_git_capture(
+    repo_root, [ "log", "--no-show-signature", "--format=%H%x00%an%x00%s", f"origin/{branch}..HEAD" ],
+  ).split("\n")
+  keys = ( DiscardedCommitKey.SHA, DiscardedCommitKey.AUTHOR, DiscardedCommitKey.SUBJECT )
+  _log_routine_result(repo_root, {
+    TickResultKey.NAME: triggered_by, TickResultKey.EXIT: 0, TickResultKey.DURATION_SEC: 0.0,
+    TickResultKey.NOTE: f"discarding {len(lines)} unpublished commit(s) over a conflict with origin/{branch}",
+    TickResultKey.DISCARDED_TIP: tip,
+    TickResultKey.DISCARDED_COMMITS: [ dict(zip(keys, line.split("\0"), strict = True)) for line in lines ],
+    TickResultKey.RESTORE_COMMAND: f"git branch discarded-{tip[:12]} {tip}",
+  })
+
+
 def _query_rebase_in_progress(repo_root: Path) -> bool:
   """
   Tell whether git holds an unfinished rebase in the daemon repository.
@@ -3921,24 +4161,27 @@ def _query_rebase_in_progress(repo_root: Path) -> bool:
   )
 
 
-def _rewind_git_watch_cursors(repo_root: Path, base: str) -> list[str]:
+def _rewind_git_watch_cursors(repo_root: Path, base: str, *, triggered_by: str) -> list[str]:
   """
   Rewind git-watch cursors that no longer point at an ancestor of the new `HEAD`.
 
-  Runs after a discarded tick has been hard-reset to origin. Every `git_watch.<name>.last_seen_sha`
-  entry in `state.json` that git confirms is no longer an ancestor of the new `HEAD` is rewound to
-  `base`, so the next scan replays exactly the range the discarded commits would have covered plus
-  whatever operator commits won the conflict. A cursor whose ancestry could not be determined is
+  Runs after the unpublished commits were replayed onto origin or discarded. Every
+  `git_watch.<name>.last_seen_sha` entry in `state.json` that git confirms is no longer an ancestor of
+  the new `HEAD` is rewound to `base`, so the next scan covers the operator's commits together with
+  whatever the local range covered. A cursor whose ancestry could not be determined is
   left untouched and its name is recorded in a runtime-log note.
 
   Notes:
+    - The cursor of a routine that watches another checkout through its `repo_dir` is never touched: it names a
+      commit of that checkout, which the sync did not move.
     - Besides the runtime-log note, each cursor left unjudged also opens an error-ledger incident
       keyed `routine:<name>` (kind `routine_error`, cause `cursor_probe_failed`), which the
       routine's next clean tick resolves.
 
   Args:
     repo_root: Absolute path to the repository the daemon is driving.
-    base: Merge-base of local and origin captured before the reset.
+    base: Merge-base of local and origin captured before the local commits were moved or discarded.
+    triggered_by: Name of the sync step the runtime-log note is journalled under.
 
   Returns:
     The names of the git-watch entries that were actually rewound; excludes cursors that were
@@ -3946,10 +4189,21 @@ def _rewind_git_watch_cursors(repo_root: Path, base: str) -> list[str]:
     when nothing needed rewinding.
   """
   watch = runtime_state.load(repo_root).get(StateKey.GIT_WATCH, {})
+  registry = load_section(repo_root / SettingsFile.REL, SettingsKey.ROUTINES)
+
+  # a routine may watch another checkout; its cursor means nothing in this one
+  own = find_checkout_toplevel(repo_root)
+  foreign = {
+    name for name, cfg in registry.items()
+    # waiver: routine-config schema field name, single-source set in SCHEMAS, not a reusable cross-module key
+    if isinstance(cfg, dict) and cfg.get("repo_dir") and find_checkout_toplevel(repo_root / cfg["repo_dir"]) != own
+  }
+
+  # every other cursor is judged against the new HEAD
   verdicts = {
     name: _is_ancestor_of_head(repo_root, entry[StateKey.LAST_SEEN_SHA])
     for name, entry in watch.items()
-    if isinstance(entry, dict) and entry.get(StateKey.LAST_SEEN_SHA)
+    if name not in foreign and isinstance(entry, dict) and entry.get(StateKey.LAST_SEEN_SHA)
   }
   stale = [ name for name, reachable in verdicts.items() if reachable is False ]
 
@@ -3958,11 +4212,11 @@ def _rewind_git_watch_cursors(repo_root: Path, base: str) -> list[str]:
   unjudged = [ name for name, reachable in verdicts.items() if reachable is None ]
   if unjudged:
     _log_routine_result(repo_root, {
-      TickResultKey.NAME: "_git_post", TickResultKey.EXIT: 0, TickResultKey.DURATION_SEC: 0.0,
+      TickResultKey.NAME: triggered_by, TickResultKey.EXIT: 0, TickResultKey.DURATION_SEC: 0.0,
       TickResultKey.NOTE: f"cursor probe failed, left untouched: {', '.join(unjudged)}",
     })
 
-    # the discard itself succeeded, but a routine whose cursor could not be judged may now be stalled
+    # the sync itself succeeded, but a routine whose cursor could not be judged may now be stalled
     # on a sha HEAD never reaches; the incident sits on the routine's own axis, so its next clean
     # tick resolves it
     for name in unjudged:
@@ -3974,7 +4228,7 @@ def _rewind_git_watch_cursors(repo_root: Path, base: str) -> list[str]:
         IncidentKey.CAUSE: "cursor_probe_failed", IncidentKey.ACTOR: IncidentActor.DAEMON,
         IncidentKey.ROUTINE: name,
         IncidentKey.DETAIL: (
-          f"git could not judge last_seen_sha {watch[name][StateKey.LAST_SEEN_SHA][:8]} after a tick discard"
+          f"git could not judge last_seen_sha {watch[name][StateKey.LAST_SEEN_SHA][:8]} after local commits moved"
         ),
       })
 
@@ -3982,8 +4236,8 @@ def _rewind_git_watch_cursors(repo_root: Path, base: str) -> list[str]:
   if not stale:
     return []
 
-  # the merge-base is the last commit both sides share, so scanning from it replays the operator
-  # commits that won the conflict together with whatever the discarded range would have covered
+  # the merge-base is the last commit both sides share, so scanning from it covers the operator's
+  # commits together with whatever the local range covered
   def _rewind(s: dict) -> None:
     for name in stale:
       s.setdefault(StateKey.GIT_WATCH, {}).setdefault(name, {})[StateKey.LAST_SEEN_SHA] = base

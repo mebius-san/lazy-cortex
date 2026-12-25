@@ -1,6 +1,6 @@
 ---
 chapter_type: block
-summary: Bootstrap data-file checking in a project with /lazy-data.install and verify the wiring with the read-only /lazy-data.audit.
+summary: "Bootstrap data-file checking in a project with /lazy-data.install and verify the wiring with the read-only /lazy-data.audit."
 diagram_spec:
   - anchor: "Install steps"
     request: "Flow of /lazy-data.install through its nine ordered steps, then the report."
@@ -16,9 +16,9 @@ source_skills:
   - lazy-data.audit
   - data_install_phases.py
   - data_audit_checks.py
-last_regen: 2026-12-22
-source_sha: 455b05ac2ad5caf825c85f4638b53b17ec9ffd23
-surface_sha: 7c7d855fb30d8af66fa79935ccc243ecd3b73e48ae7190cc84c43c20573d3de8
+last_regen: 2026-12-25
+source_sha: a5adc623ddf1618075224da9a3af5f400e84447e
+surface_sha: 27aca4cd2ed105ee05426fe617a200f8790a6aef01268b57d9b77aef4bd2c75d
 ---
 
 # Install and audit
@@ -37,7 +37,7 @@ Data-file checking only works when several small things are all in place: the ru
 6. Installs the pinned yamllint with `uv tool install` when no yamllint at that version is on `PATH`. In protected mode it installs nothing and only reports. If it cannot put the program on `PATH`, `chk-data` falls back to running yamllint through `uvx`.
 7. Seeds the model tiers of the plugin's agents, so the expert runtime and interactive dispatch resolve a model for each of them.
 8. Registers the reviewer as the expert `data.code-reviewer` in `.claude/lazy.settings.json`, so the review phase can be dispatched from the expert runtime as well as from `chk-data review`.
-9. Creates `project.toml` if it is missing and adds the keys of the `[data.dcf]` table that the table lacks.
+9. Creates `project.toml` if it is missing and adds the keys of the `[data.dcf]` table that the table lacks. A newly added `exclude` key holds `["tests/**", "specs/**"]`, so `chk-data` leaves your test fixtures and the spec catalog in the project root out when it walks a directory. A `specs` directory deeper in the tree is still checked, and so is any file you name on the command line.
 
 Files fall into two groups. The rule mirrors, the wrapper, the locator copy, the home launcher and the scaffold templates belong to the plugin: absent files are copied, identical ones are left alone, and different ones are overwritten from the shipped source with no question. The overlay stubs, `project.toml` and `.claude/lazy.settings.json` belong to you: install adds only what is missing. A `[data.dcf]` value you set, every other table and every comment stay as they are, and the expert entry keeps every field you set apart from the two the plugin owns (`agent` and `aspects`).
 
@@ -66,6 +66,8 @@ The last line of the report is a summary with the highest severity present, coun
 Run install first, audit whenever you want proof. The two are built as a loop: almost every audit finding that asks for an action names the same repair route, a re-run of `/lazy-data.install`. Install is idempotent, so re-running it is always the safe first move: a missing rule, a stale wrapper or locator, a missing overlay stub, an unregistered scaffold template, a missing expert entry, absent model tiers and absent `[data.dcf]` keys are all repaired by it.
 
 Reach for the audit when the surface silently isn't working: `chk-data` missing or failing to launch, a `lazy-data.*` rule absent from `.claude/rules/`, yamllint not found, the edit hook not firing, or the reviewer expert not dispatching. Reach for install when you set a repository up for the first time, after every `lazycortex-data` update, or when the audit tells you to.
+
+A re-run of install does not change an `exclude` list you already have. If your project was set up before the spec catalog was excluded by default, run `/lazy-core.setup` after updating the plugin. Its migration step appends the catalog to the list and keeps your other entries, comments and layout. The catalog is the directory that `spec.vault_root` in `.claude/lazy.settings.json` names, or `specs` when it names none. If the list cannot be extended in place, the step names the entry for you to add by hand and stays owed until you do.
 
 A few findings are not repaired by install, and the audit says so in the message:
 

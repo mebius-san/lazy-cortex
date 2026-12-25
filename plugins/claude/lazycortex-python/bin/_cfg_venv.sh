@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Shared project-venv logic for cfg / chk / tst — sourced, never executed.
+# Shared project-venv logic for cfg / chk / tst / prf — sourced, never executed.
 #
 # Defines the helpers that locate, verify and configure the project venv; sourcing it
 # runs nothing but the project-root resolution below. `bin/cfg` calls `_cfg_venv` to
-# create / update the venv on request; `_ensure_venv.sh` (sourced by chk / tst) checks
+# create / update the venv on request; `_ensure_venv.sh` (sourced by chk / tst / prf) checks
 # `_venv_is_usable` and calls `_cfg_venv` only when it may install.
 #
 # Target venv: `[tool.lazy-python].venv` from pyproject.toml when set (~ expanded,

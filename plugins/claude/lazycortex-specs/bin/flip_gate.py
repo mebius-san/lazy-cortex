@@ -86,7 +86,7 @@ from spec_keys import (  # noqa: E402  # pylint: disable=import-error,wrong-impo
     LOG_ROOT,
     ROLE_GATES,
     TOUCHED_PATHS,
-    PluginErrorCause,
+    PluginErrorCause, PluginIncident,
     AssetTypeKey,
     FlipResult,
     Gate,
@@ -124,9 +124,6 @@ _GIT_ENTRY = ".git"
 
 # The failure raised when git cannot name the top level of a repository whose `.git` is in sight.
 _LOOKUP_FAILED = "git cannot name the top level of the repository holding {folder}"
-
-# Error-ledger incident key a failed icon repaint opens; every failed repaint of the repo folds into it
-_REPAINT_INCIDENT = "spec-icon-repaint"
 
 # the bot identity a flip commit lands under, and the default one for a halt commit
 _FLIP_AUTHOR_NAME = FLIP_GATE_NAME
@@ -950,12 +947,13 @@ def commit_paths_detail(repo: Path, paths: Iterable[Path | str], *,
   except (OSError, RuntimeError, ValueError) as error:
     # waiver: a stdlib exception carries no class_name accessor; its class name is the varying detail of the report
     error_report.report_marked_warning(repo, cause = PluginErrorCause.ICON_REPAINT_FAILED,
-                                       incident = _REPAINT_INCIDENT, detail = f"{type(error).__name__}: {error}")
+                                       incident = PluginIncident.ICON_REPAINT,
+                                       detail = f"{type(error).__name__}: {error}")
     repainted = []
   else:
     # a repaint that ran proves an earlier failed one cleared
     if repaint and notes:
-      error_report.resolve_marked(repo, _REPAINT_INCIDENT)
+      error_report.resolve_marked(repo, PluginIncident.ICON_REPAINT)
   all_paths = list(dict.fromkeys([ *rel_paths, *repainted ]))
 
   # the held-back write lands here, past the slow repaint step and one step away from the commit; the bytes it

@@ -95,8 +95,19 @@ _TMP_SUFFIX = ".tmp"
 _BIN_DIR = "bin"
 # The codec error handler that keeps undecodable consumer bytes readable.
 _DECODE_ERRORS = "replace"
-# The exit code of a verb that could not judge the condition at all.
-_VERB_ERROR_EXIT = 2
+# The exit code of a verb whose answer is "no", which a crashed Python program ends with too.
+_VERB_NO = 1
+# The exit codes that are an answer: yes, no, and nothing the verb can do in this repository.
+_VERB_ANSWERS = ( 0, _VERB_NO, 3 )
+# The start of Python's report of a crash: the header over the frames of an uncaught exception, an exception group's
+# included, or, for a program file that does not compile, the place of the error with no header over it.
+_CRASH_RE = re.compile(
+  r"^(?:  \+ Exception Group )?Traceback \(most recent call last\):$"
+  r'|^  File ".+", line \d+$(?=(?:\n.*){1,4}\n(?:Syntax|Indentation|Tab)Error: )', re.MULTILINE)
+# The exception line of such a report, an exception group's behind its bar.
+_EXCEPTION_RE = re.compile(r"^(?:  \| )?(\w.*)$", re.MULTILINE)
+# A terminal colour sequence, which Python puts into its error report when the environment asks for colours.
+_COLOR_RE = re.compile(r"\x1b\[[\d;]*m")
 # The seconds a plugin verb may run before it counts as broken.
 _VERB_TIMEOUT_S = 120
 # The environment variable naming the repository a plugin verb works in.
@@ -370,6 +381,10 @@ def evaluate(predicate: dict, repo: Path, home: Path) -> tuple[bool, str]:
   """
   Judge one applicability predicate against a consumer repository.
 
+  Guarantees:
+    - A `verb` predicate whose verb gave no answer raises and never comes out as not holding, so the
+      migration plan lists the step as invalid and the plugin is not stamped.
+
   Args:
     predicate: One predicate mapping from a step's `applies_when`.
     repo: The consumer repository root.
@@ -381,13 +396,20 @@ def evaluate(predicate: dict, repo: Path, home: Path) -> tuple[bool, str]:
 
   Raises:
     ValueError: When the predicate cannot be judged — it is malformed, the settings file is not valid
-      JSON, a file under its glob cannot be read, or a `verb` predicate's CLI cannot be started or exits 2.
+      JSON, a file under its glob cannot be read, or a `verb` predicate's CLI gave no answer: it cannot
+      be started, runs past its time limit, crashes, or ends with another code than 0, 1 and 3.
   """
+
+  # Contract:
+  # A `verb` predicate whose verb gave no answer MUST raise `ValueError`, NEVER come out as not holding,
+  # so the migration plan lists the step as invalid and the plugin is not stamped.
+
+  # a malformed predicate is refused before anything is judged
   _validate_predicate(predicate)
 
   # the verb predicate is the one that can miss its plugin altogether
   if _PredicateKind.VERB in predicate:
-    return _run_verb(predicate[_PredicateKind.VERB], repo, home)
+    return _judge_verb(predicate[_PredicateKind.VERB], repo, home)
 
   # every other predicate is a plain yes or no
   return ( True, _ReasonKind.OK ) if _is_held(predicate, repo, _read_spec_root(repo)) else (
@@ -746,13 +768,13 @@ def _is_held(predicate: dict, repo: Path, spec_root: str | None) -> bool:
   return any(pattern.search(text) for text in texts)
 
 
-def _run_verb(argv: list[str], repo: Path, home: Path) -> tuple[bool, str]:
+def run_verb(argv: list[str], repo: Path, home: Path) -> subprocess.CompletedProcess[bytes]:
   """
-  Run a plugin verb in the consumer repository and judge its exit code.
+  Run a plugin verb in the consumer repository and return its answer.
 
-  Notes:
-    - The verb runs with `LAZY_REPO_ROOT` set to `repo`, overriding any value inherited from the caller's
-      environment, so it judges the repository it is asked about.
+  Guarantees:
+    - An exit code 1 that comes from a Python crash raises and is never returned as an answer.
+    - A verb that ends with any code other than 0, 1 and 3, or is killed by a signal, raises.
 
   Args:
     argv: The plugin name, the verb, and its arguments.
@@ -760,38 +782,38 @@ def _run_verb(argv: list[str], repo: Path, home: Path) -> tuple[bool, str]:
     home: The home directory whose plugin registry resolves the plugin.
 
   Returns:
-    `(True, "ok")` on exit 0, `(False, "no-match")` on exit 1, on exit 3 (nothing the verb can do in this
-    repository), or on any other code than 2, `(False, "plugin-missing")` when the plugin or its CLI cannot be
-    found.
+    The finished process, its exit code 0, 1 or 3.
 
   Raises:
-    ValueError: When the CLI cannot be started, runs past its time limit, or exits 2, the verb's own report that
-      it could not judge.
+    PluginNotFoundError: When the plugin cannot be found, or ships no CLI.
+    ValueError: When the verb gave no answer.
   """
+
+  # Contract:
+  # An exit code 1 that comes from a Python crash (an uncaught exception, or a program that does not import or
+  # compile) MUST raise `ValueError`, NEVER come back as the verb's answer.
+
+  # Contract:
+  # A verb that ends with any code other than 0, 1 and 3, or is killed by a signal, MUST raise `ValueError`.
+
+  # the call names the plugin, then its verb, then the verb's own arguments
   plugin, verb, *args = argv
 
-  # guard: no stage resolves the plugin
-  try:
-    resolved = lazy_setup.resolve_plugin_root(plugin, repo, home)
-  except plugin_locator.PluginNotFoundError:
-    return False, _ReasonKind.PLUGIN_MISSING
-
   # the plugin's CLI is named after the plugin's short name, in the found root's bin directory
+  resolved = lazy_setup.resolve_plugin_root(plugin, repo, home)
   short = plugin.split("@", 1)[0].removeprefix(_PLUGIN_PREFIX)
   cli = Path(resolved["root"]) / _BIN_DIR / f"{_PLUGIN_PREFIX}{short}"
 
   # guard: the plugin ships no CLI
   if not cli.is_file():
-    return False, _ReasonKind.PLUGIN_MISSING
+    raise plugin_locator.PluginNotFoundError(plugin, [( "CLI", str(cli) )])
 
   # the CLI runs under this interpreter, never through its exec bit, and a hung verb is a broken one; the repository
   # it judges is named to it outright, so an inherited `LAZY_REPO_ROOT` never points it at another one
   try:
     proc = subprocess.run(
       [ sys.executable, str(cli), verb, *args ], cwd = str(repo), stdin = subprocess.DEVNULL,
-      capture_output = True, text = True,
-      # waiver: stdlib decode-error mode, not a domain constant
-      errors = "replace", check = False, timeout = _VERB_TIMEOUT_S,
+      capture_output = True, check = False, timeout = _VERB_TIMEOUT_S,
       env = { **os.environ, _ENV_REPO_ROOT: str(repo) },
     )
   except subprocess.TimeoutExpired as exc:
@@ -799,12 +821,69 @@ def _run_verb(argv: list[str], repo: Path, home: Path) -> tuple[bool, str]:
   except OSError as exc:
     raise ValueError(f"cannot run {plugin} {verb}: {exc}") from exc
 
-  # exit 2 is the verb's own failure, never an answer about the condition
-  if proc.returncode == _VERB_ERROR_EXIT:
-    raise ValueError(f"{plugin} {verb} failed with exit {_VERB_ERROR_EXIT}: {proc.stderr.strip()}")
+  # the output is the verb's own bytes; only the report of a failure is read here, and it may hold any byte and
+  # carry colours
+  stderr = _COLOR_RE.sub("", proc.stderr.decode(errors = _DECODE_ERRORS))
 
-  # only exit 0 holds; exit 1, exit 3 (the verb's precondition is absent here) and
-  # any other code leave the condition unmet
+  # guard: a code outside the three answers is the verb's own failure or the end a signal put to it
+  if proc.returncode not in _VERB_ANSWERS:
+    raise ValueError(f"{plugin} {verb} failed with exit {proc.returncode}: {stderr.strip()}")
+
+  # the interpreter ends a crashed program with the code of an honest "no", so only stderr tells the two apart
+  crash = _find_crash(stderr) if proc.returncode == _VERB_NO else None
+
+  # guard: a crash is no answer
+  if crash is not None:
+    raise ValueError(f"{plugin} {verb} crashed: {crash}")
+  return proc
+
+
+def _find_crash(stderr: str) -> str | None:
+  """
+  Find the exception that ended a Python program in what it wrote to stderr.
+
+  Args:
+    stderr: The program's whole stderr.
+
+  Returns:
+    The line of the exception that ended the program, the whole stripped stderr when a crash report holds no such
+    line, or None when the interpreter reported no crash.
+  """
+  headers = [ *_CRASH_RE.finditer(stderr) ]
+
+  # guard: neither a traceback nor the report of a program file that does not compile, which has no traceback header
+  if not headers:
+    return None
+
+  # a chain of exceptions ends with the one that was not caught, and the frames under a header are indented deeper
+  # than the exception itself
+  error = _EXCEPTION_RE.search(stderr, headers[-1].end())
+  return error[1].strip() if error else stderr.strip()
+
+
+def _judge_verb(argv: list[str], repo: Path, home: Path) -> tuple[bool, str]:
+  """
+  Judge a `verb` predicate by the exit code of the verb it names.
+
+  Args:
+    argv: The plugin name, the verb, and its arguments.
+    repo: The consumer repository root.
+    home: The home directory whose plugin registry resolves the plugin.
+
+  Returns:
+    `(True, "ok")` on exit 0, `(False, "no-match")` on exit 1 or 3, `(False, "plugin-missing")` when the plugin or
+    its CLI cannot be found.
+
+  Raises:
+    ValueError: When the verb gave no answer.
+  """
+  # guard: no stage resolves the plugin, or it has no CLI
+  try:
+    proc = run_verb(argv, repo, home)
+  except plugin_locator.PluginNotFoundError:
+    return False, _ReasonKind.PLUGIN_MISSING
+
+  # only exit 0 holds; the verb's "no" and its "nothing to do here" both leave the condition unmet
   return ( True, _ReasonKind.OK ) if proc.returncode == 0 else ( False, _ReasonKind.NO_MATCH )
 
 
@@ -1133,9 +1212,11 @@ def _is_in_territory(glob: str, spec_root: str | None, terms: tuple[str, ...] | 
   # A step may touch the Claude configuration tree, the plugins' runtime journal directory, the generated
   # domain-document tree, the project guideline tree whose files the plugins' installs scaffold, the
   # project-structure map the wiki plugin owns (that one file only, never the rest of the documentation tree), the
-  # tracked state corner, the project's Python tool configuration file, the project settings file at the root and
-  # in every nested subproject, the Claude settings file of every nested subproject, the spec catalog, and every
-  # Python bytecode directory wherever it sits, since it holds nothing Python does not rebuild on its own. Through
+  # tracked state corner, the project's Python tool configuration file, its Node package manifest and its
+  # TypeScript configuration file (those three at the root only, never a nested subproject's), the project
+  # settings file at the root and in every nested subproject, the Claude settings file of every nested subproject,
+  # the spec catalog, and every Python bytecode directory wherever it sits, since it holds nothing Python does not
+  # rebuild on its own. Through
   # the terms token only, it may also touch each terms scope's dictionary: its legacy dictionary file, the term
   # files in its dictionary directory, and the documents the scope serves. A path written literally that names a
   # dictionary is still outside. Anything else, the consumer's own code above all, is outside; so is any path that

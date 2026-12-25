@@ -74,6 +74,10 @@ _F_EXPERT = "expert"
 _F_JOB_ID = "job_id"
 _F_ROUTINE = "routine"
 _F_STATE = "state"
+_F_ACTOR = "actor"
+_F_SOURCE = "source"
+_F_RUN = "run"
+_F_SUBJECT = "subject"
 # Fields of a folded incident naming the event its current opening began with
 _F_OPENED_TS = "opened_ts"
 _F_OPENED_CAUSE = "opened_cause"
@@ -138,6 +142,8 @@ _TMP_SUFFIX = ".tmp"
 _SNAP_COUNTERS = "counters"
 # Incident-key prefix naming an expert job
 _JOB_PREFIX = "job:"
+# Prefix of the incident of a job held after a forbidden commit, naming the job the same way
+_HELD_PREFIX = "held:"
 # Repo-relative root of the expert job tree a job incident's key resolves into
 _JOBS_BASE_REL = ".experts/.jobs"
 # Resolution recorded for a job incident whose job directory no longer exists
@@ -151,7 +157,7 @@ _DAEMON_PREFIX = "daemon:"
 # The journal itself is the persistent memory, so the guard survives process restarts.
 _DEDUP_WINDOW_SEC = 3600
 _TAIL_READ_BYTES = 4096
-_DEDUP_KEYS = (_F_INCIDENT, _F_PHASE, _F_KIND, _F_CAUSE, _F_SEVERITY, _F_DETAIL)
+_DEDUP_KEYS = (_F_INCIDENT, _F_PHASE, _F_KIND, _F_CAUSE, _F_SEVERITY, _F_DETAIL, _F_SOURCE, _F_RUN, _F_SUBJECT)
 # limit: the first 10 and last 40 events per incident are the forensics headroom; raise either count if that pinches
 # Number of an incident's earliest events retention always keeps
 _CAP_HEAD = 10
@@ -250,8 +256,8 @@ def record(repo: Path, event: dict) -> None:  # type: ignore[type-arg]
       returns normally.
     - Each event lands in the journal as one complete line; concurrent writers never produce a
       torn line.
-    - A repeat of the immediately preceding event (same incident, phase, kind, cause, severity, and
-      detail) within a short window is dropped rather than appended.
+    - A repeat of the immediately preceding event (same incident, phase, kind, cause, severity, detail, subject
+      and reporting run) within a short window is dropped rather than appended.
     - An event that carries a kind and no severity is written with the severity its kind and cause call
       for, except a closing (`resolved`) event, which is written without one so the incident keeps
       reading the severity its earlier events recorded; a severity the event names is kept as given.
@@ -308,14 +314,15 @@ def record(repo: Path, event: dict) -> None:  # type: ignore[type-arg]
     # # Crash-loop dedupe window
     # The journal is an incident's persistent memory, so a process that crashes and restarts must
     # still see its own recent history instead of starting blind. A new event that repeats the same
-    # incident, phase, kind, cause, severity, and detail as the journal's immediately preceding entry, within a
-    # bounded window, adds no new fold signal and is dropped rather than recorded — otherwise a tight
+    # incident, phase, kind, cause, severity, detail and subject as the journal's immediately preceding entry,
+    # within a bounded window, adds no new fold signal and is dropped rather than recorded, unless another run of a
+    # scheduled routine reported it, which shows that the failure still lasts — otherwise a tight
     # crash loop floods the journal with copies of the same failure instead of leaving one entry the
     # operator can act on.
 
     # Contract:
     # A repeat of the immediately preceding event (same incident, phase, kind, cause, severity,
-    # and detail) within a short window is dropped rather than appended.
+    # detail, subject and reporting run) within a short window is dropped rather than appended.
 
     # a repeat of the last journal line within the dedupe window adds no fold signal and is dropped
     if (prev is not None
@@ -584,6 +591,8 @@ def read_incidents(repo: Path, *,
     - A row's `opened_ts`, `opened_cause` and `opened_source` describe the event the incident's current opening
       began with: its first event, the first after a closing, or the first of another kind. The source is that
       event's expert, else its routine. A later event of the same kind, a triage included, never changes them.
+    - A row's `actor`, `source`, `run` and `subject` describe the newest event that opened the incident; a later
+      triage never hides them.
 
   Notes:
     - Memory scales with the incident count, not the total number of events in the journal.
@@ -599,8 +608,13 @@ def read_incidents(repo: Path, *,
   Returns:
     A list of incident dicts (`id`, `incident`, `state`, `kind`, `cause`, `severity`,
     `expert`, `job_id`, `routine`, `detail`, `ts`, `opened_ts`, `opened_cause`, `opened_source`,
-    `events`).
+    `actor`, `source`, `run`, `subject`, `events`). `actor`, `source`, `run` and `subject` come from the newest
+    event that opened the incident, so a triage does not hide them.
   """
+
+  # Contract:
+  # A row's `actor`, `source`, `run` and `subject` MUST describe the newest event that opened the incident, so a
+  # later triage never hides who reported it or what it is about.
 
   # Contract:
   # A row's `opened_ts`, `opened_cause` and `opened_source` MUST describe the event the incident's current
@@ -614,6 +628,10 @@ def read_incidents(repo: Path, *,
   kinds: dict[str, str] = {}
   causes: dict[str, str] = {}
   severities: dict[str, str] = {}
+
+  # the newest report of each incident, which names who reported it and what it is about
+  # waiver: dict[str, dict] inner value is a mixed-type event dict; Any is banned; bare dict is the lesser evil
+  reports: dict[str, dict] = {}  # type: ignore[type-arg]
 
   # Domain(runtime.incidents):
   # # The current opening of an incident
@@ -635,6 +653,8 @@ def read_incidents(repo: Path, *,
 
       # the newest event carries the state, and every event counts
       last_by_incident[inc] = event
+      if event.get(_F_PHASE) == _PH_OPENED:
+        reports[inc] = event
       counts[inc] = counts.get(inc, 0) + 1
 
       # a closing event names no class of its own, so the incident keeps the class its events last carried
@@ -669,7 +689,9 @@ def read_incidents(repo: Path, *,
       _F_ROUTINE: last.get(_F_ROUTINE), _F_DETAIL: last.get(_F_DETAIL, ""),
       _F_TS: last.get(_F_TS), _F_OPENED_TS: openings[inc].get(_F_TS),
       _F_OPENED_CAUSE: openings[inc].get(_F_CAUSE),
-      _F_OPENED_SOURCE: openings[inc].get(_F_EXPERT) or openings[inc].get(_F_ROUTINE), "events": counts[inc],
+      _F_OPENED_SOURCE: openings[inc].get(_F_EXPERT) or openings[inc].get(_F_ROUTINE),
+      **{ field: reports.get(inc, last).get(field) for field in (_F_ACTOR, _F_SOURCE, _F_RUN, _F_SUBJECT) },
+      "events": counts[inc],
     })
   out.sort(key = lambda row: row.get(_F_TS) or "", reverse = True)
   return out
@@ -730,11 +752,11 @@ def _write_snapshot(repo: Path, snap: dict) -> None:  # type: ignore[type-arg]
 
 def _gc_gone_job_incidents(repo: Path) -> int:
   """
-  Close open job incidents whose job directory no longer exists.
+  Close the waiting incidents whose job directory, or the file they are about, no longer exists.
 
-  A job incident whose `.experts/.jobs/<expert>/<job_id>` directory was consumed or
-  cancelled cannot resolve on its own; this best-effort sweep closes it as `resolved:gone`
-  so the open set never accumulates forever.
+  An incident of a job whose `.experts/.jobs/<expert>/<job_id>` directory was consumed or
+  cancelled, or of a file that was removed, cannot resolve on its own; this best-effort sweep
+  closes it as `resolved:gone` so the open set never accumulates forever.
 
   Args:
     repo: Repository root.
@@ -746,10 +768,15 @@ def _gc_gone_job_incidents(repo: Path) -> int:
   for inc in read_incidents(repo, state = _ST_OPEN) + read_incidents(repo, state = _ST_NEEDS_OPERATOR):
     key = inc.get(_F_INCIDENT, "")
 
-    # guard: only job incidents map to a job directory
-    if not key.startswith(_JOB_PREFIX):
+
+    # the job's folder is named by the key, the file by the report
+    prefix = next((item for item in (_JOB_PREFIX, _HELD_PREFIX) if key.startswith(item)), None)
+    named = inc.get(_F_SUBJECT) if prefix is None else f"{_JOBS_BASE_REL}/{key[len(prefix):]}"
+
+    # guard: only an incident of a job or of a file names something that can be gone
+    if not named:
       continue
-    jdir = Path(repo) / _JOBS_BASE_REL / key[len(_JOB_PREFIX):]
+    target = Path(repo) / named
 
     # Domain(runtime.incidents):
     # # Job incidents die with their job
@@ -757,10 +784,11 @@ def _gc_gone_job_incidents(repo: Path) -> int:
     # already been consumed or cancelled — nothing will ever triage or close it through the normal
     # channel again. Such an incident is closed here as gone rather than left open or escalated,
     # because an open incident that can never be acted on is worse than silence: it would sit in the
-    # operator's queue forever pointing at work that no longer exists.
+    # operator's queue forever pointing at work that no longer exists. The same holds for an incident
+    # reported about a file: once the file is gone, there is nothing left to mend.
 
-    # guard: job dir still present — the incident is genuinely live
-    if jdir.exists():
+    # guard: the job or the file is still there — the incident is genuinely live
+    if target.exists() or target.is_symlink():
       continue
     # waiver: one-off actor label for the prune CLI path
     resolve(repo, key, resolution = _RES_GONE, kind = inc.get(_F_KIND), actor = "prune")
@@ -824,12 +852,14 @@ def prune(repo: Path, retention_days: int) -> dict:  # type: ignore[type-arg]
       events. An incident is dropped as a whole only when it is closed and its last event is older
       than `retention_days`; a closed incident whose last event is inside the window keeps all of
       its events as far as age is concerned.
-    - Every incident that survives pruning keeps its first 10 and its last 40 events, plus at most six more
+    - Every incident that survives pruning keeps its first 10 and its last 40 events, plus at most seven more
       that its fold rests on, in their original order; the other events are dropped. The all-time per-kind
       counters still count every dropped `opened` event, so the snapshot counter plus the kept `opened` events
       equals all `opened` events ever recorded.
     - Pruning never changes a surviving incident's folded state, kind, severity, `opened_ts`, `opened_cause`
       or `opened_source`.
+    - Every pass closes as `gone` each waiting incident whose job folder or subject file no longer exists, and leaves
+      it waiting while that exists.
 
   Notes:
     - Dropped `opened` events bump cumulative per-kind counters retained in the snapshot.
@@ -837,6 +867,7 @@ def prune(repo: Path, retention_days: int) -> dict:  # type: ignore[type-arg]
       expire; no new entries are carried.
     - Before pruning, every incident still waiting under a key shape nothing writes any more — a commit-journal
       key, or a daemon key that names no cause — is closed as `retired`, an operator-escalated one included.
+    - Also before pruning, every waiting incident of a job or a file that is gone is closed as `gone`.
     - Memory scales with the incident count, not the total number of events in the journal.
 
   Args:
@@ -846,6 +877,11 @@ def prune(repo: Path, retention_days: int) -> dict:  # type: ignore[type-arg]
   Returns:
     A dict with `pruned`, `kept`, and `carried` counts.
   """
+
+  # Contract:
+  # Every pass MUST close as `gone` each waiting incident whose job folder, or whose subject file, no longer exists.
+  # While it exists, a dangling link included, the pass leaves the incident waiting.
+
   _gc_gone_job_incidents(repo)
   _gc_retired_incidents(repo)
   cutoff = time.time() - retention_days * _SECONDS_PER_DAY
@@ -859,7 +895,7 @@ def prune(repo: Path, retention_days: int) -> dict:  # type: ignore[type-arg]
   # window keeps all of its events as far as age is concerned.
 
   # Contract:
-  # Every incident that survives pruning keeps its first 10 and its last 40 events, plus at most six more that
+  # Every incident that survives pruning keeps its first 10 and its last 40 events, plus at most seven more that
   # its fold rests on, in their original order; the other events are dropped. The all-time per-kind counters
   # still count every dropped `opened` event, so the snapshot counter plus the kept `opened` events equals all
   # `opened` events ever recorded.
@@ -878,12 +914,13 @@ def prune(repo: Path, retention_days: int) -> dict:  # type: ignore[type-arg]
   # closed and then reopened by a new event counts as open, so a recently reopened incident is never
   # written off as old. Retention snapshot entries that an earlier pass carried forward stay until
   # their incident expires.
-  # Every incident also keeps only its first 10 and its last 40 events, and at most six more; the other
+  # Every incident also keeps only its first 10 and its last 40 events, and at most seven more; the other
   # events in between are dropped, so one noisy incident can never grow the journal without bound. The first
   # events show how the incident began and the last ones show where it stands now. Three of the extra ones
   # hold the current opening: the event it began with and the events that make it recognisable as an opening,
-  # namely the event right before it and the last earlier event that carried a class. The other three are the
-  # last events that recorded the incident's class, its cause and its level. Retention therefore never
+  # namely the event right before it and the last earlier event that carried a class. The other four are the
+  # last events that recorded the incident's class, its cause and its level, and the last report, which
+  # names who reported it and what it is about. Retention therefore never
   # changes since when, why and where the current trouble began, nor the class, the cause and the level the
   # incident reads with. The periodic prune applies this cap, not the write.
   # Only a dropped `opened` event advances the all-time per-kind counters, so an incident's later
@@ -924,6 +961,10 @@ def prune(repo: Path, retention_days: int) -> dict:  # type: ignore[type-arg]
         if event.get(field):
           carriers.setdefault(inc, {})[field] = totals[inc]
 
+      # the newest report names who reported the incident and what it is about
+      if event.get(_F_PHASE) == _PH_OPENED:
+        carriers.setdefault(inc, {})[_F_PHASE] = totals[inc]
+
   # an incident leaves the ledger whole only when it is closed and its last event aged past the window
   expired = {
     inc for inc, event in latest.items()
@@ -945,7 +986,7 @@ def prune(repo: Path, retention_days: int) -> dict:  # type: ignore[type-arg]
 
         # an expired closed incident loses every event; a live one keeps only its first _CAP_HEAD and
         # last _CAP_TAIL events, the anchors of its current opening and the last carriers of its kind, cause and
-        # severity; an incident appended after pass 1 has no total yet and is kept whole
+        # severity, its last report; an incident appended after pass 1 has no total yet and is kept whole
         middle = _CAP_HEAD < seen[inc] <= totals.get(inc, 0) - _CAP_TAIL
         vital = seen[inc] in anchors.get(inc, ()) or seen[inc] in carriers.get(inc, {}).values()
         drop = inc in expired or (middle and not vital)

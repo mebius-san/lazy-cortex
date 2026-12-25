@@ -451,6 +451,7 @@ class Phase2Wrappers(BaseInstallPhase):
     ( "templates/cfg-wrapper.sh", "cfg-js" ),
     ( "templates/chk-wrapper.sh", "chk-js" ),
     ( "templates/tst-wrapper.sh", "tst-js" ),
+    ( "templates/prf-wrapper.sh", "prf-js" ),
     ( "bin/js_locator.py", "cortex/lazy_js_locator.py" ),
     ( "templates/eslint-base.config.mjs", "eslint/lazy-js-base.mjs" ),
     ( "templates/tsconfig-base.json", "tsconfig/lazy-js-base.json" ),
@@ -617,6 +618,7 @@ class HomeWrappersPhase(BaseInstallPhase):
     ( "cfg-home-wrapper.sh", "cfg-js" ),
     ( "chk-home-wrapper.sh", "chk-js" ),
     ( "tst-home-wrapper.sh", "tst-js" ),
+    ( "prf-home-wrapper.sh", "prf-js" ),
   )
 
   # The directory of the user's own commands, relative to the home directory
@@ -808,6 +810,27 @@ class JsonTextEditor:
     inner = outer + self.unit
     body = self.newline + inner + label + self._render(value, inner) + self.newline + outer
     self.text = self.text[:span.start + 1] + body + self.text[span.end:]
+
+
+  def locate(self, path: tuple[str, ...]) -> tuple[int, int]:
+    """
+    Find where the value a key path names sits in the text.
+
+    Args:
+      path: Keys leading from the top-level object to the value; at least one.
+
+    Returns:
+      Offset of the value's first character and the offset just past its last one.
+
+    Raises:
+      KeyError: The path names a key that does not exist.
+      ValueError: The path leads through a value that is not an object.
+    """
+    # each step enters the object the previous one ended at
+    start = self._skip_space(0)
+    for step in path:
+      start = self._scan(start).members[step]
+    return start, json.JSONDecoder().raw_decode(self.text, start)[1]
 
 
   def _render(self, value: JsonValue, indent: str) -> str:

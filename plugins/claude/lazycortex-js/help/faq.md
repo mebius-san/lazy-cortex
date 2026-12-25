@@ -1,6 +1,6 @@
 ---
 chapter_type: faq
-summary: Short answers to common questions about setting up, checking and documenting JavaScript with lazycortex-js.
+summary: "Short answers to common questions about setting up, checking and documenting JavaScript with lazycortex-js."
 source_skills:
   - lazy-js.audit
   - lazy-js.bug-hunter
@@ -12,16 +12,16 @@ source_skills:
   - lazy-js.help
   - lazy-js.install
   - lazy-js.test-writer
-last_regen: 2026-12-17
-source_sha: 8ae55fac44fb469fd20e82199c75dde0c035b51d
-surface_sha: ad852f79639e134b806262edf8b6c8a7120483ceafc3ee1914d2d0c1219ed97c
+last_regen: 2026-12-25
+source_sha: 07efebaaaa2723ed45b6a0b5628c30a8dcdd226e
+surface_sha: 02ede85f19a0b01b51bd66dd29e8010ce02b7546e83010038d4043d59990e8d5
 ---
 
 # lazycortex-js FAQ
 
 ## How do I set the plugin up in a repo?
 
-Run `/lazy-js.install`. It asks almost nothing: it mirrors the four plugin rules into `.claude/rules/`, plants the `cfg-js`, `chk-js` and `tst-js` wrappers and the shared ESLint and TypeScript base configs under `cli/`, creates or completes `package.json`, `eslint.config.mjs` and `tsconfig.json`, scaffolds the overlay stubs under `docs/guidelines/js/`, syncs the file templates, registers the `js.code-reviewer` expert, and brings `node_modules` up to date. The only question it can ever raise is which script to record as `js.env_source`, and only when several candidate scripts exist.
+Run `/lazy-js.install`. It asks almost nothing: it mirrors the four plugin rules into `.claude/rules/`, plants the `cfg-js`, `chk-js`, `tst-js` and `prf-js` wrappers and the shared ESLint and TypeScript base configs under `cli/`, creates or completes `package.json`, `eslint.config.mjs` and `tsconfig.json`, scaffolds the overlay stubs under `docs/guidelines/js/`, syncs the file templates, registers the `js.code-reviewer` expert, and brings `node_modules` up to date. The only question it can ever raise is which script to record as `js.env_source`, and only when several candidate scripts exist.
 
 ## Is it safe to re-run the install?
 
@@ -37,7 +37,7 @@ No to both. The plugin rules load from `.claude/rules/` regardless of any pointe
 
 ## Why does `chk-js` fail on a missing or unusable `node_modules`?
 
-The runners verify `node_modules` before every run. Usable means it carries the checker tools and what is installed meets every requirement `package.json` declares. A missing or unusable one is installed the way `cfg-js` does it; a usable one is used as it is. In protected mode (`LAZYCORTEX_PROTECTED=1`) nothing installs and the runner stops with an error telling you to run `cfg-js` from an interactive session. Run `cfg-js` there, or re-run `/lazy-js.install`, which also brings `node_modules` up to date.
+`chk-js` and `tst-js` verify `node_modules` before every run. Usable means it carries the checker tools and what is installed meets every requirement `package.json` declares. A missing or unusable one is installed the way `cfg-js` does it; a usable one is used as it is. In protected mode (`LAZYCORTEX_PROTECTED=1`) nothing installs and the runner stops with an error telling you to run `cfg-js` from an interactive session. Run `cfg-js` there, or re-run `/lazy-js.install`, which also brings `node_modules` up to date.
 
 ## What does `/lazy-js.audit` check, and does it change anything?
 
@@ -49,7 +49,15 @@ No. `inspect.sh` belongs to a WebStorm or PyCharm installation and powers only `
 
 ## The audit says `js.env_source` names a file that does not exist. What now?
 
-That is a `FAIL` worth fixing first, because the runners abort before any checker or test when the key names no file. The key points at a shell script that `chk-js` and `tst-js` source before running. An absent key is fine, since nothing is sourced then; it is a key naming a missing path that stops every run. The install records the key itself, only when it is not already set and never overwriting a value, so restore the script the key names (or the file it was renamed from) and re-run `/lazy-js.audit` to confirm.
+That is a `FAIL` worth fixing first, because the runners abort before any checker or test when the key names no file. The key points at a shell script that `chk-js`, `tst-js` and `prf-js` source before running. An absent key is fine, since nothing is sourced then; it is a key naming a missing path that stops every run. The install records the key itself, only when it is not already set and never overwriting a value, so restore the script the key names (or the file it was renamed from) and re-run `/lazy-js.audit` to confirm.
+
+## Are the files in my spec catalog checked?
+
+No. The project's spec catalog holds documents and their attachments, such as mockups and data samples, so the JavaScript checks leave it out. Only the catalog in the project root is excluded; a `specs` directory deeper in the tree is still checked. A project installed before this behaviour gets the entry when you run `/lazy-core.setup`, which adds the catalog to the `jscf` and `pch` exclude lists in `package.json` and to `exclude` in `tsconfig.json`, and keeps everything else in them. The catalog is the directory your spec settings name, or `specs` when they name none. If a list cannot be extended in place, the report names it so you can add the entry by hand. Re-running `/lazy-js.install` does not change a list you already have.
+
+## How do I profile a slow script or test?
+
+Run `prf-js <script> [arg ...]`. It runs the program under the Node CPU profiler at low priority, then prints the 30 functions with the largest total time, with one table for each worker thread or forked process. Everything after the script name goes to your program unchanged, and no profile file is left in your working directory. It needs only Node, not `node_modules`. Because low priority stretches wall-clock time on a busy machine, compare functions within one run rather than times between runs.
 
 ## What is the difference between `/lazy-js.check-style` and `chk-js all`?
 

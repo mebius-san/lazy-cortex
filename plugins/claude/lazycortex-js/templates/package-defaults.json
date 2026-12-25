@@ -14,7 +14,7 @@
   "lazy-js": {
     "bootstrap-fallback": true,
     "jscf": {
-      "exclude": [ "~archive", "~sandbox", "tests", "vendor/", ".venv", ".claude", ".obsidian/" ],
+      "exclude": [ "~archive", "~sandbox", "/specs/", "tests", "vendor/", ".venv", ".claude", ".obsidian/" ],
       "check_docstrings": true,
       "check_docstring_content": true,
       "check_imports": true,
@@ -57,7 +57,7 @@
       }
     },
     "pch": {
-      "exclude": [ "~archive", "~sandbox", "tests", "vendor/", ".venv", ".claude", ".obsidian/" ],
+      "exclude": [ "~archive", "~sandbox", "/specs/", "tests", "vendor/", ".venv", ".claude", ".obsidian/" ],
       "include_extensions": [ ".js", ".mjs", ".cjs" ],
       "ignore": [ "Grammar", "Spelling", "Duplicated code fragment" ]
     }

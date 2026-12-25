@@ -90,12 +90,30 @@ class SourceTree
   /**
    * Tell whether a path is excluded from the scan.
    *
+   * An exclude that starts with a slash also covers every path whose absolute form begins with it.
+   *
+   * Guarantees:
+   *   - An exclude that starts with a slash covers every path whose absolute form begins with it, however the path
+   *     is spelled.
+   *
+   * Notes:
+   *   - A relative path is resolved against the working directory of the process for that comparison.
+   *
    * @param {string} filePath - Path to test.
-   * @param {readonly string[]} excludes - Substrings that exclude a path, on top of the hardcoded ones.
-   * @returns {boolean} `true` when the path contains one of the substrings.
+   * @param {readonly string[]} excludes - Substrings that exclude a path, on top of the hardcoded ones; one that
+   *   starts with a slash is also compared with the start of the absolute path.
+   * @returns {boolean} `true` when the path contains one of the substrings, or its absolute form begins with one
+   *   that starts with a slash.
    */
   static isExcluded(filePath, excludes) {
-    return [ ...SourceTree.HARDCODED_EXCLUDES, ...excludes ].some((part) => filePath.includes(part));
+    // Contract:
+    // An exclude that starts with a slash covers every path whose absolute form begins with it, however the path
+    // is spelled; a relative path is taken against the working directory of the process.
+
+    // an exclude that starts with a slash is an absolute path, which a relative path is resolved to be compared with
+    const absolute = path.resolve(filePath);
+    return [ ...SourceTree.HARDCODED_EXCLUDES, ...excludes ]
+      .some((part) => filePath.includes(part) || (part.startsWith("/") && absolute.startsWith(part)));
   }
 
 
@@ -113,7 +131,7 @@ class SourceTree
    *
    * @param {string} target - File or directory path, as the caller spelled it.
    * @param {readonly string[]} excludes - Substrings that exclude a path below a directory, on top of the
-   *   hardcoded ones.
+   *   hardcoded ones; one that starts with a slash is also compared with the start of the absolute path.
    * @yields {string} Path of each source file the check covers.
    */
   static *listTarget(target, excludes) {
@@ -160,7 +178,8 @@ class SourceTree
    *   - Reads the file system for every file git names, and for every directory of a walk.
    *
    * @param {string} rootDir - Directory to list.
-   * @param {readonly string[]} excludes - Substrings that exclude a path, on top of the hardcoded ones.
+   * @param {readonly string[]} excludes - Substrings that exclude a path, on top of the hardcoded ones; one that
+   *   starts with a slash is also compared with the start of the absolute path.
    * @yields {string} Path of each source file that is not excluded, directories and files in name order.
    */
   static *listFiles(rootDir, excludes) {
@@ -419,7 +438,8 @@ class SourceTree
    * Walk a directory tree for its source files.
    *
    * @param {string} rootDir - Directory to walk.
-   * @param {readonly string[]} excludes - Substrings that exclude a path, on top of the hardcoded ones.
+   * @param {readonly string[]} excludes - Substrings that exclude a path, on top of the hardcoded ones; one that
+   *   starts with a slash is also compared with the start of the absolute path.
    * @yields {string} Path of each source file that is not excluded, directories and files in name order.
    */
   static *#listWalked(rootDir, excludes) {

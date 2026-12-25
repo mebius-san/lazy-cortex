@@ -81,10 +81,10 @@ USAGE = ("usage: lazycortex-core <subcommand> [args...]\n"
          "routine-register, "
          "routine-unregister, routine-show, routine-migrate, install-phase, daemon-run-here, daemon-unit, "
          "git-lock, recover, "
-         "list-jobs, routines-bootstrap, memory-reflect, plugin-dirs, agent-models-seed, agent-discover, "
+         "list-jobs, routines-bootstrap, memory-reflect, memory-cleanup, plugin-dirs, agent-models-seed, agent-discover, "
          "seed-value, permission-edit, "
          "guard-public-write, guard-public-files, mcp-config-drop, context-scan, gitignore-ensure, runtime-gc, "
-         "migrate-plan, migrate-stamp, migrate-release, settings-rungs, worktree-links-add, worktree-env-check, "
+         "migrate-plan, migrate-stamp, migrate-verb, migrate-release, settings-rungs, worktree-links-add, worktree-env-check, "
          "setup")
 
 
@@ -114,6 +114,7 @@ class _Verb:
     JOB_PROCESS: Start or stop a background process of an expert job.
     MIGRATE_PLAN: Print a repository's migration plan, or check one migration step file.
     MIGRATE_STAMP: Record the version a plugin's migrations are complete for.
+    MIGRATE_VERB: Run a plugin's verb and tell its answer from its crash.
     MIGRATE_RELEASE: Set the release version on a plugin's unreleased migration steps.
     SETTINGS_RUNGS: List the settings-ladder rungs a plugin gained since a git revision.
     DAEMON_PAUSE: Create the daemon pause semaphore.
@@ -167,6 +168,8 @@ class _Verb:
   MIGRATE_PLAN = "migrate-plan"
   # Record the version a plugin's migrations are complete for.
   MIGRATE_STAMP = "migrate-stamp"
+  # Run a plugin's verb and tell its answer from its crash.
+  MIGRATE_VERB = "migrate-verb"
   # Set the release version on a plugin's unreleased migration steps.
   MIGRATE_RELEASE = "migrate-release"
   # List the settings-ladder rungs a plugin gained since a git revision.
@@ -217,6 +220,7 @@ class _Arg:
     EXPERT: Expert flag of error-record.
     JOB_ID: Job-id flag of error-record.
     ROUTINE: Routine flag of error-record.
+    SUBJECT: Flag of error-record naming the file the incident is about.
     RESOLVE: Close-the-incident flag of error-record.
     RESOLUTION: Resolution flag of error-record.
     RESOLUTION_DEFAULT: Default resolution of error-record.
@@ -291,6 +295,8 @@ class _Arg:
   JOB_ID = "--job-id"
   # Routine flag of error-record.
   ROUTINE = "--routine"
+  # Flag of error-record naming the file the incident is about.
+  SUBJECT = "--subject"
   # Close-the-incident flag of error-record.
   RESOLVE = "--resolve"
   # Resolution flag of error-record.
@@ -410,6 +416,7 @@ class _Field:
     ROLE: Payload role of a reflect job.
     REQUEST: Payload request text of a reflect job.
     RECORDED: Whether error-record recorded the event.
+    CLOSES: What closes the incident error-record opened besides an explicit close.
     ID: Event identifier error-record recorded.
     INCIDENT: Incident-folding key of an error-ledger event.
     PHASE: Lifecycle phase of an error-ledger event.
@@ -495,6 +502,8 @@ class _Field:
   REQUEST = "request"
   # Whether error-record recorded the event.
   RECORDED = "recorded"
+  # What closes the incident error-record opened besides an explicit close.
+  CLOSES = "closes"
   # Event identifier error-record recorded.
   ID = "id"
   # Incident-folding key of an error-ledger event.
@@ -714,6 +723,8 @@ class _Msg:
     STDIN_MISSING_NAME: lookup-expert's stdin carries no expert name.
     EMPTY_JSON: Empty JSON object lookup-expert reads an empty stdin as.
     CAUSE_REQUIRED: error-record asked to open an event without a cause.
+    SUBJECT_UNUSABLE: error-record given a subject that is no existing path inside the repository.
+    ONLY_RESOLVE: error-record opened an incident nothing closes on its own.
     CFG_PARSE: reconcile-routine's --cfg-json is not JSON.
     CFG_NOT_OBJECT: reconcile-routine's --cfg-json is not an object.
     NOT_HALTED: resume found no halt block.
@@ -762,6 +773,10 @@ class _Msg:
   EMPTY_JSON = "{}"
   # error-record asked to open an event without a cause.
   CAUSE_REQUIRED = "error-record: --cause is required when opening an event"
+  # error-record given a subject that is no existing path inside the repository.
+  SUBJECT_UNUSABLE = "error-record: --subject {!r} is no existing path inside the repository; recorded without it"
+  # error-record opened an incident nothing closes on its own.
+  ONLY_RESOLVE = "error-record: nothing closes {!r} on its own; close it with --incident {!r} --resolve"
   # reconcile-routine's --cfg-json is not JSON.
   CFG_PARSE = "cfg-json parse: {}"
   # reconcile-routine's --cfg-json is not an object.
@@ -801,6 +816,7 @@ _DELEGATED = {
   "markdown-style-split":  ( "markdown_style_split", "cmd_markdown_style_split" ),
   _Verb.MIGRATE_PLAN:      ( "migration_cli", "cmd_migrate_plan" ),
   _Verb.MIGRATE_STAMP:     ( "migration_cli", "cmd_migrate_stamp" ),
+  _Verb.MIGRATE_VERB:      ( "migration_cli", "cmd_migrate_verb" ),
   _Verb.MIGRATE_RELEASE:   ( "migration_cli", "cmd_migrate_release" ),
   _Verb.SETTINGS_RUNGS:    ( "migration_cli", "cmd_settings_rungs" ),
   "resolve-language":      ( "language_resolver", "main" ),
@@ -831,6 +847,7 @@ _DELEGATED = {
   "list-jobs":             ( "jobs_cli", "cmd_list_jobs" ),
   "routines-bootstrap":    ( "jobs_cli", "cmd_routines_bootstrap" ),
   "memory-reflect":        ( "memory_cli", "cmd_memory_reflect" ),
+  "memory-cleanup":        ( "memory_cleanup", "cmd_memory_cleanup" ),
   "plugin-dirs":           ( "plugin_dirs_cli", "cmd_plugin_dirs" ),
   "agent-models-seed":     ( "agent_models_seed", "cmd_agent_models_seed" ),
   "seed-value":            ( "seed_value_cli", "cmd_seed_value" ),
@@ -1347,16 +1364,48 @@ def _cmd_memory_reflect_all(argv: list[str]) -> int:
   return 0
 
 
+def _read_subject(repo: Path, given: str | None) -> str | None:
+  """
+  Turn the subject a caller named into the repo-relative path the ledger keeps.
+
+  Args:
+    repo: Repository root the ledger belongs to.
+    given: The path as given, relative to the repository root or absolute; None when the caller named none.
+
+  Returns:
+    The repo-relative path; None when none was given. None also, with a line on stderr, when the path does not
+    exist or does not lie inside the repository.
+  """
+  # guard: no subject was named
+  if not given:
+    return None
+  path = Path(os.path.normpath(repo / given))
+
+  # an absolute path may name the checkout by another spelling, through a link to it
+  if not path.is_relative_to(repo):
+    path = repo / os.path.relpath(path.parent.resolve() / path.name, repo.resolve())
+    path = Path(os.path.normpath(path))
+
+  # guard: nothing inside the repository answers to the name
+  if path == repo or not path.is_relative_to(repo) or not path.exists():
+    print(_Msg.SUBJECT_UNUSABLE.format(given), file = sys.stderr)
+    return None
+  return path.relative_to(repo).as_posix()
+
+
 def _cmd_error_record(argv: list[str]) -> int:
   """
   Record one error event, or resolve an incident, from command-line flags.
 
   Other plugins call this over the published CLI to register an error the runtime did not capture as a job or
-  routine failure. Opening an event prints `{"recorded": true, "id": "<ulid>"}` so the caller can correlate;
+  routine failure. Opening an event prints `{"recorded": true, "id": "<ulid>", "closes": [...]}`. The list names
+  what ends the incident besides `--resolve`: `source` for the next clean run of the scheduled routine that
+  reported it, `subject` for the removal of the file it is about. With neither, a line on stderr says so.
   `--cause` is required when opening, so a plugin cannot drop a causeless event into the ledger.
 
   Notes:
     - Best-effort: the underlying ledger write never raises.
+    - The scheduled routine and run an opened event is reported from are read from the environment.
     - `--severity` accepts `info`, `warn`, `error` or `crit`; when omitted, the severity follows the event's kind
       and cause.
 
@@ -1368,6 +1417,8 @@ def _cmd_error_record(argv: list[str]) -> int:
   """
   # waiver: lazy sibling import -- one broken subcommand module must not take the whole CLI down
   import error_ledger
+  # waiver: lazy sibling import -- one broken subcommand module must not take the whole CLI down
+  from constants import EnvVar, IncidentKey
 
   # parse the flags
   parser = argparse.ArgumentParser(prog = f"{_PROG} {_Verb.ERROR_RECORD}")
@@ -1379,10 +1430,14 @@ def _cmd_error_record(argv: list[str]) -> int:
   parser.add_argument(_Arg.EXPERT)
   parser.add_argument(_Arg.JOB_ID)
   parser.add_argument(_Arg.ROUTINE)
+  parser.add_argument(_Arg.SUBJECT)
   parser.add_argument(_Arg.RESOLVE, action = _Arg.STORE_TRUE)
   parser.add_argument(_Arg.RESOLUTION, default = _Arg.RESOLUTION_DEFAULT)
   args = parser.parse_args(argv)
   repo = query_repo_root()
+
+  # what opening the incident adds to the answer
+  payload: dict[str, list[str]] = {}
 
   # --resolve closes an incident instead of opening one; cause is meaningless for the close path
   if args.resolve:
@@ -1394,6 +1449,8 @@ def _cmd_error_record(argv: list[str]) -> int:
       print(_Msg.CAUSE_REQUIRED, file = sys.stderr)
       return 2
     event_id = error_ledger.new_id()
+    subject = _read_subject(repo, args.subject)
+    source = os.environ.get(EnvVar.INCIDENT_SOURCE) or None
     error_ledger.record(repo, {
       _Field.ID: event_id,
       _Field.INCIDENT: args.incident, _Field.PHASE: _Token.PHASE_OPENED, _Field.KIND: args.kind,
@@ -1402,10 +1459,19 @@ def _cmd_error_record(argv: list[str]) -> int:
       _Field.DETAIL: args.detail,
       _Field.ACTOR: _Token.ACTOR_PLUGIN_CLI,
       _Field.EXPERT: args.expert, _Field.JOB_ID: args.job_id, _Field.ROUTINE: args.routine,
+      IncidentKey.SOURCE: source, IncidentKey.RUN: os.environ.get(EnvVar.INCIDENT_RUN) if source else None,
+      IncidentKey.SUBJECT: subject,
     })
 
+    # the caller is told what will close the incident, since it may be gone by then
+    payload[_Field.CLOSES] = [
+      name for name, value in (( IncidentKey.SOURCE, source ), ( IncidentKey.SUBJECT, subject )) if value
+    ]
+    if not payload[_Field.CLOSES]:
+      print(_Msg.ONLY_RESOLVE.format(args.incident, args.incident), file = sys.stderr)
+
   # report the event id so the caller can correlate
-  print(json.dumps({ _Field.RECORDED: True, _Field.ID: event_id }))
+  print(json.dumps({ _Field.RECORDED: True, _Field.ID: event_id, **payload }))
   return 0
 
 

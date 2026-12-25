@@ -1682,7 +1682,8 @@ def collect_for_file(repo: Path, file_path: Path, *, before_write: Callable[[], 
     - A coordinator's own job that ended in error (its request names no `mode`) is left untouched by this call: it
       is never consumed and never named under `failed`.
     - A writer's failed job already replaced by a later-queued job of the same expert, document, mode and section
-      is left untouched and not named under `failed`: the sweep retires it while the document is under review.
+      is left untouched and not named under `failed`: the sweep retires it, whether or not the document is under
+      review, and also when the document is gone.
     - A document whose folder is not inside the repository, as given or once its links are followed, is refused
       before anything else happens: `ValueError` is raised, nothing is written, and no job is consumed. A folder
       that cannot be resolved at all is refused the same way. The folder is judged from the path as given,
@@ -1981,7 +1982,8 @@ def collect_for_file(repo: Path, file_path: Path, *, before_write: Callable[[], 
 
       # Contract:
       # A writer's failed job already replaced by a later-queued job of the same expert, document, mode and section
-      # is left untouched and NOT named under `failed`: the sweep retires it while the document is under review.
+      # is left untouched and NOT named under `failed`: the sweep retires it, whether or not the document is under
+      # review, and also when the document is gone.
 
       # Domain(review.jobs):
       # # A writer that ended in error has failed its turn
@@ -2592,6 +2594,40 @@ def _read_json_object(path: Path) -> dict | None:
   return data if isinstance(data, dict) else None
 
 
+def is_bundle_readable(repo: Path, jdir: Path) -> bool:
+  """
+  Tell whether every file of a bundle that a landing reads can be read right now, whatever the files hold.
+
+  Notes:
+    - Only reads; nothing in the bundle or the repository is changed.
+
+  Args:
+    repo: Absolute path to the repository root.
+    jdir: The job-bundle directory.
+
+  Returns:
+    `False` when a file a landing reads is missing or cannot be read right now, `True` otherwise, also for content
+    no landing can use.
+  """
+  # only a file the host cannot hand over counts; a content no landing can use reads all the same
+  try:
+    _read_bundle_target(repo, jdir)
+  except OSError:
+    return False
+  # waiver: a request that will never parse was read, and what it holds is the landing's to judge
+  except Exception:  # pylint: disable=broad-exception-caught
+    pass
+
+  # the response, and each result file it names; a finished job without its response cannot land, so it is not read
+  try:
+    response = _read_json_object(jdir / JobFile.RESPONSE)
+    if response is not None:
+      _require_results_readable(jdir, response)
+  except OSError:
+    return False
+  return True
+
+
 def _require_results_readable(jdir: Path, response: dict) -> None:
   """
   Open every result file a job's response names, to prove each one can be read right now.
@@ -2699,15 +2735,16 @@ def collect_tick(repo: Path) -> dict:
       only through it. A sidecar that cannot be read, or cannot be moved aside, is told on stderr and in the
       summary's `error`.
     - A document whose frontmatter does not read `review_active: true` is skipped: no wake, no dispatch, not
-      counted in `files`, and its finished job bundle is left unconsumed. A document that is missing, or whose
-      reading raises `OSError`, counts as outside the review loop and is skipped silently like one. A document
-      that is not UTF-8 text, or whose frontmatter does not parse, is not skipped silently: it is logged to
-      stderr and its bundle is named in the summary's `error`, with no wake, no dispatch, not counted in
-      `files`, the bundle left unconsumed and tried again by a later sweep.
-    - For a document under review, a finished writer's job with outcome `error` that a later-queued job of the
-      same expert, document, mode and section has replaced is consumed by the sweep itself: it raises no wake,
-      dispatches no coordinator and is not counted in `files`. When core refuses the consume, the bundle stays
-      unconsumed and is named in `error`, and the next sweep tries again.
+      counted in `files`, and its finished job bundle is left unconsumed, unless the job is a writer's failed turn
+      that a later job has replaced. A document that is missing, or whose reading raises `OSError`, counts as
+      outside the review loop and is skipped silently like one. A document that is not UTF-8 text, or whose
+      frontmatter does not parse, is not skipped silently: it is logged to stderr and its bundle is named in the
+      summary's `error`, with no wake, no dispatch, not counted in `files`, the bundle left unconsumed and tried
+      again by a later sweep.
+    - A finished writer's job with outcome `error` that a later-queued job of the same expert, document, mode and
+      section has replaced is consumed by the sweep itself, whether its document is under review or outside the
+      review loop: it raises no wake, dispatches no coordinator and is not counted in `files`. When core refuses the
+      consume, the bundle stays unconsumed and is named in `error`, and the next sweep tries again.
     - For a document under review, a finished writer's job (its request names a `mode`) with outcome `error` that no
       later job has replaced counts as finished work: the document is counted in `files`, and when no coordinator job
       is live for it, its `job-done` wake is raised, `active_job` is cleared and the coordinator is dispatched. The
@@ -2893,7 +2930,8 @@ def collect_tick(repo: Path) -> dict:
         # Contract:
         # A document whose frontmatter does not read `review_active: true` is skipped: no wake is raised, no
         # coordinator is dispatched, it is not counted in `files`, and its finished job bundle is left unconsumed so
-        # a resumed review still lands it.
+        # a resumed review still lands it. The one exception is a writer's failed turn that a later job has
+        # replaced: the sweep consumes it.
         # A document that is missing, or whose reading raises `OSError`, counts as outside the review
         # loop and is skipped silently like one.
         # A document that is not UTF-8 text, or whose frontmatter does not parse, is NOT skipped silently: it is
@@ -2905,27 +2943,32 @@ def collect_tick(repo: Path) -> dict:
         # # A document out of the review loop earns no wake
         # A document taken out of the review loop, for instance because its review was stopped, is not worked on:
         # finished work addressed to it raises no wake and is not landed. The finished work is kept, not discarded,
-        # so that when the review is resumed the work still lands then.
+        # so that when the review is resumed the work still lands then. A failed turn that the same writer has
+        # already been asked again for is the exception: it holds nothing to land, so it is retired.
 
         # guard: a document out of the review loop, e.g. stopped by its asset's cancel, takes no landing and no
-        # wake; its bundle stays unconsumed so a resumed review still lands it
-        if not _is_review_active(resolved):
+        # wake; unless it is a replaced failed turn, its bundle stays unconsumed so a resumed review still lands it
+        is_active = _is_review_active(resolved)
+        if not is_active and not _is_superseded_failure(repo, jdir, resolved):
           continue
 
         # Contract:
-        # For a document under review, a finished writer's job with outcome `error` that a later-queued job of the
-        # same expert, document, mode and section has replaced is consumed by the sweep itself: it raises no wake,
-        # dispatches no coordinator and is not counted in `files`. When core refuses the consume, the bundle stays
-        # unconsumed and is named in `error`, and the next sweep tries again.
+        # A finished writer's job with outcome `error` that a later-queued job of the same expert, document, mode and
+        # section has replaced is consumed by the sweep itself, whether its document is under review or outside the
+        # review loop (its frontmatter does not read `review_active: true`, it is missing, or reading it raises
+        # `OSError`): it raises no wake, dispatches no coordinator and is not counted in `files`. When core refuses
+        # the consume, the bundle stays unconsumed and is named in `error`, and the next sweep tries again.
 
         # Domain(review.jobs):
         # # A failed turn that was already asked again needs no decision
         # When a writer's turn ended in error and the same writer has since been asked for the same turn again, there
-        # is nothing left to decide about the failure. While the document is under review, the sweep retires the
-        # failed job quietly: the coordinator is not woken and the failure is not reported to it.
+        # is nothing left to decide about the failure. The failed job is retired quietly, whether the document is
+        # under review or taken out of the review loop: the coordinator is not woken and the failure is not reported
+        # to it.
 
-        # guard: a failed turn a later job already replaced is settled, so it is retired without waking anyone
-        if _is_superseded_failure(repo, jdir, resolved):
+        # guard: a failed turn a later job already replaced is settled, so it is retired without waking anyone, in
+        # review and out of it: a resumed review has nothing to land from it
+        if not is_active or _is_superseded_failure(repo, jdir, resolved):
           consume_job(repo, jdir)
           continue
 

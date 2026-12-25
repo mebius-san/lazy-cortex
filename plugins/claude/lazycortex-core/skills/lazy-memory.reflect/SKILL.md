@@ -7,6 +7,8 @@ allowed-tools: Read, Bash(python3 *), Bash("${LAZYCORTEX_PYTHON:-python3}" *), B
 
 Dispatch a `kind=reflect` job to one expert. The expert receives recent run logs and current memory as input, applies its memory aspect's obligations, and returns `outcome=edited` (notes changed) or `outcome=empty` (nothing to consolidate).
 
+The weekly routine `lazy-memory.cleanup` checks existing notes on its own and needs no call of this skill. A reflect job that succeeds also counts as a cleaning, so the routine queues none until the notes or a plugin of the expert change again.
+
 ## Execution discipline (MANDATORY — read before any action)
 
 This skill has 4 ordered steps. The executing agent MUST NOT skip, merge, reorder, or silently omit any step. To make dropped steps structurally impossible:

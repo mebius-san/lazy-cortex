@@ -1,13 +1,13 @@
 ---
 chapter_type: block
-summary: The PostToolUse hook that checks the format of every JavaScript file Claude edits and shows violations to the next turn inline.
+summary: "The PostToolUse hook that checks the format of every JavaScript file Claude edits and shows violations to the next turn inline."
 diagram_spec:
   anchor: "How one edit flows through the hook"
   request: "Decision-tree of one Edit or Write tool call through the check-style hook: not a JavaScript file or no project means silent exit; file gone means silent exit; node missing or older than 24 or format checker missing means one context line saying the check did not run; checker fails to parse or times out means silent exit; checker prints violations means they are returned as additional context; clean or excluded file means silent exit."
 source_skills:
   - lazy-js.check-style.sh
   - hooks.json
-last_regen: 2026-12-03
+last_regen: 2026-12-25
 source_sha: 66a521c0084cf75317c2ba71834294c340455cfd
 surface_sha: 7c9b03ee3bf11c79748ef2debe17686de518422dbe7ffcc7103e95fe19d7b11d
 ---

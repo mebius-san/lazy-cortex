@@ -1,7 +1,7 @@
 ---
 chapter_type: troubleshooting
 summary: "Symptoms, causes, and fixes for lazycortex-python install, audit, style checks, the guideline-review gate, and writer agents."
-last_regen: 2026-12-20
+last_regen: 2026-12-25
 diagram_spec:
   - anchor: "Audit check failures"
     request: "Decision-tree routing /lazy-python.audit failures: branch splits on check number (check-crash, check1 drift, check2 broken-pointer, check3 artifact-missing, check4 placeholder, check10 invalid-json, check11 venv-degraded, domain-groups-dictionary-missing routed to lazy-wiki.audit and lazy-wiki.knowledge-sweep); each leaf names the fix action"
@@ -27,8 +27,8 @@ source_skills:
   - lazy-python.code-reviewer
   - lazy-python.domain-writer
   - lazy-python.contract-writer
-source_sha: 123815ffcbed99b844541f8110420a32a15bd25d
-surface_sha: 4c2e2c145d96376bb9436f54bbdd60811a8c55665c65b1ec9447214c25fa4026
+source_sha: 07efebaaaa2723ed45b6a0b5628c30a8dcdd226e
+surface_sha: f7defe370821c1451f2c892d169b382bede7d579ccad0af23e91046f904cabe2
 ---
 # Troubleshooting
 
@@ -64,7 +64,7 @@ surface_sha: 4c2e2c145d96376bb9436f54bbdd60811a8c55665c65b1ec9447214c25fa4026
 
 ## `/lazy-python.install` Step 2 fails: wrapper template missing
 
-**Symptom**: Phase 2 cannot find `cfg-wrapper.sh`, `chk-wrapper.sh` or `tst-wrapper.sh` under the plugin's `templates/` directory, leaving `cli/cfg-py`, `cli/chk-py` and `cli/tst-py` undeployed.
+**Symptom**: Phase 2 cannot find `cfg-wrapper.sh`, `chk-wrapper.sh`, `tst-wrapper.sh` or `prf-wrapper.sh` under the plugin's `templates/` directory, leaving `cli/cfg-py`, `cli/chk-py`, `cli/tst-py` and `cli/prf-py` undeployed.
 
 **Likely cause**: The local plugin cache is incomplete — the templates directory was not fully synced when the plugin was installed or last updated.
 
@@ -72,33 +72,33 @@ surface_sha: 4c2e2c145d96376bb9436f54bbdd60811a8c55665c65b1ec9447214c25fa4026
 
 ---
 
-## `chk-py` or `tst-py` cannot locate the lazycortex-python plugin
+## `chk-py`, `tst-py` or `prf-py` cannot locate the lazycortex-python plugin
 
-**Symptom**: Running `chk-py` or `tst-py` from the terminal (or via `/lazy-python.check-style`) fails immediately with a message like "cannot locate the lazycortex-python plugin" — even though the wrappers are present in `cli/`.
+**Symptom**: Running `chk-py`, `tst-py` or `prf-py` from the terminal (or via `/lazy-python.check-style`) fails immediately with a message like "cannot locate the lazycortex-python plugin" — even though the wrappers are present in `cli/`.
 
-**Likely cause**: The wrapper scripts deployed in `cli/` are self-resolving, path-agnostic scripts — `/lazy-python.install` Phase 2 copies the template verbatim (no path substitution), and each wrapper resolves the active `lazycortex-python` install at the moment it runs, through a plugin locator that Phase 2 deploys beside the wrappers as `cli/lazy_python_locator.py`. The locator tries, in order, the exported plugin directories (for daemon-spawned processes), this checkout's own `plugins/claude/` tree (a worktree's own tree inside a worktree), and last the install that Claude Code's `installed_plugins.json` records for this repository or for the whole user — never another project's install. Each wrapper then launches the found `bin/chk` (or `bin/tst`, `bin/cfg`) by reading its own shebang line; none of them check for an executable bit, since a mode-blind git client (Obsidian-git on Android, a Windows checkout) can strip it at any commit. The error fires when the locator finds nothing — most often because the plugin genuinely is not installed or not enabled for the current session, or `installed_plugins.json` is missing or unreadable — or when the located plugin tree carries no `bin/chk`. A variant of the message says `cli/lazy_python_locator.py is missing; re-run /lazy-python.install`: the locator copy was deleted or never deployed (a repo installed before the locator existed).
+**Likely cause**: The wrapper scripts deployed in `cli/` are self-resolving, path-agnostic scripts — `/lazy-python.install` Phase 2 copies the template verbatim (no path substitution), and each wrapper resolves the active `lazycortex-python` install at the moment it runs, through a plugin locator that Phase 2 deploys beside the wrappers as `cli/cortex/lazy_python_locator.py`. The locator tries the exported plugin directories (for daemon-spawned processes), then the install that Claude Code's `installed_plugins.json` records for this repository or for the whole user. It never takes another project's install, and never this checkout's own `plugins/claude/` tree unless an export names it. Each wrapper then launches the found `bin/chk` (or `bin/tst`, `bin/cfg`, `bin/prf`) by reading its own shebang line; none of them check for an executable bit, since a mode-blind git client (Obsidian-git on Android, a Windows checkout) can strip it at any commit. The error fires when the locator finds nothing — most often because the plugin genuinely is not installed or not enabled for the current session, or `installed_plugins.json` is missing or unreadable — or when the located plugin tree does not carry the runner. A variant of the message says `cli/cortex/lazy_python_locator.py is missing; re-run /lazy-python.install`: the locator copy was deleted or never deployed (a repo installed before the locator existed).
 
-**Fix**: Confirm `lazycortex-python@lazycortex` is installed and enabled (`enabledPlugins` in `~/.claude/settings.json`), then retry. If the plugin is enabled and the error persists, or the message names the missing locator, re-run `/lazy-python.install` — Phase 2 redeploys the wrappers (`cfg-py`, `chk-py`, `tst-py`) and the locator unconditionally from the current plugin.
+**Fix**: Confirm `lazycortex-python@lazycortex` is installed and enabled (`enabledPlugins` in `~/.claude/settings.json`), then retry. If the plugin is enabled and the error persists, or the message names the missing locator, re-run `/lazy-python.install` — Phase 2 redeploys the wrappers (`cfg-py`, `chk-py`, `tst-py`, `prf-py`) and the locator unconditionally from the current plugin.
 
 ---
 
 ## `./cli/chk-py` fails with "Permission denied" when run directly
 
-**Symptom**: Running `./cli/cfg-py`, `./cli/chk-py` or `./cli/tst-py` directly from the repo root (`./cli/chk-py all -q`) fails with a shell permission error, even right after a fresh `/lazy-python.install`.
+**Symptom**: Running `./cli/cfg-py`, `./cli/chk-py`, `./cli/tst-py` or `./cli/prf-py` directly from the repo root (`./cli/chk-py all -q`) fails with a shell permission error, even right after a fresh `/lazy-python.install`.
 
 **Likely cause**: `/lazy-python.install` Step 2 deploys the wrapper without ever setting an executable bit on it — the exec bit is deliberately not part of the contract for any file tracked in the repo, because a mode-blind git client (Obsidian-git on Android is the motivating case) resets every tracked file to `100644` on commit, silently stripping any bit the install had set. The wrapper is designed to be launched through a shell rather than executed directly.
 
-**Fix**: Run it through `bash` instead of directly: `bash ./cli/cfg-py` / `bash ./cli/chk-py` / `bash ./cli/tst-py`. For a bare `cfg-py` / `chk-py` / `tst-py` command that works the same way from any directory, use the human-facing copies `/lazy-python.install` Step 2b deploys to `~/.local/bin/cfg-py`, `~/.local/bin/chk-py` and `~/.local/bin/tst-py` — those three files are the only ones this plugin ever marks executable, since `~/.local/bin` lives outside any git-tracked vault and nothing can strip their bit. Re-run `/lazy-python.install` if they are not there yet.
+**Fix**: Run it through `bash` instead of directly: `bash ./cli/cfg-py` / `bash ./cli/chk-py` / `bash ./cli/tst-py` / `bash ./cli/prf-py`. For a bare `cfg-py` / `chk-py` / `tst-py` / `prf-py` command that works the same way from any directory, use the human-facing copies `/lazy-python.install` Step 2b deploys to `~/.local/bin/cfg-py`, `~/.local/bin/chk-py`, `~/.local/bin/tst-py` and `~/.local/bin/prf-py` — those four files are the only ones this plugin ever marks executable, since `~/.local/bin` lives outside any git-tracked vault and nothing can strip their bit. Re-run `/lazy-python.install` if they are not there yet.
 
 ---
 
-## `cfg-py` / `chk-py` / `tst-py` not found in a fresh shell
+## `cfg-py` / `chk-py` / `tst-py` / `prf-py` not found in a fresh shell
 
-**Symptom**: Typing `cfg-py`, `chk-py` or `tst-py` bare in a new terminal reports "command not found", even though `/lazy-python.install` has already run and `cli/chk-py` exists in the repo.
+**Symptom**: Typing `cfg-py`, `chk-py`, `tst-py` or `prf-py` bare in a new terminal reports "command not found", even though `/lazy-python.install` has already run and `cli/chk-py` exists in the repo.
 
-**Likely cause**: Step 2b deploys the human-facing wrappers to `~/.local/bin/cfg-py`, `~/.local/bin/chk-py` and `~/.local/bin/tst-py`, but it never edits shell rc files — it only writes the three files. If `~/.local/bin` is not already on `$PATH`, the shell has no way to find them. The install step itself checks for this: right after Step 2b it runs `command -v chk-py`, and reports `path-warning` in its own output when that check fails, without attempting a fix.
+**Likely cause**: Step 2b deploys the human-facing wrappers to `~/.local/bin/cfg-py`, `~/.local/bin/chk-py`, `~/.local/bin/tst-py` and `~/.local/bin/prf-py`, but it never edits shell rc files — it only writes the four files. If `~/.local/bin` is not already on `$PATH`, the shell has no way to find them. The install step itself checks for this: right after Step 2b it runs `command -v chk-py`, and reports `path-warning` in its own output when that check fails, without attempting a fix.
 
-**Fix**: Add `~/.local/bin` to `$PATH` in your shell profile (`~/.zshrc`, `~/.bashrc`, or equivalent) yourself — this is the one thing `/lazy-python.install` deliberately leaves to you. Open a new shell (or re-source the profile) and confirm with `command -v chk-py`. Until then, run `bash ./cli/chk-py` (or `cfg-py` / `tst-py`) from inside the repo directly.
+**Fix**: Add `~/.local/bin` to `$PATH` in your shell profile (`~/.zshrc`, `~/.bashrc`, or equivalent) yourself — this is the one thing `/lazy-python.install` deliberately leaves to you. Open a new shell (or re-source the profile) and confirm with `command -v chk-py`. Until then, run `bash ./cli/chk-py` (or `cfg-py` / `tst-py` / `prf-py`) from inside the repo directly.
 
 ---
 
@@ -108,7 +108,7 @@ surface_sha: 4c2e2c145d96376bb9436f54bbdd60811a8c55665c65b1ec9447214c25fa4026
 
 **Likely cause**: The home wrapper deployed by Step 2b walks up from the current working directory looking for the nearest `<repo>/cli/chk-py`, and gives up at the filesystem root when it never finds one. This fires whenever the current directory is outside any repo that has completed `/lazy-python.install` Step 2 (the step that plants `cli/chk-py`) — including a repo where `cli/` was later deleted, renamed, or never committed.
 
-**Fix**: `cd` into (or below) a repo where `/lazy-python.install` has already run, or run `/lazy-python.install` in the current repo to deploy `cli/chk-py` there first.
+**Fix**: `cd` into (or below) a repo where `/lazy-python.install` has already run, or run `/lazy-python.install` in the current repo to deploy `cli/chk-py` there first. The `cfg-py`, `tst-py` and `prf-py` home commands search for their own repo copy the same way.
 
 ---
 
@@ -132,13 +132,13 @@ surface_sha: 4c2e2c145d96376bb9436f54bbdd60811a8c55665c65b1ec9447214c25fa4026
 
 ---
 
-## `pyproject.toml` is absent and checker sections never merged
+## Checker sections are missing from `pyproject.toml`
 
-**Symptom**: `/lazy-python.install` completes but the always-on checker sections (`[tool.pcf]`, `[tool.toi]`, `[tool.pytest]`, `[tool.mypy]`, `[tool.pylint]`, `[tool.ruff]`, plus `[tool.protected_access]`) are missing when you run `/lazy-python.audit` (`[tool.pch]` is separate — added only when PyCharm is present, never a finding). The audit reports `check5 FAIL` (three or more of the first six missing, or `pyproject.toml` not found); `check21` also reports `WARN` for a missing `[tool.protected_access]` section or a missing seeded key inside any section.
+**Symptom**: The always-on checker sections (`[tool.pcf]`, `[tool.toi]`, `[tool.pytest]`, `[tool.mypy]`, `[tool.pylint]`, `[tool.ruff]`, plus `[tool.protected_access]` and `[tool.lazy-python]`) are missing when you run `/lazy-python.audit` (`[tool.pch]` is separate — added only when PyCharm is present, never a finding). The audit reports `check5 FAIL` (three or more of the first six missing, or `pyproject.toml` not found); `check21` also reports `WARN` for a missing section or a missing seeded key inside any section.
 
-**Likely cause**: The project has no `pyproject.toml` at the repo root. Phase 3 merges into the existing file; it does not create one from scratch.
+**Likely cause**: `/lazy-python.install` has not run in this repo, its Step 4 ended with `pyproject-failed` or `pyproject-manual-edit`, or the sections were removed afterwards.
 
-**Fix**: Create a minimal `pyproject.toml` at the repo root (a `[build-system]` section is enough to start), then re-run `/lazy-python.install`. Phase 3 will append all missing sections.
+**Fix**: Run `/lazy-python.install` from the repository root. Step 4 appends every missing section and key, and a repo with no `pyproject.toml` gets one, named after the repository directory. If Step 4 reports a failure or a manual edit, follow the matching entry above.
 
 ---
 
@@ -228,6 +228,36 @@ Re-run `chk-py all -q` after saving; the newly-declared config keys restore the 
 
 ---
 
+## `chk-py all` is red on files in the project's spec catalog
+
+**Symptom**: `chk-py all -q` reports findings on mockups, data samples or other attachments under the spec catalog, although the project's own code is clean.
+
+**Likely cause**: The checker sections the plugin ships leave the spec catalog in the project root out of every Python check: the `exclude` lists of `[tool.mypy]`, `[tool.ruff]`, `[tool.toi]`, `[tool.pcf]` and `[tool.pch]`, and the `ignore-paths` list of `[tool.pylint]`. The shipped entries name `specs`. A project installed before this change keeps its lists without the entry, and a project whose `spec.vault_root` names another directory needs an entry for that directory. A deeper directory of the same name is still checked.
+
+**Fix**: Run `/lazy-core.setup` (or `/lazy-core.migrate`). The `007-exclude-spec-catalog` step appends the catalog (the directory `spec.vault_root` names, else `specs`) to each list that lacks it and keeps everything else in `pyproject.toml`. A list it cannot extend safely is named in its report as a manual edit; make that change as the report says.
+
+---
+
+## `chk-py` or `/lazy-python.audit` `check23` complains about bytecode in the project tree
+
+**Symptom**: The `pyc` phase of `chk-py all` (or `chk-py pyc -q`) fails and lists `__pycache__` directories, or audit check 23 reports `WARN` for the venv's `.pth` file.
+
+**Likely cause**: Python wrote bytecode next to the code. The project venv carries `00-lazy-python-bytecode.pth`, which points bytecode at a cache directory; `check23` warns when that file is missing or differs from the shipped one. A run of another interpreter is not covered by it, and a call with `-I` ignores `PYTHONPYCACHEPREFIX`.
+
+**Fix**: For `check23`, run `/lazy-python.install`; if it reports that `pyproject.toml` cannot be read, fix that file first. For the `pyc` phase, fix the call that wrote the directories (set `PYTHONPYCACHEPREFIX` if the message says it is unset), then delete them. A project that does not want the check sets `stray-pycache-check = false` under `[tool.lazy-python]`.
+
+---
+
+## `prf-py` refuses to start or prints no summary
+
+**Symptom**: `prf-py` exits `1` with `prf: no such script: <path>`, `prf: -m needs a module name`, `prf: unknown option before the program: <option>` or `prf: name a script, or -m and a module, to profile`, or it ends with `prf: the program left no profile, so there is no summary`.
+
+**Likely cause**: The command line must be `prf-py <script> [arg ...]` or `prf-py -m <module> [arg ...]`, so an option placed before the program is refused. A missing profile means the program was killed or ended through `os._exit`. Exit `0` does not mean the program reported success: the profiler does not pass on the code of a `sys.exit(<code>)`.
+
+**Fix**: Put the script or `-m <module>` first; everything after it goes to your program unchanged. For a missing summary, let the program end normally. A runner of your own that needs every argument passed to the profiler as given sets `LAZYCORTEX_PRF_PASSTHROUGH_PY` to `1`; that mode adds no checks and no summary.
+
+---
+
 ## `chk-py pcf` import-spacing findings changed for a multi-line import
 
 **Symptom**: After an upgrade, a file whose last import is a parenthesised multi-line import (or which ends its import section with a `TYPE_CHECKING` block) gets a different spacing finding from `pcf` than before, or a finding that used to fire no longer does.
@@ -262,7 +292,7 @@ Re-run `chk-py all -q` after saving; the newly-declared config keys restore the 
 
 **Symptom**: Style, type, or test runs behave as though a different environment is active than expected — for example `mypy` / `pylint` report against packages that don't match what's installed in the repo's own `.venv`, or a secret / credential from an unrelated bootstrap script shows up during a run.
 
-**Likely cause**: Two resolvers run back-to-back before every `chk-py` / `tst-py` invocation. `_ensure_venv.sh` picks the Python venv first (active `$VIRTUAL_ENV`, then `<repo>/.venv`, then a `pyproject.toml`-configured path, then a fallback bootstrap). A `$VIRTUAL_ENV` that lacks a checker tool is passed over, and the run says so on stderr (`not using $VIRTUAL_ENV (...): it lacks <tool>`) before moving to the project venv. Immediately after, `_ensure_env.sh` sources whichever script is on record as `python.env_source`; the settings file and a relative `env_source` path are read from the nearest directory holding `.claude/lazy.settings.json` between where you run and the checkout root (a subdirectory reads its checkout's settings, a linked worktree its own). `/lazy-python.install` Step 7 records that key automatically when it finds exactly one candidate bootstrap script (`cli/env`, `.env.sh`, `scripts/env.sh`) — but when a repo ships more than one candidate and nothing is recorded yet, the value stays unset until you disambiguate, and any checker run in the meantime sources none of them (or picks up stray state from your shell instead).
+**Likely cause**: Two resolvers run back-to-back before every `chk-py` / `tst-py` / `prf-py` invocation. `_ensure_venv.sh` picks the Python venv first (active `$VIRTUAL_ENV`, then `<repo>/.venv`, then a `pyproject.toml`-configured path, then a fallback bootstrap). A `$VIRTUAL_ENV` that lacks a checker tool is passed over, and the run says so on stderr (`not using $VIRTUAL_ENV (...): it lacks <tool>`) before moving to the project venv. Immediately after, `_ensure_env.sh` sources whichever script is on record as `python.env_source`; the settings file and a relative `env_source` path are read from the nearest directory holding `.claude/lazy.settings.json` between where you run and the checkout root (a subdirectory reads its checkout's settings, a linked worktree its own). `/lazy-python.install` Step 7 records that key automatically when it finds exactly one candidate bootstrap script (`cli/env`, `.env.sh`, `scripts/env.sh`) — but when a repo ships more than one candidate and nothing is recorded yet, the value stays unset until you disambiguate, and any checker run in the meantime sources none of them (or picks up stray state from your shell instead).
 
 **Fix**: Re-run `/lazy-python.install`. If `python.env_source` has not been recorded yet, Step 7 detects the multiple candidates and asks — via `AskUserQuestion`, naming each script — which one your project actually uses (with a `skip` option). Pick the correct script; the install records it, and every subsequent `chk-py` / `tst-py` run sources it automatically alongside the resolved venv. A value already on record is never silently replaced — the disambiguation only fires when nothing is recorded yet, so if the repo's bootstrap script layout changed since the last recorded choice, confirm which script your project intends before re-running.
 
@@ -310,9 +340,9 @@ Re-run `chk-py all -q` after saving; the newly-declared config keys restore the 
 
 ## `chk-py all -q` passes clean, but the guideline review never ran
 
-**Symptom**: A unit of work runs `chk-py all -q` and gets a fully clean six-step gate — but the change still gets flagged later (in `/lazy-python.check-style`, at the end of a plan, or by a human reviewer) for never having gone through the guideline review. `chk-py all -q` itself gives no warning that a review is outstanding.
+**Symptom**: A unit of work runs `chk-py all -q` and gets a fully clean seven-step gate — but the change still gets flagged later (in `/lazy-python.check-style`, at the end of a plan, or by a human reviewer) for never having gone through the guideline review. `chk-py all -q` itself gives no warning that a review is outstanding.
 
-**Likely cause**: As of lazycortex-python 4.0.0, the guideline review is no longer a step of `chk-py all`. It used to run as the aggregator's seventh phase, which meant the inner edit loop manifested a fresh review scope after every batch of edits — expensive, since one dispatch carries the entire guideline canon regardless of how many files it judges. `chk-py all` is now six deterministic checks only (`pcf → toi → cmp → mypy → ruff → pylint`); `chk-py review` is a standalone command with its own cadence, and nothing runs it for you.
+**Likely cause**: As of lazycortex-python 4.0.0, the guideline review is no longer a step of `chk-py all`. It used to run as the aggregator's seventh phase, which meant the inner edit loop manifested a fresh review scope after every batch of edits — expensive, since one dispatch carries the entire guideline canon regardless of how many files it judges. `chk-py all` is now deterministic checks only (`pcf → toi → cmp → mypy → ruff → pylint → pyc`); `chk-py review` is a standalone command with its own cadence, and nothing runs it for you.
 
 **Fix**: Per the always-loaded style rule's Verification Order, `chk-py review` is a distinct fourth step, not part of `chk-py all`: recommended at the end of a logical piece of work or after a subagent cycle that produced substantial Python, and **mandatory** at the end of a full cycle of planned work — a plan whose last step didn't run it is not finished. Run `chk-py review` yourself (add `--base <ref>` to cover a unit of work with intermediate commits — see the next entry). It prints a manifest path and exits `2` (pending) until the scope is judged; dispatch `lazy-python.code-reviewer` against that manifest, then render its findings with `chk-py review --render <findings.json>`. There is no `CHK_REVIEW=skip` escape hatch anymore — it existed only so nested writer agents could suppress a phase they had no way to resolve, and neither `lazy-python.docstring-writer` nor `lazy-python.test-writer` triggers the review phase at all now. If you genuinely cannot dispatch the agent in the current context, ask the operator via `AskUserQuestion` what to do with the pending scope — moving on and mentioning it in a summary is not a substitute.
 
@@ -364,7 +394,7 @@ Re-run `chk-py all -q` after saving; the newly-declared config keys restore the 
 
 **Likely cause**: The check itself crashed — a missing positional argument, an unrecognized check ID, or an internal exception — rather than finding an actual invariant violation. A check that finds a real problem always reports `FAIL` and exits `0`; a crash is a different failure class and means the check never ran to completion.
 
-**Fix**: Read the command's stderr for the underlying traceback, confirm the check argument is one of the audit's check names (`check1` to `check11`, `check13` to `check19`, `check21`, `check22` — numbers 12 and 20 do not exist), and re-run `/lazy-python.audit`. If the crash persists on a clean re-run with a valid argument, the plugin's own `audit_checks.py` has a bug — file an issue against `lazycortex-python@lazycortex` rather than treating it as a project-level finding.
+**Fix**: Read the command's stderr for the underlying traceback, confirm the check argument is one of the audit's check names (`check1` to `check11`, `check13` to `check19`, `check21` to `check23` — numbers 12 and 20 do not exist), and re-run `/lazy-python.audit`. If the crash persists on a clean re-run with a valid argument, the plugin's own `audit_checks.py` has a bug — file an issue against `lazycortex-python@lazycortex` rather than treating it as a project-level finding.
 
 ---
 
@@ -400,7 +430,7 @@ Re-run `chk-py all -q` after saving; the newly-declared config keys restore the 
 
 ## `/lazy-python.audit` `check4` reports `FAIL` — unsubstituted placeholder in wrapper
 
-**Symptom**: Check 4 exits `FAIL` reporting that `cli/chk-py` or `cli/tst-py` still contains a `{{CHK_BIN_PATH}}` or `{{TST_BIN_PATH}}` literal — the template was copied but the path substitution never ran.
+**Symptom**: Check 4 exits `FAIL` reporting that a wrapper such as `cli/chk-py` or `cli/tst-py` still contains a `{{CHK_BIN_PATH}}` or `{{TST_BIN_PATH}}` literal — the template was copied but the path substitution never ran.
 
 **Likely cause**: The current wrapper template is self-resolving and path-agnostic — `/lazy-python.install` Phase 2 now copies it verbatim, with no substitution step at all, so a wrapper it deploys can never contain a `{{..._BIN_PATH}}` literal. This finding only fires against a wrapper deployed by an older, pre-redesign version of the plugin (one whose Phase 2 did substitute a path into the template) whose install was interrupted after the copy but before the substitution completed, and the repo has not re-run install since upgrading past that redesign.
 
@@ -408,13 +438,13 @@ Re-run `chk-py all -q` after saving; the newly-declared config keys restore the 
 
 ---
 
-## `/lazy-python.audit` `check4` reports `WARN` — `cli/lazy_python_locator.py` missing or stale
+## `/lazy-python.audit` `check4` reports `WARN` — wrapper or locator missing or stale
 
-**Symptom**: Check 4 shows `WARN` with a message that `cli/lazy_python_locator.py` is missing, or is stale against the plugin's locator, although the three wrappers are present.
+**Symptom**: Check 4 shows `WARN` with a message that one of `cli/cfg-py`, `cli/chk-py`, `cli/tst-py`, `cli/prf-py` is missing, or that `cli/cortex/lazy_python_locator.py` is missing or stale against the plugin's locator.
 
-**Likely cause**: The wrappers and the mypy shim find the plugin through the locator copy that install deploys verbatim into `cli/`. A missing copy means install never ran since the locator was introduced; a differing copy means the plugin updated since the last install, or the file was hand-edited. Until it is restored, the wrappers may stop with "cannot locate the lazycortex-python plugin" (see the entry above).
+**Likely cause**: A missing wrapper means install has not run since the plugin gained it (`prf-py` is the newest). The wrappers and the mypy shim find the plugin through the locator copy that install deploys verbatim into `cli/cortex/`. A missing copy means install never ran since the locator was introduced; a differing copy means the plugin updated since the last install, or the file was hand-edited. Until it is restored, the wrappers may stop with "cannot locate the lazycortex-python plugin" (see the entry above).
 
-**Fix**: Re-run `/lazy-python.install`; Phase 2 overwrites the locator with the shipped copy. Do not edit the file by hand — it is overwritten on every install. Re-run `/lazy-python.audit` to confirm `check4` returns to `PASS`.
+**Fix**: Re-run `/lazy-python.install`; Phase 2 deploys the wrappers and overwrites the locator with the shipped copy. Do not edit the file by hand — it is overwritten on every install. Re-run `/lazy-python.audit` to confirm `check4` returns to `PASS`.
 
 ---
 
@@ -470,7 +500,7 @@ Re-run `chk-py all -q` after saving; the newly-declared config keys restore the 
 
 ## `/lazy-python.audit` has no `check12`, but the domain-groups dictionary is missing
 
-**Symptom**: `/lazy-python.audit` runs 20 checks, numbered 1–11, 13–19, 21 and 22 (12 is retired and never reused; 20 belongs to the JavaScript audit), so there is no `check12` line — yet your sources carry `Domain(…)` blocks and no domain-groups dictionary exists.
+**Symptom**: `/lazy-python.audit` runs 21 checks, numbered 1–11, 13–19 and 21–23 (12 is retired and never reused; 20 belongs to the JavaScript audit), so there is no `check12` line — yet your sources carry `Domain(…)` blocks and no domain-groups dictionary exists.
 
 **Likely cause**: The style checker deliberately never validates a `Domain(<group>):` marker's group against anything — it only ever matches the reserved `unfiled` literal — so a project whose markers all cite real-looking group names passes every checker even if the dictionary that defines those groups was never created. That dictionary check no longer belongs to this plugin: the audit skips number 12, and `/lazy-wiki.audit` checks the dictionary now.
 
@@ -560,11 +590,11 @@ Re-run `chk-py all -q` after saving; the newly-declared config keys restore the 
 
 ## `/lazy-python.audit` `check22` reports `INFO` — per-user wrappers missing or stale
 
-**Symptom**: Check 22 shows `INFO` saying one of `~/.local/bin/cfg-py`, `chk-py`, `tst-py` is missing, differs from the shipped one, or is not executable.
+**Symptom**: Check 22 shows `INFO` saying one of `~/.local/bin/cfg-py`, `chk-py`, `tst-py`, `prf-py` is missing, differs from the shipped one, or is not executable.
 
 **Likely cause**: Those home-directory copies belong to one user and sit outside the repository; the repository's own `cli/` wrappers work without them, so this never rises above `INFO`.
 
-**Fix**: No action is needed. To get bare `cfg-py` / `chk-py` / `tst-py` commands, run `/lazy-python.install`, which deploys them.
+**Fix**: No action is needed. To get bare `cfg-py` / `chk-py` / `tst-py` / `prf-py` commands, run `/lazy-python.install`, which deploys them.
 
 ---
 
@@ -592,9 +622,9 @@ Re-run `chk-py all -q` after saving; the newly-declared config keys restore the 
 
 **Symptom**: During the fix pass, the skill pauses and asks via `AskUserQuestion` whether it may edit a file under `tests/**`, naming the specific file.
 
-**Likely cause**: A violation found in Step 3 or Step 4 is inside a test file. The skill enforces a hard gate, backed by the always-loaded `lazy-python.failing-tests` rule: test files may not be silently modified to keep the suite green, and correct code may not be bent to satisfy an outdated test.
+**Likely cause**: A fix for a violation found in Step 3 or Step 4 would weaken a test with no ground the always-loaded `lazy-python.failing-tests` rule names, or would change what a test marked `DO NOT RELAX` or `INSTANT FAIL` asserts. A strengthening, or a change that leaves behaviour identical, is applied without asking.
 
-**Fix**: This is correct behaviour, not a bug. If the test file genuinely has a style violation unrelated to the test's contract (e.g. a line-length issue), approve the edit. If the violation is in an assertion, the underlying production code may have a regression — fix the code if it broke a contract still in force. If the test encodes a contract the code changed on purpose, the test is outdated: the decision is yours, shown with the proposed diff, and the code is never bent back to match it.
+**Fix**: This is correct behaviour, not a bug. Answer `edit-test` to apply the fix for this run only, or `keep-test` to leave the test untouched. With `keep-test`, the code is fixed only where it broke a contract still in force, and the issue otherwise stays in the Step 6 remaining list. Code is never bent back to match an outdated test.
 
 ---
 

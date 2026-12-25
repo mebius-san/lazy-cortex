@@ -44,6 +44,7 @@
   "release-plan.waits-unplanned": "waits for {asset}: no release of `{product}` carries it yet",
   "report-verdict.rejected": "Not accepted",
   "report-verdict.rejected-to-plan": "Not accepted. The remarks went into the plan",
+  "request.follows": "This request follows [[{wikilink}]], which has already been applied.",
   "stats.asset.few": "assets",
   "stats.asset.many": "assets",
   "stats.asset.one": "asset",

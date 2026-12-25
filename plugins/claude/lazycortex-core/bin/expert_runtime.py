@@ -16,6 +16,7 @@ import json
 import os
 import signal
 import subprocess
+import sys
 import time
 import uuid
 from contextlib import contextmanager
@@ -37,6 +38,8 @@ from provider_env import resolve_expert_provider  # pylint: disable=import-error
 from model_limits import validate as validate_model_limits  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 import runtime_state  # pylint: disable=import-error
+# waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
+import memory_state  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 from seeded_value import check_seeded  # pylint: disable=import-error
 
@@ -190,6 +193,16 @@ DEFAULT_AUTOCHECKUP_CFG: dict = {
   "cron":    "0 6 * * 1",
   "expert":  DEFAULT_AUTOCHECKUP_EXPERT,
   "request": { "repo": "." },
+}
+
+# The weekly upkeep of the expert memory: a script that queues a cleaning job only for an expert whose notes have a
+# reason for one. It runs an hour before the autocheckup.
+DEFAULT_MEMORY_CLEANUP_NAME = "lazy-memory.cleanup"
+DEFAULT_MEMORY_CLEANUP_CFG: dict = {
+  "type":        "schedule",
+  "cron":        "0 5 * * 1",
+  "command":     [ "lazycortex-core", "memory-cleanup" ],
+  "timeout_sec": 300,
 }
 
 
@@ -662,7 +675,8 @@ def dispatch_job(repo: Path,
                  can_commit_in_repo: bool | None = None,
                  halt_exempt: bool = False,
                  allow_no_commit: bool = False,
-                 inherit_protocols: bool = True) -> dict:
+                 inherit_protocols: bool = True,
+                 routine: str | None = None) -> dict:
   """
   Create one job bundle atomically and queue it for the pump.
 
@@ -732,6 +746,8 @@ def dispatch_job(repo: Path,
       bundle is written.
     - A reference named more than once among the protocols is one link; when the dispatching routine also declares
       it, that link stands at the routine's position and carries the caller's `embed` mark.
+    - `config.json` carries `routine` for a job dispatched with a scheduled routine's name, and no such key
+      otherwise.
 
   Notes:
     - Records a best-effort `unpinned_model` incident on the error ledger when the model
@@ -743,6 +759,10 @@ def dispatch_job(repo: Path,
       `inherit_protocols=False`, in which case the routine's protocols are never read.
     - A protocol inherited from the routine is delivered by name; only a caller's `embed` mark makes the pump put a
       protocol's text into the expert's first message.
+    - A dispatch to an expert with the persona aspect remembers, for the memory cleanup, the plugins of the job's
+      protocols; a record that cannot be written is reported to stderr and never refuses the dispatch.
+    - For a `reflect` job of such an expert, `config.json` also carries `plugin_versions`, the versions of the
+      plugins the expert depends on at dispatch.
 
   Args:
     repo: Absolute path to the repository that hosts the job queue.
@@ -792,6 +812,7 @@ def dispatch_job(repo: Path,
     inherit_protocols: When false, the job carries exactly the `protocols` the caller passed and the
       dispatching routine's own protocols are left out; only a dispatcher whose job names its complete protocol
       list passes it. When true, the routine's own protocols come first, as described in the Notes.
+    routine: Name of the scheduled routine the job is a run of, recorded in `config.json`; None for any other job.
 
   Returns:
     `{job_id, queue_path}` on a fresh dispatch, or
@@ -814,6 +835,11 @@ def dispatch_job(repo: Path,
     OSError: If `dedup_key` is set and the expert's queue folder exists but cannot be listed, or a job in it
       cannot be looked at or read for any reason other than its absence.
   """
+
+  # Contract:
+  # `config.json` MUST carry `routine`, naming the scheduled routine the dispatch passed, and a job dispatched
+  # without one carries no such key: what settles a routine job's failure, and what its reports are filed under, is
+  # read from it.
 
   # Contract:
   # The declared `source` and `context` paths MUST be recorded as links in `request.json` and never copied into the
@@ -952,30 +978,6 @@ def dispatch_job(repo: Path,
   # expert surfaces at dispatch time rather than after partial setup
   expert_entry = resolve_expert_entry(repo, expert)
 
-  # Domain(runtime.bot-identity):
-  # # A system identity is recognisable by its address
-  # Whether a commit came from a person or from the system is decided across the runtime by
-  # looking at the author's address, and the system commits under addresses in one reserved
-  # domain that no person can receive mail at. An expert given an address outside that domain
-  # is read as an operator by every one of those checks: the work it commits looks like a human
-  # gesture, which wakes whatever watches for human gestures, which dispatches the expert again.
-  # The address is typed into configuration by hand, so a dispatch refuses it rather than
-  # queueing work that would answer its own answer.
-
-  # the commit identity the expert entry configures, empty when none is set
-  # waiver: the expert-entry identity sub-key, owned by the lazy.settings contract, not a reusable domain key
-  entry_author = expert_entry.get(JobConfigKey.GIT_AUTHOR)
-  # waiver: the expert-entry identity sub-key, owned by the lazy.settings contract, not a reusable domain key
-  author_email = str(entry_author.get("email", "")) if isinstance(entry_author, dict) else ""
-
-  # guard: an identity outside the reserved domain would read as an operator everywhere
-  if author_email and not author_email.endswith(BOT_EMAIL_DOMAIN):
-    raise ValueError(
-      f"expert '{expert}': git_author.email {author_email!r} must end with "
-      f"'{BOT_EMAIL_DOMAIN}' — an address outside that domain reads as an operator edit to "
-      f"every bot-vs-operator check, so the expert would wake itself"
-    )
-
   # Contract:
   # The expert's configured `provider` entry, and the explicit `model` of an expert bound to a
   # provider, MUST be resolved and validated before any job bundle filesystem mutation — a
@@ -990,19 +992,8 @@ def dispatch_job(repo: Path,
   # reads as `DEFAULT_TIMEOUT_SEC`, so only the expert's own `timeout_sec` can fail the dispatch with
   # `SessionTimeoutConfigError`.
 
-  # provider: resolved and validated NOW so a misconfigured endpoint fails the dispatch
-  # loudly, before READY — never at spawn time inside the pump
-  # (a provider-bound expert's own model is validated as a tier alias inside the same call)
-  provider = resolve_expert_provider(repo, expert_entry)
-
-  # the `models` block and the expert's own spend limit are validated NOW, before any bundle exists
-  validate_model_limits(repo, expert = expert)
-
-  # the expert's own session time limit is validated NOW, before any bundle exists
-  resolve_session_timeout_sec(repo, expert)
-
-  # the paths the runtime commits after every session are validated NOW, before any bundle exists
-  commit_prefixes = _commit_after_run_prefixes(expert, expert_entry)
+  # everything the settings say about the expert is read and validated NOW, before any bundle exists
+  cfg_blob = compose_expert_config(repo, expert, expert_entry)
 
   # the bundle slot: a caller-supplied id keeps dispatches addressable, otherwise mint one
   job_id = job_id or uuid.uuid4().hex[:12]
@@ -1035,16 +1026,9 @@ def dispatch_job(repo: Path,
     for fname in result_names:
       (bundle_dir / JobIODir.RESULT / fname).touch()
 
-  # agent: solely the expert entry — every dispatchable agent, built-ins like
-  # the doctor included, is registered in settings by the installer
-  agent_ref = expert_entry.get(JobConfigKey.AGENT)
-
-  # model: an explicit per-expert override wins verbatim; otherwise the agent's
-  # tier from agent_models (same settings file). None is allowed to proceed but
-  # is recorded loudly.
-  model = expert_entry.get(JobConfigKey.MODEL) or resolve_agent_model(repo, agent_ref)
-  if model is None:
-    _record_unpinned_model(repo, expert, agent_ref, bundle_dir)
+  # a missing model is allowed to proceed but is recorded loudly
+  if cfg_blob[JobConfigKey.MODEL] is None:
+    _record_unpinned_model(repo, expert, cfg_blob[JobConfigKey.AGENT], bundle_dir)
   # a dispatch with a model closes the incident an earlier unpinned dispatch of the expert opened
   # limit: the check reads the whole error journal once per pinned dispatch, bounded by its retention window; keep
   # an index of open incidents if dispatch volume ever makes that read show
@@ -1054,39 +1038,11 @@ def dispatch_job(repo: Path,
       kind = IncidentKind.UNPINNED_MODEL, actor = IncidentActor.DISPATCHER, expert = expert,
     )
 
-  # config.json derived purely from settings.experts[<expert>]; pump reads
-  # this at spawn time
-  cfg_blob = {
-    JobConfigKey.AGENT:             agent_ref,
-    JobConfigKey.ASPECTS:          list(expert_entry.get(JobConfigKey.ASPECTS) or []),
-    JobConfigKey.ARGUMENTS:         dict(expert_entry.get(JobConfigKey.ARGUMENTS) or {}),
-    JobConfigKey.GIT_AUTHOR:        expert_entry.get(JobConfigKey.GIT_AUTHOR, {}),
-    JobConfigKey.MODEL:             model,
-    JobConfigKey.PROVIDER:          provider,
-    # Per-expert MCP allow-list: path(s) to explicit --mcp-config files. Owner
-    # reads its own settings (dev.plugin-boundaries § 3); the spawn always runs
-    # --strict-mcp-config so ambient operator MCP servers are never inherited —
-    # a headless daemon spawn must not hang on interactive-auth server init.
-    JobConfigKey.MCP_CONFIG:        expert_entry.get(JobConfigKey.MCP_CONFIG),
-    # Per-expert hermetic settings scope (mirrors mcp_config sealing): which
-    # setting sources the spawn loads. None → pump applies the project,local
-    # default, so operator user-scope plugins/hooks never load headless.
-    JobConfigKey.SETTING_SOURCES:   expert_entry.get(JobConfigKey.SETTING_SOURCES),
-    # Per-expert plugin set: the plugins the session keeps besides its agent's plugin and the core plugin.
-    # None → the pump keeps every `lazycortex-*` plugin the project enables.
-    JobConfigKey.PLUGINS:           expert_entry.get(JobConfigKey.PLUGINS),
-    # Per-expert workspace mode (`main`/`branch`): owner reads its own settings per
-    # `dev.plugin-boundaries.md` § 3, same as every other operational key above. `main`
-    # (the default) is today's behavior — the pump enforces nothing further.
-    JobConfigKey.WORKSPACE:         expert_entry.get(JobConfigKey.WORKSPACE, WorkspaceMode.MAIN),
-    # `can_commit_in_repo` override: an in-place dispatch (the consumer edits the file where it
-    # lies) passes True so the apply expert may write and commit in place; a caller passing None
-    # inherits the per-expert default (foreign execution, no-commit clause injected).
-    JobConfigKey.CAN_COMMIT_IN_REPO: (
-        can_commit_in_repo if can_commit_in_repo is not None
-        else bool(expert_entry.get(JobConfigKey.CAN_COMMIT_IN_REPO, False))
-    ),
-  }
+  # `can_commit_in_repo` override: an in-place dispatch (the consumer edits the file where it
+  # lies) passes True so the apply expert may write and commit in place; a caller passing None
+  # inherits the per-expert default (foreign execution, no-commit clause injected).
+  if can_commit_in_repo is not None:
+    cfg_blob[JobConfigKey.CAN_COMMIT_IN_REPO] = can_commit_in_repo
 
   # Halt exemption is stamped onto the bundle, never derived from the expert's name: the
   # dispatcher is the only party that knows its job IS the triage of the stuck condition. The
@@ -1099,10 +1055,20 @@ def dispatch_job(repo: Path,
   if allow_no_commit:
     cfg_blob[JobConfigKey.ALLOW_NO_COMMIT] = True
 
-  # the paths the runtime commits after every session of the expert are snapshotted when the entry names any;
-  # absent means off, so an ordinary bundle stays exactly as it was
-  if commit_prefixes:
-    cfg_blob[JobConfigKey.COMMIT_AFTER_RUN] = commit_prefixes
+  # a job of a scheduled routine names it, so the routine's next success settles this job's failure
+  if routine:
+    cfg_blob[JobConfigKey.ROUTINE] = routine
+
+  # the protocols of a job are named nowhere in the settings, so the cleanup of an expert's memory learns here which
+  # plugins the expert works by; a reflect job also carries their versions, against which its success is recorded
+  if memory_state.PERSONA_ASPECT in cfg_blob[JobConfigKey.ASPECTS]:
+    # an unwritable note of the plugins costs at most one cleaning, so it never refuses the dispatch
+    try:
+      memory_state.remember_protocols(Path(repo), expert, [ link[JobInputKey.REF] for link in protocol_links ])
+    except OSError as error:
+      print(f"dispatch_job: protocols of {expert} not remembered: {error}", file = sys.stderr)
+    if payload.get(memory_state.KIND_KEY) == memory_state.REFLECT_KIND:
+      cfg_blob[JobConfigKey.PLUGIN_VERSIONS] = memory_state.read_dependencies(Path(repo), expert, cfg_blob)
 
   # the snapshot the pump reads at spawn time
   (bundle_dir / JobFile.CONFIG).write_text(json.dumps(cfg_blob, indent = 2), encoding = "utf-8")
@@ -1142,6 +1108,114 @@ def dispatch_job(repo: Path,
   return { "job_id": job_id, "queue_path": str(bundle_dir) }
 
 
+def compose_expert_config(repo: Path, expert: str, entry: dict) -> dict:
+  """
+  Compose what a job's `config.json` records about its expert from the expert's settings.
+
+  Guarantees:
+    - The result carries no commit permission for an expert the settings do not list.
+
+  Args:
+    repo: Absolute path to the repository whose settings are read.
+    expert: Expert name as registered in `lazy.settings.json[experts]`.
+    entry: The expert's settings block, empty for an expert the settings do not list.
+
+  Returns:
+    The configuration, validated. The model is None when nothing pins one. The commit permission is there only for a
+    listed expert, so a job queued for an unlisted one takes it from the entry that appears later.
+
+  Raises:
+    ProviderConfigError: If the entry's `provider` is missing from the settings, incomplete or invalid, or if a
+      provider-bound expert pins a `model` that is not a tier alias.
+    ModelLimitsConfigError: If the `models` settings block or the expert's `max_budget_usd` is malformed.
+    SessionTimeoutConfigError: If the expert's `timeout_sec` is not a positive integer.
+    ValueError: If the entry's git author email lies outside the bot email domain, or its `commit_after_run` is
+      malformed, or if a settings file is not a valid JSON object.
+  """
+
+  # Contract:
+  # The commit permission MUST be absent from the result for an expert the settings do not list, so a job queued for
+  # it takes the permission of the entry that appears later.
+
+  # Domain(runtime.bot-identity):
+  # # A system identity is recognisable by its address
+  # Whether a commit came from a person or from the system is decided across the runtime by
+  # looking at the author's address, and the system commits under addresses in one reserved
+  # domain that no person can receive mail at. An expert given an address outside that domain
+  # is read as an operator by every one of those checks: the work it commits looks like a human
+  # gesture, which wakes whatever watches for human gestures, which dispatches the expert again.
+  # The address is typed into configuration by hand, so a dispatch refuses it rather than
+  # queueing work that would answer its own answer.
+
+  # the commit identity the expert entry configures, empty when none is set
+  # waiver: the expert-entry identity sub-key, owned by the lazy.settings contract, not a reusable domain key
+  entry_author = entry.get(JobConfigKey.GIT_AUTHOR)
+  # waiver: the expert-entry identity sub-key, owned by the lazy.settings contract, not a reusable domain key
+  author_email = str(entry_author.get("email", "")) if isinstance(entry_author, dict) else ""
+
+  # guard: an identity outside the reserved domain would read as an operator everywhere
+  if author_email and not author_email.endswith(BOT_EMAIL_DOMAIN):
+    raise ValueError(
+      f"expert '{expert}': git_author.email {author_email!r} must end with "
+      f"'{BOT_EMAIL_DOMAIN}' — an address outside that domain reads as an operator edit to "
+      f"every bot-vs-operator check, so the expert would wake itself"
+    )
+
+  # a misconfigured endpoint is refused here, before the caller writes anything
+  # (a provider-bound expert's own model is validated as a tier alias inside the same call)
+  provider = resolve_expert_provider(repo, entry)
+
+  # so are the `models` block and the expert's own spend limit
+  validate_model_limits(repo, expert = expert)
+
+  # and the expert's own session time limit
+  resolve_session_timeout_sec(repo, expert)
+
+  # and the paths the runtime commits after every session
+  commit_prefixes = _commit_after_run_prefixes(expert, entry)
+
+  # agent: solely the expert entry — every dispatchable agent, built-ins like
+  # the doctor included, is registered in settings by the installer
+  agent_ref = entry.get(JobConfigKey.AGENT)
+
+  # derived purely from settings.experts[<expert>]; an explicit per-expert model wins verbatim, otherwise the agent's
+  # tier from agent_models (same settings file)
+  config = {
+    JobConfigKey.AGENT:             agent_ref,
+    JobConfigKey.ASPECTS:          list(entry.get(JobConfigKey.ASPECTS) or []),
+    JobConfigKey.ARGUMENTS:         dict(entry.get(JobConfigKey.ARGUMENTS) or {}),
+    JobConfigKey.GIT_AUTHOR:        entry.get(JobConfigKey.GIT_AUTHOR, {}),
+    JobConfigKey.MODEL:             entry.get(JobConfigKey.MODEL) or resolve_agent_model(repo, agent_ref),
+    JobConfigKey.PROVIDER:          provider,
+    # Per-expert MCP allow-list: path(s) to explicit --mcp-config files. Owner
+    # reads its own settings (dev.plugin-boundaries § 3); the spawn always runs
+    # --strict-mcp-config so ambient operator MCP servers are never inherited —
+    # a headless daemon spawn must not hang on interactive-auth server init.
+    JobConfigKey.MCP_CONFIG:        entry.get(JobConfigKey.MCP_CONFIG),
+    # Per-expert hermetic settings scope (mirrors mcp_config sealing): which
+    # setting sources the spawn loads. None → pump applies the project,local
+    # default, so operator user-scope plugins/hooks never load headless.
+    JobConfigKey.SETTING_SOURCES:   entry.get(JobConfigKey.SETTING_SOURCES),
+    # Per-expert plugin set: the plugins the session keeps besides its agent's plugin and the core plugin.
+    # None → the pump keeps every `lazycortex-*` plugin the project enables.
+    JobConfigKey.PLUGINS:           entry.get(JobConfigKey.PLUGINS),
+    # Per-expert workspace mode (`main`/`branch`): owner reads its own settings per
+    # `dev.plugin-boundaries.md` § 3, same as every other operational key above. `main`
+    # (the default) is today's behavior — the pump enforces nothing further.
+    JobConfigKey.WORKSPACE:         entry.get(JobConfigKey.WORKSPACE, WorkspaceMode.MAIN),
+  }
+
+  # the expert's own commit permission, which a dispatch may override for its one job
+  if entry:
+    config[JobConfigKey.CAN_COMMIT_IN_REPO] = bool(entry.get(JobConfigKey.CAN_COMMIT_IN_REPO, False))
+
+  # the paths the runtime commits after every session of the expert are snapshotted when the entry names any;
+  # absent means off, so an ordinary bundle stays exactly as it was
+  if commit_prefixes:
+    config[JobConfigKey.COMMIT_AFTER_RUN] = commit_prefixes
+  return config
+
+
 def resolve_expert_entry(repo: Path, expert_name: str) -> dict:
   """
   Return the expert settings block from `<repo>/.claude/lazy.settings.json`.
@@ -1155,10 +1229,14 @@ def resolve_expert_entry(repo: Path, expert_name: str) -> dict:
   Returns:
     The settings dict for the named expert, or an empty dict when the
     expert is absent or stored as a non-dict value.
+
+  Raises:
+    ValueError: If a settings file is not a valid JSON object.
   """
 
-  # Decision: return an empty dict for an unregistered expert, not raise at dispatch time — the missing agent
-  # then surfaces through the pump's per-job error response, where operators already expect job failures.
+  # Decision: return an empty dict for an unregistered expert, not raise at dispatch time — a rename may reach the
+  # settings after the work was asked for, so the job is queued and the pump holds it, with an open incident, until
+  # the expert has an agent.
 
   # look up the expert's registered settings block
   experts = load_section(Path(repo) / SettingsFile.REL, SettingsKey.EXPERTS)

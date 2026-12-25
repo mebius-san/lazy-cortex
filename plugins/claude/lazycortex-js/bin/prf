@@ -1,0 +1,129 @@
+#!/usr/bin/env bash
+# prf — profiling runner for the lazycortex-js plugin (`prf-js`).
+#
+# Runs a program under `node --cpu-prof` at the priority of background work and prints its
+# costliest functions. Needs `node` and nothing else: prf never reads package.json, never looks at
+# node_modules and never installs anything. It settles the node executable (Node >= 24 on PATH, or
+# the one LAZYCORTEX_TOOL_NODE names), sources the optional project-env bootstrap (js.env_source in
+# .claude/lazy.settings.json), then runs the program from the caller's working directory with the
+# arguments as given.
+#
+# After the program's own output the summary goes to stdout (bin/prf-summary.mjs): the 30 functions
+# with the largest total time, costliest first, in one table per profile. Node writes one profile for
+# the program, one for each worker thread and one for each process the program forks. The profiles go
+# to a temporary directory and are removed, so nothing is left in the working directory. A program
+# that throws is summarised too.
+#
+# Priority: `bin/tst-cpu-yield.mjs` is preloaded and lowers the process to niceness 10 (the
+# below-normal class on Windows); every process the program starts inherits it. A run that is
+# already nicer is left as it is.
+#
+# Usage:
+#   prf <script> [arg...]        # profile a script
+#   prf --help                   # print this usage
+#
+# Exit codes: the program's own; 1 for a refused command line, no usable node, a failure of the env
+# bootstrap, and a program that ended with 0 but left no profile to summarise, each with its cause
+# on stderr.
+#
+# Two environment variables change the run; with neither set it is as described above.
+#
+#   LAZYCORTEX_PRF_PASSTHROUGH_JS   set to anything but empty or `0`: passthrough mode, for a
+#       project's own tool that calls this one. Every argument goes to `node --cpu-prof` as given —
+#       no check, no help shortcut, no summary; the only addition is the lowered priority. Node
+#       writes the profile where the caller's own options say, the working directory by default.
+#   LAZYCORTEX_TOOL_NODE            path to the node executable to run. The Node 24 floor is not
+#       checked — the caller has chosen its node — and the directory of that executable goes first
+#       on PATH. A path that names no file is refused.
+#
+# Inside a daemon expert job (LAZYCORTEX_JOB_CACHE_DIR set and non-empty) the node compile cache and
+# the helpers' bytecode go below that directory (_job_cache.sh); what runs stays the same.
+#
+# Runs standalone from a bare terminal — CLAUDE_PLUGIN_ROOT / CLAUDE_PLUGIN_DATA are not read.
+set -e
+set -u
+set -o pipefail
+
+# directory containing the script
+script_dir="$(cd "$(dirname "$0")" && pwd)"
+
+# inside a daemon expert job, send the tools' caches into the job's cache directory (_job_cache.sh)
+source "$script_dir/_job_cache.sh"
+
+function print_help() {
+  echo "profile a JavaScript program via node --cpu-prof, at low priority"
+  echo "usage: prf <script> [arg...]"
+  echo
+  echo "  <script>   the JavaScript file to profile"
+  echo "  [arg...]   arguments of the program, passed on unchanged"
+  echo
+  echo "  --help     this help"
+  echo
+  echo "environment:"
+  echo "  LAZYCORTEX_PRF_PASSTHROUGH_JS   anything but empty or 0: every argument goes to node --cpu-prof as given"
+  echo "  LAZYCORTEX_TOOL_NODE            path to the node executable to run instead of the one on PATH"
+  echo
+}
+
+# passthrough mode: LAZYCORTEX_PRF_PASSTHROUGH_JS set to anything but empty or `0`
+passthrough=0
+if [ -n "${LAZYCORTEX_PRF_PASSTHROUGH_JS:-}" ] && [ "${LAZYCORTEX_PRF_PASSTHROUGH_JS}" != "0" ]; then
+  passthrough=1
+fi
+
+# the command line is checked only when this runner is the endpoint, and before node is looked for;
+# in passthrough mode "$@" stays untouched for node
+if [ "$passthrough" -eq 0 ]; then
+  case "${1-}" in
+    -h|--help)
+      print_help
+      exit 0
+      ;;
+    -*)
+      echo "prf: unknown option before the program: $1" >&2
+      exit 1
+      ;;
+    *)
+      if [ "$#" -eq 0 ]; then
+        echo "prf: name a script to profile (prf --help)" >&2
+        exit 1
+      fi
+      if [ ! -f "$1" ]; then
+        echo "prf: no such script: $1" >&2
+        exit 1
+      fi
+      ;;
+  esac
+fi
+
+# the node to run: the one the caller names, else the one on PATH at the supported version;
+# each refusal is one line on stderr naming the cause. The helpers file is sourced for the
+# node probe alone — nothing here reads package.json or node_modules.
+source "$script_dir/_cfg_modules.sh"
+_require_node || exit 1
+node_bin="$_lazy_js_node_bin"
+
+# Optional project-env bootstrap (js.env_source) — must run after node is settled and before
+# the program starts, in this same shell so exports are inherited.
+source "$script_dir/_ensure_env.sh"
+
+# passthrough mode: the caller's arguments reach node as given, with only the CPU yield added
+if [ "$passthrough" -eq 1 ]; then
+  exec "$node_bin" --import "$script_dir/tst-cpu-yield.mjs" --cpu-prof "$@"
+fi
+
+# the profiles live in a directory of their own that goes away with this run
+profile_dir="$(mktemp -d)"
+trap 'rm -rf "$profile_dir"' EXIT
+
+# node writes a profile also when the program throws, so the summary follows in both cases
+status=0
+"$node_bin" --import "$script_dir/tst-cpu-yield.mjs" --cpu-prof "--cpu-prof-dir=$profile_dir" "$@" || status=$?
+
+# a summary that fails turns a green run red and leaves the code of a failed program as it is
+"$node_bin" "$script_dir/prf-summary.mjs" "$profile_dir" || {
+  if [ "$status" -eq 0 ]; then
+    status=1
+  fi
+}
+exit "$status"

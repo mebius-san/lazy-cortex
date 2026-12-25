@@ -82,13 +82,16 @@ import spec_frontmatter  # noqa: E402  # pylint: disable=import-error,wrong-impo
 import spec_job_markers  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
+import spec_locator  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
 import spec_paths  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
 # pylint: disable-next=import-error,wrong-import-position
 from spec_keys import (  # noqa: E402
     FLIP_GATE_NAME, AssetState, AssetTypeKey, AttachmentKey, FlipResult, Gate, JobMarker, PluginErrorCause,
-    ReleaseKey, SiblingDoc, SpecKey, SpecMomentKey, SpecStateKey, SpecValue, Stage, StageKey,
+    PluginIncident, ReleaseKey, SiblingDoc, SpecKey, SpecMomentKey, SpecStateKey, SpecValue, Stage, StageKey,
 )
 
 
@@ -184,12 +187,6 @@ _SWEEP_AUTHOR_EMAIL = f"{FLIP_GATE_NAME}@bot.invalid"
 # The names the cancel and the un-cancel report a failure on stderr under.
 _CANCEL_LOG = "asset-cancel"
 _UNCANCEL_LOG = "asset-uncancel"
-
-# Prefixes of the error-ledger incidents a failed step after a landed cancel or un-cancel opens, each completed with
-# the asset folder's path; the step runs where the repository may not be nameable, so the path is the absolute one.
-_MEMBER_WAKE_INCIDENT_PREFIX = "spec-cancel-member-wakes:"
-_STAMP_INCIDENT_PREFIX = "spec-uncancel-stamp:"
-_OWN_WAKE_INCIDENT_PREFIX = "spec-uncancel-wake:"
 
 # Refusal reasons of a cancel or un-cancel that writes nothing.
 _JOB_CANCEL_FAILED = "the asset's running expert job could not be cancelled"
@@ -1083,12 +1080,26 @@ def _resume_review(doc: Path) -> str | None:
   ).failure
 
 
+def _report_root(folder: Path) -> Path:
+  """
+  Name the repository whose error ledger a failure in a folder is reported to.
+
+  Args:
+    folder: The asset folder.
+
+  Returns:
+    The checkout root holding the folder, resolved; the folder itself outside a checkout.
+  """
+  return spec_locator.query_checkout_toplevel(folder).resolve()
+
+
 def _wake_members(asset_dir: Path, painted: list[Path], today: str | None) -> None:
   """
   Wake the coordinator of every release member a landed cancel or un-cancel repainted, best-effort.
 
   Notes:
-    - A failed wake is written to stderr and reported to the error ledger as a warning; it is never raised.
+    - A failed wake is written to stderr and reported to the error ledger as a warning, one incident per member; it
+      is never raised.
 
   Args:
     asset_dir: The release folder.
@@ -1105,9 +1116,9 @@ def _wake_members(asset_dir: Path, painted: list[Path], today: str | None) -> No
   # waiver: best-effort boundary — the flip is already committed, a failed wake is reported, never raised
   except Exception as error:
     sys.stderr.write(f"{_CANCEL_LOG}: member wake failed after the flip: {error}\n")
-    error_report.report_warning(
-        asset_dir, cause = PluginErrorCause.RELEASE_MEMBER_WAKE_FAILED,
-        incident = f"{_MEMBER_WAKE_INCIDENT_PREFIX}{asset_dir.resolve().as_posix()}", detail = f"{error}",
+    coordinator_dispatch.report_failed_wakes(
+        _report_root(asset_dir), [ member.resolve() for member in painted ],
+        cause = PluginErrorCause.RELEASE_MEMBER_WAKE_FAILED, detail = f"{error}",
     )
 
 
@@ -1652,12 +1663,15 @@ def _drop_cancel_stamp(note: Path) -> None:
 
   Notes:
     - A stamp that cannot be dropped is written to stderr and reported to the error ledger as a warning; it is never
-      raised.
+      raised. A later call that finds the stamp gone closes that incident.
 
   Args:
     note: The asset's status note.
   """
   # the un-cancel is committed, so a sidecar that cannot be written is reported, never raised
+  folder = note.parent.resolve()
+  root = _report_root(folder)
+  incident = f"{PluginIncident.UNCANCEL_STAMP}{(folder / note.name).relative_to(root).as_posix()}"
   try:
     repo = _sidecar_repo(note.parent)
     last = spec_job_markers.read(repo, note)[JobMarker.LAST_JOB]
@@ -1665,10 +1679,12 @@ def _drop_cancel_stamp(note: Path) -> None:
       spec_job_markers.update(repo, note, { JobMarker.LAST_JOB: spec_job_markers.drop_retired_by_cancel(last) })
   except (OSError, ValueError) as error:
     sys.stderr.write(f"{_UNCANCEL_LOG}: could not drop the cancel stamp after the flip: {error}\n")
-    error_report.report_warning(
-        note.parent, cause = PluginErrorCause.UNCANCEL_STAMP_DROP_FAILED,
-        incident = f"{_STAMP_INCIDENT_PREFIX}{note.parent.resolve().as_posix()}", detail = f"{error}",
-    )
+    error_report.report_marked_warning(root, cause = PluginErrorCause.UNCANCEL_STAMP_DROP_FAILED,
+                                       incident = incident, detail = f"{error}")
+    return
+
+  # a last job without the stamp is what an earlier failure left undone
+  error_report.resolve_marked(root, incident)
 
 
 def _wake_own_coordinator(note: Path, today: str | None) -> None:
@@ -1690,9 +1706,9 @@ def _wake_own_coordinator(note: Path, today: str | None) -> None:
   # waiver: best-effort boundary — the un-cancel is already committed, a failed wake is reported, never raised
   except Exception as error:
     sys.stderr.write(f"{_UNCANCEL_LOG}: coordinator wake failed after the flip: {error}\n")
-    error_report.report_warning(
-        note.parent, cause = PluginErrorCause.UNCANCEL_WAKE_FAILED,
-        incident = f"{_OWN_WAKE_INCIDENT_PREFIX}{note.parent.resolve().as_posix()}", detail = f"{error}",
+    coordinator_dispatch.report_failed_wakes(
+        _report_root(note.parent), [ note.resolve() ], cause = PluginErrorCause.UNCANCEL_WAKE_FAILED,
+        detail = f"{error}",
     )
 
 

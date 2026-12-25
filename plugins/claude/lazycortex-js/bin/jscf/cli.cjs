@@ -64,6 +64,8 @@ class CliRequest
   /**
    * Substrings that exclude a path, given on the command line.
    *
+   * One that starts with a slash is also compared with the start of the absolute path.
+   *
    * @type {string[]}
    */
   excludes = [];
@@ -374,7 +376,9 @@ class JscfCli
    */
   #runFile() {
     // an explicitly named file is checked; only with `--honor-excludes` do the untrimmed settings excludes apply
-    const fromConfig = this.#request.isHonoringExcludes ? this.#config.listExcludes() : this.#trimmedExcludes;
+    const fromConfig = this.#request.isHonoringExcludes
+      ? this.#config.listExcludes(this.#basePath)
+      : this.#trimmedExcludes;
     if (SourceTree.isExcluded(this.#basePath, [ ...fromConfig, ...this.#request.excludes ])) {
       JscfCli.#print(JscfCli.MSG_SKIPPED);
       return JscfCli.EXIT_OK;

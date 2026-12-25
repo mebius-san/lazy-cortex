@@ -1,7 +1,7 @@
 ---
 name: lazy-spec.request-protocol
-version: 2
-description: Format contract for requests in requests/ — the file form and the folder form with attachments, frontmatter shape across the request lifecycle, the archive an applied request moves to, the status mirror tag, and the terminal status callout.
+version: 3
+description: Format contract for requests in requests/ — the file form and the folder form with attachments, the incoming folder another repository delivers a request to, frontmatter shape across the request lifecycle, the archive an applied request moves to, the status mirror tag, and the terminal status callout.
 ---
 # Request file format
 
@@ -19,6 +19,25 @@ Nothing else there is a request: not the inbox note `requests/requests.md`, not 
 **Attachments belong to the operator.** An expert working from the request opens them and never edits, renames, moves or deletes one, and no routine writes to them. Hidden files (`.DS_Store`) are not attachments. The expert receives the list as `context/request-attachments.json`: `requests`, one entry per request that has attachments, each with `request` and `attachments` as repo-relative paths, and an `instruction` when the list is not empty. The list arrives on the review of the request itself and on the review of every document whose `spec_source_requests` names the request.
 
  Per-product `<product>/requests/` subfolders are NOT used — a request may target multiple products and per-product placement would require duplication. The `request/<status>` mirror tag (see "Status mirror tag" below) tells the statuses apart in a search; the place tells a request that waits for work from one already applied.
+
+### The incoming folder
+
+A sender outside this repository never writes into `requests/`: a file that appears there uncommitted halts the runtime. It leaves the request in the incoming folder, which git ignores, and the `lazy-spec.request-incoming` routine makes it a request. The folder is `<content-root>/requests/.incoming` unless `spec.request_incoming_dir` names another place (`lazy-spec.config-protocol.md`). Nothing in it, its `_quarantine/` included, is a request.
+
+**What the sender delivers** — a folder `<name>/` directly in the incoming folder:
+
+- **The note** `<name>/<name>.md`, UTF-8, with frontmatter. `request_id` is required: an id of the sender's own, unique per delivery and unchanged when the same delivery is sent again. `request_supplement_to` is added when the delivery supplements an earlier request, and holds the `request_id` of that request.
+- **Attachments** beside the note, in subfolders too. A symlink or a git repository inside the folder is refused. Hidden files are not carried over.
+- **The manifest** `<name>/.folder-manifest.json`, written last, in the format of the core `inbox` routine: `{"files": [{"path", "size", "sha256"}]}` over every other file of the folder. Until the folder matches its manifest nobody takes it.
+
+**What becomes of a complete delivery**, in one tick, one commit, with a clean tree after it:
+
+- **A new `request_id`**: the folder becomes `requests/<name>/`, or the first free `<name>-2`, `<name>-3`, … with its note renamed along, and its review is opened. `request_id` and the sender's other keys stay; `request_status`, `request_class`, every `spec_*` and `review_*` key and every `request/*` tag of the sender are replaced by the catalog's own.
+- **A `request_id` the catalog already holds**, the archive and landed supplements included: nothing is created, and the delivered folder is removed.
+- **A supplement to a request not applied yet**: every file, the supplement's note included, lands in `requests/<request>/<name>/` as attachments. The request's own note does not change. The request has the folder form; a single-file request takes no supplement.
+- **A supplement to an applied request**: a new request, with a line under its title that links to the applied one.
+- **A supplement to a request that still waits in the incoming folder**: it waits there too.
+- **Anything else** — no note, no `request_id`, an unknown or circular `request_supplement_to`, a file git ignores, a review or a commit that fails: the catalog stays as it was, the folder moves to `_quarantine/errors/` inside the incoming folder, and an incident carries the reason. The incident closes when the folder leaves the quarantine: deleted, or repaired and moved back.
 
 ### The archive
 
@@ -213,7 +232,7 @@ The full valid set is resolved **dynamically** by `lazy-spec.request-classify`: 
 
 The request walks three stages: the `lazy-spec.request-open` routine opens it (naked → draft frontmatter), the review loop runs (operator clarifies via review-cycle, `spec.catalog-coordinator` settles class + routing into its terminal section in its routing mode), the `lazy-spec.request-apply` worker applies it post-finalize — see `${CLAUDE_PLUGIN_ROOT}/bin/apply_request.py` for the apply implementation (self-contained Python primitive: input shape, completion sequence, terminal markers, side-effect bounds all live in the script body).
 
-- A request file is created body-only (`lazy-spec.create-request` writes no frontmatter; `lazy-spec.request-open` adds minimal frontmatter on first scan).
+- A request file is created body-only (`lazy-spec.create-request` writes no frontmatter; `lazy-spec.request-open` adds minimal frontmatter on first scan). A request delivered through the incoming folder gets the same frontmatter from `lazy-spec.request-incoming` (§ The incoming folder).
 - The request-handling subsystem is the SOLE writer of `spec_role`, `request_status`, `request_class`, and the `request/<value>` tag. Other skills / agents / humans MUST NOT mutate these. `lazy-spec.request-open` writes the minimal set at open; the `lazy-spec.request-apply` worker writes the terminal set (including `request_class`) at apply. The router (`spec.catalog-coordinator`, in its routing mode) writes only its own section body and never touches frontmatter.
 - `request_status` transitions: `draft → accepted` OR `draft → rejected`. Both terminal — a request file in any terminal status is an audit record; there is no path back without manual operator intervention.
 - `source_requests` on every spawned / attached folder-note resolves to an existing request file. Forward-only link — the reverse direction (request → spawned entities) lives in the terminal status callout body, not as a separate body section.

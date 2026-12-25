@@ -1,13 +1,13 @@
 ---
 chapter_type: block
-summary: Per-project additions to the markup and CSS canon, kept in two overlay files that are read after the canon and win on conflict.
+summary: "Per-project additions to the markup and CSS canon, kept in two overlay files that are read after the canon and win on conflict."
 no_diagram: true
 source_skills:
   - lazy-html.install
   - lazy-html.markup-guidelines
   - lazy-html.css-guidelines
   - lazy-html.guidelines-index
-last_regen: 2026-12-17
+last_regen: 2026-12-25
 source_sha: f868c71810e559dea3f7a0f6641eeb445aa13e5e
 surface_sha: 465d5b0ee0050f9fff4fe7041679e064fdf115066e682786c91f98b9e42a409d
 ---

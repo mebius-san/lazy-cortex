@@ -9,9 +9,9 @@
 #   [html.hcf] — settings of the hcf phase of chk-html
 # =============================================================================
 
-# settings of the hcf phase of chk-html
+# settings of the hcf phase of chk-html: the project's spec catalog stays out of the check
 [html.hcf]
-exclude = []
+exclude = ["specs/**"]
 allowed_languages = ["english"]
 max_line_length = 117
 spec_link_paths = []

@@ -13,8 +13,9 @@ Subcommands:
                  tree for the coordinator's own `commit-doc`; no commit, no wake).
 - `collect-tick` — delegate to :mod:`collect_ops` (sweep the job queue, raise `job-done`
                  wakes and dispatch the coordinator — no landing, no commit).
-- `sanitize` — delegate to :mod:`sanitize` (repair the three file-provable stuck review-loop
-                 states: lost writer wakes, orphaned reviews, markers on vanished documents).
+- `sanitize` — delegate to :mod:`sanitize` (repair the four file-provable stuck review-loop
+                 states: lost writer wakes, lost coordinator wakes, orphaned reviews, markers on vanished
+                 documents; then close the review incidents whose cause is gone).
 - `commit-doc` — delegate to :mod:`commit_doc` (the coordinator's single wake commit:
                  working-tree state + icon repaint, coordinator identity, mechanical trailer).
 - `coordinator-dispatch` — delegate to :mod:`review_coordinator_dispatch` (detect a coordinator
@@ -1249,7 +1250,7 @@ def build_parser() -> argparse.ArgumentParser:
   p_collect_tick.add_argument("--repo", default = None)
   p_collect_tick.set_defaults(func = cmd_collect_tick)
 
-  # `sanitize` — repair the three file-provable stuck review-loop states
+  # `sanitize` — repair the file-provable stuck review-loop states and close the settled incidents
   # waiver: argparse CLI signature, not a domain key
   p_sanitize = sub.add_parser("sanitize", help = "repair stuck review-loop state")
   # waiver: argparse CLI signature, not a domain key

@@ -180,6 +180,44 @@ def query_python_files(target: str) -> list[str]:
   return visible if visible is not None else _walk_python_files(target)
 
 
+def anchor_excludes(entries: list[str], root: str, target: str) -> list[str]:
+  """
+  Turn the exclude entries that start at the project root into text a scanned path can be compared with.
+
+  Notes:
+    - Reads the file system to resolve symbolic links in `root` and `target`.
+
+  Args:
+    entries: exclude entries as the project settings write them.
+    root: directory of the project file the entries come from.
+    target: absolute path being scanned, as the caller spelled it.
+
+  Returns:
+    The entries in the same order. An entry that does not start with `/` is unchanged. One that starts with `/`
+    becomes `target` itself when it covers the whole target, and is respelled under `target` when it lies below it.
+    Any other is prefixed with the project root, its symbolic links resolved.
+  """
+
+  # links are resolved, so a target reached through one is still placed inside the project
+  real_root = os.path.realpath(root)
+  real_target = os.path.realpath(target)
+  anchored: list[str] = []
+  for entry in entries:
+    covered = real_root + entry
+
+    # the scanned files are spelled under the target: an entry that covers it all becomes the target itself, and one
+    # that lies below it takes the target's spelling
+    if not entry.startswith('/'):
+      anchored.append(entry)
+    elif f'{real_target}/'.startswith(covered):
+      anchored.append(target)
+    elif covered.startswith(f'{real_target}/'):
+      anchored.append(target + covered.removeprefix(real_target))
+    else:
+      anchored.append(covered)
+  return anchored
+
+
 def read_pylint_skips(config_path: str) -> tuple[frozenset[str], tuple[re.Pattern[str], ...]]:
   """
   Read the base names and base-name patterns pylint skips while it walks a directory.

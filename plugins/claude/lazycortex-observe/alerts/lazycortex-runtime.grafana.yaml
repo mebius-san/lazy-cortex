@@ -87,7 +87,7 @@ groups:
       - uid: lazycortex-no-metrics-scraped
         title: LazyCortexNoMetricsScraped
         condition: C
-        for: 5m
+        for: 10m
         noDataState: OK
         execErrState: Error
         data:
@@ -120,10 +120,10 @@ groups:
           severity: warning
           component: lazycortex-runtime
         annotations:
-          summary: "No metrics from {{ $labels.instance }} for more than 5 minutes"
+          summary: "No metrics from {{ $labels.instance }} for more than 10 minutes"
           description: |
             Project: {{ or $labels.repo $labels.instance }}
-            Since: at least 5 minutes before this alert opened
+            Since: at least 10 minutes before this alert opened
 
             Prometheus cannot read the daemon's metrics, so no other alert of this project can fire.
             Either the daemon is not running or its metrics port does not answer.

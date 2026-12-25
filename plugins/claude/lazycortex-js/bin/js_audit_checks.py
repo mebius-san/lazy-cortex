@@ -501,17 +501,19 @@ class Check3ArtifactsPresent:
 
   REQUIRED: tuple[str, ...] = (
     ".claude-plugin/plugin.json", ".claude-plugin/overview.md",
-    "bin/chk", "bin/tst", "bin/cfg", "bin/package.json", CHECKER_ENTRY,
+    "bin/chk", "bin/tst", "bin/prf", "bin/cfg", "bin/package.json", CHECKER_ENTRY,
     *( f"{CHECKER_MODULES_DIR}/{name}" for name in CHECKER_MODULES ),
     "bin/js_review.py", "bin/js_install_phases.py", "bin/js_audit_checks.py", "bin/js_check_style_hook.py",
     "bin/js_blocks.py", "bin/js-blocks-parse.cjs", "bin/js_locator.py", "bin/source-tree.cjs",
     "bin/js_pch.py", "bin/lazycortex-js", "bin/js_changed_files.py", "bin/modules_spec.py", "bin/modules_check.py",
-    "bin/js_config_get.py", "bin/jscf/config-get.cjs",
+    "bin/js_config_get.py", "bin/jscf/config-get.cjs", "bin/js_spec_catalog.py",
     "bin/_cfg_modules.sh", "bin/_ensure_modules.sh", "bin/_ensure_env.sh", "bin/_job_cache.sh",
-    "bin/tst-reporter.mjs", "bin/tst-cpu-yield.mjs", "bin/vendor/acorn/acorn.js", "bin/vendor/acorn/LICENSE",
+    "bin/tst-reporter.mjs", "bin/tst-cpu-yield.mjs", "bin/prf-summary.mjs",
+    "bin/vendor/acorn/acorn.js", "bin/vendor/acorn/LICENSE",
     "bin/vendor/acorn/AUTHORS", "bin/vendor/acorn/VENDOR.md", "bin/vendor/acorn/acorn.d.ts",
     "hooks/hooks.json", "hooks/lazy-js.check-style.sh",
     "templates/cfg-wrapper.sh", "templates/chk-wrapper.sh", "templates/tst-wrapper.sh",
+    "templates/prf-wrapper.sh", "templates/prf-home-wrapper.sh",
     "templates/cfg-home-wrapper.sh", "templates/chk-home-wrapper.sh", "templates/tst-home-wrapper.sh",
     "templates/package-defaults.json", "templates/eslint-base.config.mjs", "templates/eslint-project.mjs.template",
     "templates/tsconfig-base.json", "templates/tsconfig-project.json",
@@ -555,8 +557,8 @@ class Check3ArtifactsPresent:
 # ----------------------------------------------------------------------------------------
 class Check4Wrappers:
   """
-  Verify the consumer's `cli/cfg-js`, `cli/chk-js` and `cli/tst-js` are deployed and open with a shebang, and
-  that the files install mirrors beside them are deployed and current.
+  Verify the consumer's `cli/cfg-js`, `cli/chk-js`, `cli/tst-js` and `cli/prf-js` are deployed and open with a
+  shebang, and that the files install mirrors beside them are deployed and current.
 
   Attributes:
     WRAPPERS: Names of the wrappers install deploys under `cli/`.
@@ -566,7 +568,7 @@ class Check4Wrappers:
     consumer_dir: Absolute path to the consumer repository root.
   """
 
-  WRAPPERS: tuple[str, ...] = ( "cfg-js", "chk-js", "tst-js" )
+  WRAPPERS: tuple[str, ...] = ( "cfg-js", "chk-js", "tst-js", "prf-js" )
   MIRRORS: tuple[tuple[str, str], ...] = (
     ( "cli/cortex/lazy_js_locator.py", "bin/js_locator.py" ),
     ( "cli/eslint/lazy-js-base.mjs", "templates/eslint-base.config.mjs" ),

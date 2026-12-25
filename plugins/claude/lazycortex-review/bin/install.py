@@ -21,8 +21,10 @@ On a repo installed before the coordinator migration the script also
 retires the `lazy-review.scan` routine, derives `review.watch_root` from
 the paths that routine used to scan, and drops the `history` expert link
 from every review class. Every run widens `review.watch_root` until each
-review class's globs fall under it. `review._version` is left alone throughout —
-`lazycortex-core` owns that ladder and stamps it from its own migrations.
+review class's globs fall under it. The script never writes a number into
+`review._version` itself: `lazycortex-core` owns that ladder, stamps a `review`
+section that the file lacks, or holds empty, with its current version, and keeps
+the recorded stamp, or its absence, on a section that has content.
 
 The settings file is read and written only through the core CLI's settings verbs; this script
 never opens it itself, and a file the verbs cannot read or write ends the run as a refusal.
@@ -114,7 +116,7 @@ class _CoreCommand:
   SETTINGS_GET = "settings-get"
   # Subcommand writing one settings section.
   SETTINGS_SET = "settings-set"
-  # Flag asking for the section exactly as stored and written as given.
+  # Flag asking for the section exactly as stored.
   VERBATIM_FLAG = "--verbatim"
   # Result key holding a refused call's failure text.
   ERROR = "error"
@@ -163,8 +165,8 @@ _PATH_FILTER, _GLOB_MAGIC, _GLOB_TAIL = "path_filter", ":(glob)", "**/*.md"
 # owned jointly by every settings root of the checkout: an install replaces only its own root's
 # entry in it and keeps the others, since one watch routine serves the whole checkout. Deliberately NOT
 # owned: `protocols` (an operator attaches an extra protocol deliberately through the offer verb,
-# and reasserting the shipped list would delete that attachment on the next install — the shipped
-# refs reach a registration that lacks them through the same additive union), `interval_sec`,
+# and reasserting the shipped list would delete that attachment on the next install; a registration
+# that carries no `protocols` at all still gains the shipped list), `interval_sec`,
 # `timeout_sec`, `priority`, `cron` and `branch` (cadence and scope the operator retunes), and
 # the watch's `filter` block — `review_active` is load-bearing there, but the block stays
 # operator-owned: an operator's own predicates on it must survive every install, and owning the
@@ -314,8 +316,8 @@ def _default_settings(repo: Path, existing: dict) -> dict:
   return {
       "review": {
           # No `_version` here: the `review` ladder belongs to `lazycortex-core`'s
-          # `CURRENT_VERSIONS`, and a number stamped from this side makes core skip its own
-          # next step on every consumer this install touches.
+          # `CURRENT_VERSIONS`, and core stamps the section when it stores one the file does
+          # not carry yet; a number written from this side would go stale on core's next step.
           "classes": [],
           "edit_marker_style": "simple",
           # Repairer name the coordinator resolves for parse-broken files. Pinned to
@@ -436,8 +438,10 @@ def _run_core_settings(cli: Path, repo: Path, verb: str, *, section: str, payloa
     SettingsRefusedError: When the verb exits non-zero; the reason names the settings file and carries the error
       text core reported.
   """
+  # a read returns the section as stored; a write leaves the version stamp to core, which owns the ladder
+  mode = [ _CoreCommand.VERBATIM_FLAG ] if verb == _CoreCommand.SETTINGS_GET else []
   proc = subprocess.run(
-      [ sys.executable, str(cli), verb, section, _CoreCommand.VERBATIM_FLAG, _CoreCommand.CWD_FLAG, str(repo) ],
+      [ sys.executable, str(cli), verb, section, *mode, _CoreCommand.CWD_FLAG, str(repo) ],
       input = None if payload is None else json.dumps(payload),
       capture_output = True, text = True, check = False, encoding = "utf-8",
       # waiver: stdlib decode-error mode, not a domain constant
@@ -488,7 +492,9 @@ def write_section(cli: Path, repo: Path, section: str, *, value: dict) -> None:
   Store one section of `repo`'s settings file through the core CLI.
 
   Guarantees:
-    - The section is stored exactly as given, with no version stamp added.
+    - The section content is stored as given. A value with its own version stamp keeps it; a value without one
+      takes the stamp of the section it replaces, stays unstamped when that section has content and no stamp, and
+      gets core's current version only when the file does not carry the section yet or carries it empty.
     - When core cannot write the settings file, the call raises `SettingsRefusedError`, which callers must handle.
 
   Args:
@@ -502,14 +508,17 @@ def write_section(cli: Path, repo: Path, section: str, *, value: dict) -> None:
   """
 
   # Contract:
-  # The section is stored exactly as given, with no version stamp added;
-  # the version ladder of a section belongs to the core plugin alone.
+  # The section content is stored as given, and core alone settles the version stamp.
+  # A value with its own `_version` MUST keep it. A value without one takes the stamp
+  # of the section it replaces, and MUST stay unstamped when that section has content
+  # and no stamp. It gets core's current version only when the file does not carry
+  # the section yet or carries it empty.
 
   # Contract:
   # When core cannot write the settings file, the call raises SettingsRefusedError;
   # callers MUST handle it, since no other exception type reports this condition.
 
-  # the section is stored exactly as given, with no version stamp added
+  # core stores the section and settles its version stamp
   _run_core_settings(cli, repo, _CoreCommand.SETTINGS_SET, section = section, payload = value)
 
 
@@ -581,9 +590,9 @@ def _migrate(existing: dict) -> list[str]:
     if cls.get(JobKey.EXPERTS, {}).pop(_HISTORY_GROUP, None) is not None:
       migrated.append(f"{JobKey.REVIEW}.{JobKey.CLASSES}[{idx}].{JobKey.EXPERTS}.{_HISTORY_GROUP} (removed)")
 
-  # both cleanups above are version-independent, and `review._version` stays untouched on purpose:
-  # the ladder is `lazycortex-core`'s, and it skips any section already standing at or beyond its
-  # own target, so a number written here would strand core's next step unrun.
+  # both cleanups above are version-independent, and the recorded `review._version` stays untouched on
+  # purpose: the ladder is `lazycortex-core`'s, and it skips any section already standing at or beyond
+  # its own target, so a number raised here would strand core's next step unrun.
   return migrated
 
 
@@ -770,10 +779,12 @@ def install(repo: Path) -> dict:
 
   Guarantees:
     - Never overwrites a settings key the repository's settings file already has, at any
-      nesting depth; only a missing key is added. Two exceptions: a key this plugin
+      nesting depth; only a missing key is added. Three exceptions: a key this plugin
       owns on one of the three routines it registers is always set to the shipped value
-      (except the coordinator-watch `path_filter`), and `review.watch_root`, which is
-      widened until every review class sits under it and never narrowed.
+      (except the coordinator-watch `path_filter`); `review.watch_root` is widened until
+      every review class sits under it and never narrowed; and the retired entries,
+      `routines["lazy-review.scan"]` and the `experts.history` link of every review class,
+      are always removed.
     - The coordinator-watch `path_filter` is shared by every settings root of the checkout: an install
       replaces only the `:(glob)<prefix>**/*.md` entry of its own settings root, keeps the entries
       owned by other settings roots, and drops every other entry. It is a plain string when one
@@ -796,11 +807,12 @@ def install(repo: Path) -> dict:
 
   # Contract:
   # Any settings key already present in the repository's settings file, at any nesting
-  # depth, is left exactly as recorded; only a missing key is added. Two exceptions: a key
+  # depth, is left exactly as recorded; only a missing key is added. Three exceptions: a key
   # this plugin owns on one of the three routines it registers is ALWAYS set to the
-  # shipped value, except the coordinator-watch `path_filter`, and `review.watch_root` is
+  # shipped value, except the coordinator-watch `path_filter`; `review.watch_root` is
   # widened to the common directory of its recorded value and every review class glob's
-  # root — never narrowed.
+  # root — never narrowed; and the retired entries, `routines["lazy-review.scan"]` and the
+  # `experts.history` link of every review class, are ALWAYS removed.
   #
   # The coordinator-watch `path_filter` is shared by every settings root of the checkout.
   # An install replaces only the `:(glob)<prefix>**/*.md` entry of its own settings root,

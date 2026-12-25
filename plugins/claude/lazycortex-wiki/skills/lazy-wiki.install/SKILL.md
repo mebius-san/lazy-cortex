@@ -227,7 +227,7 @@ The `wiki.curator` and `wiki.terms-curator` **experts** are dispatch-routing con
 
 ### Wiki plan
 
-Run `Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-wiki" routine-plan --repo <target-root>)`. It prints one JSON line, `{"routines": {"<routine>": "register|unregister", …}, "experts": {"wiki.curator": "register|unregister"}}`, decided from the scopes, the domain tree and the leftovers of removed scopes: with a scope everything is `register`; with none the scan, prune, relink routines and the curator are `unregister`, while `lazy-wiki.doctor-apply` stays until the leftovers of the removed scopes are cleared or for the domain tree, and `lazy-wiki.tag-normalize` stays for the domain tree. An exit 1 stops this step with outcome `plan-failed` and the printed error in the report; nothing below is registered or removed then. Hold the plan for the sub-steps below.
+Run `Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-wiki" routine-plan --repo <target-root>)`. It prints one JSON line, `{"routines": {"<routine>": "register|unregister", …}, "experts": {"wiki.curator": "register|unregister"}}`, decided from the scopes, the domain tree, the terms scopes, the structure map, the leftovers of removed scopes and the wiki's open incidents: with a scope everything is `register`; with none the scan, prune, relink routines and the curator are `unregister`, while `lazy-wiki.doctor-apply` stays while leftovers of the removed scopes or an open incident wait, or for the domain tree, a terms scope or the structure map, and `lazy-wiki.tag-normalize` stays for the domain tree. An exit 1 stops this step with outcome `plan-failed` and the printed error in the report; nothing below is registered or removed then. Hold the plan for the sub-steps below.
 
 **Removing what the plan drops.** For a routine marked `unregister`: `Bash("${LAZYCORTEX_PYTHON:-python3}" <core-cli> routine-show '<name>' --cwd <daemon-root>)`; on `absent` report `routines.<name>: absent`, on `present` run `Bash("${LAZYCORTEX_PYTHON:-python3}" <core-cli> routine-unregister '<name>' --cwd <daemon-root>)` and report `routines.<name>: unregistered`. For `wiki.curator` marked `unregister`: `settings-get experts --key wiki.curator` as below; on `null` report `experts.wiki.curator: absent`, otherwise `Bash("${LAZYCORTEX_PYTHON:-python3}" <core-cli> settings-set experts --key wiki.curator --delete --cwd <daemon-root>)` and report `experts.wiki.curator: removed`. Its `agent_models` entry stays: it costs nothing while the expert is absent and keeps the operator's tier for a later scope.
 
@@ -380,7 +380,7 @@ Same `<current-branch>` substitution as `lazy-wiki.scan`. No `filter` block — 
 }
 ```
 
-**`lazy-wiki.doctor-apply`** — daily deterministic sanitizer; applies only the `"${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-wiki" doctor --apply` CLI's fixable finding set (`orphan-topic`, `index-desync`, `index-stale`, `see-also-path-base`, `broken-see-also`, `stale-gloss` — pure index/link derivations, never mirror or content findings) across every scope, clears what removed scopes left behind (`retired-node`, `retired-index`: the summary, connectors, source hash and See-also section of a document no scope covers, and a topics index no scope owns), and commits what it repaired:
+**`lazy-wiki.doctor-apply`** — daily deterministic sanitizer; applies only the `"${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-wiki" doctor --apply` CLI's fixable finding set (`orphan-topic`, `index-desync`, `index-stale`, `see-also-path-base`, `broken-see-also`, `stale-gloss` — pure index/link derivations, never mirror or content findings) across every scope, clears what removed scopes left behind (`retired-node`, `retired-index`: the summary, connectors, source hash and See-also section of a document no scope covers, and a topics index no scope owns), and commits what it repaired. It ends by rechecking the incidents the wiki left open in the error ledger: it closes each one whose cause is gone, and queues one more `wiki.terms-curator` job for a document whose terms incident only the curator can settle:
 
 ```json
 "lazy-wiki.doctor-apply": {
@@ -391,7 +391,7 @@ Same `<current-branch>` substitution as `lazy-wiki.scan`. No `filter` block — 
 }
 ```
 
-The consumer is deterministic (no expert dispatch), so no protocol is attached. `--commit` makes the CLI commit its own repairs — without it the routine's worktree writes would trip the daemon's dirty-tree guard; `git_author` stamps those commits with the routine's own bot identity.
+The verb dispatches its own curator jobs, so no protocol is attached to the routine. `--commit` makes the CLI commit its own repairs — without it the routine's worktree writes would trip the daemon's dirty-tree guard; `git_author` stamps those commits with the routine's own bot identity.
 
 **`lazy-wiki.tag-normalize`** — weekly tag-value consolidation, dispatches `wiki.tag-curator` jobs per scope:
 
@@ -439,7 +439,7 @@ No `can_commit_in_repo` here, unlike the curators: the writer returns its files 
 
 **Routines**:
 
-**`lazy-wiki.domain-scan`** — event-driven git-watch routine; every changed file ticks the consumer, which itself skips paths outside the configured `code` globs and the dictionary, and exits 0 with zero work when every group hash matches:
+**`lazy-wiki.domain-scan`** — event-driven git-watch routine; every changed file ticks the consumer, which itself skips paths outside the configured `code` globs, the dictionary and the files the documents' `## Discrepancies` anchors name, and exits 0 with zero work when every group hash matches:
 
 ```json
 "lazy-wiki.domain-scan": {
@@ -452,7 +452,7 @@ No `can_commit_in_repo` here, unlike the curators: the writer returns its files 
 }
 ```
 
-**`lazy-wiki.domain-full`** — weekly full pass, the insurance against missed wakes (same detect, no trigger-path filter):
+**`lazy-wiki.domain-full`** — weekly full pass, the insurance against missed wakes: the same detect with no trigger-path filter, and a document that counts as current is rewritten too while its `## Discrepancies` section still lists a claim its comment makes:
 
 ```json
 "lazy-wiki.domain-full": {

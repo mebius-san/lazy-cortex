@@ -5,7 +5,7 @@ allowed-tools: Read, Bash(python3 *), Bash("${LAZYCORTEX_PYTHON:-python3}" *), B
 ---
 # Memory reindex
 
-Walk every expert in `.memory/`, recompute the topic set each carries from note frontmatter, and regenerate the local + global `.tags/` tree. Stale tag files (no backing note) are removed.
+Walk every expert in `.memory/`, recompute the topic set each carries from note frontmatter, and regenerate the local + global `.tags/` tree. A tag file holds one short line per note: its path, type and title. Stale tag files (no backing note) are removed.
 
 ## Execution discipline (MANDATORY — read before any action)
 

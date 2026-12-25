@@ -172,7 +172,7 @@ class ProjectTable:
       raise OSError(f"cannot write {self._path}")
     return state, added
 
-  def extend_list(self, key: str, entry: str, *, dry_run: bool = False) -> str:
+  def extend_list(self, key: str, entry: str, *, spellings: tuple[str, ...] = (), dry_run: bool = False) -> str:
     """
     Append one string to a list of the settings table.
 
@@ -180,7 +180,8 @@ class ProjectTable:
       - Every byte of the file outside the inserted text stays as it was.
       - The edited file reads as the old one with the entry appended at the end of the list; otherwise nothing is
         written and `ProjectFileError` is raised.
-      - A list that already holds the entry, and a file, table or key that is not there, are never written.
+      - A list that already holds the entry or another spelling of it is never written, nor is a file, table or key
+        that is not there.
       - A dry run never writes and answers what the same call without it answers.
 
     Notes:
@@ -190,17 +191,19 @@ class ProjectTable:
     Args:
       key: Key of the list in the settings table.
       entry: The string the list must hold.
+      spellings: Other strings that mean the same as the entry, so a list holding one of them needs nothing.
       dry_run: Whether to only tell what the call would do.
 
     Returns:
-      `extended` when the entry was appended, or would be in a dry run, `unchanged` when the list already holds it,
-      `absent` when the file, the settings table or the key is not there.
+      `extended` when the entry was appended, or would be in a dry run, `unchanged` when the list already holds it
+      or another spelling of it, `absent` when the file, the settings table or the key is not there.
 
     Raises:
       ProjectFileError: If the file is not valid TOML, holds something other than a table where the settings table
         belongs, the key holds something other than a list, or the list cannot be extended in place; the message
         names the file.
       OSError: If the file cannot be read or written.
+      UnicodeDecodeError: If the file is not UTF-8.
     """
 
     # Contract:
@@ -209,8 +212,8 @@ class ProjectTable:
     # file is shared with other tools and belongs to the operator.
 
     # Contract:
-    # A list that already holds the entry, and a file, table or key that is not there, are never written; a dry run
-    # never writes and answers what the same call without it answers.
+    # A list that already holds the entry or another spelling of it, and a file, table or key that is not there, are
+    # never written; a dry run never writes and answers what the same call without it answers.
 
     # guard: a project with no settings file has no list to extend
     if not self._path.exists():
@@ -232,8 +235,8 @@ class ProjectTable:
     if not isinstance(current := table[key], list):
       raise ProjectFileError(f"`{key}` of {_TABLE} in {self._path} is not a list")
 
-    # guard: a list that holds the entry needs nothing
-    if entry in current:
+    # guard: a list that holds the entry, in this spelling or another, needs nothing
+    if any(spelling in current for spelling in ( entry, *spellings )):
       return STATE_UNCHANGED
 
     # guard: the new text holds what the old text held with the entry at the end of the list, or nothing is written

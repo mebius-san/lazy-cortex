@@ -1,15 +1,15 @@
 ---
 chapter_type: block
-summary: Set up the JavaScript checker stack in a repo with one quiet install, and verify it with a read-only audit that names a repair route for every finding.
+summary: "Set up the JavaScript checker stack in a repo with one quiet install, and verify it with a read-only audit that names a repair route for every finding."
 diagram_spec:
   anchor: "Install and audit at a glance"
   request: "The install-and-audit loop: /lazy-js.install writes rule mirrors, cli wrappers, project config, overlay stubs, scaffold templates, expert registration and node_modules; /lazy-js.audit then runs its checks over the result and each finding routes back to a re-run of the install, a manual fix of a file, or an update of the plugin."
 source_skills:
   - lazy-js.install
   - lazy-js.audit
-last_regen: 2026-12-09
-source_sha: 09fd1b9f4a4d65723f6682fd77f0a35cf9d99f2d
-surface_sha: e7592291e7a31600306737cca75354e10a8310804ac00f41d0c812271f934360
+last_regen: 2026-12-25
+source_sha: 07efebaaaa2723ed45b6a0b5628c30a8dcdd226e
+surface_sha: a042b57974e59a03dc3b4fdfb6bd1d4f61fde54b5baa677e603b509f8a42a5a0
 ---
 # Install and audit the JavaScript tooling
 
@@ -22,17 +22,17 @@ The two skills are a pair. The install writes; the audit only reads. Almost ever
 **`/lazy-js.install`** is a quiet, repeatable install. It asks you almost nothing: install scope and JetBrains inspections are worked out for you, and it never touches your `CLAUDE.md`. In one pass it:
 
 - copies the four plugin rules into `.claude/rules/`, so the JavaScript style, documentation-block, test and failing-test rules load in every session;
-- plants the `cfg-js`, `chk-js` and `tst-js` wrappers under `cli/`, together with the locator they use to find the plugin and the shared ESLint and TypeScript base configs, and makes sure `node_modules` is gitignored;
-- installs per-user copies of the three wrappers in `~/.local/bin`, so you can type `chk-js` from anywhere inside a repo that has run the install. If `~/.local/bin` is not on your `PATH` the install tells you so; it never edits your shell configuration;
+- plants the `cfg-js`, `chk-js`, `tst-js` and `prf-js` wrappers under `cli/`, together with the locator they use to find the plugin and the shared ESLint and TypeScript base configs, and makes sure `node_modules` is gitignored;
+- installs per-user copies of the four wrappers in `~/.local/bin`, so you can type `chk-js` from anywhere inside a repo that has run the install. If `~/.local/bin` is not on your `PATH` the install tells you so; it never edits your shell configuration;
 - checks whether a JetBrains `inspect.sh` is present and, only when it is, turns on the `chk-js pch` offline-inspection settings;
-- creates `package.json` when you have none, or adds only what is missing to the one you have: the checker tools as `devDependencies`, the Node requirement, and the `lazy-js` settings. It also creates `eslint.config.mjs` and `tsconfig.json` when the project has neither;
+- creates `package.json` when you have none, or adds only what is missing to the one you have: the checker tools as `devDependencies`, the Node requirement, and the `lazy-js` settings. It also creates `eslint.config.mjs` and `tsconfig.json` when the project has neither. The exclude lists it writes leave the root `specs/` directory, your spec catalog, out of the checks, while a `specs` directory deeper in the tree is still checked;
 - scaffolds four overlay stubs under `docs/guidelines/js/` (coding, documenting, testing and checking guidelines) for your project-specific additions;
 - syncs the file templates into `.claude/templates/js/` and registers them, so a new JavaScript file starts from a skeleton instead of from memory;
 - records `js.env_source` when your repo ships a recognised environment-bootstrap script, so the runners source it before every check;
 - seeds the model tiers of the plugin's agents and registers the `js.code-reviewer` expert, so the review phase can be dispatched by the expert runtime;
 - lists `node_modules` among the paths that isolated job worktrees carry over, and brings `node_modules` up to date, both in this checkout and in the checkout your host's daemon runs in.
 
-Nothing you set is overwritten. Files that are copies of plugin sources (rules, wrappers, base configs, templates) are refreshed to match the plugin, because the plugin owns them. Files that are yours (`package.json`, `eslint.config.mjs`, `tsconfig.json`, the overlays, `.gitignore`) only gain what is missing. A checker tool you pinned at another version stays at your version and is reported as kept; a `package.json` that cannot be completed safely is left alone and the install lists the edit for you to make. If several candidate environment scripts exist, the install asks you which one to record, and that is its only question.
+Nothing you set is overwritten. Files that are copies of plugin sources (rules, wrappers, base configs, templates) are refreshed to match the plugin, because the plugin owns them. Files that are yours (`package.json`, `eslint.config.mjs`, `tsconfig.json`, the overlays, `.gitignore`) only gain what is missing. A checker tool you pinned at another version stays at your version and is reported as kept; a `package.json` that cannot be completed safely is left alone and the install lists the edit for you to make. An exclude list your project already has is not changed by the install. A project set up before the spec catalog was excluded gets the entry when you run `/lazy-core.setup`, which applies the plugin's migration step; that step follows the catalog directory your spec settings name, `specs` by default. If several candidate environment scripts exist, the install asks you which one to record, and that is its only question.
 
 The check-style hook is not part of the install. It registers itself from the plugin's own hook manifest as soon as the plugin is enabled.
 
@@ -48,7 +48,7 @@ The audit never writes, never asks and never fixes. A check that crashes or prin
 
 ## How they work together
 
-On a fresh repo you run `/lazy-js.install`. It prints a ledger of its twelve steps and finishes with one outcome line per step (installed, unchanged, refreshed, merged, and so on), so you can see exactly what changed. Review the written files and commit them. From then on `chk-js all -q` and `tst-js -q` work from the repo root.
+On a fresh repo you run `/lazy-js.install`. It prints a ledger of its twelve steps and finishes with one outcome line per step (installed, unchanged, refreshed, merged, and so on), so you can see exactly what changed. Review the written files and commit them. From then on `chk-js all -q` and `tst-js -q` work from the repo root. When you need to know where a program spends its time, `prf-js <script> [arg ...]` runs it under the Node CPU profiler at low priority and prints a summary.
 
 After a plugin update, run `/lazy-js.install` again. Rule mirrors, wrappers, base configs and templates refresh from the new plugin version; your own config stays as it is. It is safe to run at any time and quiet when nothing changed.
 
@@ -66,7 +66,7 @@ The install's own failure modes mirror the audit: an incomplete plugin tree stop
 
 ## Where this fits
 
-This block is the entry point for the rest of the plugin. The discipline rules, the checkers (`chk-js`, `tst-js`, `cfg-js`), the writer and reviewer agents, the check-style hook and the file templates all assume the install has run. The plugin builds on `lazycortex-core`: the install relies on core's interpreter resolution from `/lazy-core.install` and on core's scaffold and agent-model machinery, and `/lazy-core.setup` runs this install along with every other enabled plugin's.
+This block is the entry point for the rest of the plugin. The discipline rules, the runners (`chk-js`, `tst-js`, `cfg-js`, `prf-js`), the writer and reviewer agents, the check-style hook and the file templates all assume the install has run. The plugin builds on `lazycortex-core`: the install relies on core's interpreter resolution from `/lazy-core.install` and on core's scaffold and agent-model machinery, and `/lazy-core.setup` runs this install along with every other enabled plugin's.
 
 ## Install and audit at a glance
 

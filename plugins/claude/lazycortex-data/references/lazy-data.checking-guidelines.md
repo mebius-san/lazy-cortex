@@ -165,7 +165,7 @@ max_line_length = 117
 spec_link_paths = ["docs/specs/"]
 ```
 
-- `exclude` — path globs, relative to the repository root, of files neither phase reads from a directory it walks, on top of the places that are never walked (below); no entry brings those back. A file named explicitly on the command line is still checked. Default: none; `/lazy-data.install` writes `["tests/**"]`, so the project's test fixtures stay out.
+- `exclude` — path globs, relative to the repository root, of files neither phase reads from a directory it walks, on top of the places that are never walked (below); no entry brings those back. A file named explicitly on the command line is still checked. Default: none; `/lazy-data.install` writes `["tests/**", "specs/**"]`, so the project's test fixtures and its spec catalog stay out, while a `specs` directory deeper in the tree is still checked.
 - `allowed_languages` — languages whose letters the `language` check accepts, by name (`english`, `russian`, `greek`, …). Default: `["english"]`.
 - `max_line_length` — the limit of `line-length`. Default: 117.
 - `spec_link_paths` — the project's spec directories whose `.md` files a comment may not name by path (`spec-link`). Default: `[]`, the check is off.

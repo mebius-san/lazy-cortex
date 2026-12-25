@@ -28,7 +28,7 @@ This skill has 23 ordered steps. The executing agent MUST NOT skip, merge, reord
    - `Step 10.5 — Bootstrap .memory/ directory`
    - `Step 10.7 — Install lazy-claude wrapper`
    - `Step 11 — Register expert candidates`
-   - `Step 12 — Bootstrap built-in routines (expert pump, doctor tick, index guard, daily runtime GC, weekly autocheckup)`
+   - `Step 12 — Bootstrap built-in routines (expert pump, doctor tick, index guard, daily runtime GC, weekly autocheckup, weekly memory cleanup)`
    - `Step 12.5 — Restore externally-sourced working directories`
    - `Step 13 — Remove a stray supervisor unit`
    - `Step 13.5 — Configure expert-spawn sandbox in .runtime/sandbox.settings.json`
@@ -581,13 +581,13 @@ Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-core"
 
 State one line per candidate: `<expert_key>: registered`.
 
-## Step 12: Bootstrap built-in routines (expert pump, doctor tick, index guard, daily runtime GC, weekly autocheckup)
+## Step 12: Bootstrap built-in routines (expert pump, doctor tick, index guard, daily runtime GC, weekly autocheckup, weekly memory cleanup)
 
-If Step 9 was skipped (outcome `skipped-not-in-git-repo`), inherit the same outcome and skip this step. A registered routine is not daemon-only config: `/lazy-runtime.tick` runs the same set, in the same priority order, on a checkout that never starts a daemon. The set is `lazy-expert.pump`, `lazy-runtime.doctor`, `lazy-core.index-guard`, `lazy-core.runtime-gc` (a daily `runtime-gc` sweep that removes expired job bundles, job folders without an expert folder and ownerless `.runtime/` files, and reports jobs stuck in the queue to the error ledger), and `lazy-core.autocheckup`.
+If Step 9 was skipped (outcome `skipped-not-in-git-repo`), inherit the same outcome and skip this step. A registered routine is not daemon-only config: `/lazy-runtime.tick` runs the same set, in the same priority order, on a checkout that never starts a daemon. The set is `lazy-expert.pump`, `lazy-runtime.doctor`, `lazy-core.index-guard`, `lazy-core.runtime-gc` (a daily `runtime-gc` sweep that removes expired job bundles, job folders without an expert folder and ownerless `.runtime/` files, and reports jobs stuck in the queue to the error ledger), `lazy-core.autocheckup`, and `lazy-memory.cleanup` (every Monday at 05:00 it removes the memory of a registered expert that keeps none, rebuilds the tag index, and queues a cleaning job for each expert whose notes changed or whose plugins were updated since its last cleaning; without such a reason no model runs).
 
 Otherwise, check one condition: `Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-core" settings-get experts --cwd <repo-root>)` prints at least one expert entry (a key that is not `_version` and whose value is a dict).
 
-Run the bootstrap whenever it holds — including on a repository that already has the routines. An existing entry is reconciled rather than skipped: a default key the entry predates is filled in (a repository installed before `hooks_enabled` existed would otherwise keep an expert-spawn allow-list nobody ever set, and the secret scan would stay off there forever), and the one key the built-ins claim as their own — the autocheckup's `type`, without which the daemon cannot tell how to run the entry at all — is corrected to the shipped value. Every other value the operator has set, empty list included, is never touched.
+Run the bootstrap whenever it holds — including on a repository that already has the routines. An existing entry is reconciled rather than skipped: a default key the entry predates is filled in (a repository installed before `hooks_enabled` existed would otherwise keep an expert-spawn allow-list nobody ever set, and the secret scan would stay off there forever), and the one key the built-ins claim as their own — the `type` of the autocheckup and of the memory cleanup, without which the daemon cannot tell how to run the entry at all — is corrected to the shipped value. Every other value the operator has set, empty list included, is never touched.
 
 ```bash
 Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-core" routines-bootstrap --cwd <repo-root>)

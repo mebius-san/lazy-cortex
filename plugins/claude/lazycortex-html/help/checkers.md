@@ -1,6 +1,6 @@
 ---
 chapter_type: block
-summary: One command, chk-html, checks pages, templates, fragments and stylesheets in two phases plus a guideline review, and /lazy-html.check-style drives the whole pass.
+summary: "One command, chk-html, checks pages, templates, fragments and stylesheets in two phases plus a guideline review, and /lazy-html.check-style drives the whole pass."
 diagram_spec:
   anchor: "How a check run flows"
   request: "Flow of a markup check: chk-html all runs the hcf phase and then the djl phase, both always run, findings share one format and waivers; chk-html review is a separate step that writes a manifest and exits 2 while pending, the lazy-html.code-reviewer agent writes findings JSON, and chk-html review --render prints them and exits 1 on a FAIL"
@@ -11,7 +11,7 @@ source_skills:
   - hcf.py
   - html_changed_files.py
   - html_review.py
-last_regen: 2026-12-22
+last_regen: 2026-12-25
 source_sha: 455b05ac2ad5caf825c85f4638b53b17ec9ffd23
 surface_sha: 7833dc015d120e3dd01f87725d0b41229f08132f2dfd8a66e5f658eb7c2578c8
 ---
@@ -47,7 +47,9 @@ When a check complains, fix the markup. Where the markup is right as written and
 
 ## Common adjustments
 
-The runner reads an optional `html` section of the project's settings with four keys: `exclude` (path globs neither phase reads), `allowed_languages` (default English only), `max_line_length` (default 117) and `spec_link_paths` (the project's spec directories, such as `docs/specs/`; default none, which turns the `spec-link` check off). With `spec_link_paths` set, `hcf` reports every path to a `.md` file under one of those directories that appears in a comment, one finding per path; the `<path>#D-NNN` token on the line of a `Decision:` marker passes, and a mention of a spec in words without a path is left to the review phase. The `comment-markup` check, which reports a run of exactly two backticks in a comment, needs no setting. Neither check honours waivers. Git-ignored files, `node_modules/`, `.venv/`, `vendor/`, `.obsidian/` and `*.min.css` are always left out. A file you name explicitly is checked even when an exclude glob matches it. Treat these keys as a last resort: adding an exclude, allowing another language, raising the line limit or taking a spec directory out of `spec_link_paths` weakens the pipeline, and the canon requires your explicit approval for that exact change. The review flags a diff that does it quietly.
+Both phases read the optional `[html.hcf]` table of the `project.toml` nearest to each path, so every path is checked under its own settings. It holds four keys, each optional with a default: `exclude` (path globs neither phase reads; default none, but `/lazy-html.install` writes `["specs/**"]` so the spec catalog in the project root stays out, while a `specs` directory deeper in the tree is still checked), `allowed_languages` (default English only), `max_line_length` (default 117) and `spec_link_paths` (the project's spec directories, such as `docs/specs/`; default none, which turns the `spec-link` check off). With `spec_link_paths` set, `hcf` reports every path to a `.md` file under one of those directories that appears in a comment, one finding per path; the `<path>#D-NNN` token on the line of a `Decision:` marker passes, and a mention of a spec in words without a path is left to the review phase. The `comment-markup` check, which reports a run of exactly two backticks in a comment, needs no setting. Neither check honours waivers. Git-ignored files, `node_modules/`, `.venv/`, `vendor/`, `.obsidian/` and `*.min.css` are always left out. A file you name explicitly is checked even when an exclude glob matches it. Treat these keys as a last resort: adding an exclude, allowing another language, raising the line limit or taking a spec directory out of `spec_link_paths` weakens the pipeline, and the canon requires your explicit approval for that exact change. The review flags a diff that does it quietly.
+
+A project installed before the spec catalog joined the defaults gets the entry from a migration step that `/lazy-core.setup` applies. The step appends the catalog to your `exclude` list when the list does not name it yet: `specs/**`, or the directory your `spec.vault_root` setting names. Your other entries, comments and layout stay as they were. When the list cannot be extended in place, the step's report names the entry for you to add by hand.
 
 To review a whole unit of work that spans several commits, pass `--base <ref>` naming the commit the work started from. To review specific files or a directory rather than the diff, name them: `chk-html review <path>`.
 

@@ -29,7 +29,7 @@ from job_response import classify_response, is_job_bundle, read_response  # pyli
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 from constants import (  # pylint: disable=import-error
   DaemonKey, IncidentActor, IncidentKey, IncidentKind, IncidentPhase, IncidentResolution, IncidentState, JobArtifact,
-  JobErrorCategory, JobMarker, JobStatus,
+  JobConfigKey, JobErrorCategory, JobFile, JobMarker, JobStatus,
   RuntimeFile, RuntimeGcKey, RuntimeGcKind, SettingsFile, SettingsKey,
 )
 
@@ -402,6 +402,10 @@ def close_settled_job_incidents(repo: Path) -> int:
   """
   Close the waiting job incidents whose job has already been settled.
 
+  Guarantees:
+    - A routine job's failure for good closes as `superseded` only once a job of the same routine queued after it
+      succeeded; a job no routine queued is never closed that way.
+
   Notes:
     - Reads the error ledger and the job folders from disk, and records a resolution in the ledger for each
       incident it closes.
@@ -414,6 +418,10 @@ def close_settled_job_incidents(repo: Path) -> int:
     The number of incidents closed.
   """
 
+  # Contract:
+  # The failure for good of a job a scheduled routine queued closes as `superseded` only once a job of the same
+  # routine, queued after it, finished successfully. The failure of a job no routine queued is NEVER closed that way.
+
   # Domain(runtime.incidents):
   # # A settled job leaves no incident waiting
   # The step that settles a job normally closes its incident in the same moment. An incident can still be left
@@ -424,7 +432,9 @@ def close_settled_job_incidents(repo: Path) -> int:
   # failure, or after it died and was revived, closes it as recovered by a retry. That includes a death already
   # handed to the operator whose job the operator then revived, because reviving reopens the incident. Only a
   # handed-over death whose job was not revived stays with the operator. A failure nobody has taken yet, a job
-  # still waiting for its retry and a warning of a successful run keep their incidents.
+  # still waiting for its retry and a warning of a successful run keep their incidents. A scheduled routine's job has
+  # no owner to take its failure: the routine simply runs again. Its failure is settled once a later job of the same
+  # routine succeeded.
 
   closed = 0
   waiting = (
@@ -439,8 +449,11 @@ def close_settled_job_incidents(repo: Path) -> int:
       continue
 
     # a bundle that cannot be judged keeps its incident and never stops the pass over the others
+    jdir = repo / JOBS_BASE / key[len(_JOB_INCIDENT_PREFIX):]
     try:
-      resolution = _settled_resolution(repo / JOBS_BASE / key[len(_JOB_INCIDENT_PREFIX):], incident)
+      resolution = _settled_resolution(jdir, incident)
+      if resolution is None and _is_superseded(jdir):
+        resolution = IncidentResolution.SUPERSEDED
     # waiver: a bundle's own files are untrusted data; whatever their content raises must stop at this bundle
     except Exception as error:  # pylint: disable=broad-exception-caught
       sys.stderr.write(f"runtime-gc: {key}: cannot be judged: {type(error).__name__}: {error}\n")
@@ -486,6 +499,58 @@ def _settled_resolution(jdir: Path, incident: dict) -> str | None:
     or incident.get(IncidentKey.KIND) == IncidentKind.JOB_DEAD
   )
   return IncidentResolution.RETRIED_OK if status == JobStatus.DONE and is_earlier else None
+
+
+def _is_superseded(jdir: Path) -> bool:
+  """
+  Report whether a job that failed for good was followed by a successful job of the same scheduled routine.
+
+  Args:
+    jdir: The job bundle an incident names.
+
+  Returns:
+    True when it was; False also for a job that did not fail for good or that no scheduled routine queued.
+
+  Raises:
+    OSError: When the job's bundle or those beside it cannot be read.
+  """
+  # guard: only a job that ended in a failure for good can be superseded
+  if not (jdir / JobMarker.DEAD).exists() and (
+    not (jdir / JobMarker.DONE).exists() or classify_response(read_response(jdir)) != JobStatus.FAILED
+  ):
+    return False
+  routine = _read_routine(jdir)
+
+  # guard: a job of no scheduled routine is settled by its owner alone
+  if routine is None:
+    return False
+  queued = (jdir / JobFile.REQUEST).stat().st_mtime
+
+  # the same routine queues to the same expert, so the later run stands in the same folder
+  return any(
+    sibling != jdir and (sibling / JobMarker.DONE).exists() and not (sibling / JobMarker.DEAD).exists()
+    and _read_routine(sibling) == routine
+    and (sibling / JobFile.REQUEST).stat().st_mtime > queued
+    and classify_response(read_response(sibling)) == JobStatus.DONE
+    for sibling in jdir.parent.iterdir() if is_job_bundle(sibling)
+  )
+
+
+def _read_routine(jdir: Path) -> str | None:
+  """
+  Read the name of the scheduled routine that queued a job.
+
+  Args:
+    jdir: The job bundle.
+
+  Returns:
+    The name; None when no scheduled routine queued the job or its configuration cannot be read.
+  """
+  try:
+    config = json.loads((jdir / JobFile.CONFIG).read_text(encoding = "utf-8"))
+  except ( OSError, ValueError ):
+    return None
+  return config.get(JobConfigKey.ROUTINE) if isinstance(config, dict) else None
 
 
 def _newest_entry_mtime(directory: Path) -> float:

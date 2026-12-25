@@ -29,6 +29,8 @@ from pathlib import Path, PurePath
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 import cron  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
+import error_ledger  # pylint: disable=import-error
+# waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 import expert_runtime  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 import external_dirs  # pylint: disable=import-error
@@ -36,6 +38,8 @@ import external_dirs  # pylint: disable=import-error
 import frontmatter_parser  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 import inbox_items  # pylint: disable=import-error
+# waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
+import incident_closers  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 import plugin_dirs  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
@@ -935,7 +939,7 @@ def _routine_wait_sec(repo_root: Path, name: str, cfg: dict) -> float:
   return expert_runtime.longest_session_timeout_sec(repo_root) + spawn_teardown.SETTLE_GRACE_SEC
 
 
-def dispatch_subprocess(repo_root: Path, name: str, cfg: dict) -> dict:
+def dispatch_subprocess(repo_root: Path, name: str, cfg: dict, *, run: str | None = None) -> dict:
   """
   Run a `type='subprocess'` routine on the current tick and produce its result record.
 
@@ -960,6 +964,8 @@ def dispatch_subprocess(repo_root: Path, name: str, cfg: dict) -> dict:
     repo_root: Absolute path to the repository the daemon is driving.
     name: Registered routine name as it appears in `lazy.settings.json[routines]`.
     cfg: Routine configuration sub-section, carrying either `command` or `expert` + `request`.
+    run: Identifier of the scheduled routine run a `command` serves, handed to it with the routine's name; None for
+      any other invocation.
 
   Returns:
     A result record with `name`, `exit`, `duration_sec`, and shape-specific fields. The `command`
@@ -999,7 +1005,10 @@ def dispatch_subprocess(repo_root: Path, name: str, cfg: dict) -> dict:
   # a command routine resolves its binary through the plugin-dir registry and blocks on it
   try:
     argv = plugin_dirs.resolve_routine_command(cfg[RoutineKey.COMMAND], repo_root)
-    subprocess_env = { **os.environ, **build_routine_subprocess_env(cfg) }
+    subprocess_env = {
+      **os.environ, **build_routine_subprocess_env(cfg),
+      **incident_closers.build_source_env(name if run else None, run),
+    }
     with subprocess.Popen(
       argv, cwd = repo_root, stdout = subprocess.PIPE, stderr = subprocess.PIPE,
       text = True, env = subprocess_env, encoding = "utf-8",
@@ -1990,6 +1999,11 @@ def dispatch_schedule(repo: Path, name: str, cfg: dict) -> dict:
     - `command`: spawn subprocess (delegates to `dispatch_subprocess`).
     - `expert + request`: dispatch a single job to the named expert.
 
+  Notes:
+    - A `command` run that exits 0 closes the incidents an earlier run of the routine reported and this one did
+      not.
+    - A queued job records the routine's name.
+
   Args:
     repo: Path-like reference to the repository.
     name: Routine name.
@@ -2012,7 +2026,13 @@ def dispatch_schedule(repo: Path, name: str, cfg: dict) -> dict:
     for carried in ( "protocol", RoutineKey.PROTOCOLS, RoutineKey.HOOKS_ENABLED, RoutineKey.GIT_AUTHOR ):
       if carried in cfg:
         sub_cfg[carried] = cfg[carried]
-    return dispatch_subprocess(Path(repo), name, sub_cfg)
+
+    # a clean run is the evidence that what an earlier run reported and this one did not is over
+    run = error_ledger.new_id()
+    result = dispatch_subprocess(Path(repo), name, sub_cfg, run = run)
+    if result.get(TickResultKey.EXIT) == 0:
+      incident_closers.close_unrepeated(Path(repo), name, run)
+    return result
 
   # the expert branch renders the request template against the current time
   expert = cfg[RoutineKey.EXPERT]
@@ -2029,7 +2049,7 @@ def dispatch_schedule(repo: Path, name: str, cfg: dict) -> dict:
   target_repo = Path(repo).resolve()
   expert_runtime.dispatch_job(
     target_repo, expert, request,
-    protocols = routine_protocols(cfg),
+    protocols = routine_protocols(cfg), routine = name,
   )
   return {
     TickResultKey.NAME: name, TickResultKey.EXIT: 0,
@@ -2093,7 +2113,7 @@ def dispatch_git(repo: Path, name: str, cfg: dict) -> dict:
       grace period to exit on its own before it is killed.
 
   `last_seen_sha` is tracked in `state.json`'s `git_watch.<name>` block. First
-  run records the current ref and dispatches nothing (no history backfill).
+  run records the current ref, also as `first_seen_sha`, and dispatches nothing (no history backfill).
   Non-ancestor (force-push / rebase) resets baseline and computes no fresh
   items over the discarded range; any `failed_items` still reachable from the
   new ref are dispatched regardless (an unreachable one is dropped instead, and
@@ -2146,6 +2166,8 @@ def dispatch_git(repo: Path, name: str, cfg: dict) -> dict:
       A tick that leaves any item failing, whether the worker exited non-zero or its spawn faulted, is
       never reported as clean: the result carries a non-zero `exit` and an `error` field, so the daemon
       records a `routine_error`. The failed item is retried on the next tick.
+    - The first run records the commit it starts from also as `first_seen_sha`; no later tick adds, moves or removes
+      it.
 
   Notes:
     - Owed retry items are dispatched before fresh items are rendered, so a fresh item that cannot be rendered
@@ -2165,6 +2187,11 @@ def dispatch_git(repo: Path, name: str, cfg: dict) -> dict:
     items run as before. A stored retry item the current request template can no longer render is dropped and
     the tick goes on, but that tick too returns a non-zero `exit` and an `error`.
   """
+
+  # Contract:
+  # The first run MUST record the commit it starts from also as `first_seen_sha`, and no later tick adds, moves or
+  # removes it: a state migration and the cleanup of removed routines read it to tell a watch that has read nothing
+  # before that commit from one that took its place over.
 
   # Contract:
   # `last_seen_sha` always advances to the tick's HEAD by the time the tick returns, on every tick
@@ -2273,21 +2300,23 @@ def dispatch_git(repo: Path, name: str, cfg: dict) -> dict:
   # A git watch remembers, per watch, the commit it last scanned up to — its baseline. The very first
   # tick after a watch is configured has no baseline yet: it records the current commit as the
   # starting point and dispatches nothing, so a watch never floods on the whole prior history the
-  # moment it is turned on. On every later tick, the baseline commit is checked for reachability from
-  # the current commit; when it is still reachable, the range between the two is ordinary forward
-  # history and every matching item in it is fresh work. When the baseline is no longer reachable — a
-  # force-push or a rebase discarded it — the watch treats the discarded range as having produced no
-  # fresh items rather than guessing at what might have been rewritten, and simply resets its baseline
-  # to the current commit. A previously failed item is retried independently of this reset, but only
-  # while its own commit is still reachable from the current commit; one that history has rewritten
-  # away is dropped instead of being replayed against a commit it no longer descends from.
+  # moment it is turned on. That starting commit stays on record as such, so that a rename that
+  # arrives later can tell a watch that has read nothing from one that has its own place. On every
+  # later tick, the baseline commit is checked for reachability from the current commit; when it is
+  # still reachable, the range between the two is ordinary forward history and every matching item in
+  # it is fresh work. When the baseline is no longer reachable — a force-push or a rebase discarded it
+  # — the watch treats the discarded range as having produced no fresh items rather than guessing at
+  # what might have been rewritten, and simply resets its baseline to the current commit. A previously
+  # failed item is retried independently of this reset, but only while its own commit is still
+  # reachable from the current commit; one that history has rewritten away is dropped instead of being
+  # replayed against a commit it no longer descends from.
 
   # guard: first run — record baseline, dispatch nothing (nothing could have failed yet)
   if last_seen is None:
     runtime_state.update(
       repo,
       lambda stored: stored.setdefault(StateKey.GIT_WATCH, {}).setdefault(name, {}).update(
-        {StateKey.LAST_SEEN_SHA: head_sha}
+        { StateKey.LAST_SEEN_SHA: head_sha, StateKey.FIRST_SEEN_SHA: head_sha }
       )
     )
     # waiver: one-off routine-outcome note/reason token, not an internal key
@@ -4160,11 +4189,11 @@ def dispatch_md_scan(repo: Path, name: str, cfg: dict) -> dict:
 # `interval_sec`, `timeout_sec`, `priority`, `hooks_enabled`, `ignore_halt` — is a cadence or a
 # posture the operator is expected to retune, and `command` is one the operator may repoint at a
 # wrapper of their own; correcting any of them would overwrite an answer rather than a stale
-# shape. The autocheckup owns only `type`: the typed dispatch shape is what the daemon reads to
+# shape. The autocheckup and the memory cleanup own only `type`: the typed dispatch shape is what the daemon reads to
 # decide how to run the entry at all, and an entry that predates the typed shape is unrunnable
-# without it. Its `cron` is the operator's cadence, and its `expert` / `request` stay theirs too.
+# without it. The `cron` is the operator's cadence, and every other key stays theirs too.
 _BUILTIN_MANAGED: tuple[str, ...] = ()
-_AUTOCHECKUP_MANAGED = ( "type", )
+_TYPED_MANAGED = ( "type", )
 
 
 def register_routine(repo: Path, name: str, cfg: dict | None = None, *,
@@ -4408,7 +4437,13 @@ def bootstrap_default_routines(repo: Path) -> str:
   autocheckup = expert_runtime.DEFAULT_AUTOCHECKUP_NAME
   if not (autocheckup in merged and autocheckup not in tracked):
     outcomes.append(reconcile_routine(
-      repo, autocheckup, dict(expert_runtime.DEFAULT_AUTOCHECKUP_CFG), _AUTOCHECKUP_MANAGED))
+      repo, autocheckup, dict(expert_runtime.DEFAULT_AUTOCHECKUP_CFG), _TYPED_MANAGED))
+
+  # the weekly memory cleanup has the same typed shape and follows the same rule
+  cleanup = expert_runtime.DEFAULT_MEMORY_CLEANUP_NAME
+  if not (cleanup in merged and cleanup not in tracked):
+    outcomes.append(reconcile_routine(
+      repo, cleanup, dict(expert_runtime.DEFAULT_MEMORY_CLEANUP_CFG), _TYPED_MANAGED))
 
   # the install skill reads one word for the whole set, so the strongest per-routine outcome wins
   # waiver: reconcile_routine's own documented return vocabulary, not a reusable cross-module key

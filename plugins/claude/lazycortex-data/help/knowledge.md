@@ -1,13 +1,13 @@
 ---
 chapter_type: block
-summary: The language provider for YAML, JSON and TOML — the knowledge-blocks verb finds Contract and Domain blocks in data-file comments and ties each to the entry it describes.
+summary: "The language provider for YAML, JSON and TOML — the knowledge-blocks verb finds Contract and Domain blocks in data-file comments and ties each to the entry it describes."
 no_diagram: true
 source_skills:
   - lazycortex-data
   - data_blocks.py
-last_regen: 2026-12-17
-source_sha: 2e6d1457436e5b7cc1b2dabf08704bba7d84bc6c
-surface_sha: 9739350739bf07b34b6357133c3891aab55567e54780306f9d0f52a543519e0c
+last_regen: 2026-12-25
+source_sha: a5adc623ddf1618075224da9a3af5f400e84447e
+surface_sha: 933ae393c58def73f1127317e26a07e833954ec691ab342fecac28725e9d4b55
 ---
 
 # Knowledge blocks in data files
@@ -70,7 +70,7 @@ The request is one JSON object on standard input: the list of files, relative to
 "${LAZYCORTEX_PYTHON:-python3}" <path-to-cli> knowledge-blocks --cwd <directory>
 ```
 
-The CLI file carries no exec bit and is not on `PATH`, so it is always run through an interpreter. The same CLI also serves two other verbs, `changed-files` and `config-get`, which belong to the checking side of the plugin (the checkers block) and are not part of this provider. Each file's entry holds whether it was readable and parsed and its list of blocks. A block carries its marker name, the editor line of its header, the comment lines, the name of the entry it describes and the entry's digest. Lines are counted the way an editor and git count them: only a line feed ends a line.
+The CLI file carries no exec bit and is not on `PATH`, so it is always run through an interpreter. The same CLI also serves other verbs, which belong to the checking and setup sides of the plugin and are not part of this provider. Each file's entry holds whether it was readable and parsed and its list of blocks. A block carries its marker name, the editor line of its header, the comment lines, the name of the entry it describes and the entry's digest. Lines are counted the way an editor and git count them: only a line feed ends a line.
 
 ## How they work together
 

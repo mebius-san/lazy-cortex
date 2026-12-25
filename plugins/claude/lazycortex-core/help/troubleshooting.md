@@ -1,6 +1,6 @@
 ---
 chapter_type: troubleshooting
-summary: Common failure modes across lazycortex-core skills — symptoms, likely causes, and fixes.
+summary: "Common failure modes across lazycortex-core skills — symptoms, likely causes, and fixes."
 last_regen: 2026-12-25
 diagram_spec:
   anchor: "Diagnostic flowchart"
@@ -42,8 +42,8 @@ source_skills:
   - lazy-runtime.preflight
   - lazy-runtime.recover
   - lazy-runtime.tick
-source_sha: 0007c75cde8be241660986ccf7a59f312283c7fd
-surface_sha: ab02eb46d15760d080c7e17395f8381f7b1cebfeb4879ba51e32f5fe2ebb9cb5
+source_sha: 015d8403f1e31751008539a30ba74ba01e4cac43
+surface_sha: da84ac1032797a88c0b4340bd192d7932b13f6a8c1d8599222c7070f2f3a3480
 ---
 # Troubleshooting
 
@@ -475,9 +475,9 @@ On a checkout that is not the one `daemon.run_here` names, the step reports `aut
 
 **Symptom**: Under the Step 0 line, `/lazy-core.setup` prints one or more lines like `unmigrated: <section> in <overlay path> — …`, and the Step 6 report repeats them beneath Step 0. The run itself continues and the other sections still migrate; the same line comes back every time you run `/lazy-core.setup` again.
 
-**Likely cause**: A section of your gitignored `.claude/lazy.settings.local.json` carries no `_version`, the tracked `.claude/lazy.settings.json` has no same-named section with content (a section holding only its `_version` does not count), and the stored data does not reveal which version of the section it is. The migration ladder cannot tell which rungs to apply, so it leaves the section exactly as stored and names it again on every run until it is stamped.
+**Likely cause**: A section carries no `_version` and its stored data does not reveal which version it is. That is either the `review` section of the tracked `.claude/lazy.settings.json`, or a section of your gitignored `.claude/lazy.settings.local.json` to which the tracked file gives no version (it has no same-named section with content, where a section holding only its `_version` does not count, or its own `review` section is of unknown version). The migration ladder cannot tell which rungs to apply, so it leaves the section exactly as stored and names it again on every run until it is stamped.
 
-**Fix**: Follow the remedy the `unmigrated:` line itself names — stamp `_version` in that overlay section of the file the line points at — then re-run `/lazy-core.setup`. Once the section carries a version, the line disappears and the ladder treats the section like any other.
+**Fix**: Follow the remedy the `unmigrated:` line itself names — stamp `_version` in that section of the file the line names — then re-run `/lazy-core.setup`. Once the section carries a version, the line disappears and the ladder treats the section like any other.
 
 ---
 
@@ -818,7 +818,7 @@ On a checkout that is not the one `daemon.run_here` names, the step reports `aut
 
 ## `/lazy-core.doctor` reports a sanitizer routine that is not registered
 
-**Symptom**: `/lazy-core.doctor` reports a WARN "`sanitizer routine <name> is not registered`" for `lazy-core.autocheckup`, `lazy-review.sanitize`, or `lazy-wiki.doctor-apply`.
+**Symptom**: `/lazy-core.doctor` reports a WARN "`sanitizer routine <name> is not registered`" for `lazy-core.autocheckup`, `lazy-memory.cleanup`, `lazy-review.sanitize`, or `lazy-wiki.doctor-apply`.
 
 **Likely cause**: The state sanitizers run only when their routines are registered, and an install that predates them leaves the repo unsanitized. The check applies per plugin: `lazycortex-core` always, `lazycortex-review` when it has a `review` section, and `lazycortex-wiki` when it has at least one wiki scope. It stays silent when the daemon is disabled or the owning plugin is disabled or unconfigured.
 
@@ -1178,7 +1178,7 @@ On a checkout that is not the one `daemon.run_here` names, the step reports `aut
 
 **Symptom**: An expert job finishes with `outcome: error`, category `sandbox_denied`, and a message starting with `blocked:` that names refused paths and a check or test command. A `job_error` incident with cause `sandbox_denied` is open on the error ledger, and every re-dispatch of the same work answers `already-queued`. `/lazy-core.doctor` reports a FAIL quoting the expert, the job, and the paths; `/lazy-core.daemon-setup` states `checks-denied` for its Step 7 probe.
 
-**Likely cause**: The job ran a plugin's check or test wrapper (`chk-<language>`, `tst-<language>`) and the sandbox refused a write to an absolute path, outside what the sandbox grants. The runtime closes such a job as blocked instead of letting the expert carry on or retrying it. A blocked job waits for you: it is never retired automatically, so it keeps its dedup key and every re-dispatch under that key answers `already-queued`. A refusal the expert recovered from, or one a different command met, does not block the job.
+**Likely cause**: The job ran a plugin's check or test wrapper (`chk-<language>`, `tst-<language>`) and the sandbox refused a write to an absolute path, outside what the sandbox grants. The runtime closes such a job as blocked instead of letting the expert carry on or retrying it. A blocked job waits for you: it is never retired automatically, so it keeps its dedup key and every re-dispatch under that key answers `already-queued`. A refusal is over, and does not block the job, when the same check with the same arguments later ran clean in that job; a refusal a different command met does not block it either. One special case is a command listed in `sandbox.excludedCommands`: it works only as a call of its own, so chaining it with `&&`, `;`, `|` or a newline leaves it confined and refused. The job's prompt names those commands before the first one runs.
 
 **Fix**: Read the refused paths in the message (or in the doctor finding). A tool cache or temporary file needs no grant — report it as a defect of the plugin whose wrapper wrote there. For a project path, declare it in the local overlay `.claude/lazy.settings.local.json` of the daemon's checkout under `sandbox.filesystem.allowRead` (read only) or `allowWrite`. Then release the blocked job with `/lazy-expert.cancel-job`, so its pipeline can dispatch the work again. To find such a gap before the first job does, run `/lazy-core.daemon-setup` or `/lazy-core.doctor`: each probes every installed check and test command inside the daemon sandbox exactly as a job would (this spends model tokens and runs every check and test suite, so it takes minutes). A probe result of `fail` is a failure of the check or the tests themselves, not of the sandbox.
 
@@ -1232,7 +1232,7 @@ On a checkout that is not the one `daemon.run_here` names, the step reports `aut
 
 **Symptom**: A job dispatched appears to complete without error, but the result is missing or seems to have been processed by the wrong worker. Running `/lazy-expert.list-jobs` shows the job under an unexpected expert key.
 
-**Likely cause**: The `expert_name` argument contains a typo that does not match any key in `lazy.settings.json[experts]`. The skill creates the job directory under the named key regardless — if the key is unrecognised, the daemon's pump routine skips it silently on every drain cycle.
+**Likely cause**: The `expert_name` argument contains a typo that does not match any key in `lazy.settings.json[experts]`. If the job was queued under a key the settings do not list, no agent can be found for it, so it waits in the queue and opens a `job_error` incident with cause `agent_unavailable` (see the entry on a job that stays queued).
 
 **Fix**: Run `/lazy-expert.list-jobs` to see all active job directories and confirm which expert key the job landed under. Cancel the misrouted job with `/lazy-expert.cancel-job`, then re-dispatch with the correct `expert_name`.
 
@@ -1276,9 +1276,29 @@ On a checkout that is not the one `daemon.run_here` names, the step reports `aut
 
 **Symptom**: A job dispatched via `/lazy-expert.dispatch-job` fails with a `logical` error naming a declared path that "does not exist at claim time".
 
-**Likely cause**: A `source` or `context` file named in the dispatch was deleted or renamed in the window between dispatch and the daemon pump actually claiming the job — the runtime resolves those paths only when it claims the job, not at dispatch time.
+**Likely cause**: A `source` or `context` file named in the dispatch disappeared in the window between dispatch and the daemon pump actually claiming the job, and no commit removed it — the runtime resolves those paths only when it claims the job, not at dispatch time. A path that a commit did remove is not an error: a removed `source` file cancels the job, and a removed `context` file is left out while the job runs.
 
 **Fix**: Re-dispatch pointing at the path the file lives at now, or — when no file will reliably hold the content by the time the job is claimed — pass the content directly via `source_inline` / `context_inline` instead of a file path. If the job can legitimately run without that file, mark the entry `"optional": true` — a path missing at claim is then left out and the job runs; without the flag a missing path fails the job.
+
+---
+
+## A job shows `cancelled` although nobody cancelled it
+
+**Symptom**: `/lazy-expert.list-jobs` reports a job as `cancelled`, `/lazy-expert.collect-job` keeps answering `pending`, and no error or incident was raised.
+
+**Likely cause**: A commit removed a `source` document the job was dispatched over before the job started. The document is gone, so there is nothing left to work on, and the runtime cancels the job quietly.
+
+**Fix**: Nothing is required if the document was removed on purpose. If it was moved or renamed, dispatch again with `/lazy-expert.dispatch-job`, naming the new path.
+
+---
+
+## A job stays `queued` and never starts
+
+**Symptom**: A job sits in the `queued` state while jobs behind it run, and the error ledger holds one `job_error` incident with cause `agent_unavailable` for it.
+
+**Likely cause**: The job's expert has no agent the runtime can resolve, for example because the plugin that ships the agent is not installed yet, a rename is half done, or the expert is not listed in the settings. The job waits without spending an attempt. The `hold.json` file in the job's folder names the job and the reason. A different case is an expert listed without any `agent` value: that entry is broken, and the job fails with `config.json: missing agent`.
+
+**Fix**: Install the plugin that ships the agent (`/plugin install <plugin>@lazycortex`), or register the expert through the `/lazy-core.install` expert wizard. The job then starts on its own with the expert's current settings, and the incident closes. If the job is no longer wanted, release it with `/lazy-expert.cancel-job`.
 
 ---
 
@@ -1458,7 +1478,7 @@ On a checkout that is not the one `daemon.run_here` names, the step reports `aut
 
 ## A remote-sync halt re-fires immediately after `/lazy-runtime.recover`
 
-**Symptom**: You confirmed the repair through `/lazy-runtime.recover` for a `git_pull_diverged`, `git_push_failed`, or `git_remote_unavailable` halt, but the daemon halts again on the very next tick with the same reason.
+**Symptom**: You confirmed the repair through `/lazy-runtime.recover` for a `git_pull_diverged`, `git_push_failed`, or `git_remote_unavailable` halt, but the daemon halts again on the very next tick with the same reason. A `git_pull_diverged` halt is raised only when `daemon.git.remote_sync` is `pull`; under `pull_push` the daemon replays its unpublished commits onto origin itself.
 
 **Likely cause**: `/lazy-runtime.recover` on the manual-fix path only clears the halt block — it does not itself run any git commands. If the underlying network issue, divergence, or push rejection was not fully resolved before you confirmed, the daemon's next pre-tick remote sync re-detects the same failure and halts again. A `git_remote_unavailable` halt specifically is no longer raised on a brief network blip — the daemon now retries a remote-touching command through a short backoff ladder (2s, then 5s, then 10s) before giving up, and logs a routine-result note when a retry recovers. Seeing this halt therefore means the remote stayed unreachable for the whole ~17-second window, not just a moment; a transient blip shorter than that now resolves silently mid-tick and never reaches you as a halt at all.
 
@@ -1490,11 +1510,31 @@ On a checkout that is not the one `daemon.run_here` names, the step reports `aut
 
 ## `/lazy-runtime.recover` reports a `git_rebase_not_started` halt
 
-**Symptom**: `/lazy-runtime.recover` (or the daemon's state file) reports a halt with reason `git_rebase_not_started`, raised by the post-tick publish step.
+**Symptom**: `/lazy-runtime.recover` (or the daemon's state file) reports a halt with reason `git_rebase_not_started`, raised by the sync step before or after a tick.
 
-**Likely cause**: The daemon found operator commits on origin and git refused to even start replaying the daemon's own commits onto them — typically an untracked file in the checkout sits where a file from origin must land. Nothing was replayed or discarded: the daemon's commits are still local and unpublished. Git's own message, naming the blocking file, is in the halt detail.
+**Likely cause**: The daemon found commits on origin that the checkout lacks, and git could not replay the local commits onto them for a reason other than a content conflict — an untracked file sits where a file from origin must land, another rebase is already in progress, or git could not create a commit (no identity, a failing signer). The same halt is raised when a real conflict was met but the discard could not be written to the journal. Nothing was discarded: the local commits are still unpublished. The cause is in the halt detail.
 
-**Fix**: Read the detail with `"${LAZYCORTEX_PYTHON:-python3}" <core-cli> error-list --kind daemon_halt`, or from the newest `.logs/lazy-core/runtime/<date>.jsonl` record named `_git_post`. Move, commit, or delete the file it names, then confirm `git rebase origin/<branch>` can start (abort it with `git rebase --abort` if you only wanted the check). This halt never clears itself, because a reachable remote says nothing about it; run `/lazy-runtime.recover` once the rebase can start.
+**Fix**: Read the detail with `"${LAZYCORTEX_PYTHON:-python3}" <core-cli> error-list --kind daemon_halt`, or from the newest `.logs/lazy-core/runtime/<date>.jsonl` record named `_git_pre` or `_git_post`. Act on the cause it names: move, commit, or delete the file in the way; fix the git identity or signing; or make `.logs/lazy-core/runtime/` writable. For another rebase in progress, first look in `git reflog` for commits made during its pause and put them on a branch, then run `git rebase --abort` and redo that rebase. Confirm that `git rebase origin/<branch>` goes through or stops only on a content conflict (undo a stopped one with `git rebase --abort`). This halt never clears itself, because a reachable remote says nothing about it; run `/lazy-runtime.recover` once the cause is gone.
+
+---
+
+## Unpublished commits disappeared from the branch after a sync
+
+**Symptom**: Commits that had not reached origin, yours or the daemon's, are no longer on the branch. The daemon did not halt, and its journal says `tick discarded: operator-conflict`.
+
+**Likely cause**: Origin had moved on, and replaying the unpublished commits onto it hit a real content conflict. The daemon then drops every unpublished commit, whoever made it, merges included, and goes on from origin. The routines redo their work on a later tick.
+
+**Fix**: Nothing is needed for routine output. To get the commits back, find the record in `.logs/lazy-core/runtime/<date>.jsonl` that carries `discarded_tip`, `discarded_commits`, and `restore_command`, and run the restore command. It creates a branch at the discarded tip, and it works while git still keeps the unreferenced commits.
+
+---
+
+## The daemon's local commits stay unpushed while origin has moved on
+
+**Symptom**: The branch and origin have diverged, `remote_sync` is `pull_push`, no halt for the divergence appears, and nothing is pushed.
+
+**Likely cause**: The sync before a tick holds back its replay while a halt stands, on a manual tick, while a tracked file has an uncommitted change, while a commit from a job that was barred from committing waits for you, or while the job of a killed pump may still be running.
+
+**Fix**: Remove the reason that applies: commit or discard your changes, or clear the standing halt with `/lazy-runtime.recover`. A later daemon iteration replays the commits and pushes them.
 
 ---
 
@@ -1600,15 +1640,67 @@ On a checkout that is not the one `daemon.run_here` names, the step reports `aut
 
 ## `/lazy-memory.write` rejects the note: frontmatter invalid or consolidate path out of scope
 
-**Symptom**: Running `/lazy-memory.write` fails with "frontmatter-invalid: missing required field: summary" (or `title`, `tags`, `type`), "frontmatter-invalid: tag must be prefixed `memory/`", or "consolidate-out-of-scope: `<path>`".
+**Symptom**: Running `/lazy-memory.write` fails with "frontmatter-invalid: missing required field: summary" (or `title`, `tags`, `type`), "frontmatter-invalid: tag must be prefixed `memory/`", or "consolidate-out-of-scope: `<path>`" or "consolidate-not-a-file: `<path>`".
 
 **Likely cause (frontmatter)**: The note body is missing one or more required frontmatter fields, or at least one `tags` entry does not carry the `memory/` prefix.
 
-**Likely cause (consolidate)**: The path passed via `--consolidate` does not live under `.logs/` or `.memory/`. The skill only allows consolidation of paths in those two directories.
+**Likely cause (consolidate)**: The path passed via `--consolidate` does not live under `.logs/` or `.memory/`. The skill only allows consolidation of paths in those two directories. A `consolidate-not-a-file` refusal means the path names a folder.
 
 **Fix (frontmatter)**: Add the missing field or correct the tag prefix. Every tag must read `memory/<topic>`. The `type` field must be one of `persona | rule | example | warning | fact`. Once the frontmatter is valid, re-run `/lazy-memory.write` with the corrected note body.
 
-**Fix (consolidate)**: Remove the out-of-scope path from the `--consolidate` list and retry. Files outside `.logs/` or `.memory/` must be removed manually.
+**Fix (consolidate)**: Remove the out-of-scope path from the `--consolidate` list and retry. Files outside `.logs/` or `.memory/` must be removed manually. For a folder, pass each file in it as its own `--consolidate`.
+
+---
+
+## `/lazy-memory.write` refuses a note: `note-too-long`, `memory-full`, `note-not-english`, or `slug-missing`
+
+**Symptom**: `/lazy-memory.write` returns one of these four refusals and no file changes.
+
+**Likely cause (`note-too-long`)**: The whole note file, frontmatter included, is over 1024 bytes. A note is one rule or fact with its reason in one sentence, not the retelling of a job.
+
+**Likely cause (`memory-full`)**: The write would take the expert past 17 notes. The message lists the notes the expert has now.
+
+**Likely cause (`note-not-english`)**: The title, summary, or text holds letters of a non-Latin script outside backticks.
+
+**Likely cause (`slug-missing`)**: The title yields no usable file name, or the `--slug` value is not words joined by dashes.
+
+**Fix (`note-too-long`)**: Shorten the note to the rule and its reason, then write again.
+
+**Fix (`memory-full`)**: In the same call, remove a note that matters less with `--drop <slug>`, or merge two notes into the new one and drop both. Replacing an existing note with `--slug <its slug>` and removing notes are always allowed.
+
+**Fix (`note-not-english`)**: Write the note in English, and put any foreign word you must quote in backticks.
+
+**Fix (`slug-missing`)**: Pass `--slug <words-joined-by-dashes>` naming what the note is about.
+
+---
+
+## `/lazy-memory.write` refuses a `--drop`: `drop-missing` or `drop-conflict`
+
+**Symptom**: A call with `--drop` fails with "`drop-missing: <slug>`" or "`drop-conflict: <slug>`", and nothing is removed or written.
+
+**Likely cause (`drop-missing`)**: The expert has no note under that slug.
+
+**Likely cause (`drop-conflict`)**: The same call both writes a note and removes it.
+
+**Fix (`drop-missing`)**: Take the slug from the expert's tag index under `.memory/<expert>/.tags/`.
+
+**Fix (`drop-conflict`)**: To replace a note, pass only `--slug <its slug>` and leave it out of `--drop`.
+
+---
+
+## An expert's memory notes disappeared, or the weekly cleanup reports `memory-not-committed`
+
+**Symptom**: The folder `.memory/<expert>/` is gone or holds fewer notes than before. Or the `lazy-memory.cleanup` routine fails and lists `memory-not-committed` for an expert.
+
+**Likely cause (folder gone)**: The weekly cleanup removes the memory of a registered expert that is not marked persona, in one commit. Folders under names that no expert is registered by are only reported, never removed.
+
+**Likely cause (fewer notes)**: A cleaning job dropped notes that were outdated, already covered by the expert's instructions, or duplicated.
+
+**Likely cause (`memory-not-committed`)**: The cleanup wanted to remove that expert's memory, but the folder holds files git has no committed copy of. It leaves the folder whole rather than lose them.
+
+**Fix (notes wanted back)**: The removed notes are in git history; `git log --diff-filter=D -- .memory/<expert>/` shows the commit that removed them. Run `/lazy-memory.mark-persona <expert>` if the expert should keep a memory, restore the files from the commit before the removal, and commit them.
+
+**Fix (`memory-not-committed`)**: Commit or delete the files the message lists, or mark the expert persona if it should keep them.
 
 ---
 
@@ -1686,7 +1778,7 @@ On a checkout that is not the one `daemon.run_here` names, the step reports `aut
 
 **Likely cause (`commit-refused` on a step)**: The git guard or a hook refused the step's commit, typically because the index holds staged content. The skill rolled the step's changes back and blocked the plugin's later steps.
 
-**Likely cause (`failed` / `blocked`)**: A command in the step failed (`step <k>`, numbered within the step) or its completion check did not hold (`not-done`). The step's own changes were rolled back.
+**Likely cause (`failed` / `blocked`)**: A command in the step failed (`step <k>`, numbered within the step) or its completion check did not hold (`not-done`). A `not-done` line also appears when the checking command itself crashed and gave no answer; its error text follows. The step's own changes were rolled back.
 
 **Likely cause (`plugin-root`)**: The step belongs to a plugin whose install location could not be resolved, so nothing was written. The plugin is missing or only partly installed on this machine.
 
@@ -1704,7 +1796,7 @@ On a checkout that is not the one `daemon.run_here` names, the step reports `aut
 
 **Likely cause (`not-applicable`)**: A command of the step exited with the "nothing to do here" code — something the step needs is absent in this repository, such as a feature that is not configured. Anything the step changed was rolled back and the plugin's later steps still ran.
 
-**Likely cause (`invalid`)**: A step file, a stamp file, or a step condition could not be read or judged.
+**Likely cause (`invalid`)**: A step file, a stamp file, or a step condition could not be read or judged. This includes a check that crashed (an uncaught exception, a module that does not import, a killed process): it is reported as broken and kept for the next run, never read as "nothing to migrate".
 
 **Likely cause (planning failed)**: The planning step refused, usually because `.claude/lazy.settings.json` is not valid JSON.
 

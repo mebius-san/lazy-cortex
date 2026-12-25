@@ -671,6 +671,10 @@ def main() -> None:
   # get excludes from config, CLI args can extend the list
   config_excludes = list(config.get('exclude', []))
 
+  # an entry that starts with a slash covers that path of the project only, not every path containing its text
+  root_excludes = tuple(exclude for exclude in config_excludes if exclude.startswith('/'))
+  config_excludes = [ exclude for exclude in config_excludes if not exclude.startswith('/') ]
+
   # Domain(pytool.scan-exclusions):
   # # Precedence among layered exclusion rules
   # Three layers of exclusion rules combine to decide what an inspection run skips. A baseline of
@@ -678,7 +682,9 @@ def main() -> None:
   # exclusions and command-line exclusions both widen that baseline. The one exception is that when the
   # operator explicitly targets a specific directory for inspection, any project-configured exclusion
   # that would have hidden a part of that exact target is dropped for the run — an explicit request to
-  # inspect a directory must never be silently defeated by a general-purpose exclusion rule.
+  # inspect a directory must never be silently defeated by a general-purpose exclusion rule. A
+  # project-configured exclusion that starts with a slash names a path from the project root rather
+  # than a fragment of any path, and the same exception applies to it.
 
   # when a specific path is targeted, drop config exclusions that match the target
   # so that explicitly requested directories (e.g. tests/) are not silently skipped
@@ -686,6 +692,7 @@ def main() -> None:
     target_path = module_path.rstrip('/') + '/'
     config_excludes = [ exclude for exclude in config_excludes
                         if exclude not in target_path ]
+    root_excludes = tuple(exclude for exclude in root_excludes if not f'/{target_path}'.startswith(exclude))
 
   # the hardcoded excludes always apply; config and CLI only widen the list
   exclude_substrings = HARDCODED_EXCLUDES + config_excludes
@@ -724,7 +731,7 @@ def main() -> None:
       sys.exit(1)
 
     # keep only the findings inside the target that no exclusion or ignore rule removes
-    problems = parse_results(output_dir)
+    problems = [ problem for problem in parse_results(output_dir) if not f'/{problem[0]}'.startswith(root_excludes) ]
     problems = filter_results(problems, module_path, exclude_substrings, include_extensions, ignore_inspections)
 
   finally:

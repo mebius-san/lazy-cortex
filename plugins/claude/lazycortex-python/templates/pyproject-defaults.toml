@@ -22,10 +22,10 @@
 #   [tool.ruff.lint]        — ruff rule selection + ignores
 #   [tool.ruff.lint.per-file-ignores] — ruff per-path rule relaxations
 #   [tool.ruff.lint.pylint] — ruff's pylint-compatible thresholds
-#   [tool.lazy-python]      — settings of the plugin's own runners (cfg-py / chk-py / tst-py)
+#   [tool.lazy-python]      — settings of the plugin's own runners (cfg-py / chk-py / tst-py / prf-py)
 # =============================================================================
 
-# settings of the plugin's own runners: cfg-py, chk-py and tst-py
+# settings of the plugin's own runners: cfg-py, chk-py, tst-py and prf-py
 [tool.lazy-python]
 # `chk-py all` (its `pyc` phase) fails on a `__pycache__` directory in the project tree outside the venv:
 # bytecode next to the code is synced with the working copy. `false` turns the check off.
@@ -50,6 +50,8 @@ exclude = [
   "~archive",
   "~sandbox",
   "trials/",
+  # the spec catalog in the project root; `^` keeps other directories of that name checked
+  "^specs/",
   ".venv",
   ".claude",
 ]
@@ -98,7 +100,9 @@ ignore = [
   ".venv",
   ".claude"
 ]
-ignore-paths = [".*~.*"]
+# `^specs/.+` is the spec catalog in the project root; other directories of that name are checked, and so are root
+# names that only start with `specs` (pylint drops a slash at the end of an entry, so the entry needs the `.+`)
+ignore-paths = [".*~.*", "^specs/.+"]
 
 # <add C-extension packages requiring import for introspection, e.g. ["cairo"]>
 extension-pkg-allow-list = []
@@ -184,6 +188,8 @@ exclude = [
   "~archive",
   "~sandbox",
   "trials",
+  # the spec catalog in the project root; `./` keeps other directories of that name checked
+  "./specs",
   ".venv",
   ".claude",
 ]
@@ -337,6 +343,8 @@ exclude = [
   "~archive",
   "~sandbox",
   "trials/",
+  # the spec catalog in the project root; the leading `/` keeps other directories of that name checked
+  "/specs/",
   "tests",
   ".venv",
   ".claude",
@@ -348,6 +356,8 @@ exclude = [
   "~archive",
   "~sandbox",
   "trials/",
+  # the spec catalog in the project root; the leading `/` keeps other directories of that name checked
+  "/specs/",
   "tests",
   ".venv",
   ".claude",
@@ -435,6 +445,8 @@ exclude = [
   "~archive",
   "~sandbox",
   "trials/",
+  # the spec catalog in the project root; the leading `/` keeps other directories of that name checked
+  "/specs/",
   "tests",
   ".venv",
   ".claude",

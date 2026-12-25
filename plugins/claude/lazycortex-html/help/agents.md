@@ -1,6 +1,6 @@
 ---
 chapter_type: block
-summary: Three dispatched agents judge markup against the canon and record product rules and promises as comment blocks.
+summary: "Three dispatched agents judge markup against the canon and record product rules and promises as comment blocks."
 diagram_spec:
   anchor: "Which agent handles what"
   request: "Decision flow: markup needs judging against the guidelines goes to lazy-html.code-reviewer, which reads the review manifest and writes a findings JSON; a product rule goes to lazy-html.domain-writer and writes a Domain block; a promise other code builds on goes to lazy-html.contract-writer and writes a Contract block."
@@ -8,7 +8,7 @@ source_skills:
   - lazy-html.code-reviewer
   - lazy-html.contract-writer
   - lazy-html.domain-writer
-last_regen: 2026-12-09
+last_regen: 2026-12-25
 source_sha: 049665b3ccca8b2341992c10d2edc450c894a5dd
 surface_sha: 2c48ea97c4102a334437826d2559a90a07c9f1220812c160be3bcf5b7471c0b1
 ---

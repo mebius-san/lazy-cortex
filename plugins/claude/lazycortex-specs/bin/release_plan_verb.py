@@ -63,7 +63,9 @@ import spec_paths  # noqa: E402  # pylint: disable=import-error,wrong-import-pos
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
 # pylint: disable-next=import-error,wrong-import-position
-from spec_keys import Gate, PluginErrorCause, ReleaseKey, ReleasePlanKey, ReleasePlanText  # noqa: E402
+from spec_keys import (  # noqa: E402
+    Gate, PluginErrorCause, PluginIncident, ReleaseKey, ReleasePlanKey, ReleasePlanText,
+)
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
 # pylint: disable-next=import-error,wrong-import-position
@@ -114,8 +116,6 @@ _DIGEST = "digest"
 _CURRENT = "current"
 _SEARCHES = "searches"
 
-# The prefix of the incident a search that could not be queued is reported under, completed with the note's path
-_INCIDENT_PREFIX = "spec-requires-dispatch:"
 
 
 def _is_published(releases_dir: Path, number: int) -> bool:
@@ -295,7 +295,7 @@ def _queue_searches(repo: Path, owner_key: str, products: dict) -> int:
 
   # a note's failure is one incident of its own, closed by the next search of that note that is queued or not owed
   for note in release_delta.find_all_live_notes(repo, owner_key, products = products).values():
-    incident = f"{_INCIDENT_PREFIX}{note.relative_to(repo).as_posix()}"
+    incident = f"{PluginIncident.REQUIRES_DISPATCH}{note.relative_to(repo).as_posix()}"
     try:
       queued += requires_dispatch.dispatch(repo, note) is not None
       error_report.resolve_marked(repo, incident)

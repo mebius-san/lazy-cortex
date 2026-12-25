@@ -9,7 +9,7 @@ source_skills:
 diagram_spec:
   anchor: "How one edit is handled"
   request: "Flow of the PostToolUse hook for one Edit or Write call: daemon gate, file kind and exclude filters, hcf run, then either silence or findings returned as context"
-last_regen: 2026-12-10
+last_regen: 2026-12-25
 source_sha: 792caa2ac9d2cbfb2f2538660f237811a479bfaa
 surface_sha: 717eb6dfca5602255d621f1ee0c9fecfec6a6ac3e79e791185833822cc764489
 ---
@@ -35,7 +35,7 @@ When Claude edits a file, the hook goes through these steps in order:
 1. If the project's hook allow-list (`LAZYCORTEX_HOOKS_ALLOW_LIST`) is set, as it is in daemon-run sessions, and does not name `lazy-html.check-style`, the hook exits at once and nothing runs. With the variable unset the hook runs normally.
 2. Anything that is not an `Edit` or `Write`, an unreadable call, or a file that no longer exists is ignored.
 3. The file must be a kind the plugin checks: its name ends in `.html`, `.htm`, `.html.j2`, `.html.jinja`, `.html.jinja2` or `.css`. Minified stylesheets are skipped, and so are files inside dependency folders, vendored code, virtual environments and an Obsidian vault's settings folder.
-4. A path matched by a glob in the project's `html.exclude` setting is skipped. Unlike a file you name to the checker by hand, an edited file obeys the exclusions of its project.
+4. A path matched by an `exclude` glob in the `[html.hcf]` table of the nearest `project.toml` is skipped. Unlike a file you name to the checker by hand, an edited file obeys the exclusions of its project. The list that `/lazy-html.install` writes holds `specs/**`, so an edit to a mockup or other markup in the spec catalog at the project root is not checked; a `specs` directory deeper in the tree still is. A project set up before the catalog entry existed gets it from `/lazy-core.setup`.
 5. The `hcf` phase runs on the file, with up to 10 seconds to finish.
 6. A clean file produces no output at all. A file with findings produces one message, headed "Style violations in" followed by the file's path, then one line per finding. Claude reads it as context for its next turn.
 
@@ -48,7 +48,7 @@ Every other trouble leaves the hook silent: a file that cannot be read or parsed
 
 The hook runs only the `hcf` phase, not djLint and not the guideline review. A clean hook therefore does not mean the file passes everything. Before committing, run `/lazy-html.check-style`, or `bash ./cli/chk-html all -q` for the whole project.
 
-When the hook reports findings, fix the markup rather than switching the check off. The plugin's rules treat an `html.exclude` entry added to silence a finding as a suppression that needs your explicit approval.
+When the hook reports findings, fix the markup rather than switching the check off. The plugin's rules treat an `exclude` entry added to silence a finding as a suppression that needs your explicit approval.
 
 ## Where this fits
 

@@ -25,7 +25,7 @@ Every file this skill creates or updates — settings sections, routine entries,
 
 ## Routines are registered unconditionally — there is no daemon gate
 
-Steps 5, 5b (with its sub-steps 5b-c and 5b-d), 5c, 5d, 6, and 6.7 register routines (`lazy-spec.gate-tick`, `lazy-spec.asset-coordinator-watch`, `lazy-spec.asset-coordinator-deletes`, `lazy-spec.release-plan-watch`, `lazy-spec.collect`, `lazy-spec.runtime-gc`, `lazy-spec.request-open`, `lazy-spec.request-apply`, `lazy-spec.upstream-tick`). None of them is gated on `daemon.enabled`: `/lazy-runtime.tick` runs the registered set in the daemon's own priority order on a checkout that never starts one, so an unregistered routine is not a saved dead entry, it is a routine the operator cannot tick. The flag governs only what a live daemon process must own — the supervisor unit and the metrics endpoint — and both belong to `lazy-core.install`. Never read it here, and never ask about it.
+Steps 5, 5b (with its sub-steps 5b-c and 5b-d), 5c, 5d, 6, and 6.7 register routines (`lazy-spec.gate-tick`, `lazy-spec.asset-coordinator-watch`, `lazy-spec.asset-coordinator-deletes`, `lazy-spec.release-plan-watch`, `lazy-spec.collect`, `lazy-spec.runtime-gc`, `lazy-spec.request-open`, `lazy-spec.request-incoming`, `lazy-spec.request-apply`, `lazy-spec.upstream-tick`). None of them is gated on `daemon.enabled`: `/lazy-runtime.tick` runs the registered set in the daemon's own priority order on a checkout that never starts one, so an unregistered routine is not a saved dead entry, it is a routine the operator cannot tick. The flag governs only what a live daemon process must own — the supervisor unit and the metrics endpoint — and both belong to `lazy-core.install`. Never read it here, and never ask about it.
 
 ## Routine registrations are reconciled, never skipped
 
@@ -49,7 +49,7 @@ A stale install-managed value is therefore never a drift question and never an u
 
 ## Execution discipline (MANDATORY — read before any action)
 
-This skill has 21 ordered steps. The executing agent MUST NOT skip, merge, reorder, or silently omit any step. To make dropped steps structurally impossible:
+This skill has 22 ordered steps. The executing agent MUST NOT skip, merge, reorder, or silently omit any step. To make dropped steps structurally impossible:
 
 1. **Before calling any other tool**, write out the step ledger — one line per step below, each marked `pending` — no merging, no abbreviation, no renaming. Canonical list (titles verbatim):
    - `Step 1 — Detect install scope`
@@ -57,6 +57,7 @@ This skill has 21 ordered steps. The executing agent MUST NOT skip, merge, reord
    - `Step 3 — Ensure consumer dirs`
    - `Step 3b — Mirror plugin rules into .claude/rules/`
    - `Step 3c — Move context templates out of the linear base`
+   - `Step 3d — Sync scaffold templates via scaffold sync-plugin`
    - `Step 4 — Seed default language`
    - `Step 5 — Register the gate-tick routine`
    - `Step 5b — Register the coordinator-watch routine`
@@ -126,7 +127,7 @@ The plugin install path (`<installPath>`) is what `"${LAZYCORTEX_PYTHON:-python3
 - Protocol-contract docs at `${CLAUDE_PLUGIN_ROOT}/references/*.md`
 - Default authored-doc templates at `${CLAUDE_PLUGIN_ROOT}/templates/spec.<context>/` (one folder per template context: the shipped types `spec.feature/`, `spec.change/`, `spec.bug/`, `spec.content/`, `spec.research/`, `spec.release/`, the levels `spec.product/` and `spec.vault/`, the linear base `spec.docs/`, the shared status and group notes `spec.asset/`, and the request inbox `spec.request/`; operator-defined types add their own under `spec.<name>/` via `/lazy-spec.add-asset-type`)
 
-These are read directly from the plugin cache at runtime — this skill does NOT copy them into the consumer tree.
+These are read directly from the plugin cache at runtime — this skill does NOT copy them into the consumer tree. The one group it copies is `templates/specs/`, the templates of files a person or a session writes by hand (Step 3d).
 
 ## Step 3: Ensure consumer dirs
 
@@ -191,6 +192,18 @@ Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-specs
 ```
 
 `<consumer-parent>` is the directory holding `<consumer-root>`: `<repo-root>` at `project` scope, `$HOME` at `user` scope. The verb resolves each type the way `doc-type resolve` does: a file directly in `spec.<context>/` is checked against the shipped types and every registered product's, a file under `spec.<context>/<key>/` against product `<key>`'s scope. It prints `{"outcome", "checked", "unknown"}` and exits 0. `nothing-to-check` (no template carries the key) is reported as `nothing-to-check`; `ok` adds nothing; `unknown-type` is a WARN naming the `file` and `doc_type` of every `unknown` entry, and the entry count is `<n>` in `unknown-type:<n>`. Exit 2 (settings unreadable, the reason on stderr) is a failure — report the reason and continue. Outcome: `moved:<n>` / `conflicts:<n>` / `unknown-type:<n>` / `nothing-to-move` / `nothing-to-check`.
+
+## Step 3d: Sync scaffold templates via scaffold sync-plugin
+
+The release plan `<spec_path>/releases/plan.md` is written by hand, so its template has to be found by `scaffold lookup`. The core verb copies the plugin's `templates/specs/` group into `<consumer-root>/templates/specs/` and registers its globs:
+
+```
+Bash("${LAZYCORTEX_PYTHON:-python3}" <core-cli> scaffold sync-plugin --plugin lazycortex-specs --install-path <installPath> --scope <scope> --cwd <repo-root>)
+```
+
+The verb prints one JSON line: `templates` carries one copy state per template (`installed` / `unchanged` / `refreshed` / `protected` / `failed`), and `status` is the registry outcome (`registered` / `unchanged` / `created-and-registered` / `none` / `collision` / `error`). Exit 3 means a template write did not verify. `collision`, `error` or a `failed` template is a failure: report `message` and continue with the next step.
+
+Outcome: one line per `templates` entry (`<group>/<file>: <state>`), then the `status` value.
 
 ## Step 4: Seed default language
 
@@ -377,7 +390,7 @@ This sub-step adds its own outcome to Step 5b's report: `deletes:<registrar-outc
 
 ### 5b-d. Register the release-plan-watch routine
 
-The operator writes a product's release plan as plain text in `<spec_path>/releases/plan.md`, with no frontmatter, so the filter of `lazy-spec.asset-coordinator-watch` never matches it. A third git-watch routine selects that one file by its path and hands it to the same worker, which wakes the product's level note:
+The operator writes a product's release plan as plain text in `<spec_path>/releases/plan.md`, whose frontmatter holds its icon only, so the filter of `lazy-spec.asset-coordinator-watch` never matches it. A third git-watch routine selects that one file by its path and hands it to the same worker, which wakes the product's level note:
 
 ```json
 {
@@ -428,7 +441,7 @@ The shape mirrors `lazy-review.collect` (same interval, timeout, priority — th
 
 ## Step 5d: Register the runtime-gc routine
 
-Two of the plugin's runtime sidecars keep one row per note and are never pruned by the workers that write them: the dispatch cursors (`.runtime/lazy-specs.dispatch-cursors.json`) and the stage-lag record (`.runtime/lazy-specs.stage-lag.json`). A note that is deleted or moved leaves its row behind for good. The `runtime-gc` verb drops every row whose note no longer exists and journals each drop to `.logs/lazy-spec/runtime-gc.jsonl`; it never touches the job-marker sidecar, which `gate-tick` owns. This step registers the daily schedule that runs it.
+Two of the plugin's runtime sidecars keep one row per note and are never pruned by the workers that write them: the dispatch cursors (`.runtime/lazy-specs.dispatch-cursors.json`) and the stage-lag record (`.runtime/lazy-specs.stage-lag.json`). A note that is deleted or moved leaves its row behind for good. The `runtime-gc` verb drops every row whose note no longer exists and journals each drop to `.logs/lazy-spec/runtime-gc.jsonl`; it never touches the job-marker sidecar, which `gate-tick` owns. The same run closes the plugin's own error-ledger incidents whose matter is over: the document is gone, the asset is released or cancelled, the review has ended, the upstream unit is no longer configured. This step registers the daily schedule that runs it.
 
 Run the `reconcile-routine` verb (§ Routine registrations are reconciled, never skipped) with:
 
@@ -443,15 +456,16 @@ Run the `reconcile-routine` verb (§ Routine registrations are reconciled, never
 }
 ```
 
-The daemon runs `"${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-specs" runtime-gc` once a day. A checkout without a daemon runs the same verb by hand; `runtime-gc --dry-run` prints what would be dropped and writes nothing. The verb exits 1 when a sidecar could not be cleaned, so the daemon records the failure.
+The daemon runs `"${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-specs" runtime-gc` once a day. A checkout without a daemon runs the same verb by hand; `runtime-gc --dry-run` prints what would be dropped and which incidents would be closed, and writes nothing. The verb exits 1 when a sidecar could not be cleaned, so the daemon records the failure.
 
 **Managed keys — `type,command`.** Pass them as `--managed type,command` per § Routine registrations are reconciled, never skipped; `cron` is the operator's cadence and stays outside the list. Outcome: `registered`, `refreshed`, or `unchanged`, whichever the verb returned.
 
 ## Step 6: Wire the request-handler runtime
 
-A request at `<vault-root>/requests/` is a file `<name>.md`, or a folder `<name>/` holding the note `<name>.md` with attachments beside it (`${CLAUDE_PLUGIN_ROOT}/references/lazy-spec.request-protocol.md` § Location). Both forms are processed by three runtime channels:
+A request at `<vault-root>/requests/` is a file `<name>.md`, or a folder `<name>/` holding the note `<name>.md` with attachments beside it (`${CLAUDE_PLUGIN_ROOT}/references/lazy-spec.request-protocol.md` § Location). Both forms are processed by three runtime channels, and a fourth brings in requests from other repositories:
 
 - **md-scan open (mechanical, command-based)** — fires on naked request files (no `review_active`, no `review_result`). Pure state flip: writes the opt-in frontmatter keys + Waiting banner and commits under the `lazy-spec.request-open` bot identity. No LLM spawn, ~1s latency. Routine `routines.lazy-spec.request-open` with `command:` shape pointing at `"${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-specs" open-request`.
+- **inbox intake (mechanical, command-based)** — takes a complete folder another repository left in the incoming folder, makes it a request with its review opened, or adds it to the request it supplements, and commits under the `lazy-spec.request-incoming` bot identity. Routine `routines.lazy-spec.request-incoming` with `command:` shape pointing at `"${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-specs" accept-request`. The contract is `${CLAUDE_PLUGIN_ROOT}/references/lazy-spec.request-protocol.md` § The incoming folder.
 - **md-scan apply (mechanical, command-based)** — fires on post-finalize request files (`request_status: draft` + `review_result` in {`approved`, `approved-with-concerns`}). Reads the `<!-- routing-decision -->` block of `# Routing` (a ticked routing question still standing there is folded into it first), calls `"${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-specs" scaffold-asset` for spawn targets — asset folder + status folder-note only, the note carrying the `spec_source_requests` union and its `## Source requests` projection; no document is seeded and no review is opened at apply (documents come later, one launch-checkbox tick at a time, via `"${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-specs" seed-doc`) — records attribution on each attach target's primary doc (no callout) and re-opens its review, stamps terminal markers (`request_class`, `request_status`, mirror tag, status callout) and strips `# Routing`, moves the request to `requests/archive/` under the name the routing block gives it, atomic commit under `lazy-spec.request-apply` bot identity. No LLM dispatch — the worker is the Python primitive at `${CLAUDE_PLUGIN_ROOT}/bin/apply_request.py`, which also implements the attach and spawn enactment directly (no separate `spec.request-attach` / `spec.request-spawn` skills exist). Routine `routines.lazy-spec.request-apply` with `command:` shape pointing at `"${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-specs" apply-request`.
 - **lazy-review specialist** — `spec.catalog-coordinator`, running in its routing mode (`${CLAUDE_PLUGIN_ROOT}/references/lazy-spec.routing-playbook.md`, "Catalog-root lines"), runs all content work (classify, find candidates, surface the routing decision, fold the operator's ticks into the `<!-- routing-decision -->` block) during the review loop. Requires the agent registered as an expert AND a review class entry mapping `requests/*.md` and `requests/*/*.md` to `spec.catalog-coordinator` under `terminal.routing` (the post-approve terminal-action section writer group that owns the `# Routing` heading — surfaces only after the operator approves the body, persists through finalize so the apply worker can read its `<!-- routing-decision -->` block, and never triggers revert-to-main since operator choices are not concerns). The class declares a separate `main` chain — the consumer-supplied interpreter expert.
 
@@ -459,7 +473,7 @@ Without all three wired, the request inbox is dead from the daemon's perspective
 
 **Project-scope only.** Request files live in `<vault-root>/requests/` per-vault; wiring at user scope would point the daemon at the wrong path. If Step 1 detected user scope, skip this step silently — outcome `skipped-user-scope`.
 
-Merge the `experts` and `review.classes` blocks per the File-sync policy, reading and writing them only through the core `settings-get` / `settings-set` verbs (the verb creates the file when it is missing): absent → write silently; present and cleanly mergeable → merge silently; genuine conflict (an existing entry whose shape contradicts the shipped one) → the only case that asks. The two routine blocks (6a, 6b) are not hand-merged at all — they go through the core `reconcile-routine` verb, per § Routine registrations are reconciled, never skipped. Report `wiring-applied:<count-added>` (count of blocks newly added/merged; 0 means everything was already in place).
+Merge the `experts` and `review.classes` blocks per the File-sync policy, reading and writing them only through the core `settings-get` / `settings-set` verbs (the verb creates the file when it is missing): absent → write silently; present and cleanly mergeable → merge silently; genuine conflict (an existing entry whose shape contradicts the shipped one) → the only case that asks. The three routine blocks (6a, 6a-in, 6b) are not hand-merged at all — they go through the core `reconcile-routine` verb, per § Routine registrations are reconciled, never skipped. Report `wiring-applied:<count-added>` (count of blocks newly added/merged; 0 means everything was already in place).
 
 ### 6a. md-scan open routine (mechanical, command-based)
 
@@ -486,6 +500,27 @@ The joint filter `review_active: [null] + review_result: [null]` catches files t
 Once the script commits with `review_active: true`, the file falls out of this routine's filter and into the review loop — `lazycortex-review`'s own `lazy-review.coordinator-watch` routine picks the commit up. After finalize stamps `review_result`, the apply routine (6b) takes over.
 
 **Managed keys — `type,paths,filter,command`.** Pass them as `--managed type,paths,filter,command` per § Routine registrations are reconciled, never skipped, so the joint `review_active` / `review_result` predicate and the mask of folder requests reach an entry registered before either existed. `interval_sec`, `timeout_sec` and `priority` are the operator's — an entry still carrying the legacy `interval_sec: 5` keeps it, since nothing can tell that value apart from a cadence the operator chose. A deliberately narrowed `request_status: [null]` filter or an operator-set `folder_note` clause is inside the managed block and is rewritten with it; an operator who needs a different predicate here owns the whole routine and re-registers it.
+
+### 6a-in. inbox intake routine (mechanical, command-based)
+
+Prepare the incoming folder first: `Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-specs" request-incoming --ensure --cwd <repo-root>)`. The verb creates the folder, adds it to `.gitignore` when it lies inside the repository and git does not ignore it yet, and prints one JSON object: `dir`, `inbox_dir`, `exists`, `ignored`. A changed `.gitignore` joins the install's own commit. Exit 2 names the reason on stderr, most often a refused `spec.request_incoming_dir`: report it as `incoming-refused:<reason>`, register nothing here, and go on with 6b.
+
+Then register `lazy-spec.request-incoming` through the core `reconcile-routine` verb (§ Routine registrations are reconciled, never skipped) — never by hand-editing the `routines` section. The shipped `cfg`:
+
+```yaml
+lazy-spec.request-incoming:
+  type: inbox
+  interval_sec: 60
+  timeout_sec: 60
+  priority: 30
+  inbox_dir: "<request_incoming_dir>"
+  folder_glob: ["*"]
+  command: ["lazycortex-specs", "accept-request"]
+```
+
+`<request_incoming_dir>` is the `inbox_dir` the verb printed. The daemon hands over only a folder that matches its `.folder-manifest.json`; a folder the command refuses goes to `_quarantine/errors/` inside the incoming folder with an incident, and the other folders are taken in the same tick.
+
+**Managed keys — `type,inbox_dir,folder_glob,command`.** Pass them as `--managed type,inbox_dir,folder_glob,command` per § Routine registrations are reconciled, never skipped, so a changed `spec.request_incoming_dir` reaches the registered routine. `interval_sec`, `timeout_sec` and `priority` are the operator's.
 
 ### 6b. md-scan apply routine (mechanical, command-based)
 
@@ -1050,7 +1085,7 @@ The writers of the 6d/6e classes are dispatched by `lazycortex-review`'s coordin
   AskUserQuestion: header "Retired cache", question "Delete the retired `/spec.import` clone cache at `.experts/.spec-imports/` in <repo> together with its `.gitignore` line?", options `Delete the cache and its .gitignore line` / `Leave it for now` with the descriptions above.
   ```
 
-Outcome: `wiring-applied:<N>` where N is 0..26 (the four 6a–6d blocks plus the twenty-one 6e classes plus the 6f class-protocols sync), plus the 6f sub-outcomes (`class-protocols-seeded:<M>` / `class-protocols-already-present`, and the legacy-cleanup outcomes above when they fire).
+Outcome: `wiring-applied:<N>` where N is 0..27 (the five 6a–6d blocks, 6a-in included, plus the twenty-one 6e classes plus the 6f class-protocols sync), plus the 6f sub-outcomes (`class-protocols-seeded:<M>` / `class-protocols-already-present`, and the legacy-cleanup outcomes above when they fire).
 
 ## Step 6.5: Seed agent-model tiers
 
@@ -1266,6 +1301,7 @@ Outcome: **cli-allow-added**.
 
 - Confirm the consumer dir from Step 3 now exists.
 - Confirm `<consumer-root>/rules/lazy-spec.decisions.md` exists and is byte-identical to `${CLAUDE_PLUGIN_ROOT}/rules/lazy-spec.decisions.md` (Step 3b).
+- Confirm `Bash("${LAZYCORTEX_PYTHON:-python3}" <core-cli> scaffold lookup <vault_root>/<spec_path>/releases/plan.md --cwd <repo-root>)` prints a template path (Step 3d); any `<spec_path>` will do, the file need not exist.
 - Confirm the `lazy-spec.gate-tick` routine is present — `Bash("${LAZYCORTEX_PYTHON:-python3}" <core-cli> settings-get routines --key lazy-spec.gate-tick <settings-flag>)` prints its entry, not `null` — pure script, no `protocols` entry.
 - Confirm the `lazy-spec.asset-coordinator-watch` routine is present (the same `settings-get routines` call with `--key lazy-spec.asset-coordinator-watch`) and that its `protocols` list carries `lazycortex-specs:lazy-spec.coordination-playbook`.
 - Confirm the `lazy-spec.runtime-gc` routine is present (the same `settings-get routines` call with `--key lazy-spec.runtime-gc`) with `type: schedule` and `command: ["lazycortex-specs", "runtime-gc"]`.
@@ -1273,7 +1309,7 @@ Outcome: **cli-allow-added**.
 - Confirm the `lazy-spec.release-plan-watch` routine is present (the same `settings-get routines` call with `--key lazy-spec.release-plan-watch`) with `watch: changed_files`, no `filter` block, and the same `protocols`.
 - If Step 4 set a language: confirm `"${LAZYCORTEX_PYTHON:-python3}" <core-cli> settings-get spec <settings-flag>` reports the chosen `language`.
 - Project scope only: confirm `<content-root>/vision.md` exists (Step 6.9), or a pre-vision `design.md` without one.
-- Unless Step 6 was `skipped-user-scope`: confirm the blocks are present, each read with `Bash("${LAZYCORTEX_PYTHON:-python3}" <core-cli> settings-get <section> --key <key> <settings-flag>)` (`experts --key spec.asset-coordinator`, in `review --key classes` at least one entry covering `requests/*.md` and `requests/*/*.md` with `terminal.routing` naming `spec.catalog-coordinator` at `position: top`; and `routines --key lazy-spec.request-open` / `routines --key lazy-spec.request-apply` with `paths` of `<vault_root>/requests/*.md` and `<vault_root>/requests/*/*.md`). Note: no `experts.lazy-spec.request-apply` entry — the apply routine is `command:`-shape, not expert-based.
+- Unless Step 6 was `skipped-user-scope`: confirm the blocks are present, each read with `Bash("${LAZYCORTEX_PYTHON:-python3}" <core-cli> settings-get <section> --key <key> <settings-flag>)` (`experts --key spec.asset-coordinator`, in `review --key classes` at least one entry covering `requests/*.md` and `requests/*/*.md` with `terminal.routing` naming `spec.catalog-coordinator` at `position: top`; and `routines --key lazy-spec.request-open` / `routines --key lazy-spec.request-apply` with `paths` of `<vault_root>/requests/*.md` and `<vault_root>/requests/*/*.md`; and, unless 6a-in reported `incoming-refused`, `routines --key lazy-spec.request-incoming` with the `inbox_dir` the `request-incoming` verb prints, whose answer also shows `exists: true` and `ignored` not `false`). Note: no `experts.lazy-spec.request-apply` entry — the apply routine is `command:`-shape, not expert-based.
 - Confirm every 6d/6e `review.classes` entry carries `lazycortex-specs:lazy-spec.expert-signals-protocol` in its `protocols` list, with `lazycortex-core:lazy-core.markdown-expert-signals` right after it (Step 6f).
 - **Wiki companion check (report-only).** The spec experts (architect above all) work best with the research surfaces `lazycortex-wiki` provides — the structure map, the domain tree, the terms dictionary, wiki query. Check the pairing and append one INFO line to the report; never ask a question, never install anything:
   - `lazycortex-wiki@lazycortex` absent from `installed_plugins.json` → `info: lazycortex-wiki is not installed — spec experts fall back to reading code directly; install and configure it (structure map, domain tree, terms dictionary, wiki scopes) for cheaper, better-grounded expert research.`
@@ -1286,12 +1322,13 @@ Outcome: **cli-allow-added**.
   - Plugin version/commit from `installed_plugins.json` (`<version>` / `<gitCommitSha>`)
   - Consumer dir state from Step 3
   - Step 3b outcome (`rules-mirrored:<N>`)
+  - Step 3d outcome (one `<group>/<file>: <state>` per template, then the registry `status`)
   - Step 4 outcome (`language-on-record:<code>`, `language-default-en`, `language-set:<code>`, or `aborted:vault-root-not-subdir`)
   - Step 5 outcome (`registered`, `refreshed`, or `unchanged`)
   - Step 5b outcome (`<registrar-outcome>+protocol-seeded`), plus 5b-b's `remote-sync-ok` or `remote-sync-not-pull-push:<value>` and 5b-c's `deletes:<registrar-outcome>+protocol-seeded`
   - Step 5c outcome (`registered`, `refreshed`, or `unchanged`)
   - Step 5d outcome (`registered`, `refreshed`, or `unchanged`)
-  - Step 6 outcome (`wiring-applied:<N>` or `skipped-user-scope`)
+  - Step 6 outcome (`wiring-applied:<N>` or `skipped-user-scope`), with the incoming folder's `dir`, or `incoming-refused:<reason>`
   - Step 6.5 outcome (`seeded` or `unchanged`), with the verb's `entries` lines folded in; surface `sot-missing` / `no-entries` or another refusal if returned
   - Step 6.7 outcome (`registered`, `refreshed`, `unchanged`, or `skipped-no-upstream-configured`)
   - Step 6.9 outcome (`seeded`, `already-present`, or `skipped-user-scope`)

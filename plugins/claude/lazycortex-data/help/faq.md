@@ -10,7 +10,7 @@ source_skills:
   - lazy-data.code-reviewer
   - lazy-data.domain-writer
   - lazy-data.contract-writer
-last_regen: 2026-12-22
+last_regen: 2026-12-25
 source_sha: 455b05ac2ad5caf825c85f4638b53b17ec9ffd23
 surface_sha: 14679d5f7564499995b29318822d311b733106f5bc6b3c0e65fcea6875447cd1
 ---
@@ -19,7 +19,7 @@ surface_sha: 14679d5f7564499995b29318822d311b733106f5bc6b3c0e65fcea6875447cd1
 
 ## Which files does the plugin check?
 
-Files that end in `.yaml`, `.yml`, `.json`, `.jsonc`, `.json5`, `.jsonl` or `.toml`. Dependency folders, vendored code, virtual environments, the settings folders of an Obsidian vault or an editor, the LazyCortex service folders (`.state/`, `.runtime/`, `.experts/`, `.logs/`), `.git/` and every file git ignores are never walked. `/lazy-data.install` also writes `exclude = ["tests/**"]` into the `[data.dcf]` table of `project.toml`, so test fixtures stay out of directory walks; a file you name explicitly is still checked.
+Files that end in `.yaml`, `.yml`, `.json`, `.jsonc`, `.json5`, `.jsonl` or `.toml`. Dependency folders, vendored code, virtual environments, the settings folders of an Obsidian vault or an editor, the LazyCortex service folders (`.state/`, `.runtime/`, `.experts/`, `.logs/`), `.git/` and every file git ignores are never walked. `/lazy-data.install` also writes `exclude = ["tests/**", "specs/**"]` into the `[data.dcf]` table of `project.toml`, so test fixtures and the spec catalog in the project root stay out of directory walks. A `specs` directory deeper in the tree is still checked, and so is a file you name explicitly. A project that already has its own `exclude` list gets the catalog entry when you run `/lazy-core.setup` after the update; that step adds the directory `spec.vault_root` names, or `specs` when it names none. If it cannot extend your list in place, its report names the entry for you to add by hand.
 
 ## How do I set the plugin up, and is it safe to run again?
 

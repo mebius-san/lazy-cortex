@@ -6,11 +6,11 @@ Output the block below verbatim to the user. Do not summarize, rephrase, or add 
 
 ---
 
-**lazycortex-python** — Python coding discipline as a plugin. Ships four path-scoped rules, five reference guidelines, `chk-py`/`tst-py` checker wrappers, a PostToolUse hook, docstring-writer / test-writer / code-reviewer / bug-hunter / domain-writer / contract-writer agents, and a canonical file template. Install once per repo via `/lazy-python.install`.
+**lazycortex-python** — Python coding discipline as a plugin. Ships four path-scoped rules, five reference guidelines, `chk-py`/`tst-py`/`prf-py` runner wrappers, a PostToolUse hook, docstring-writer / test-writer / code-reviewer / bug-hunter / domain-writer / contract-writer agents, and a canonical file template. Install once per repo via `/lazy-python.install`.
 
 **Skills** (invoke as `/<name>` or via Skill tool):
 
-- `lazy-python.install` — quiet install: mirrors rules, deploys `chk-py`/`tst-py` wrappers into `cli/`, bootstraps `pyproject.toml` checker sections (adds `[tool.pch]` automatically when PyCharm is present), gitignores `.venv/`, scaffolds `docs/guidelines/python/` overlay stubs, syncs the scaffold template. Asks nothing — scope and pch are derived, and it never touches CLAUDE.md. The PostToolUse hook auto-registers from the plugin manifest — no install step needed. Idempotent.
+- `lazy-python.install` — quiet install: mirrors rules, deploys `chk-py`/`tst-py`/`prf-py` wrappers into `cli/`, bootstraps `pyproject.toml` checker sections (adds `[tool.pch]` automatically when PyCharm is present), gitignores `.venv/`, scaffolds `docs/guidelines/python/` overlay stubs, syncs the scaffold template. Asks nothing — scope and pch are derived, and it never touches CLAUDE.md. The PostToolUse hook auto-registers from the plugin manifest — no install step needed. Idempotent.
 - `lazy-python.audit` — read-only 14-check health report: rules mirror integrity, reference resolution, artifact presence, wrappers, pyproject sections (incl. `[tool.ruff]`), hook manifest, venv state (`mypy`/`pylint`/`pytest`/`ruff` + `pytest-clarity`/`pytest-sugar`), protected-access mypy plugin wiring.
 - `lazy-python.check-style` — manual 6-step review: reads canon + overlay, identifies modified files, runs manual inspection categories, then dispatches `chk-py` + `tst-py` to gate.
 

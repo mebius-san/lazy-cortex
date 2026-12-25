@@ -1,6 +1,6 @@
 ---
 chapter_type: block
-summary: One review skill and six dispatched agents that write documentation blocks, tests, Domain and Contract blocks, review code and hunt bugs in JavaScript.
+summary: "One review skill and six dispatched agents that write documentation blocks, tests, Domain and Contract blocks, review code and hunt bugs in JavaScript."
 diagram_spec:
   anchor: "How the pieces connect"
   request: "Flow showing which agent or skill handles each JavaScript job: check-style runs chk-js and tst-js; chk-js review hands a manifest to code-reviewer which writes findings; docblock-writer, test-writer, domain-writer and contract-writer each write one kind of artifact; bug-hunter writes tests then fixes proven bugs."
@@ -12,7 +12,7 @@ source_skills:
   - lazy-js.docblock-writer
   - lazy-js.domain-writer
   - lazy-js.test-writer
-last_regen: 2026-12-17
+last_regen: 2026-12-25
 source_sha: 8ae55fac44fb469fd20e82199c75dde0c035b51d
 surface_sha: 6717a0a7c226c903747f9c2b5e66085790d2ec219aa1b4bf2d36b685ca8f4f1a
 ---
@@ -33,7 +33,7 @@ Writing JavaScript that follows the project's style is more than formatting: doc
 
 **`lazy-js.contract-writer`** writes `// Contract:` blocks: a promise to callers that must survive refactoring, such as "the returned snapshot is a deep copy". It refuses to write one for a `#private` member or an unexported module function, and it declines a hollow contract that only restates the documentation summary, the signature or the base class. Where the guarantee really is a design fork, it points you to a `Decision:` marker instead. When the method is declared on an abstract base, the block goes on that declaration only. It also keeps the owning documentation block's `Guarantees` (or, for subclassing obligations, `Subclassing`) section in sync, and touches nothing else in that block.
 
-**`lazy-js.code-reviewer`** judges new or changed JavaScript against the guideline layers: the canon, then your overlay, then your JavaScript-scoped rules, then your `CLAUDE.md` notes, with later layers winning on conflict. It reports only what no checker can prove, such as whether a comment earns its line, whether a `guard:` marks a real guard, naming against behaviour, hollow contracts, unmarked knowledge and test quality. It never edits the code under review. The prompt only names the scope. A request in the prompt to hunt bugs, a focus area or a list of already-closed findings is ignored, and each run judges the current state of the files from scratch. Its single output is a JSON findings file with file, line, severity (FAIL, WARN or INFO), a rule slug and a message for each finding.
+**`lazy-js.code-reviewer`** judges new or changed JavaScript against the guideline layers: the canon, then your overlay, then your JavaScript-scoped rules, then your `CLAUDE.md` notes, with later layers winning on conflict. It reports only what no checker can prove, such as whether a comment earns its line, whether a `guard:` marks a real guard, naming against behaviour, hollow contracts, unmarked knowledge and test quality. It never edits the code under review. The prompt names the scope and, for changed tests, the grounds for the change: the approved plan or design the work follows, or your quoted approval. A request in the prompt to hunt bugs, a focus area or a list of already-closed findings is ignored, and each run judges the current state of the files from scratch. Its single output is a JSON findings file with file, line, severity (FAIL, WARN or INFO), a rule slug and a message for each finding.
 
 **`lazy-js.bug-hunter`** is a task of its own, separate from review. Point it at a file or directory ("hunt for bugs in src/billing", "try to break the parser") and it invents inputs and scenarios freely, such as `NaN`, empty and huge values, overlapping async calls, aborted signals and time zones. It writes one test per scenario, and a suspicion counts as a bug only when its test fails red against the unchanged code. Each proven bug gets a minimal fix inside the scope. It never edits, weakens or skips a test it did not write itself. A fix that turns an existing test red is undone and the bug is reported as unresolved, as is a bug whose cause lies outside the scope. Its report lists each bug as FIXED or UNRESOLVED with its file and line.
 

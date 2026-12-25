@@ -26,6 +26,9 @@ if str(_BIN) not in sys.path:
 
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
+import resolve_product  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
 import spec_frontmatter  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
@@ -39,6 +42,7 @@ from spec_keys import ReleaseKey, ReleasePlanKey  # noqa: E402
 _ENCODING = "utf-8"
 _NEWLINE = "\n"
 _TOKEN_SEP = "/"
+_SPEC_PATH_KEY = "spec_path"
 
 # The keys of a rule that say which assets it takes, and every key a rule may carry
 _CONDITION_KEYS = frozenset({
@@ -201,6 +205,30 @@ def plan_path(owner_root: Path) -> Path:
     The path of `releases/plan.md`, whether or not it exists.
   """
   return owner_root / ReleaseKey.FOLDER / ReleasePlanKey.FILE
+
+
+def find_all_plan_files(repo: Path, products: dict) -> dict[str, Path]:
+  """
+  Collect the existing plan files of the products that own releases.
+
+  Args:
+    repo: The settings root.
+    products: The products registry.
+
+  Returns:
+    The plan file paths by release owner's product key, in key order; a product without a plan file is absent.
+
+  Raises:
+    spec_paths.VaultRootError: When the catalog's content root cannot be resolved from the settings.
+  """
+  content_root = spec_paths.spec_content_root(repo)
+
+  # only a product that owns its releases plans them; the file of any other product is no plan, and an owner whose
+  # record gives no usable path has no folder to keep one in
+  files = { key: plan_path(content_root / spec_path) for key in sorted(products)
+            if resolve_product.find_release_owner_key(repo, key, products = products) == key
+            and isinstance(spec_path := products[key].get(_SPEC_PATH_KEY), str) and spec_path }
+  return { key: path for key, path in files.items() if path.is_file() }
 
 
 def state_path(repo: Path, owner_key: str) -> Path:

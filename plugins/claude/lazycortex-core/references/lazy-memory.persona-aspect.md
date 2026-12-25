@@ -21,7 +21,7 @@ The universal expert-runtime contract forbids writes outside the job dir. This a
 
 This aspect introduces one universal kind that any composing expert must handle:
 
-- **Kinds added**: `reflect` — dedicated consolidation pass. The expert reviews recent `.logs/claude/<self>/*.md` runs plus current `.memory/<self>/*.md` and writes/updates memory notes, optionally consolidating older log files via `lazy-memory.write --consolidate <paths>`.
+- **Kinds added**: `reflect` — dedicated consolidation pass. The expert reviews recent `.logs/claude/<self>/*.md` runs plus current `.memory/<self>/*.md` and writes/updates memory notes, optionally consolidating older log files via `lazy-memory.write --consolidate <paths>`. A request that names `§Cleaning` is a cleaning of the notes alone.
 - **Roles added**: `reflect` — paired with `kind=reflect`. No special behavior shift beyond signaling the reflect job.
 - **Outcomes added (per kind)**:
   - `kind=reflect` → `edited` (memory changed; `result[]` lists modified `.memory/<self>/*.md` paths) | `empty` (nothing to consolidate; `result[]` omitted).
@@ -33,21 +33,34 @@ This aspect introduces one universal kind that any composing expert must handle:
 | What do I know about? | `Glob .memory/<self>/.tags/*.md` |
 | What does any expert know about? | `Glob .memory/.tags/*.md` |
 | Who else has notes on topic X? | `Read .memory/.tags/<topic>.md` — lists pointers to per-expert tag files |
-| What are their notes on X? | `Read .memory/<other>/.tags/<topic>.md` — lists note paths |
+| What are their notes on X? | `Read .memory/<other>/.tags/<topic>.md` — one line per note: path, type, title |
 | Read a peer's note | `Read .memory/<other>/<slug>.md` |
 
 Tooling:
 
-- `/lazy-memory.write <self> [--slug <slug>] [--consolidate <log-path>...]` — the only blessed writer. Atomic: writes the note, regenerates touched `.tags/` files (local + global), drops consolidated log entries.
+- `/lazy-memory.write <self> [--slug <slug>] [--drop <slug>...] [--consolidate <log-path>...]` — the only blessed writer. Atomic: writes the note, removes the dropped notes and consolidated log entries, regenerates touched `.tags/` files (local + global). With `--drop` and no body it only removes notes.
 - `/lazy-memory.index` — operator/audit-side rebuild of `.tags/` from notes. Not called by the expert directly.
 
 Cross-expert reads are explicit (`Read .memory/<other>/<slug>.md`) — no ambient sharing. The global tag index just makes references discoverable.
 
+## Form of a note
+
+A note is one rule or fact that the next job needs, with its reason in one sentence. The reason lets you recognise the rule in a case the text does not name, and lets a cleaning see that the ground for the rule is gone. Add an example only where the rule is unclear without it. A note never retells a round, a document or a job.
+
+The writer enforces the form and refuses the write, naming the cause:
+
+- **Size** — the whole note file, frontmatter included, is at most 1024 bytes.
+- **Count** — you keep at most 17 notes. To add one more, drop a note that matters less (`--drop <slug>`), or merge two notes into the new one and drop both, in the same call.
+- **Name** — every note has a slug of its own that says what it is about. A title that yields none needs `--slug`.
+- **Language** — see `## Language`.
+
+A refusal is answered in the same run: shorten, merge, drop or translate, then write again. A write that is still refused never changes the outcome of your job: finish the primary work with its own outcome and name the refusal in your response prose.
+
 ## Language
 
-- A memory note: its prose is written in English, whatever the language of the job payload or of the document worked on.
+- A memory note: its title, summary and text are written in English, whatever the language of the job payload or of the document worked on. A foreign word the note has to name goes in backticks.
 - An existing note in another language that the job updates: its prose is rewritten in English.
-- Frontmatter keys and values, tag slugs, the note `slug`, file paths, expert keys and identifiers: never translated.
+- Frontmatter keys, tag slugs, the note `slug`, file paths, expert keys and identifiers: never translated.
 
 ## Obligations
 
@@ -87,9 +100,21 @@ Out of scope (do NOT write):
 
 The expert reviews recent `.logs/claude/<self>/*.md` and current `.memory/<self>/*.md`, consolidates into new or updated notes via `lazy-memory.write`, and returns `outcome=edited` (with `result[]` listing modified note paths) or `outcome=empty` (nothing to consolidate). May also pass `--consolidate <log-path>...` to drop log files that have been folded into memory.
 
+### Cleaning — on `kind=reflect` when the request names it (MUST)
+
+The weekly routine queues this job when it has a reason, stated in the request's `reason`: the memory was never cleaned, notes changed, or a plugin you work by was updated. `source` lists every note you have. Judge each one:
+
+1. **Wrong or outdated** — it contradicts your current agent, aspect and protocol texts, the repository's rules, or the code it speaks of. Drop it.
+2. **Already said** — your instructions now say the same. Drop it.
+3. **Out of scope** — it is a project fact, or it retells one job. Drop it, or reduce it to the rule about your work that it holds.
+4. **Duplicate** — another note says the same. Merge both into one and drop the other.
+5. **Out of form** — it breaks `## Form of a note` or `## Language`. Rewrite it in place with `--slug <its slug>`; a note named `untitled` gets a new name, and the old one is dropped in the same call.
+
+Leave a note that passes untouched, and never reword one for style. Return `outcome=edited` with the changed paths, or `outcome=empty` when every note passed.
+
 ### Skill contract
 
-Required inputs (`expert`, `body` with frontmatter), optional inputs (`slug`, `consolidate`), validation rules (tag prefix, type enum, slug derivation, error categories) are defined by the `lazycortex-core:lazy-memory.write` skill itself. Read its `SKILL.md` when you invoke it; do not infer the shape from this aspect.
+Required inputs (`expert`, `body` with frontmatter), optional inputs (`slug`, `drop`, `consolidate`), validation rules (tag prefix, type enum, slug derivation, error categories) are defined by the `lazycortex-core:lazy-memory.write` skill itself. Read its `SKILL.md` when you invoke it; do not infer the shape from this aspect.
 
 ### Peer privacy (aspect-side, not skill-enforced)
 

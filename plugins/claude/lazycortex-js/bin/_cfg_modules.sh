@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Shared project-modules logic for cfg / chk / tst — sourced, never executed.
+# Shared project-modules logic for cfg / chk / tst / prf — sourced, never executed.
 #
 # Defines the helpers that locate, verify and configure the project's `node_modules`; sourcing
 # it runs nothing but the project-root resolution below. `bin/cfg` calls `_cfg_modules` to

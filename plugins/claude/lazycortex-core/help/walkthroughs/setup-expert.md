@@ -1,7 +1,7 @@
 ---
 chapter_type: walkthrough
 summary: "Add a named expert role and dispatch your first async job — keep working while the daemon runs it, then collect the result."
-last_regen: 2026-12-20
+last_regen: 2026-12-25
 diagram_spec:
   anchor: "How the pieces fit"
   request: "Sequence diagram showing a user dispatching a job via /lazy-expert.dispatch-job, the daemon picking it up from the .experts/.jobs/ queue, the expert agent writing response.json + DONE marker, and the user collecting the result via /lazy-expert.collect-job. Nodes: User, Claude session, .experts/.jobs/ queue, daemon (runner), expert agent."
@@ -11,8 +11,8 @@ source_skills:
   - lazy-expert.dispatch-job
   - lazy-expert.list-jobs
   - lazy-expert.collect-job
-source_sha: aba943eba2390adadf328d9e1a85eb47cd0e1f8e
-surface_sha: 4b49b018a7b839827e7836399060c2344eb928deaffe49af34d206c33b2ea9d7
+source_sha: 015d8403f1e31751008539a30ba74ba01e4cac43
+surface_sha: 1d5402808da6189fd38673ba3e1077edef39cbeca8a3191c720e1e83bfef9782
 ---
 # Add a named expert and dispatch your first async job
 
@@ -40,7 +40,7 @@ Run `/lazy-core.install` in the repo you want the async team to work in. Alongsi
 
 - Registers every expert candidate it finds — any agent carrying `expert_protocol:` frontmatter, whether it ships in an installed plugin, sits in your user-level `~/.claude/agents/`, or lives in this repository's own `.claude/agents/`, is registered automatically in `lazy.settings.json[experts]`, no per-candidate prompt. Each entry's key is the agent's name with a leading `lazy-` stripped (agent `lazy-runtime.doctor` becomes expert `runtime.doctor`; a name without that prefix is used as is), and its `agent` field points the runtime at the agent in the form its scope needs — `<plugin>:<agent name>` for a plugin agent, `user:<agent name>` for a user-level one, and the bare agent name for one your repository owns. Each entry also gets a bot identity as its git author, so expert commits are never mistaken for yours. A candidate whose protocol cannot be resolved is skipped and named in the install report. Re-running install is safe: an entry that already exists keeps every field you set, and only a missing or outdated install-managed field (`agent`, `git_author`) is corrected. Registration happens whether or not a background daemon runs anywhere — experts are dispatch-routing config used by interactive flows too. The `.experts/` job-queue directory is runtime scratch and stays out of git; if `/lazy-expert.dispatch-job` ever reports that `.experts/` is not initialised, re-run `/lazy-core.install`.
 - Also registers two built-in experts that ship with core, `runtime.doctor` and `core.autocheckup`, and seeds their model tiers. They are what the runtime's own maintenance routines dispatch; you can leave them alone. Both entries are allowed to commit in the repository, because their whole job is committing cleanups; an explicit `false` you set on either one is kept. Install also seeds the model tiers of core's own agents, the runtime doctor included, into the project's `agent_models` so the expert runtime can resolve a model for them.
-- Registers the built-in routines — the queue-draining `lazy-expert.pump`, `lazy-runtime.doctor`, `lazy-core.index-guard`, a daily `lazy-core.runtime-gc` cleanup, and a weekly `lazy-core.autocheckup` — in `lazy.settings.json[routines]`, again unconditionally. Re-running install fills in default keys an older registration lacked. The daemon is never required for the queue itself to exist.
+- Registers the built-in routines — the queue-draining `lazy-expert.pump`, `lazy-runtime.doctor`, `lazy-core.index-guard`, a daily `lazy-core.runtime-gc` cleanup, a weekly `lazy-core.autocheckup`, and a weekly `lazy-memory.cleanup` — in `lazy.settings.json[routines]`, again unconditionally. The memory cleanup runs every Monday at 05:00: it removes the memory of a registered expert that keeps none, rebuilds the tag index, and queues a cleaning job for each expert whose notes changed or whose plugins were updated since its last cleaning. Re-running install fills in default keys an older registration lacked. The daemon is never required for the queue itself to exist.
 - Restores externally-sourced working directories when the repo declares any (directories it does not carry in git). It reads what is already on record and only asks once, on a fresh checkout with nothing recorded: link them from a source root you name, or leave them. If git can see the freshly linked directories, it offers to append the missing `.gitignore` lines — decline and the tree stays dirty, so a daemon on this checkout halts on its first tick.
 - Installs the `lazy-claude` wrapper into `~/.local/bin/` for any other daemon on the host that wants the shared subscription rate-limit guard. It is host-wide and needs no action from you here.
 - Seeds `lazy.settings.json[daemon]` with `enabled: false` as the default and never asks about it. Install does not set up the background daemon: it never creates a supervisor unit from scratch and does not ask `daemon.run_here`. Both belong to `/lazy-core.daemon-setup`, which you run only if you decide the project should get a daemon (see below). The one exception is a project whose daemon is already enabled and runs from another checkout on this host: install then brings that checkout current — it refreshes its sandbox file and expert permissions, and re-renders its supervisor unit only when the unit changed. It never writes a tracked file there. If the daemon runs on a different machine, install tells you to run `/lazy-core.setup` there instead. Install also removes, without asking, a supervisor unit it finds for a checkout the project does not name as its daemon driver, since a leftover unit keeps a duplicate daemon alive.
@@ -93,9 +93,9 @@ Optional inputs:
 
 - `inherit_protocols` — `true` or `false`. When the job is dispatched from a routine or another job, `true` (also the behavior when you omit it) gives it that dispatcher's protocols first, then the ones in `protocols`; `false` gives it only the `protocols` you pass. A non-boolean value, `null` included, is refused and no job is queued.
 
-- `source` and `context` — lists of `{"path": "<repo-relative path>"}` objects naming repository files the expert should read. These are manifests, not content: nothing is copied, at dispatch or at claim. The expert reads each file in place, from its working directory, as the file stands when it reads it. When the pump claims the job it checks that every entry is a string, exists, and lies inside the work tree; an entry that fails the check fails the job, so re-dispatch with the current path. An entry may also carry a `description`, and these marks:
+- `source` and `context` — lists of `{"path": "<repo-relative path>"}` objects naming repository files the expert should read. These are manifests, not content: nothing is copied, at dispatch or at claim. The expert reads each file in place, from its working directory, as the file stands when it reads it. When the pump claims the job it checks that every entry is a string, exists, and lies inside the work tree; an entry that fails the check fails the job, so re-dispatch with the current path. A path that a commit removed is the exception: a removed `source` path cancels the job, and a removed `context` path is left out while the job runs. An entry may also carry a `description`, and these marks:
   - `embed: true` — the file's text is put into the expert's prompt at claim; without it the prompt only names the path.
-  - `optional: true` — a path missing at claim is left out and the job still runs; without it a missing path fails the job.
+  - `optional: true` — a path missing at claim is left out and the job still runs; without it a missing path fails the job, unless a commit removed it.
 - `source_inline` and `context_inline` — filename-to-text maps, for content that exists in no file. These are written at dispatch into the job's `source/` and `context/` folders, which hold inline content only. A value is either the text itself, or `{"text": "<text>", "embed": true}` to have the text put into the expert's prompt at claim; any other shape is refused.
 - `dedup_key` — a string, or a non-empty list of strings, that holds the job against a second dispatch of the same work. When a job with the same key is already queued, dispatch reports its `job_id` with `status: already-queued` instead of queuing a duplicate.
 - `result` — a list of `{"path": "result/<filename>"}` objects; each creates an empty placeholder file for the expert to fill.
@@ -116,7 +116,7 @@ queue_path: .experts/.jobs/designer/<job_id>
 
 Note the `job_id` — you need it to collect the result.
 
-If dispatch stops early, the message says why: a payload missing `kind`, `role` or `request` is named field by field; `.experts/` not initialised means re-run `/lazy-core.install`; an expert name absent from `lazy.settings.json[experts]` is reported as not registered (check for a typo, or re-run install); and a `source`, `context` or `result` entry written as a bare string instead of a `{"path": ...}` object is refused. A job that later fails at claim with "declared path ... does not exist" had a `source` or `context` file renamed or deleted in between — re-dispatch with the current path.
+If dispatch stops early, the message says why: a payload missing `kind`, `role` or `request` is named field by field; `.experts/` not initialised means re-run `/lazy-core.install`; an expert name absent from `lazy.settings.json[experts]` is reported as not registered (check for a typo, or re-run install); and a `source`, `context` or `result` entry written as a bare string instead of a `{"path": ...}` object is refused. A job that later fails at claim with "declared path ... does not exist" had a `source` or `context` file disappear in between with no commit that removed it — re-dispatch with the current path.
 
 **Verification gate**: the `queue_path` directory exists and contains `request.json`, `config.json`, and a `READY` marker.
 
@@ -147,11 +147,13 @@ A `deferred` job answers neither the `done` nor the `failed` filter, so ask for 
 |--------|---------|
 | `queued` | `READY` marker written; the pump has not yet picked this job up |
 | `active` | The pump is running the expert agent for this job right now |
-| `cancelled` | Job was cancelled via `/lazy-expert.cancel-job` — its bundle stays on disk for forensics |
+| `cancelled` | Job was cancelled via `/lazy-expert.cancel-job`, or at claim because a commit removed a required `source` path — its bundle stays on disk for forensics |
 | `dead` | A `DEAD` marker was written — job stalled or was interrupted |
 | `done` | Expert finished and its response reports an explicit, non-error, non-deferred outcome |
 | `deferred` | Expert finished but reported the reserved `deferred` outcome — it deliberately postponed the work and left its inputs untouched. Appears in an unfiltered listing; it is neither `done` nor `failed`. |
 | `failed` | Expert finished but its response reports an error outcome — or omits an outcome entirely, is empty, or fails to parse. A finished job is only `done` when it explicitly says so; anything else counts as `failed` |
+
+A job can also stay `queued` because its expert has no agent yet — for example, the agent's file is not there. It waits without spending an attempt, the jobs behind it still run, and an incident records the reason; it runs once the agent is found. An expert entry that has no `agent` field at all is different: its job fails.
 
 The `age_sec` column counts seconds since the relevant marker's modification time — useful for spotting jobs that have been sitting a long time.
 
@@ -183,7 +185,7 @@ If status is `missing`, the `job_id` or `expert_name` is wrong — verify agains
 
 If status comes back as `dead`, the pump killed the job as stuck; it has no response and no result file. The skill prints the job's `dead.json` forensic record — when it was queued and claimed, the claimant PID, any partial output files, and the likely cause. Re-dispatch the job, and run `/lazy-runtime.recover` first if the daemon is halted.
 
-If status comes back as `cancelled`, the job was stopped with `/lazy-expert.cancel-job`. Cancellation outranks every other marker, so even a job that also finished reports `cancelled`, with no result to collect.
+If status comes back as `cancelled`, the job was stopped with `/lazy-expert.cancel-job`, or a commit removed one of its required `source` files before the job was claimed. In the second case, dispatch again with the current paths if the work is still needed. Cancellation outranks every other marker, so even a job that also finished reports `cancelled`, with no result to collect.
 
 ## After you're done
 
@@ -191,7 +193,7 @@ If status comes back as `cancelled`, the job was stopped with `/lazy-expert.canc
 - **Check the full queue** — `/lazy-expert.list-jobs` shows all jobs across all experts. Pass `status=done` to review completed work, `status=failed` to find errors, or `status=cancelled` to review jobs you stopped.
 - **Register more experts** — install a plugin that ships an `expert_protocol:`-tagged agent, or add such an agent to your user-level or repository `.claude/agents/` folder, then re-run `/lazy-core.install`; the new candidate registers automatically.
 - **Cancel a job you no longer need** — run `/lazy-expert.cancel-job expert_name=designer job_id=<job_id>` for any job that is still queued or in progress. Cancellation stops the running executor immediately and marks the bundle `CANCELLED`; nothing is deleted, so the job stays visible in `/lazy-expert.list-jobs` for forensics.
-- **Add memory to an expert** — run `/lazy-memory.mark-persona <expert>` to opt an expert into the long-term memory subsystem. After a few dispatches accumulate run logs, run `/lazy-memory.reflect <expert>` to have the expert write its first memory notes under `.memory/<expert>/`. See the *add-memory-to-expert* walkthrough for the full flow.
+- **Add memory to an expert** — run `/lazy-memory.mark-persona <expert>` to opt an expert into the long-term memory subsystem. After a few dispatches accumulate run logs, run `/lazy-memory.reflect <expert>` to have the expert write its first memory notes under `.memory/<expert>/`. From then on the weekly `lazy-memory.cleanup` routine checks those notes on its own. See the *add-memory-to-expert* walkthrough for the full flow.
 - **Register plugin routines** — if a plugin also needs periodic background work, run `/lazy-routine.register` to add it to the daemon's rotation alongside `lazy-expert.pump`.
 - **No daemon running?** — that's the default; nothing is wrong. Run `/lazy-runtime.tick` by hand whenever you want the queue drained — same routines, same order as the daemon, no token required. To get continuous draining instead, run `/lazy-core.daemon-setup`, which enables the daemon, set `daemon.token_env` in the local overlay to name an environment variable holding an OAuth token (seeded in `~/.claude/.env` or the real environment — the daemon refuses to start without it), and run `/lazy-core.daemon-setup` from a plain git clone outside Dropbox so `daemon.run_here` names it, or start the shim directly with `.claude/bin/lazy.runtime.sh`. If a daemon you did start halted on a dirty working tree, run `/lazy-runtime.recover` first. If it instead exits immediately saying it refuses to start inside a Dropbox folder, re-clone the project with git to a path outside Dropbox, point `daemon.run_here` at the clone, and re-run `/lazy-core.daemon-setup` from there.
 

@@ -118,6 +118,7 @@ ARTIFACTS = (
   "bin/html_settings_drop.py",
   "bin/html_overlay_stubs.py",
   "bin/html_project_file.py",
+  "bin/html_spec_catalog.py",
   "bin/html_atomic_write.py",
   "templates/chk-wrapper.sh",
   "templates/chk-home-wrapper.sh",

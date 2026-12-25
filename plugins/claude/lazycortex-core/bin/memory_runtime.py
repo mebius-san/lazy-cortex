@@ -20,6 +20,10 @@ if TYPE_CHECKING:
 
 VALID_TYPES = { "persona", "rule", "example", "warning", "fact" }
 TAG_PREFIX = "memory/"
+# The longest line a tag file holds for one note.
+_MAX_INDEX_LINE = 160
+# The sign that ends a title cut to fit its line.
+_CUT_MARK = "…"
 
 
 class FrontmatterError(ValueError):
@@ -93,7 +97,8 @@ def validate_frontmatter(fm: dict) -> None:
 
   Raises:
     FrontmatterError: If a required field is missing, if `tags` is not a non-empty list of strings
-      each prefixed with `memory/`, or if `type` is not one of the values in `VALID_TYPES`.
+      each prefixed with `memory/`, if the topic after the prefix is empty, holds a `/` or starts with a dot, or
+      if `type` is not one of the values in `VALID_TYPES`.
   """
 
   # Domain(runtime.memory):
@@ -119,8 +124,12 @@ def validate_frontmatter(fm: dict) -> None:
     if not isinstance(t, str) or not t.startswith(TAG_PREFIX):
       raise FrontmatterError(f"tag must be prefixed `{TAG_PREFIX}`: {t!r}")
 
+    # guard: the topic names one file of the index, so it holds no separator and is no hidden name
+    if not (topic := t[len(TAG_PREFIX):]) or "/" in topic or topic.startswith("."):
+      raise FrontmatterError(f"tag must name one topic after `{TAG_PREFIX}`: {t!r}")
+
   # guard: type must be drawn from the closed set
-  if fm[MemoryFrontmatterKey.TYPE] not in VALID_TYPES:
+  if not isinstance(fm[MemoryFrontmatterKey.TYPE], str) or fm[MemoryFrontmatterKey.TYPE] not in VALID_TYPES:
     raise FrontmatterError(f"type must be one of {sorted(VALID_TYPES)}: {fm[MemoryFrontmatterKey.TYPE]!r}")
 
 
@@ -129,8 +138,8 @@ def topic_from_tag(tag: str) -> str:
   Return the topic portion of a memory tag.
 
   Args:
-    tag: Tag string expected to start with the `memory/` prefix. Hierarchical sub-paths after the
-      prefix are preserved verbatim.
+    tag: Tag string expected to start with the `memory/` prefix. Everything after the prefix is
+      returned as it stands; whether it names one topic is `validate_frontmatter`'s check.
 
   Returns:
     The tag with the leading `memory/` prefix removed.
@@ -182,7 +191,6 @@ def _read_note_frontmatter(path: Path) -> dict | None:
       pending_list_key = None
       continue
 
-    # comment line — skip
     # guard: skip comment lines
     if line.lstrip().startswith("#"):
       continue
@@ -244,13 +252,39 @@ def _iter_notes(expert_dir: Path) -> Iterable[Path]:
       yield entry
 
 
+def _format_index_line(name: str, type_: object, title: object) -> str:
+  """
+  Format the line a tag file holds for one note.
+
+  Args:
+    name: File name of the note.
+    type_: The note's type as its frontmatter states it.
+    title: The note's title as its frontmatter states it.
+
+  Returns:
+    One line with the note's path, type and title, the title cut where the line would grow too long.
+  """
+
+  # Domain(runtime.memory):
+  # # What the memory index says about a note
+  # The index is read by every job of the expert, so it costs one short line per note: where the note is, what
+  # kind it is, and its title. The title is cut when the line would be too long. Whoever needs more opens the
+  # note, and the note's summary is never copied into the index.
+
+  # a control character or a line break of an old title becomes a plain space
+  text = f"- `../{name}` — {type_} — {title}"
+  line = " ".join("".join(char if char.isprintable() else " " for char in text).split())
+  if len(line) <= _MAX_INDEX_LINE:
+    return line
+  return line[:_MAX_INDEX_LINE - len(_CUT_MARK)].rstrip() + _CUT_MARK
+
+
 def regen_local_tag_file(expert_dir: Path, topic: str) -> None:
   """
   Rewrite the per-expert tag file for a single topic.
 
-  Scans every note under `expert_dir`, collects those carrying `memory/<topic>` as a tag, and writes
-  one bullet per matching note into `<expert_dir>/.tags/<topic>.md`. Deletes the tag file when no
-  note carries the tag.
+  Keep the expert's index of one topic, `<expert_dir>/.tags/<topic>.md`, in step with the notes: one short line per
+  note tagged with the topic, saying where the note is, what type it has and what its title is.
 
   Guarantees:
     - After the call, the per-expert tag file for `topic` exists if and only if at least one note
@@ -273,7 +307,7 @@ def regen_local_tag_file(expert_dir: Path, topic: str) -> None:
   tags_dir = expert_dir / RepoDir.TAGS
   tag_file = tags_dir / f"{topic}.md"
 
-  # (slug, type, summary) tuples for every matching note
+  # (slug, type, title) tuples for every matching note
   matching: list[tuple[str, str, str]] = []
   for note in _iter_notes(expert_dir):
     fm = _read_note_frontmatter(note)
@@ -285,7 +319,7 @@ def regen_local_tag_file(expert_dir: Path, topic: str) -> None:
     if isinstance(tags, str):
       tags = [ tags ]
     if f"{TAG_PREFIX}{topic}" in tags:
-      matching.append((note.name, fm.get(MemoryFrontmatterKey.TYPE, "?"), fm.get(MemoryFrontmatterKey.SUMMARY, "")))
+      matching.append((note.name, fm.get(MemoryFrontmatterKey.TYPE, "?"), fm.get(MemoryFrontmatterKey.TITLE, "")))
 
   # Domain(runtime.memory):
   # # Memory tag index self-pruning
@@ -301,7 +335,7 @@ def regen_local_tag_file(expert_dir: Path, topic: str) -> None:
       tag_file.unlink()
     return
   tags_dir.mkdir(parents = True, exist_ok = True)
-  lines = [ f"- `../{name}` — {t} — {summary}" for (name, t, summary) in matching ]
+  lines = [ _format_index_line(name, type_, title) for name, type_, title in matching ]
   tag_file.write_text("\n".join(lines) + "\n", encoding = "utf-8")
 
 

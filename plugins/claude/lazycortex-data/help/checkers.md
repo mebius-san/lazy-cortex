@@ -1,6 +1,6 @@
 ---
 chapter_type: block
-summary: chk-data checks YAML, JSON, JSONC, JSON5, JSON Lines and TOML files in two phases, plus a guideline review that /lazy-data.check-style drives.
+summary: "chk-data checks YAML, JSON, JSONC, JSON5, JSON Lines and TOML files in two phases, plus a guideline review that /lazy-data.check-style drives."
 diagram_spec:
   - anchor: "The check phases"
     request: "Flow of chk-data all: runs dcf then yml and stops at the first phase that exits non-zero."
@@ -18,7 +18,7 @@ source_skills:
   - data_review.py
   - data_changed_files.py
   - lazy-data.check-style
-last_regen: 2026-12-22
+last_regen: 2026-12-25
 source_sha: 455b05ac2ad5caf825c85f4638b53b17ec9ffd23
 surface_sha: 8ab994e6259ffacc8fb04e1d91bb75f2d9c47b24f674df969460ee2c4fc12ded
 ---
@@ -67,7 +67,9 @@ Never run yamllint by hand. Its own defaults are a different rule set, it would 
 
 **Waivers.** A finding is silenced by a `waiver: <reason>` comment on the line directly above the line the finding names, in the comment syntax of the format. Within `dcf` only `duplicate-key`, `trailing-comma` and `language` can be waived; every other `dcf` check has no legitimate exception. Every yamllint finding can be waived, except the `[parse]` finding for a YAML file that cannot be read as UTF-8 text. JSON and JSON Lines have no comments, so nothing in them can be waived. The reason must make the data right as written, not explain why the fix was skipped.
 
-**Configuration.** Both phases read the optional `[data.dcf]` table of the `project.toml` nearest to each path, so every path is checked under its own settings. It holds four keys, each optional with a default: `exclude` (globs of files neither phase reads from a directory it walks; default none, but `/lazy-data.install` writes `["tests/**"]` so your test fixtures stay out), `allowed_languages` (default English only), `max_line_length` (default 117) and `spec_link_paths` (the project's spec directories whose `.md` files a comment may not name by path; default empty, which keeps the `spec-link` check off). `/lazy-data.install` seeds the table with the defaults. A file named explicitly on the command line is still checked even when an `exclude` glob matches it. Some places are never walked: `node_modules/`, `.venv/`, `vendor/`, `.obsidian/`, `.vscode/`, `.idea/`, the LazyCortex service folders `.state/`, `.runtime/`, `.experts/` and `.logs/`, `.git/` and every file git ignores. Your `exclude` globs add to that list and never bring any of it back. The review phase reads no settings.
+**Configuration.** Both phases read the optional `[data.dcf]` table of the `project.toml` nearest to each path, so every path is checked under its own settings. It holds four keys, each optional with a default: `exclude` (globs of files neither phase reads from a directory it walks; default none, but `/lazy-data.install` writes `["tests/**", "specs/**"]` so your test fixtures and the spec catalog in the project root stay out, while a `specs` directory deeper in the tree is still checked), `allowed_languages` (default English only), `max_line_length` (default 117) and `spec_link_paths` (the project's spec directories whose `.md` files a comment may not name by path; default empty, which keeps the `spec-link` check off). `/lazy-data.install` seeds the table with the defaults. A file named explicitly on the command line is still checked even when an `exclude` glob matches it. Some places are never walked: `node_modules/`, `.venv/`, `vendor/`, `.obsidian/`, `.vscode/`, `.idea/`, the LazyCortex service folders `.state/`, `.runtime/`, `.experts/` and `.logs/`, `.git/` and every file git ignores. Your `exclude` globs add to that list and never bring any of it back. The review phase reads no settings.
+
+**An existing project and the spec catalog.** A project installed before the spec catalog joined the defaults gets the entry from a migration step that `/lazy-core.setup` applies. The step appends the catalog to your `exclude` list when the list does not name it yet: `specs/**`, or the directory your `spec.vault_root` setting names. Your other entries, comments and layout stay as they were. When the list cannot be extended in place, the step's report names the entry for you to add by hand.
 
 **Never switch a check off to make it pass.** Adding an `exclude` entry, an extra allowed language, a raised line limit, a project yamllint configuration, a tool directive in a file, or a waiver where the data could be fixed instead needs your explicit approval for that exact change. When a check complains, fix the data. When the data is right and the check is wrong, propose a narrow waiver and ask. The reviewer flags a diff that weakens the pipeline, and `/lazy-data.check-style` never changes the `[data.dcf]` settings itself.
 

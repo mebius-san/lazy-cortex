@@ -7,10 +7,10 @@ journal, the incident folding and the metrics belong to the core plugin, and thi
 nothing about them beyond the wire contract. Every call is best-effort: a report that cannot
 be delivered is dropped, and the flow that reports never fails because of it.
 
-The module also remembers the incidents it opened as open, through marker files under the
-repository's `.runtime/lazy-spec/open-incidents/` directory, and lists the remembered ones under a key prefix. A
-later success closes such an incident through `error-record --incident <key> --resolve`, and a success with
-nothing remembered spawns no core call at all.
+Every incident opened here is remembered as open, through marker files under the repository's
+`.runtime/lazy-spec/open-incidents/` directory, and the remembered ones are listed by key prefix. A remembered
+incident is closed through `error-record --incident <key> --resolve` once the failed step succeeds or its matter is
+over, and closing an incident that nothing remembers spawns no core call at all.
 """
 from __future__ import annotations
 
@@ -95,28 +95,6 @@ def _run_core(repo: Path, *tail: str) -> subprocess.CompletedProcess[str] | None
   # waiver: best-effort boundary — a report that cannot be delivered is dropped, never raised into the caller
   except (RuntimeError, OSError, ValueError):
     return None
-
-
-def report_warning(repo: Path, *, cause: str, incident: str, detail: str) -> None:
-  """
-  Open, or add to, a `plugin_error` incident at warning severity.
-
-  Guarantees:
-    - Never raises, whatever happens to the core CLI.
-
-  Args:
-    repo: The repository root whose ledger records the event.
-    cause: A stable cause token the specs plugin defines in `spec_keys.PluginErrorCause`.
-    incident: A stable incident key; repeated reports of the same condition fold into it.
-    detail: One line describing this occurrence; the changing part of the failure goes here.
-  """
-
-  # Contract:
-  # The call MUST NEVER raise to its caller, whatever becomes of the core CLI.
-  # A report that cannot be delivered is dropped, so a flow that reports a failure never fails because of it.
-
-  # send the warning to the core ledger; an undeliverable report is dropped
-  _record_warning(repo, cause = cause, incident = incident, detail = detail)
 
 
 def _record_warning(repo: Path, *, cause: str, incident: str, detail: str) -> bool:

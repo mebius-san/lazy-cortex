@@ -46,6 +46,8 @@ class StateKey:
     GIT_WATCH: The per-`git`-watch baseline-SHA tracking sub-map.
     LAST_RUN: The per-routine last-successful-run timestamp sub-map.
     LAST_SEEN_SHA: The per-watch baseline SHA stored inside a `git_watch` entry.
+    FIRST_SEEN_SHA: The commit a watch started from without reading anything before it, stored inside a `git_watch`
+      entry; absent from an entry whose place was taken over from another routine.
     FAILED_ITEMS: The per-watch list of items whose `command`-shape worker exited non-zero,
       stored inside a `git_watch` entry; retried before fresh items on the next tick.
     LAST_CLEANUP_AT: The wall-clock timestamp of the last housekeeping pass.
@@ -64,6 +66,9 @@ class StateKey:
   LAST_RUN = "last_run"
   # The per-watch baseline SHA stored inside a `git_watch` entry.
   LAST_SEEN_SHA = "last_seen_sha"
+  # The commit a watch started from without reading anything before it, stored inside a `git_watch` entry; absent
+  # from an entry whose place was taken over from another routine.
+  FIRST_SEEN_SHA = "first_seen_sha"
   # The per-watch list of items whose `command`-shape worker exited non-zero, stored inside a `git_watch` entry;
   # retried before fresh items on the next tick.
   FAILED_ITEMS = "failed_items"
@@ -522,6 +527,9 @@ class JobConfigKey:
       expert, whatever its outcome; unset for none.
     HALT_EXEMPT: Whether the pump still serves this job while the system is halted or dirty;
       written only by a dispatcher whose job is the triage of that very condition.
+    ROUTINE: The name of the scheduled routine that queued the job; absent on every other job.
+    PLUGIN_VERSIONS: The versions of the plugins the expert depends on, taken when the job was queued; carried by
+      a `reflect` job only.
     ALLOW_NO_COMMIT: Whether an isolated job continuing a branch that existed before its first attempt may finish
       with the branch unmoved when it reports success; a first run on a fresh branch keeps its commit obligation.
       Written only by a dispatcher whose continuation may legitimately have nothing to commit.
@@ -555,6 +563,11 @@ class JobConfigKey:
   # unmoved when it reports success; a first run on a fresh branch keeps its commit obligation. Written only by a
   # dispatcher whose continuation may legitimately have nothing to commit.
   ALLOW_NO_COMMIT = "allow_no_commit"
+  # The versions of the plugins the expert depends on, taken when the job was queued; carried by a `reflect` job
+  # only.
+  PLUGIN_VERSIONS = "plugin_versions"
+  # The name of the scheduled routine that queued the job; absent on every other job.
+  ROUTINE = "routine"
   # Explicit MCP-config path(s) the spawn loads under strict mode, or unset for none.
   MCP_CONFIG = "mcp_config"
   # Setting scopes the spawn loads (`user`/`project`/`local`), or unset for the hermetic default.
@@ -714,6 +727,9 @@ class IncidentKey:
     DETAIL: The one-line human-readable description.
     REFS: The map of artifact paths an operator needs to inspect the incident.
     STATE: The folded incident state carried on a listing entry.
+    SOURCE: The scheduled routine whose run reported the incident.
+    RUN: The identifier of that run.
+    SUBJECT: The repo-relative path of the file the incident is about.
   """
 
   # The stable incident-folding key.
@@ -740,6 +756,12 @@ class IncidentKey:
   REFS = "refs"
   # The folded incident state carried on a listing entry.
   STATE = "state"
+  # The scheduled routine whose run reported the incident.
+  SOURCE = "source"
+  # The identifier of that run.
+  RUN = "run"
+  # The repo-relative path of the file the incident is about.
+  SUBJECT = "subject"
 
 
 # ----------------------------------------------------------------------------------------
@@ -800,6 +822,9 @@ class EnvVar:
       set on every expert job spawn and absent everywhere else.
     CORE_CLI: The variable naming the core plugin's command-line file to an expert job, set on every expert job
       spawn.
+    INCIDENT_SOURCE: The scheduled routine whose run the process serves, read by `error-record`; empty for any
+      other process the runtime spawns.
+    INCIDENT_RUN: The identifier of that run.
   """
 
   # The comma-separated allow-list of hook short names that may run. Its presence (even empty) puts every lazycortex
@@ -842,6 +867,10 @@ class EnvVar:
   JOB_CACHE_DIR = "LAZYCORTEX_JOB_CACHE_DIR"
   # The variable naming the core plugin's command-line file to an expert job, set on every expert job spawn.
   CORE_CLI = "LAZYCORTEX_CORE_CLI"
+  # The scheduled routine whose run the process serves, read by `error-record`; empty for any other process.
+  INCIDENT_SOURCE = "LAZYCORTEX_INCIDENT_SOURCE"
+  # The identifier of that run.
+  INCIDENT_RUN = "LAZYCORTEX_INCIDENT_RUN"
 
 
 # ----------------------------------------------------------------------------------------
@@ -1002,6 +1031,7 @@ class IncidentActor:
     DISPATCHER: The job-dispatch primitive in the expert runtime.
     RUNTIME_GC: The runtime garbage sweep.
     SUPERVISOR_UNIT: The verb that installs and reloads a checkout's supervisor unit.
+    PLUGIN_CLI: Whoever reported through the `error-record` verb.
   """
 
   # The runtime daemon loop itself.
@@ -1018,6 +1048,8 @@ class IncidentActor:
   RUNTIME_GC = "runtime_gc"
   # The verb that installs and reloads a checkout's supervisor unit.
   SUPERVISOR_UNIT = "daemon_unit"
+  # Whoever reported through the `error-record` verb.
+  PLUGIN_CLI = "plugin-cli"
 
 
 # ----------------------------------------------------------------------------------------
@@ -1037,6 +1069,8 @@ class IncidentResolution:
     CANCELLED: The job the incident names was cancelled.
     RETRIED_OK: A retry of the job finished successfully.
     COMPLETED: The job finished successfully without a retry.
+    SUPERSEDED: A later job of the same scheduled routine finished successfully.
+    NOT_REPEATED: A later clean run of the scheduled routine did not report the incident again.
   """
 
   # The halt was cleared by resuming the daemon on a clean tree.
@@ -1061,6 +1095,10 @@ class IncidentResolution:
   RETRIED_OK = "retried_ok"
   # The job finished successfully without a retry.
   COMPLETED = "completed"
+  # A later job of the same scheduled routine finished successfully.
+  SUPERSEDED = "superseded"
+  # A later clean run of the scheduled routine did not report the incident again.
+  NOT_REPEATED = "not_repeated"
 
 
 # ----------------------------------------------------------------------------------------
@@ -1156,11 +1194,12 @@ class HaltReason:
   Attributes:
     UNCOMMITTED_CHANGES: An expert or routine left the working tree dirty.
     SUSPECTED_LOOP: The loop detector tripped on repeated identical ticks.
-    GIT_PULL_DIVERGED: A pre-tick pull found diverged history.
+    GIT_PULL_DIVERGED: A pre-tick pull found diverged history in a repository the daemon never pushes to.
     GIT_PUSH_FAILED: A post-tick push could not complete.
     GIT_REMOTE_UNAVAILABLE: The git remote could not be reached.
     GIT_LOCAL_FAILED: A local git sync command failed with no remote involved.
-    GIT_REBASE_NOT_STARTED: Git refused to start the post-tick rebase onto origin; the halt never lifts by itself.
+    GIT_REBASE_NOT_STARTED: A sync rebase onto origin did not start or stopped without a content conflict, or its
+      discard could not be journalled; the local commits are kept and the halt never lifts by itself.
     INBOX_COLLISION: Another checkout on this host drives the same physical inbox.
     ROUTINE_CONFIG_INVALID: A registry entry does not conform to its type schema.
     RATE_LIMIT: The subscription rate-limit window is closed; spawns pause until it reopens.
@@ -1171,7 +1210,7 @@ class HaltReason:
   UNCOMMITTED_CHANGES = "uncommitted_changes"
   # The loop detector tripped on repeated identical ticks.
   SUSPECTED_LOOP = "suspected_loop"
-  # A pre-tick pull found diverged history.
+  # A pre-tick pull found diverged history in a repository the daemon never pushes to.
   GIT_PULL_DIVERGED = "git_pull_diverged"
   # A post-tick push could not complete.
   GIT_PUSH_FAILED = "git_push_failed"
@@ -1179,7 +1218,8 @@ class HaltReason:
   GIT_REMOTE_UNAVAILABLE = "git_remote_unavailable"
   # A local git sync command failed with no remote involved.
   GIT_LOCAL_FAILED = "git_local_failed"
-  # Git refused to start the post-tick rebase onto origin; only an operator can clear what blocks it.
+  # A sync rebase onto origin did not start or stopped without a content conflict, or its discard could not be
+  # journalled; the local commits are kept and only an operator can clear what blocks it.
   GIT_REBASE_NOT_STARTED = "git_rebase_not_started"
   # Another checkout on this host drives the same physical inbox.
   INBOX_COLLISION = "inbox_collision"
@@ -1395,8 +1435,8 @@ class MigrationTerritory:
   # `**/`), and directories at any depth (starting with `**/` and ending in `/`) of the territory; the bytecode
   # directories hold nothing but what Python rebuilds on its own.
   PREFIXES = ( ".claude/", ".logs/", "cli/", "docs/domains/", "docs/guidelines/", ".state/", "upstream/",
-               "docs/structure.md", "pyproject.toml", ".obsidian.manifest.json", "project.toml", "**/project.toml", "**/.claude/lazy.settings.json",
-               "**/__pycache__/" )
+               "docs/structure.md", "pyproject.toml", "package.json", "tsconfig.json", ".obsidian.manifest.json",
+               "project.toml", "**/project.toml", "**/.claude/lazy.settings.json", "**/__pycache__/" )
   # The start of an entry that names a file path at any depth.
   ANY_DEPTH = "**/"
   # The `writes` entry that stands for every terms dictionary and the documents it serves.
@@ -1561,6 +1601,7 @@ class JobArtifact:
     CLAIM_BRANCH_TIP: The record, written at an isolated job's first attempt, of the commit its branch stood at once
       base was merged in; every later attempt judges the job's own commits against it.
     REPORTED_COMMITS: The hashes of the forbidden commits already reported for the job, one per line.
+    HOLD: The record of a queued job that waits for its expert's agent: the job it was reported for and the reason.
     PUBLISH_HELD: The marker that the job's still-running spawn was named in the ledger as holding the publish.
     SPAWNS_GONE: The marker whose time records when no spawn of the orphaned job was proven left running.
     CLAIM_OVERLAPS: The barred orphans of the job's identity whose spawn still ran when the job was claimed.
@@ -1602,6 +1643,8 @@ class JobArtifact:
   CLAIM_BRANCH_TIP = "claim_branch_tip"
   # The hashes of the forbidden commits already reported for the job, one per line.
   REPORTED_COMMITS = "reported_commits"
+  # The record of a queued job that waits for its expert's agent: the job it was reported for and the reason.
+  HOLD = "hold.json"
   # The marker that the job's still-running spawn was named in the ledger as holding the publish.
   PUBLISH_HELD = "publish_held"
   # The marker whose time records when no spawn of the orphaned job was proven left running.
@@ -1811,6 +1854,7 @@ class JobLogOutcome:
     DEFERRED: The attempt deliberately left the work undone with its input untouched.
     DEAD: The job was marked dead by the dead-job detector.
     ERROR: The attempt failed transiently or logically; the job stays queued for retry.
+    CANCELLED: The job was cancelled, at claim or while it ran; the job-attempt metrics leave it out.
   """
 
   # The attempt finished the job without an error outcome.
@@ -1823,6 +1867,8 @@ class JobLogOutcome:
   DEAD = "dead"
   # The attempt failed transiently or logically; the job stays queued for retry.
   ERROR = "error"
+  # The job was cancelled, at claim or while it ran; the job-attempt metrics leave it out.
+  CANCELLED = "cancelled"
 
 
 # ----------------------------------------------------------------------------------------
@@ -1921,6 +1967,9 @@ class TickResultKey:
     ERROR: The failure message present when the tick failed.
     DISPATCHED_COUNT: The number of items the tick actually dispatched; absent when the
       routine type does not report one.
+    DISCARDED_TIP: The full hash of the local tip a sync step is about to discard.
+    DISCARDED_COMMITS: The commits a sync step is about to discard, one object per commit.
+    RESTORE_COMMAND: The git command that brings the discarded commits back on a branch of their own.
   """
 
   # The routine name the tick ran for.
@@ -1935,6 +1984,31 @@ class TickResultKey:
   ERROR = "error"
   # The number of items the tick actually dispatched; absent when the routine type does not report one.
   DISPATCHED_COUNT = "dispatched_count"
+  # The full hash of the local tip a sync step is about to discard.
+  DISCARDED_TIP = "discarded_tip"
+  # The commits a sync step is about to discard, one object per commit.
+  DISCARDED_COMMITS = "discarded_commits"
+  # The git command that brings the discarded commits back on a branch of their own.
+  RESTORE_COMMAND = "restore_command"
+
+
+# ----------------------------------------------------------------------------------------
+class DiscardedCommitKey:
+  """
+  Keys of one commit in the journal record of a discard.
+
+  Attributes:
+    SHA: The full commit hash.
+    AUTHOR: The author name.
+    SUBJECT: The first line of the commit message.
+  """
+
+  # The full commit hash.
+  SHA = "sha"
+  # The author name.
+  AUTHOR = "author"
+  # The first line of the commit message.
+  SUBJECT = "subject"
 
 
 # ----------------------------------------------------------------------------------------

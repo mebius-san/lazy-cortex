@@ -66,7 +66,9 @@ _PACKAGE_INIT = "__init__.py"
 _LADDER_NAME = "MIGRATIONS"
 # Exit code of `settings-rungs` when the window adds no rung.
 _EXIT_NO_RUNGS = 1
-# Exit code of `settings-rungs` when the rungs cannot be read.
+# The argument that parts the options of a command from the call it runs.
+_SEPARATOR = "--"
+# Exit code of `settings-rungs` when the rungs cannot be read, and of `migrate-verb` when the verb gave no answer.
 _EXIT_FAILED = 2
 
 
@@ -238,6 +240,68 @@ def cmd_migrate_stamp(argv: list[str]) -> int:
   # the stamp path is what the caller folds into its commit
   print(json.dumps({ _ReportProp.STATUS: _StatusKind.OK, _ReportProp.PATH: str(path) }))
   return 0
+
+
+def cmd_migrate_verb(argv: list[str]) -> int:
+  """
+  Run the `migrate-verb` subcommand: run a plugin's verb and tell its answer from its crash.
+
+  Guarantees:
+    - A verb's answer comes back as the verb gave it: its own exit code 0, 1 or 3, with its stdout and stderr
+      byte for byte.
+    - A call that gets no answer from the verb, its plugin not being found included, exits 2 with the reason
+      on stderr and nothing on stdout.
+
+  Args:
+    argv: Argument vector after the subcommand name (`--repo`, then, after `--`, the plugin, the verb and its
+      arguments).
+
+  Returns:
+    Process exit code: the verb's own 0, 1 or 3 with its output passed through, or 2 with the reason on stderr when
+    the verb gave no answer or its plugin cannot be found.
+
+  Raises:
+    SystemExit: On an argument error, with exit code 2, raised by the argument parser.
+  """
+
+  # Contract:
+  # A verb's answer MUST come back as the verb gave it: its own exit code 0, 1 or 3, with its stdout and stderr
+  # byte for byte. The `lazy-core.migrate` skill compares that code when it checks a step's `## Done when`.
+
+  # Contract:
+  # A call that gets no answer from the verb, its plugin not being found included, MUST exit 2 with the reason on
+  # stderr and nothing on stdout, NEVER with a code that reads as an answer; the `lazy-core.migrate` skill fails
+  # the step on it.
+
+  # the verb's command line
+  # waiver: argparse CLI signature and help strings, not domain keys
+  parser = argparse.ArgumentParser(prog = f"{_PROG} migrate-verb")
+  # waiver: argparse CLI signature and help strings, not domain keys
+  parser.add_argument("--repo", default = None, help = "Repository root (default: $LAZY_REPO_ROOT or cwd)")
+
+  # everything after the first separator belongs to the verb and is never read as an option of this command
+  split = argv.index(_SEPARATOR) if _SEPARATOR in argv else len(argv)
+  args = parser.parse_args(argv[:split])
+  command = argv[split + 1:]
+
+  # guard: a call without the separator, or without a plugin and a verb after it
+  if len(command) < 2:
+    # waiver: one-off argparse usage message
+    parser.error("name the plugin and its verb after --")
+
+  # a verb that gave no answer is reported in one line, whatever it printed itself
+  try:
+    proc = migration_steps.run_verb(command, plugin_locator.query_repo_root(args.repo), Path.home())
+  except (ValueError, plugin_locator.PluginNotFoundError) as error:
+    print(" ".join(str(error).split()), file = sys.stderr)
+    return _EXIT_FAILED
+
+  # an answer is the verb's own, its output included byte for byte
+  sys.stdout.buffer.write(proc.stdout)
+  sys.stdout.flush()
+  sys.stderr.buffer.write(proc.stderr)
+  sys.stderr.flush()
+  return proc.returncode
 
 
 def cmd_migrate_release(argv: list[str]) -> int:

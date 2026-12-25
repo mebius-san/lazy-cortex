@@ -152,6 +152,19 @@ class StructureWatch:
       return {}
     return section
 
+  def is_configured(self) -> bool:
+    """
+    Tell whether the repository describes a structure map.
+
+    Notes:
+      - The install seeds the section with exclusions and no depth profile in every repository, so the section alone
+        configures nothing.
+
+    Returns:
+      `True` when the structure section names at least one depth profile, `False` otherwise.
+    """
+    return bool(self.read_section().get(StructureProfiles.PROFILES_KEY))
+
   def read_excluded_globs(self) -> list[str]:
     """
     Return the globs of the paths the structure map does not describe.
@@ -259,6 +272,7 @@ class StructureProfiles:
       globs matches a tracked, non-excluded file anywhere under the directory; no match gives `unclassified`.
 
   Attributes:
+    PROFILES_KEY: Key of the structure section holding the depth profiles.
     skipped_names: Tracked names the last resolution left out because they are not valid UTF-8, each spelled
       with its odd bytes as backslash escapes; empty when nothing was left out or nothing has been resolved yet.
   """
@@ -272,7 +286,7 @@ class StructureProfiles:
   # profile matches is `unclassified`.
 
   # structure-section key of the depth profiles, and the keys of one profile
-  _PROFILES_KEY = "depth_profiles"
+  PROFILES_KEY = "depth_profiles"
   _PROFILE_PATHS_KEY = "paths"
   _PROFILE_DEPTH_KEY = "depth"
 
@@ -290,7 +304,7 @@ class StructureProfiles:
     self.skipped_names: list[str] = []
 
     # each well-formed profile as its depth and globs, in the settings' key order
-    configured = watch.read_section().get(self._PROFILES_KEY)
+    configured = watch.read_section().get(self.PROFILES_KEY)
     self._profiles: list[tuple[str, list[str]]] = [
       (
         str(profile[self._PROFILE_DEPTH_KEY]),

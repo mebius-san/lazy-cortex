@@ -7526,6 +7526,10 @@ def main() -> None:
   # get excludes from config, CLI args can extend the list
   config_excludes = list(config.get('exclude', []))
 
+  # an entry that starts with a slash covers that path of the project only, not every path containing its text
+  if '_project_root' in config:
+    config_excludes = py_sources.anchor_excludes(config_excludes, config['_project_root'], base_path)
+
   # raw (untrimmed) config excludes -- the single-file check below uses them only under
   # `--honor-excludes`, the hook's mode: an edit under a project exclude path stays a no-op
   # there, while a plain CLI call checks whatever file it names (same as directory mode).
@@ -7537,7 +7541,8 @@ def main() -> None:
   if target_rel != '.':
     target_parts = target_rel.rstrip('/').split('/')
     config_excludes = [ exclude for exclude in config_excludes
-                        if exclude not in target_parts ]
+                        if exclude not in target_parts
+                        and not (exclude.startswith('/') and f'{base_path}/'.startswith(exclude)) ]
 
   # CLI excludes extend the config list rather than replacing it
   if args.exclude:

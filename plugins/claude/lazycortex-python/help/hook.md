@@ -1,15 +1,15 @@
 ---
 chapter_type: block
 summary: "The PostToolUse hook that runs `pcf.py` on every `.py` edit and surfaces style violations inline in the next turn — zero install steps, zero config writes."
-last_regen: 2026-12-17
+last_regen: 2026-12-25
 no_diagram: true
 source_skills:
   - lazy-python.check-style
   - lazy-python.check-style.sh
   - hooks.json
   - pcf.py
-source_sha: 3d84b359ba7fbecfd95c4f96d1f7d4bc499ef7f3
-surface_sha: f210f541bd62cea57547d15e1ac297546524f035075e743f8e4a3c0083a548f0
+source_sha: a5adc623ddf1618075224da9a3af5f400e84447e
+surface_sha: 02c065ccdc6d5ad032dcb30beae3878d11955033aee93ed7d9aadeea0928aa0f
 ---
 # Inline style feedback on every Python edit
 
@@ -41,18 +41,18 @@ The violation format the hook surfaces is the same `file:line: note: [check] mes
 - **Guidelines are re-read on every run.** It loads the three canonical guidelines shipped with the plugin (coding, documenting, comments), then your project overlay in `docs/guidelines/python/` (`coding_guidelines.md` and `documenting_guidelines.md`) and the `## Style` section of your `CLAUDE.md`, if present. The overlay wins on conflict.
 - **A manual pass covers what the checkers cannot see.** Docstring quality, contract consistency between signatures and docstrings, guard-clause comments, method organization, naming, structural rules, the substance of `opt:` / `limit:` / `Decision:` marker clauses, and preservation of the special comment markers. A parked `Domain(unfiled):` block is not a violation; the skill routes it to `/lazy-wiki.knowledge-sweep`. A clean hook or a clean `chk-py` run does not replace this pass.
 - **Then the full gate.** It runs `chk-py all -q` per file (or per directory when more than three modified files share one), then across the whole project, applies minimal targeted fixes, and re-runs `chk-py all -q` plus `tst-py <module> -q` for each module the edits touched. The skill never runs `chk-py pch` (JetBrains IDE inspections); that check is only for you to run by hand.
-- **Tests are never edited silently.** If a fix would change a file under `tests/`, the skill stops and asks you, naming that file, whether to edit the test or keep it and fix the code instead.
+- **Tests are never weakened silently.** A fix under `tests/` that strengthens a test or leaves its behaviour identical is applied. A weakening is applied only on a ground the `lazy-python.failing-tests` rule names, and the report states that ground. A weakening with no such ground, or any change to what a test marked `DO NOT RELAX` or `INSTANT FAIL` asserts, makes the skill stop and ask you, naming the file, whether to edit the test or keep it and fix the code instead.
 - **Persistent violations are escalated.** If checks still fail after the fixes, the skill reports the remaining issues and asks how to proceed rather than looping.
 
 The run ends with one outcome line per step, so a skipped step is visible. The hook gives you the quick signal while you work; the skill is the deliberate review before you commit.
 
 ## Common adjustments
 
-**Silencing the hook for a directory.** Add the path to the `exclude` list under `[tool.pcf]` in `pyproject.toml`. `/lazy-python.install` Phase 3 seeds this section with `.venv`, `.claude`, `tests`, `~archive`, and `~sandbox`; extend it for any generated or third-party directories you do not want scanned.
+**Silencing the hook for a directory.** Add the path to the `exclude` list under `[tool.pcf]` in `pyproject.toml`. `/lazy-python.install` seeds this section with `.venv`, `.claude`, `tests`, `~archive`, `~sandbox`, `trials/`, and `/specs/` (the spec catalog, which holds documents and their attachments rather than your code); extend it for any generated or third-party directories you do not want scanned. An entry that starts with `/`, such as `/specs/`, covers only that path from the project root, so a `specs` directory deeper in the tree is still checked. If your project was set up before the catalog was excluded, run `/lazy-core.setup`: it adds the entry for the directory `spec.vault_root` names, or `specs` when none is named.
 
 **Waiving a specific violation inline.** Add `# waiver: <reason>` on the flagged line, the line above it, or the line below it (class-level waivers also cover an entire class body). `pcf.py` recognises the waiver and suppresses that finding. The waiver comment must carry a non-empty explanation — bare `# waiver:` is not accepted.
 
-**Disabling individual checks project-wide.** Set the relevant flag under `[tool.pcf]` in `pyproject.toml` — for example `check_assert = false` or `check_magic_literal = false`. `/lazy-python.install` Phase 3 seeds a `[tool.pcf]` section with defaults; edit the values there. No skill verb is needed; `pyproject.toml` is a plain project file, not a skill-managed config.
+**Disabling individual checks project-wide.** Set the relevant flag under `[tool.pcf]` in `pyproject.toml` — for example `check_assert = false` or `check_magic_literal = false`. `/lazy-python.install` seeds a `[tool.pcf]` section with defaults; edit the values there. No skill verb is needed; `pyproject.toml` is a plain project file, not a skill-managed config.
 
 **Per-directory relaxed rules.** Add entries to `[tool.pcf.overrides]` for subdirectories that need different limits, for example `"tools" = { check_magic_literal = false }`. The last matching path prefix wins.
 
@@ -64,5 +64,5 @@ The run ends with one outcome line per step, so a skipped step is visible. The h
 
 ## See also
 
-- [checkers](checkers.md) — the `chk-py` CLI aggregator that runs `pcf.py` (and four other checks) on demand
-- [install-and-audit](install-and-audit.md) — installs the plugin and enables the manifest-based hook registration
+- [checkers](checkers.md) — the `chk-py` CLI aggregator that runs `pcf.py` (and six other checks) on demand
+- [install-and-audit](install-and-audit.md) — installs the checker stack the hook reads its settings from, and audits it

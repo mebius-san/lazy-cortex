@@ -80,7 +80,7 @@ Outcome: `PASS` / `FAIL` (the plugin tree at `${CLAUDE_PLUGIN_ROOT}` is incomple
 
 ## Check 4: Wrappers deployed
 
-Verify `<consumer>/cli/cfg-py`, `<consumer>/cli/chk-py` and `<consumer>/cli/tst-py` exist, open with a shebang, and contain no unsubstituted `{{CHK_BIN_PATH}}` / `{{TST_BIN_PATH}}` placeholders, and that `<consumer>/cli/cortex/lazy_python_locator.py` — the locator the wrappers and the mypy shim find the plugin through — exists and equals the shipped `${CLAUDE_PLUGIN_ROOT}/bin/python_locator.py` byte for byte. Missing wrappers or a missing locator mean install Phase 2 never ran or predates the locator; a differing locator means the plugin updated since the last install or the copy was hand-edited; unsubstituted placeholders mean the install completed with a corrupted template.
+Verify `<consumer>/cli/cfg-py`, `<consumer>/cli/chk-py`, `<consumer>/cli/tst-py` and `<consumer>/cli/prf-py` exist, open with a shebang, and contain no unsubstituted `{{CHK_BIN_PATH}}` / `{{TST_BIN_PATH}}` placeholders, and that `<consumer>/cli/cortex/lazy_python_locator.py` — the locator the wrappers and the mypy shim find the plugin through — exists and equals the shipped `${CLAUDE_PLUGIN_ROOT}/bin/python_locator.py` byte for byte. Missing wrappers or a missing locator mean install Phase 2 never ran or predates the locator; a differing locator means the plugin updated since the last install or the copy was hand-edited; unsubstituted placeholders mean the install completed with a corrupted template.
 
 Run:
 
@@ -88,7 +88,7 @@ Run:
 Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/audit_checks.py" check4 ${CLAUDE_PROJECT_DIR})
 ```
 
-Outcome: `PASS` (all three wrappers deployed and substituted, the locator present and current) / `WARN` (one or more wrappers missing from `<consumer>/cli/`, or `cli/cortex/lazy_python_locator.py` missing or stale → re-run `/lazy-python.install` (idempotent; it overwrites the mirror artifacts)) / `FAIL` (a `{{CHK_BIN_PATH}}` / `{{TST_BIN_PATH}}` placeholder is still in the wrapper — the install was interrupted → re-run `/lazy-python.install` (idempotent; it overwrites the mirror artifacts)).
+Outcome: `PASS` (all four wrappers deployed and substituted, the locator present and current) / `WARN` (one or more wrappers missing from `<consumer>/cli/`, or `cli/cortex/lazy_python_locator.py` missing or stale → re-run `/lazy-python.install` (idempotent; it overwrites the mirror artifacts)) / `FAIL` (a `{{CHK_BIN_PATH}}` / `{{TST_BIN_PATH}}` placeholder is still in the wrapper — the install was interrupted → re-run `/lazy-python.install` (idempotent; it overwrites the mirror artifacts)).
 
 ## Check 5: Pyproject checker sections
 
@@ -272,7 +272,7 @@ Outcome: `PASS` (every seeded key present) / `WARN` (no `pyproject.toml`, a chec
 
 ## Check 22: Per-user command wrappers
 
-Observe whether `~/.local/bin/cfg-py`, `chk-py` and `tst-py` — the wrappers install Step 2b deploys — are present, equal the shipped ones and are executable. They sit outside the repository and belong to one user, and the repository's own `cli/` wrappers work without them, so this check never reports above `INFO`.
+Observe whether `~/.local/bin/cfg-py`, `chk-py`, `tst-py` and `prf-py` — the wrappers install Step 2b deploys — are present, equal the shipped ones and are executable. They sit outside the repository and belong to one user, and the repository's own `cli/` wrappers work without them, so this check never reports above `INFO`.
 
 Run:
 
@@ -280,7 +280,7 @@ Run:
 Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/audit_checks.py" check22 ${CLAUDE_PROJECT_DIR})
 ```
 
-Outcome: `PASS` (all three current and executable) / `INFO` (one is missing, differs from the shipped wrapper or is not executable — no action needed; `/lazy-python.install` deploys them).
+Outcome: `PASS` (all four current and executable) / `INFO` (one is missing, differs from the shipped wrapper or is not executable — no action needed; `/lazy-python.install` deploys them).
 
 ## Check 23: Venv bytecode prefix file
 

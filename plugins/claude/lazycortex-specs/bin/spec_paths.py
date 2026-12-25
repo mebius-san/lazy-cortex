@@ -35,6 +35,7 @@ _SETTINGS_REL = Path(".claude") / "lazy.settings.json"
 _STATE_DIR = ".state"
 _SPEC_SECTION = "spec"
 _VAULT_ROOT_KEY = "vault_root"
+_REQUEST_INCOMING_KEY = "request_incoming_dir"
 _PARENT_SEGMENT = ".."
 # One-off operator message -- names the setting, the refused value, why, and the one way out
 _VAULT_ROOT_REFUSAL = (
@@ -232,6 +233,54 @@ def require_valid_settings(settings_root: Path) -> None:
     read_settings(path)
 
 
+def _spec_text(settings_root: Path, key: str) -> str | None:
+  """
+  Read one text value of the `spec` settings section.
+
+  Args:
+    settings_root: Dir holding `.claude/lazy.settings.json`.
+    key: The value's key in the section.
+
+  Returns:
+    The configured text; None when the settings file is absent or the value is unset, empty, or not a string.
+
+  Raises:
+    VaultRootError: When the settings file exists but cannot be read as a JSON object; the message names the file.
+  """
+  path = settings_root / _SETTINGS_REL
+
+  # guard: no settings file configures nothing
+  if not path.is_file():
+    return None
+
+  # settings that exist but cannot be read as a JSON object name no place at all: the lookup is refused, never
+  # answered with a default, so nothing acts on a tree the operator may not have configured
+  try:
+    spec = read_settings(path).get(_SPEC_SECTION)
+  except SettingsError as error:
+    raise VaultRootError(_SETTINGS_REFUSAL.format(error = error)) from error
+
+  # only a non-empty string of a well-formed section counts as configured
+  value = spec.get(key) if isinstance(spec, dict) else None
+  return value if isinstance(value, str) and value else None
+
+
+def request_incoming_value(settings_root: Path) -> str | None:
+  """
+  Read the configured place of the incoming folder for requests, as the operator wrote it.
+
+  Args:
+    settings_root: Dir holding `.claude/lazy.settings.json`.
+
+  Returns:
+    The `spec.request_incoming_dir` value; None when it is unset, empty, or not a string.
+
+  Raises:
+    VaultRootError: When the settings file exists but cannot be read as a JSON object; the message names the file.
+  """
+  return _spec_text(settings_root, _REQUEST_INCOMING_KEY)
+
+
 def _vault_root_value(settings_root: Path) -> str:
   """
   Read `spec.vault_root` from settings, defaulting to `specs`.
@@ -263,28 +312,11 @@ def _vault_root_value(settings_root: Path) -> str:
   # not valid JSON, or not an object) is refused the same way, with the file named, never replaced by the
   # default. Only an absent settings file or an unset, empty, or non-string value falls back to `specs`.
 
-  path = settings_root / _SETTINGS_REL
-
-  # guard: no settings file — use the default root
-  if not path.is_file():
-    return DEFAULT_VAULT_ROOT
-
-  # settings that exist but cannot be read as a JSON object name no root at all: the lookup is refused, never
-  # answered with the default root, so nothing acts on a tree the operator may not have configured
-  try:
-    spec = read_settings(path).get(_SPEC_SECTION)
-  except SettingsError as error:
-    raise VaultRootError(_SETTINGS_REFUSAL.format(error = error)) from error
-
-  # guard: missing/malformed spec section — default
-  if not isinstance(spec, dict):
-    return DEFAULT_VAULT_ROOT
-
   # the configured segment, when the section names one
-  value = spec.get(_VAULT_ROOT_KEY)
+  value = _spec_text(settings_root, _VAULT_ROOT_KEY)
 
   # guard: only a non-empty string overrides the default
-  if not isinstance(value, str) or not value:
+  if value is None:
     return DEFAULT_VAULT_ROOT
 
   # Domain(spec.config):

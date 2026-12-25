@@ -116,6 +116,7 @@ ARTIFACTS = (
   "bin/data_project_file.py",
   "bin/data_atomic_write.py",
   "bin/data_test_exclude.py",
+  "bin/data_spec_catalog.py",
   "templates/chk-wrapper.sh",
   "templates/chk-home-wrapper.sh",
   "templates/yamllint.yaml",

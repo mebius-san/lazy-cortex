@@ -101,7 +101,7 @@ _NEWLINE = "\n"
 # Directory entry whose presence marks a git checkout.
 _GIT_DIR = ".git"
 
-# Frontmatter key carrying the generation-time content hash of a group doc.
+# Frontmatter key carrying the generation mark of a generated doc.
 FM_DOMAIN_HASH = "domain_hash"
 
 # Frontmatter keys naming the group a generated doc belongs to, and — on a block doc only — the
@@ -232,7 +232,15 @@ _COMMENT_MARKS_RE = re.compile(r"^[#\s]*")
 # backticked `path:symbol`, or a bare `path` for a symbol-less contract.
 _ANCHOR_RE = re.compile(r"\(`([^`:]+)(?::([^`]+))?`\)\s*$")
 
-# The `domain_hash:` line of a generated doc's frontmatter, rewritten in place by `restamp`.
+# The anchor of a discrepancy bullet, naming one place in the code or several, and each place's file inside it.
+_CITED_ANCHOR_RE = re.compile(r"\((`[^`]+`(?:\s*[,;]\s*`[^`]+`)*)\)")
+_CITED_PATH_RE   = re.compile(r"`([^`:]+)(?::[^`]*)?`")
+
+# What stands in a stored `domain_hash` between the digest of the knowledge a doc was written from and the digest
+# of the files its discrepancies name.
+_MARK_SEP = "-"
+
+# The `domain_hash:` line of a generated doc's frontmatter, rewritten in place when a doc is stamped.
 _DOMAIN_HASH_LINE_RE = re.compile(rf"^{FM_DOMAIN_HASH}:")
 
 # The frontmatter fence line.
@@ -1350,6 +1358,19 @@ class _Survey:
   hidden: dict[str, list[str] | None]
   reasons: dict[str, str]
 
+  def compute_held_groups(self) -> set[str]:
+    """
+    Compute the listed groups held back because blocks of theirs sit in a code file the scan could not read.
+
+    Returns:
+      Keys of the held groups, those with no readable block at all included; every listed group when nothing
+      can be known about some file; empty when all code was read.
+    """
+    # a file nothing can be known about may hold blocks of any group
+    if any(groups is None for groups in self.hidden.values()):
+      return set(self.dictionary)
+    return { name for groups in self.hidden.values() for name in groups or [] if name in self.dictionary }
+
 
 # ────────────────────────────────────────────────────────────────────────────
 class DomainLayout:
@@ -1901,7 +1922,7 @@ class DomainLanding:
   The one route a domain-spec writer's document takes into the repository.
 
   Places a returned document at the path its dispatch named — a block doc or a folder note —
-  stamped with the digest the dispatch carries for that path, the configured explainer line
+  stamped with the generation mark built on the dispatched digest, the configured explainer line
   under the title heading, and the discrepancy and unfinished tags that follow the document's own
   `## Discrepancies` and `## Unfinished` sections. The bullet of a contract citation the dispatch
   attributed nothing to is removed from the document before it lands. It never refreshes the index
@@ -1910,9 +1931,10 @@ class DomainLanding:
   Guarantees:
     - Writes only a doc inside a group folder of the configured output tree, never the
       index, and never an empty document; a refused landing writes nothing.
-    - The landed doc's `domain_hash` is always the payload's digest for that path, never the
-      writer's value, and the explainer line under the title heading is always the configured
-      one for the doc's kind.
+    - The landed doc's `domain_hash` is never the writer's value: a folder note carries the payload's digest
+      for its path, and a block doc carries the mark `DomainPlanner.compute_doc_mark` gives that digest and
+      the landed text.
+    - The explainer line under the title heading is always the configured one for the doc's kind.
     - The landed doc carries the `domains/discrepancy` tag exactly when its body has a
       `## Discrepancies` section, and the `domains/unfinished` tag exactly when its body has an
       `## Unfinished` section; every other tag is kept as the writer returned it.
@@ -1931,9 +1953,10 @@ class DomainLanding:
   # refused landing writes nothing at all.
 
   # Contract:
-  # A landed doc always carries, as its `domain_hash`, the digest the writer payload names for
-  # that path — never a value the writer put in the document — and always carries, directly
-  # under its title heading, the configured explainer line for the doc's kind.
+  # A landed doc's `domain_hash` is NEVER the value the writer put in the document: a folder note carries
+  # the digest the writer payload names for its path, and a block doc carries the mark that
+  # `DomainPlanner.compute_doc_mark` gives that digest and the text that lands. A landed doc always
+  # carries, directly under its title heading, the configured explainer line for the doc's kind.
 
   # Contract:
   # A landed doc carries the `domains/discrepancy` tag exactly when its body has a
@@ -1963,7 +1986,8 @@ class DomainLanding:
     A discrepancy bullet that quotes no claim, or quotes a claim the document's current domain comment
     does not make, is removed before the `domains/discrepancy` tag is decided. Only a path the payload
     has a `docs` entry for is judged this way, so a folder note lands with its discrepancies untouched.
-    The digest and the explainer line are stamped over whatever the writer put in their place.
+    The generation mark and the explainer line are stamped over whatever the writer put in their place.
+    A block doc's mark also covers the files its landed discrepancies name.
 
     Guarantees:
       - A landed doc never carries a discrepancy bullet whose quoted claim its current domain comment does
@@ -1993,18 +2017,20 @@ class DomainLanding:
 
     # Domain(wiki.domains):
     # # A returned domain document is stamped, not trusted
-    # A generated document is judged stale by comparing the content digest stored in its frontmatter
-    # with the digest of the code knowledge it describes as it stands now. The digest is computed
-    # by the engine when it plans the document and travels with the writer's assignment, so the
-    # value that lands is always the engine's own, never one the writer wrote. The writer is a
-    # language model: a digest it copies or recomputes wrongly would make the document look out of
-    # date forever, and it would be regenerated on every pass. The short fixed line under the
-    # title that tells a reader what kind of document this is (a block document or a group's folder
-    # note) is likewise fixed wording in the configured language, so it is stamped rather than
-    # authored, and whatever the writer put in its place is replaced. A return that cannot carry
+    # A generated document is judged stale by comparing the generation mark stored in its frontmatter
+    # with the mark that its text and the code give it now. The mark starts with the digest of the code
+    # knowledge the document describes, which the engine computes when it plans the document and which
+    # travels with the writer's assignment. A block document whose discrepancies name files carries a
+    # second digest, of those files, which the engine computes as the document lands, from the
+    # discrepancies that actually landed. The mark is therefore always the engine's own, never one the
+    # writer wrote. The writer is a language model: a digest it copies or recomputes wrongly would
+    # make the document look out of date forever, and it would be regenerated on every pass. The short
+    # fixed line under the title that tells a reader what kind of document this is (a block document or
+    # a group's folder note) is likewise fixed wording in the configured language, so it is stamped
+    # rather than authored, and whatever the writer put in its place is replaced. A return that cannot carry
     # the stamps is refused whole and nothing is written: one with no digest field in its leading
-    # frontmatter, one with no title to put the line under, or one for a path whose assignment
-    # named no digest. The group then stays stale until its next generation.
+    # frontmatter, one with no title to put the line under, or one for a path whose assignment named no
+    # digest. The document on disk then stays as it was, with the mark it had.
 
     # refuse a return that cannot land or be stamped before anything is written
     rel = self.validate_doc(doc_rel, body, payload = payload)
@@ -2014,9 +2040,13 @@ class DomainLanding:
     if (blocks := self._find_doc_blocks(payload, rel)) is not None:
       body = self.strip_stale_discrepancies(body, blocks)
 
-    # the stamps: the payload's digest and the configured explainer line replace the writer's own
-    stamped = DomainPlanner.stamp_hash(body, self._read_digest(payload, doc_rel))
-    stamped = self._stamp_explainer(stamped, rel)
+    # the stamps: the payload's digest, joined on a block doc by the files its landed discrepancies name, and the
+    # configured explainer line replace the writer's own
+    # limit: a named file edited while the writer worked is taken as read; the weekly full pass rewrites the doc
+    digest = self._read_digest(payload, doc_rel)
+    if blocks is not None:
+      digest = DomainPlanner.compute_doc_mark(self._cfg, digest, body)
+    stamped = self._stamp_explainer(DomainPlanner.stamp_hash(body, digest), rel)
     stamped = DomainPlanner.stamp_unfinished_tag(DomainPlanner.stamp_discrepancy_tag(stamped))
 
     # the whole document replaces whatever the previous generation left
@@ -2049,7 +2079,7 @@ class DomainLanding:
     # whether it may be placed at all. It lands only inside a group's own folder in the generated tree:
     # the index is the engine's, and any path reaching outside the tree — directly or through a parent
     # hop — names something the generated tree does not own. An empty return is no document,
-    # so nothing is landed and the group stays stale until its next generation.
+    # so nothing is landed and the document on disk stays as it was.
 
     # the resolved target with every `.` segment, parent hop, or absolute form collapsed, and its
     # normalised repo-relative spelling — the one every check below judges
@@ -2369,6 +2399,14 @@ class DomainLanding:
 
 
 # ────────────────────────────────────────────────────────────────────────────
+class DomainForceError(Exception):
+  """
+  A forced target that names no document and no group with blocks in the code, or that belongs to another group
+  than the one the plan was asked for.
+  """
+
+
+# ────────────────────────────────────────────────────────────────────────────
 class DomainPlanner:
   """
   Full-detect planner over the repo's `Domain(…)` blocks and generated docs.
@@ -2425,12 +2463,12 @@ class DomainPlanner:
     Guarantees:
       - The hash covers the text of the group's blocks, the symbol and text of each
         attributed contract, and the code that owns each of them. Edits to code outside
-        those owners never change it. In a file that parses as Python, reformatting,
+        those owners never change it. In a file its language plugin can parse, reformatting,
         comments outside the blocks, docstrings and line positions of the owning code
         never change it, with one exception: a note of unfinished code standing in the
         code a block describes changes it when added, removed or reworded, though never
         by its line position, and a block with no such note keeps the digest it had
-        before. A file that does not parse as Python is compared whole.
+        before. A file the plugin cannot parse is compared whole.
       - Moving a contract's file without touching its text or its enclosing symbol
         never changes the hash; moving it to another symbol does.
 
@@ -2446,12 +2484,12 @@ class DomainPlanner:
     # Contract:
     # The digest covers the text of the group's blocks, the symbol and text of each
     # attributed contract, and the code that owns each of those blocks and contracts.
-    # Edits to code outside those owners never change it. In a file that parses as
-    # Python, reformatting, comments outside the blocks, docstrings and line positions
+    # Edits to code outside those owners never change it. In a file its language
+    # plugin can parse, reformatting, comments outside the blocks, docstrings and line positions
     # of the owning code never change it, with one exception: a note of unfinished code
     # standing in the code a block describes changes it when added, removed or reworded,
     # though never by its line position, and a block with no such note keeps the digest
-    # it had before. A file that does not parse as Python is compared whole.
+    # it had before. A file the plugin cannot parse is compared whole.
 
     # Contract:
     # A contract's file path is NEVER part of the digest: moving the file that
@@ -2460,8 +2498,9 @@ class DomainPlanner:
 
     # Domain(wiki.domains):
     # # What counts as a change to a group's knowledge
-    # A group's published document is rebuilt only when the knowledge behind it actually moved. The
-    # measure is a digest over two things: the group's own prose, and the code that prose is about.
+    # A group's knowledge counts as changed only when what stands behind its published documents
+    # actually moved. The measure is a digest over two things: the group's own prose, and the code that
+    # prose is about.
     # The prose is every block of the group in file-and-line order, followed by each guarantee
     # attributed to the group together with the symbol it is anchored to. The code is the code owning
     # each block and each attributed guarantee, so a document goes stale when the described code is
@@ -2474,8 +2513,11 @@ class DomainPlanner:
     # removed or reworded, though never by its line position, and a block with no such note is measured
     # exactly as before. A file that cannot be read as code is
     # compared whole. Moving a guarantee to another symbol does change the digest, because the
-    # guarantee then governs a different piece of code. The digest of the last generation is kept
-    # inside the document itself, so deciding what is stale needs no record outside the checkout.
+    # guarantee then governs a different piece of code.
+    # This digest is the knowledge part of the generation mark a document keeps. The mark of a block
+    # document whose discrepancies name files also covers the whole text of those files, where comments,
+    # docstrings and formatting do count. The mark of the last generation is kept inside the document
+    # itself, so deciding what is stale needs no record outside the checkout.
 
     # each block's text followed by the digest of the code that owns it — the whole digest input when no
     # contract is attributed
@@ -2518,7 +2560,236 @@ class DomainPlanner:
     notes = sorted(marker[BLOCK_TEXT] for marker in block.get(BLOCK_MARKERS) or [])
     return joined + "".join(f"\x02{note}" for note in notes)
 
-  def plan(self, group: str | None = None) -> dict:
+  @staticmethod
+  def list_cited_files(text: str) -> list[str]:
+    """
+    List the files the anchors of a doc's `## Discrepancies` section name.
+
+    Args:
+      text: Full text of the generated doc.
+
+    Returns:
+      Distinct normalised POSIX paths in sorted order; empty when the doc has no such section or no anchor in it.
+    """
+    lines = text.splitlines()
+    start = next((idx for idx, line in enumerate(lines) if line.rstrip() == DISCREPANCIES_HEADING), None)
+
+    # guard: a document without the section names no file
+    if start is None:
+      return []
+
+    # the section is read as one text, so an anchor that wraps onto a continuation line is still whole
+    end = next((idx for idx in range(start + 1, len(lines)) if _HEADING_RE.match(lines[idx])), len(lines))
+    section = "\n".join(lines[start + 1:end])
+    return sorted({
+      posixpath.normpath(path.strip())
+      for anchor in _CITED_ANCHOR_RE.findall(section)
+      for path in _CITED_PATH_RE.findall(anchor)
+    })
+
+  @staticmethod
+  def compute_doc_mark(cfg: DomainConfig, digest: str, text: str) -> str:
+    """
+    Compute the generation mark at which a block doc of this text counts as current.
+
+    Guarantees:
+      - The mark begins with the given digest, and is that digest alone exactly when the discrepancies name no
+        file.
+      - Any edit to the content of a named file, comments and docstrings included, changes the mark; its
+        line-ending style does not.
+      - A named path that cannot be read never raises; its content, like that of a path outside the repo or in
+        the generated tree, never counts.
+
+    Notes:
+      - Reads the files the doc's discrepancies name from disk.
+
+    Args:
+      cfg: The repo's domain configuration.
+      digest: Digest of the blocks and contracts the doc describes.
+      text: Full text of the doc.
+
+    Returns:
+      `digest` itself when the doc's discrepancies name no file; otherwise `digest` joined with a digest of the
+      content of every file they name.
+    """
+
+    # Contract:
+    # The mark begins with `digest`, and is `digest` alone exactly when the discrepancies name no file.
+    # Otherwise any edit to the content of a named file, comments and docstrings included, changes the mark,
+    # while its line-ending style does not. A named path that cannot be read never raises; its content, like
+    # that of a path outside the repo or in the generated tree, never counts, so a doc that names a generated
+    # doc still settles.
+
+    # every named file with its content, or with nothing for one that cannot be read
+    cited = [
+      f"{rel}\x00{DomainPlanner._digest_cited_file(cfg, rel)}" for rel in DomainPlanner.list_cited_files(text)
+    ]
+
+    # guard: no named file — the knowledge digest is the whole mark
+    if not cited:
+      return digest
+    return f"{digest}{_MARK_SEP}{hashlib.sha256(_NEWLINE.join(cited).encode(_ENCODING)).hexdigest()}"
+
+  @staticmethod
+  def _digest_cited_file(cfg: DomainConfig, rel: str) -> str:
+    """
+    Compute the digest of one file a discrepancy names.
+
+    Notes:
+      - Reads the named file from disk.
+
+    Args:
+      cfg: The repo's domain configuration.
+      rel: Path of the file as the anchor names it.
+
+    Returns:
+      Hex digest of the file's content with line endings unified; empty for a path that is not a readable file of
+      the repo or lies in the generated tree.
+    """
+    # an anchor is a language model's text: it may name anything, and a path no file system accepts is no file
+    try:
+      path = (cfg.repo / rel).resolve()
+
+      # guard: only the repo's own sources count; a doc naming a generated doc would never settle
+      if not path.is_relative_to(cfg.repo) or path.is_relative_to((cfg.repo / cfg.output).resolve()):
+        return ""
+      return hashlib.sha256(path.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
+    except ( OSError, ValueError ):
+      return ""
+
+  def _is_doc_current(self, doc_rel: str, digest: str) -> bool:
+    """
+    Tell whether a block doc on disk still carries the generation mark its text and the code give it now.
+
+    Notes:
+      - Reads the doc and possibly the files its discrepancies name from disk.
+
+    Args:
+      doc_rel: Repo-relative path of the block doc.
+      digest: Current digest of the doc's blocks and contracts.
+
+    Returns:
+      True when the stored mark matches; False otherwise, a missing doc or one without a mark included.
+    """
+    doc_abs = self.cfg.repo / doc_rel
+    stored = self.read_stored_hash(doc_abs)
+
+    # guard: another digest settles it without reading the files the doc names
+    if stored is None or stored.partition(_MARK_SEP)[0] != digest:
+      return False
+    return stored == self.compute_doc_mark(self.cfg, digest, _read_doc_text(doc_abs) or "")
+
+  def _carry_mark(self, before: str, after: str) -> str:
+    """
+    Keep a mechanically edited doc as current as it was before the edit.
+
+    Notes:
+      - Reads the files the doc's discrepancies name from disk and writes nothing.
+
+    Args:
+      before: The doc text before the edit.
+      after: The doc text after the edit.
+
+    Returns:
+      `after`, with its mark brought in line with the files its discrepancies name now; `after` itself when the
+      mark did not match the files the doc named before the edit, or needs no change.
+    """
+    stored = str(self.parse_frontmatter(before).get(FM_DOMAIN_HASH) or "")
+    digest = stored.partition(_MARK_SEP)[0]
+    mark = self.compute_doc_mark(self.cfg, digest, after)
+
+    # a mark that no longer matched the named files is left as it stands, and so is one that needs no change
+    if mark == stored or stored != self.compute_doc_mark(self.cfg, digest, before):
+      return after
+    return self.stamp_hash(after, mark)
+
+  def find_cited_files(self) -> set[str]:
+    """
+    Collect every file the discrepancies of the generated docs name.
+
+    Guarantees:
+      - Every file that any doc under the output tree names in its discrepancies is listed, as a normalised
+        POSIX path, so a changed path can be matched against the result as it stands.
+
+    Notes:
+      - Reads every generated doc under the output tree from disk.
+
+    Returns:
+      Repo-relative POSIX paths as the anchors name them, normalised; empty when there is no output tree.
+    """
+
+    # Contract:
+    # Every file any doc under the output tree names in its discrepancies is listed, as a normalised POSIX
+    # path, so a caller may dismiss a changed repo-relative path outside the result as one no doc names.
+
+    # gather the named files over every generated doc
+    return {
+      rel
+      for base, _dirs, files in os.walk(str(self.cfg.repo / self.cfg.output))
+      for fname in files
+      if fname.endswith(_MD_EXT)
+      for rel in self.list_cited_files(_read_doc_text(Path(base) / fname) or "")
+    }
+
+  def _find_forced_docs(self,
+                        survey: _Survey,
+                        force: str | None,
+                        *,
+                        is_force_all: bool) -> tuple[set[str], str | None]:
+    """
+    Resolve a forced run's target to the docs it rewrites.
+
+    Args:
+      survey: The scanned code and dictionary, folded into documents.
+      force: Doc path or group key to force; `None` for no single target.
+      is_force_all: Whether every doc of the tree is forced.
+
+    Returns:
+      Repo-relative paths of the forced docs and folder notes, and the group a single target belongs to (`None`
+      without a single target).
+
+    Raises:
+      DomainForceError: When the target names no document and no group with blocks in the code.
+    """
+    # every group's own paths: its folder note first, then its block docs; a held group may have no readable
+    # block, and is a valid target all the same
+    held = survey.compute_held_groups()
+    paths = {
+      key: [ survey.layout.folder_note_rel(key), *( doc[GROUP_DOC] for doc in survey.folded.get(key) or [] ) ]
+      for key in sorted({ *survey.folded, *held })
+    }
+
+    # the whole tree, or nothing forced at all
+    if force is None:
+      return ({ rel for rels in paths.values() for rel in rels } if is_force_all else set()), None
+
+    # a group key forces everything the group holds
+    if force in paths:
+      return set(paths[force]), force
+
+    # anything else is a path, taken relative to the repo root in whatever spelling it came
+    target = Path(force)
+    rel = posixpath.normpath(target.as_posix())
+    if target.is_absolute() and target.resolve().is_relative_to(self.cfg.repo):
+      rel = target.resolve().relative_to(self.cfg.repo).as_posix()
+    owner = next((key for key, rels in paths.items() if rel in rels), None)
+
+    # a doc whose block sits in the unreadable file is known only by its place in its held group's folder
+    ref = survey.layout.classify(rel)
+    if owner is None and ref is not None and ref.group in held and (self.cfg.repo / rel).is_file():
+      owner = ref.group
+
+    # guard: nothing in the tree answers to the target
+    if owner is None:
+      raise DomainForceError(f"{force!r} names no document or group with blocks in the code")
+    return { rel }, owner
+
+  def plan(self,
+           group: str | None = None,
+           *,
+           force: str | None = None,
+           is_force_all: bool = False,
+           is_full: bool = False) -> dict:
     """
     Compute the full domain-spec plan for the repo, or for one group of it.
 
@@ -2526,7 +2797,16 @@ class DomainPlanner:
       - The returned plan is JSON-serialisable as it stands.
       - A group filter narrows only the work lists (changed groups, anchor and link fixes,
         contract and discrepancy drops, orphans); the catalog, the unknown and untitled reports, and
-        the index state always cover the whole tree.
+        the index state always cover the whole tree. A forced target given without a group narrows them
+        the same way, to the group it belongs to.
+      - A block doc counts as current only while its stored `domain_hash` equals what `compute_doc_mark` gives
+        the present digest of its blocks and contracts and the doc's text; a folder note, only while it equals
+        the bare group digest. A full pass also lists a current doc that still lists a live discrepancy.
+      - Forcing changes only what is listed: a forced doc is listed even when current, a held-back group stays
+        held back, and planning writes no stored `domain_hash`.
+      - A forced target that names no doc and no group with blocks in the code, or that belongs to another group
+        than the one given, raises `DomainForceError` instead of yielding a plan. A held-back group counts as
+        one with blocks, so forcing it is accepted and reported as held.
       - While the scan met a code file it could not read, no doc is reported for removal over blocks the scan did
         not find, no link is reported as dead (`link_fixes` is empty) because the docs of that file's blocks are
         missing from what the scan accounts for, and the unreadable file is named on stderr.
@@ -2540,6 +2820,10 @@ class DomainPlanner:
 
     Args:
       group: Group key to restrict the work lists to; `None` plans every group.
+      force: Doc path or group key to rewrite even when current; without `group` it also restricts the work lists
+        to the group it belongs to, and with `group` it must belong to that group.
+      is_force_all: Whether every doc and folder note is rewritten even when current.
+      is_full: Whether a current doc that still lists a discrepancy is rewritten too.
 
     Returns:
       Plan dict with `changed_groups` (each: group, hash, gloss, files,
@@ -2554,7 +2838,8 @@ class DomainPlanner:
       doc citing a guarantee no attributed contract accounts for; such a citation never makes a doc
       stale), `discrepancy_drops` (`{doc, line}` per `## Discrepancies` bullet of an existing current
       block doc whose quoted claim its current comment does not make, or that quotes none; never a folder
-      note or a doc to be rewritten), `orphaned_docs` with `orphan_reasons`, `unlisted_docs`
+      note, and a doc to be rewritten only when `is_full` rewrites it over the discrepancies that survive
+      those drops), `orphaned_docs` with `orphan_reasons`, `unlisted_docs`
       (the orphans whose group left the dictionary), `unknown_groups`,
       `untitled_blocks`, `catalog` (`blocks` and `groups` of the whole tree),
       `index_path`, `index_needs_update`, `language`, `dictionary`, and `output`.
@@ -2566,6 +2851,8 @@ class DomainPlanner:
     Raises:
       DomainDictionaryError: When the group dictionary is absent, cannot be read, or is not valid UTF-8.
       DomainScanError: When git cannot list the tracked code files of the checkout.
+      DomainForceError: When `force` names no document and no group with blocks in the code, or belongs to a group
+        other than `group`.
     """
 
     # Contract:
@@ -2574,10 +2861,35 @@ class DomainPlanner:
 
     # Contract:
     # A group filter narrows ONLY the work lists — changed groups, anchor and link fixes,
-    # contract drops, orphans; the catalog, the unknown and untitled reports and the index
-    # state stay whole.
+    # contract and discrepancy drops, orphans; the catalog, the unknown and untitled reports and the index
+    # state stay whole. A `force` target given without `group` narrows them the same way, to the group it
+    # belongs to.
+
+    # Contract:
+    # A block doc counts as current only while its stored `domain_hash` equals what `compute_doc_mark`
+    # gives the present digest of its blocks and contracts and the doc's own text; a folder note, only
+    # while it equals the bare group digest. With `is_full`, a current doc that still lists a discrepancy
+    # quoting a claim its comment makes is listed stale as well.
+
+    # Contract:
+    # `force` and `is_force_all` change only what is listed: a forced doc is listed even when current, a
+    # group held back stays held back, and planning writes no stored `domain_hash`.
+
+    # Contract:
+    # A `force` target that names no doc and no group with blocks in the code, or that belongs to another
+    # group than the explicit `group`, raises `DomainForceError` instead of yielding a plan, so neither a
+    # mistyped target nor a mismatched pair is ever read as nothing to do.
+    # A held-back group counts as one with blocks, so forcing it is accepted and reported as held.
 
     survey = self._read_survey()
+
+    # the docs a forced run rewrites whatever their mark says; a single target narrows the run to its group
+    forced, owner = self._find_forced_docs(survey, force, is_force_all = is_force_all)
+
+    # guard: a target outside the named group would be dropped from the work lists without a word
+    if owner is not None and group is not None and owner != group:
+      raise DomainForceError(f"{force!r} belongs to group {owner!r}, not to {group!r}")
+    group = group if group is not None else owner
 
     # tag-canon inputs shared by every changed entry: the vault's axis vocabulary and the
     # advisory dictionary path, resolved once rather than per group
@@ -2589,22 +2901,33 @@ class DomainPlanner:
     # # When a stale anchor is repaired instead of rewritten
     # A published document names, beside each guarantee, the place in the code the guarantee governs.
     # When the file carrying that place moves, the knowledge is unchanged and the document stays current,
-    # but the place it names no longer exists. When some attributed guarantee accounts for the anchor, it
-    # is repaired mechanically: the anchor is matched by its symbol against the guarantees whose file the
-    # document does not yet name, and when exactly one destination file fits, the anchor is rewritten to
-    # it. When the destination is ambiguous — two candidate files carry the same symbol, or two
-    # symbol-less guarantees moved apart — no guess is made; the document is rebuilt in full instead, as
-    # if the knowledge had changed. A citation that no attributed guarantee accounts for is dropped
-    # rather than repaired.
+    # unless its discrepancies name that file, which puts it out of date. The place it names no longer
+    # exists. When some attributed guarantee accounts for the anchor of a current document, it is
+    # repaired mechanically, and the repair makes no document current or stale that was not so before.
+    # The anchor is matched by its symbol against the guarantees whose file the document does not yet
+    # name, and when exactly one destination file fits, the anchor is rewritten to it. When the
+    # destination is ambiguous — two candidate files carry the same symbol, or two symbol-less guarantees
+    # moved apart — no guess is made; the document is rebuilt in full instead, as if the knowledge had
+    # changed. A citation that no attributed guarantee accounts for is dropped rather than repaired.
 
     # Domain(wiki.domains):
     # # What makes a document stale
-    # Every block document carries the digest of the blocks it was written from and of the guarantees
-    # attributed to them; a document whose stored digest differs from the code, or which does not exist,
-    # is rewritten. A current document whose printed anchor moved somewhere no symbol match can follow is
-    # rewritten too. The folder note carries the digest of the whole group, so any change to any block of
-    # the group — a block added, edited or removed — rewrites the folder note, while the documents of the
-    # blocks that did not change are left as they are.
+    # Every block document carries a generation mark: the digest of the blocks it was written from and of
+    # the guarantees attributed to them. A document that lists discrepancies also marks the whole text of
+    # every file those discrepancies name, so a change anywhere in such a file puts it out of date: the
+    # correction that settles a discrepancy often lands outside the code that owns the block. A name that
+    # points at a generated document counts as having no content, or the mark would never settle. A
+    # document whose stored mark differs, or which does not exist, is rewritten. A current document whose
+    # printed anchor moved somewhere no symbol match can follow is rewritten too.
+    # A current document is also rewritten in two further cases. A full pass, such as the weekly one,
+    # rewrites every document that still lists a discrepancy after the dead ones are dropped, because a
+    # discrepancy may rest on code that no anchor names. The operator may also force one document, one
+    # group or the whole tree to be rewritten. Forcing itself writes no mark: a forced document gets its
+    # new mark when its new text lands.
+    # The folder note carries the digest of the whole group alone, whatever files any discrepancy names,
+    # so any change to any block of the group — a block added, edited or removed — rewrites the folder
+    # note, while a block document whose own knowledge did not change is not rewritten for it. The folder
+    # note is also rewritten along with any document of its group.
     # A code file that cannot be read cannot tell what knowledge it holds, so a group known to have blocks
     # in it is held back whole: none of its documents is rewritten or repaired and its folder note is not
     # regenerated, because regenerating from the readable files alone would silently drop the knowledge in
@@ -2619,30 +2942,28 @@ class DomainPlanner:
     fixes: list[dict] = []
     drops: list[dict] = []
     stale_claims: list[dict] = []
-    held: list[str] = []
 
-    # a group with blocks in a code file the scan could not read is known only in part: nothing is planned for
-    # it until the file reads again. A file that could not even be opened may hold blocks of any group
-    is_any_hidden = any(groups is None for groups in survey.hidden.values())
-    hidden = { name for groups in survey.hidden.values() for name in groups or [] }
+    # a group with blocks in a code file the scan could not read is known only in part, or not at all: nothing is
+    # planned for it until the file reads again
+    held = { key for key in survey.compute_held_groups() if group is None or key == group }
     for key, docs in survey.folded.items():
       # a group filter is set and names another group
       if group is not None and key != group:
         continue
 
       # the group is held back, with every repair and rewrite of its docs
-      if is_any_hidden or key in hidden:
-        held.append(key)
+      if key in held:
         continue
 
-      # the slugs of the docs whose stored digest no longer matches, or whose anchors cannot be repaired
+      # the slugs of the docs to rewrite: out of date, with an anchor that cannot be repaired, forced, or listing a
+      # discrepancy on a full pass
       stale: list[str] = []
       for doc in docs:
         # a cited guarantee nothing accounts for is dropped from every existing doc, current or stale
         drops.extend(self._read_contract_drops(doc[GROUP_DOC], doc[GROUP_CONTRACTS]))
 
-        # a current doc needs no rewrite unless one of its anchors moved somewhere unrecoverable
-        if self.read_stored_hash(self.cfg.repo / doc[GROUP_DOC]) == doc[GROUP_HASH]:
+        # a current doc needs no rewrite unless it is forced or one of its anchors moved somewhere unrecoverable
+        if doc[GROUP_DOC] not in forced and self._is_doc_current(doc[GROUP_DOC], doc[GROUP_HASH]):
           doc_fixes = self._read_anchor_fixes(doc[GROUP_DOC], doc[GROUP_CONTRACTS])
 
           # every anchor resolves: the doc is current and needs at most a mechanical repair, its discrepancies
@@ -2650,15 +2971,19 @@ class DomainPlanner:
           if doc_fixes is not None:
             fixes.extend(doc_fixes)
             stale_claims.extend(self._read_discrepancy_drops(doc[GROUP_DOC], doc[GROUP_BLOCKS]))
-            continue
+
+            # a full pass still rewrites the doc when a discrepancy survives those drops: it may rest on code no
+            # anchor names, whose correction no mark can show
+            if not (is_full and self._has_live_discrepancies(doc[GROUP_DOC], doc[GROUP_BLOCKS])):
+              continue
         stale.append(doc[DOC_SLUG])
 
       # the folder note follows the whole group's digest
       digest = self.compute_group_hash(survey.scanned[key], survey.contracts.get(key) or [])
       note_rel = survey.layout.folder_note_rel(key)
 
-      # every doc and the folder note are current — nothing to write for this group
-      if not stale and self.read_stored_hash(self.cfg.repo / note_rel) == digest:
+      # every doc and the folder note are current and none is forced — nothing to write for this group
+      if not stale and note_rel not in forced and self.read_stored_hash(self.cfg.repo / note_rel) == digest:
         continue
 
       # the group's work for one writer job
@@ -2805,8 +3130,10 @@ class DomainPlanner:
     Rewrite stale contract anchors in place in the generated docs.
 
     Guarantees:
-      - Only the anchor text named by each fix is replaced; the rest of the doc
-        is left byte-identical.
+      - Only the anchor text named by each fix and the doc's `domain_hash` line ever change; the rest of the
+        doc is left byte-identical.
+      - A doc that was current stays current, its mark re-stamped when the files its discrepancies name changed
+        with the replacement; a doc whose blocks or contracts changed since its generation stays stale.
 
     Notes:
       - Reads each named doc and writes the changed ones back to disk in place.
@@ -2819,8 +3146,10 @@ class DomainPlanner:
     """
 
     # Contract:
-    # Only the anchor text a fix names is replaced, wherever it occurs in that doc;
-    # every other byte of the doc is left as it was.
+    # Only the anchor text a fix names, wherever it occurs in that doc, and the doc's `domain_hash` line
+    # ever change. A doc that was current stays current, its mark re-stamped when the files its
+    # discrepancies name changed with the replacement; a doc whose blocks or contracts changed since its
+    # generation stays stale.
 
     # every fix of one doc is applied in a single read-modify-write pass
     touched: list[str] = []
@@ -2831,6 +3160,7 @@ class DomainPlanner:
       for fix in fixes:
         if fix[FIX_DOC] == doc_rel:
           rewritten = rewritten.replace(fix[FIX_OLD], fix[FIX_NEW])
+      rewritten = self._carry_mark(text, rewritten)
 
       # nothing changed (already repaired) — do not touch the file
       if rewritten == text:
@@ -2922,11 +3252,11 @@ class DomainPlanner:
     Guarantees:
       - Only the named bullets inside a doc's `## Discrepancies` section are removed, each with its
         continuation lines; a section left without a bullet loses its heading too, and nothing outside the
-        section changes except the discrepancy tag.
+        section changes except the discrepancy tag and the `domain_hash` line.
       - A doc's `domains/discrepancy` tag is present exactly when the section survives the removal; every
         other tag keeps its place.
-      - A doc's stored generation mark is never touched, so a doc that was current stays current and is not
-        regenerated because of a removal.
+      - A doc that was current stays current, its mark re-stamped when the files its discrepancies name changed
+        with the removed bullets; a doc whose blocks or contracts changed since its generation stays stale.
 
     Notes:
       - Reads each named doc and writes the changed ones back to disk in place.
@@ -2941,15 +3271,17 @@ class DomainPlanner:
     # Contract:
     # Only the named bullets inside a doc's `## Discrepancies` section are removed, each together with
     # its indented continuation lines; a section left with no bullet is removed whole, heading
-    # included, and nothing outside the section ever changes except the discrepancy tag.
+    # included, and nothing outside the section ever changes except the discrepancy tag and the
+    # `domain_hash` line.
 
     # Contract:
     # The doc's `domains/discrepancy` tag is present exactly when the section survives the removal;
     # every other tag keeps its place.
 
     # Contract:
-    # The doc's stored generation mark is never touched, so a doc that was current stays current and
-    # is not regenerated because of a removal.
+    # A doc that was current stays current, so a removal never causes its regeneration: its mark is
+    # re-stamped when the files its discrepancies name changed with the removed bullets. A doc whose
+    # blocks or contracts changed since its generation stays stale.
 
     # every drop of one doc is applied in a single read-modify-write pass, and the doc's discrepancy tag follows
     # whether its section survived
@@ -2959,6 +3291,7 @@ class DomainPlanner:
       text = doc_file.read()
       dead = { drop[FIX_LINE] for drop in drops if drop[FIX_DOC] == doc_rel }
       rewritten = self.stamp_discrepancy_tag(self.drop_section_lines(text, DISCREPANCIES_HEADING, dead))
+      rewritten = self._carry_mark(text, rewritten)
 
       # nothing changed (already dropped) — do not touch the file
       if rewritten == text:
@@ -2986,11 +3319,13 @@ class DomainPlanner:
     # A published document whose generation mark still matches its code is held to the same quote rule
     # as a document that is landing: each of its discrepancies must open with a claim that the comment
     # makes now. On every reconciliation pass a discrepancy that quotes nothing, or whose quoted claim
-    # the comment no longer makes, is deleted mechanically. The document is not regenerated and keeps
-    # its generation mark, because the rest of it still describes the code correctly. A document left
-    # with no discrepancy loses the section and the discrepancy tag, and so leaves the index's list of
-    # discrepancies. A document that is about to be rewritten is not touched here: its landing judges
-    # the discrepancies of the new text.
+    # the comment no longer makes, is deleted mechanically. The deletion does not regenerate the
+    # document and leaves it current, because the rest of it still describes the code correctly: its
+    # generation mark follows the files that the remaining discrepancies name. A document left with no
+    # discrepancy loses the section and the discrepancy tag, and so leaves the index's list of
+    # discrepancies. A full pass deletes the dead discrepancies of a current document first, and
+    # rewrites it only if one survives. A document that is rewritten because it is out of date or forced
+    # is not touched here: its landing judges the discrepancies of the new text.
 
     doc_abs = self.cfg.repo / doc_rel
 
@@ -3004,14 +3339,30 @@ class DomainPlanner:
       for bullet in DomainLanding.list_stale_discrepancies(_read_doc_text(doc_abs) or "", blocks)
     ]
 
+  def _has_live_discrepancies(self, doc_rel: str, blocks: list[dict]) -> bool:
+    """
+    Tell whether a doc lists a discrepancy whose quoted claim its current comment still makes.
+
+    Notes:
+      - Reads the doc from disk.
+
+    Args:
+      doc_rel: Repo-relative path of the block doc.
+      blocks: The doc's attributed block dicts.
+
+    Returns:
+      True when at least one bullet of the section survives the quote rule.
+    """
+    text = _read_doc_text(self.cfg.repo / doc_rel) or ""
+    return self.has_discrepancies(DomainLanding.strip_stale_discrepancies(text, blocks))
+
   def restamp(self) -> dict:
     """
-    Repair every current doc's stale anchors and stamp it with the current digest, without
-    regenerating any doc.
+    Repair every doc's stale anchors and stamp it as current, without regenerating any doc.
 
     Meant for a one-off run after the digest rule changes: every block doc and folder note
-    whose group still has blocks in code is taken as current as written, re-anchored to
-    the new digest, and has its discrepancy and unfinished tags brought in line with its own sections. A group
+    whose group still has blocks in code is taken as current as written, stamped with its new
+    generation mark, and has its discrepancy and unfinished tags brought in line with its own sections. A group
     held back because part of its blocks sit in an unreadable code file is neither stamped
     nor re-anchored.
 
@@ -3022,6 +3373,9 @@ class DomainPlanner:
       - Afterwards a restamped doc carries the `domains/discrepancy` tag exactly when its body
         has a `## Discrepancies` section, and the `domains/unfinished` tag exactly when its body has an
         `## Unfinished` section; every other tag is kept.
+      - A restamped block doc carries the mark `compute_doc_mark` gives its current digest and text, and a
+        folder note the bare group digest, so a following plan over the same checkout reads these marks as
+        current. It still lists a block doc for rewriting when a contract anchor in it can no longer be placed.
       - A group with blocks in a code file the scan could not read is held back as `plan` holds it back: it is not
         stamped or re-anchored at all. A file nothing can be known about (it could not be opened at all, or its
         bytes are not line text) holds back every group. The result names the held groups under `held_groups` and
@@ -3055,6 +3409,11 @@ class DomainPlanner:
     # other tag is kept.
 
     # Contract:
+    # A restamp stamps each block doc with the mark `compute_doc_mark` gives its current digest and its own
+    # text, and each folder note with the bare group digest, so a following plan over the same checkout
+    # reads every stamped mark as current.
+
+    # Contract:
     # A restamp holds back the same groups a plan holds back: a group with blocks in a code file the scan
     # could not read is NEVER stamped or re-anchored, because its digest would rest on the readable files
     # alone. A file the scan knows nothing about — it could not be opened at all, or its bytes are not line
@@ -3069,7 +3428,10 @@ class DomainPlanner:
     survey = self._read_survey()
     stamps, held = self._plan_restamp(survey)
 
-    # per existing file: repair what resolves, then overwrite the stored digest with the current one
+    # a folder note is marked with its group's digest alone, whatever sections it has
+    notes = { survey.layout.folder_note_rel(key) for key in survey.folded }
+
+    # per existing file: repair what resolves, then overwrite the stored mark with the current one
     touched: set[str] = set()
     anchors = 0
     for doc_rel, digest, contracts in stamps:
@@ -3078,10 +3440,11 @@ class DomainPlanner:
       anchors += len(fixes)
       touched.update(self.apply_anchor_fixes(fixes))
 
-      # the stamps: the doc as it stands, re-anchored to the current digest and tagged by its own section
+      # the stamps: the doc as it stands, marked as current and tagged by its own section
       doc_file = TextFile(path = self.cfg.repo / doc_rel)
       text = doc_file.read()
-      stamped = self.stamp_unfinished_tag(self.stamp_discrepancy_tag(self.stamp_hash(text, digest)))
+      mark = digest if doc_rel in notes else self.compute_doc_mark(self.cfg, digest, text)
+      stamped = self.stamp_unfinished_tag(self.stamp_discrepancy_tag(self.stamp_hash(text, mark)))
 
       # both stamps are already current — the anchors above were the whole change
       if stamped == text:
@@ -3141,17 +3504,14 @@ class DomainPlanner:
       attributed to it, and the keys of the groups held back.
     """
     stamps: list[tuple[str, str, list[dict]]] = []
-    held: list[str] = []
 
     # a group with blocks in a code file the scan could not read is known only in part, exactly as for a plan:
     # its digests would be computed from the readable files alone, so nothing of it is stamped until the file
-    # reads again. A file that could not even be opened may hold blocks of any group
-    is_any_hidden = any(groups is None for groups in survey.hidden.values())
-    hidden = { name for groups in survey.hidden.values() for name in groups or [] }
+    # reads again
+    held = survey.compute_held_groups()
     for key, docs in survey.folded.items():
       # the group is held back whole
-      if is_any_hidden or key in hidden:
-        held.append(key)
+      if key in held:
         continue
 
       # every block doc of the group, then its folder note; a doc with no file has nothing to stamp
@@ -3162,7 +3522,7 @@ class DomainPlanner:
         [],
       ))
       stamps.extend(entry for entry in candidates if (self.cfg.repo / entry[0]).is_file())
-    return stamps, held
+    return stamps, sorted(held)
 
   def _read_survey(self) -> _Survey:
     """
@@ -3905,18 +4265,14 @@ class DomainPlanner:
         if ref is None or rel in expected:
           continue
 
-        # the first reason that holds is the one recorded
+        # the first reason that holds is the one recorded; with code unread the missing blocks may sit in it, so the
+        # doc stays until the scan is whole
         if rel in legacy or self._is_flat_group_doc(self._repo / rel, ref):
           removals[rel] = DOC_REASON_LEGACY
         elif ref.group not in dictionary:
           removals[rel] = DOC_REASON_UNLISTED
-        elif is_code_unreadable:
-          # the missing blocks may sit in the unreadable file — the doc stays until the scan is whole
-          continue
-        elif ref.group not in folded:
-          removals[rel] = DOC_REASON_NO_BLOCKS
-        else:
-          removals[rel] = DOC_REASON_BLOCK_GONE
+        elif not is_code_unreadable:
+          removals[rel] = DOC_REASON_BLOCK_GONE if ref.group in folded else DOC_REASON_NO_BLOCKS
     return removals
 
   @classmethod

@@ -33,6 +33,7 @@ This skill has 15 ordered steps. The diagram seam set is **runtime-computed** �
 2. **Re-emit the ledger line for each step — `in_progress` on enter, `completed` on exit.** "Completed" means the step's logic ran AND produced an outcome word. A dynamic `Step 7` child records the `lazycortex-diagram:lazy-diagram.draw` return value (`created` | `replaced` | `unchanged` | `skipped-below-threshold` | `failed:<reason>` | `split-into-N`); an empty seam list records `no-seams-this-run` for Steps 6 and 7.
 3. **Do not reach the Report until the ledger shows every prior task `completed`.** A still-`pending` task — dynamic children included — is a bug; execute it first.
 4. **The Report is a structural verifier** — one line per task above, dynamic children included.
+5. **A narrow request shortens nothing.** Asset scope, a caller that names one change, and a caller that asks for the commit itself all run every step, the Step 3 scan included; `sync-pending` (Step 11) refuses a run that skipped it.
 
 ## Input
 
@@ -86,6 +87,8 @@ Outcome: `listed:<N> commits across <M> products`.
 
 ## Step 3 — Map the code against the tree (parallel agents)
 
+The scan runs in every scope: asset scope dispatches one agent for its one asset. Reading the documents in the main session does not replace it, because Step 11 takes its verdicts from the `[DONE]` and `[PARTIAL]` lines.
+
 One read-only agent per product unit (`subagent_type: "Explore"`, `mode: "dontAsk"`), at most 4 dispatched in one message, the next batch after the previous returns, per `lazycortex-core`'s `references/lazy-core.parallel-scan.md`. Each prompt carries: the product key, its `spec_path`, the subtrees excluded as nested products, `source.paths`, the commit list (window) or `full`, and the report contract below.
 
 Each agent reads every status folder-note (`spec_role: status`) and every authored document in its subtree — `vision.md`, `design.md`, `architecture.md`, `use-cases.md`, `ui-design.md`, the product-level `tech.md`, each folder-note's `# Summary` précis, and `decisions.md` — and the code they describe: in window mode the code the commits touched, in full mode the whole of `source.paths`. It reports:
@@ -118,7 +121,7 @@ Rules every agent applies:
 - **`tech.md` findings** cover the document's own role: the technical requirements and infrastructure decisions — stack, platforms, runtime floors, external dependencies, constraints, boundaries. Every statement of `tech.md` the code contradicts is a `[DRIFT]` — a wrong version floor, a dependency added or dropped, a platform, a mechanism the document describes that does not exist or works differently. A stack-level fact the code introduces and the document lacks — a new external tool, a new runtime requirement — is a `[GAP]`. A code-level change that alters no requirement is never a `tech.md` finding: it goes to the Report only. `tech.md` is not a mirror of the code; no finding ever asks it to list functions, verbs or files.
 - **`[UNCOVERED]`** is a feature-sized unit by the candidate heuristics of `lazy-spec.create-from-code`'s Agent D contract, and only when no existing asset already describes it. **`[GONE]`** is an asset none of whose described behaviour exists in the code any more; an asset with part of its behaviour gone takes `[DRIFT]` instead.
 - **`[TARGET]`** marks an asset whose disagreement with the code comes from a reviewed target design rather than from stale description: a `decisions.md` record whose `Origin:` links a document (promoted from an approved design, not `as-built`) that the code contradicts, together with the document sections that state the same design. Every `[DRIFT]`, `[GAP]` and `[DECISION]` finding of such an asset is reported as usual and also listed under its `[TARGET]` line.
-- **`[DONE]`** names a design-only asset, not yet released, whose described behaviour the code implements in full once this run's rewrites land; **`[PARTIAL]`** one whose code implements only part of it. An asset already released, a release note and an asset with no code at all get neither.
+- **`[DONE]`** names a design-only asset, not yet released, whose described behaviour the code implements in full once this run's rewrites land; **`[PARTIAL]`** one whose code implements only part of it. An asset already released, a release note and an asset with no code at all get neither. A `deferred` stage or state is no reason to leave the verdict out: it is how an asset nobody marked yet reads.
 - A cancelled asset (`spec_cancelled: true`) is reported by no finding at all.
 
 The main session merges the reports into one finding list per product. Outcome: `mapped:<drift>/<gap>/<uncovered>/<gone>/<decisions>`.
@@ -203,11 +206,19 @@ Outcome: `obsoleted:<N>` or `no-decisions`.
 
 The statuses follow the code the way the text does. This step runs after the documents are rewritten (Step 5), the diagrams redrawn (Step 7) and the uncovered assets created (Step 8), so no document is approved before it matches the code. It creates no release, opens none and sets no version tag: it records that the code exists, and nothing more.
 
+**List what owes a verdict first:**
+
+```bash
+"${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-specs" sync-pending <path>...
+```
+
+`<path>` is what this run compared with the code: the asset folder in asset scope, `<vault_root>/<spec_path>` of a product that ran full, and in a window run the folder of each asset whose code the window touched or whose documents the run edited; plus, in every scope, the folder of each asset Step 8 created. The verb prints `{"pending": [...], "kept": {...}}` and exits 1 while an unreleased asset under those paths has no verdict; releases, research and cancelled assets are never listed. An asset it lists that the Step 3 reports do not mention goes back to a Step 3 scan agent.
+
 Every `[DONE]` asset and every asset Step 8 created is marked done, except:
 
 - an asset whose status note reads `spec_cancelled: true`, which is never touched;
 - an asset the scan reports as `[PARTIAL]` — only part of its behaviour works — which keeps every status it has;
-- an asset Step 4 answered `leave`, and an asset with no status folder-note (Step 12 scaffolds the note; the next sync marks it).
+- an asset Step 4 answered `leave`, and an asset with no status folder-note (Step 12 scaffolds the note, and the check in Step 13 then sends the asset back here).
 
 For each asset marked, in this order, through the verbs below — never a raw frontmatter edit, and none of them commits:
 
@@ -219,6 +230,14 @@ For each asset marked, in this order, through the verbs below — never a raw fr
 5. The state reads done: `"${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-specs" note-set-key <asset> spec_state done --no-commit`.
 
 Every path these answers name in `touched_paths` joins the paths this run wrote.
+
+**Close the step with the same verb**, naming every asset that stays unmarked and why:
+
+```bash
+"${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-specs" sync-pending <path>... --keep "<asset>=<reason>"
+```
+
+`<asset>` is spelled as the verb listed it. A folder without a status note is not listed until Step 12 gives it one, and takes no `--keep` before that. The reason is a fact from this run: `partial: <what is missing>`, `no code`, `left by the operator`, or the `reason` of a refused `set-stage`. The step is complete only on exit 0. Keep the accepted `--keep` list: Steps 13 and 14 pass it again.
 
 Outcome: `marked:<N>, partial:<M>` or `nothing-to-mark`.
 
@@ -253,6 +272,8 @@ For every product that took part in Step 2 (window or full, `no-changes` include
 
 Every path in the printed `touched_paths` joins the paths this run wrote — a renamed pre-convention file included, so its deletion is committed with the new one. Asset scope writes none.
 
+**No commit while an asset has no verdict.** Before any commit of this run, one the caller allowed in advance included, `"${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-specs" sync-pending <path>... --keep "<asset>=<reason>"` with the paths and the list of Step 11 exits 0. On exit 1 go back to Step 11 for the assets it prints.
+
 **No commit without the operator's yes.** The run commits nothing it wrote — rewrites, created and deleted assets, obsoleted records, checkpoints. After Step 14 it shows the operator a summary (documents edited, assets created, assets marked done, assets deleted, decisions obsoleted, approved assets left) and `git diff --stat` of every path it wrote, and stops. The commit happens only after the operator has read the diff and allowed it, with exactly those paths as the explicit pathspec (`git add -N` first for every created file). A rejected diff is reverted path by path, checkpoints included, so the next sync sees the same window again.
 
 Outcome: `checkpoints:<N>` or `asset-scope-no-state`.
@@ -264,19 +285,22 @@ Run `/lazy-spec.audit` over the scope and report its findings beside the diff; n
 - Every `Step 7` child is `completed` with a legal outcome word, and `seams[]` matches the seams logged under `.logs/claude/lazy-diagram.draw/` for this run in both directions. For each `target_file` in `seams[]`, `grep -c "^%%{init:" <target_file>` is not lower than its count before the run.
 - No edited design, vision, use-cases or ui-design document gained a source link (a markdown link whose target starts with `/` and names a file under `source.paths`).
 - Every document of an asset Step 11 marked reads `spec_stage: approved` (a `cancelled` one excepted), and its note reads `spec_design_done: true`, `spec_released: true` and `spec_state: done`; every other edited document reads the stage it carried before.
+- `"${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-specs" sync-pending <path>... --keep "<asset>=<reason>"` with the paths and the list of Step 11 exits 0.
 - No asset that Step 4 answered `leave` has a changed path in the diff.
 
 Outcome: `verified` or `failed:<check>`.
 
 ## Report
 
-One line per task in the canonical list, with its outcome word, dynamic `Step 7` children included; then the assets marked done, the assets left partly implemented, the approved assets left untouched, and the audit's findings.
+One line per task in the canonical list, with its outcome word, dynamic `Step 7` children included; then the assets marked done, every kept asset with its reason, the approved assets left untouched, and the audit's findings.
 
 ## Failure modes
 
 - **`sync-state` reports `reason: unknown-product`** — `<product>` has no record in `lazy.settings.json[products]` → register it via `/lazy-spec.product-config`, then re-invoke.
 - **`sync-state` reports `reason: design-only`** — the product has no `source` block, so the run no-ops on it → add its source paths via `/lazy-spec.product-config` (edit mode), then re-invoke.
 - **`sync-state` reports `reason: no-head`** — the repository's HEAD is unreadable (no commit yet, or not a git checkout) → make the first commit, then re-invoke.
+- **`sync-pending` exits 1** — the assets it prints were neither marked done nor kept for a reason → scan them (Step 3), then mark or keep each one (Step 11).
+- **`sync-pending` exits 2** — a path or an asset is misspelled, a reason is empty, or the settings cannot be read; standard error names which → correct it and repeat the call.
 - **An approved asset keeps its drift run after run** — it was answered `leave` in Step 4 → re-run with `--full` and answer `update`.
 
 ## Key Rules

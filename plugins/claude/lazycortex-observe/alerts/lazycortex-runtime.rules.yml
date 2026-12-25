@@ -48,15 +48,15 @@ groups:
       # a lazycortex-runtime scrape target that Prometheus cannot reach
       - alert: LazyCortexNoMetricsScraped
         expr: up{job=~".*lazycortex.*"} == 0
-        for: 5m
+        for: 10m
         labels:
           severity: warning
           component: lazycortex-runtime
         annotations:
-          summary: "No metrics from {{ $labels.instance }} for more than 5 minutes"
+          summary: "No metrics from {{ $labels.instance }} for more than 10 minutes"
           description: |
             Project: {{ or $labels.repo $labels.instance }}
-            Since: at least 5 minutes before this alert opened
+            Since: at least 10 minutes before this alert opened
 
             Prometheus cannot read the daemon's metrics, so no other alert of this project can fire.
             Either the daemon is not running or its metrics port does not answer.

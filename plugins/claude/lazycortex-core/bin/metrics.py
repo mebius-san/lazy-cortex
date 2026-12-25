@@ -1283,6 +1283,11 @@ def aggregate_tokens_from_log(repo_root: Path) -> None:
 # `_state[MetricStateKey.JOBS_OFFSET]` (process-local, same lifecycle as the
 # token-log offset above).
 
+# Decision: `cancelled` is left out, not counted under a label of its own — a cancelled job is neither a success nor
+# a failure, and every ratio a dashboard builds over all outcomes would count it as a missed success; the
+# queue-depth gauge already shows cancelled jobs
+
+# The outcomes that count as a job attempt
 _JOB_LOG_OUTCOMES = frozenset({
   JobLogOutcome.DONE, JobLogOutcome.FAILED, JobLogOutcome.DEFERRED, JobLogOutcome.DEAD,
   JobLogOutcome.ERROR,
@@ -1300,6 +1305,7 @@ def aggregate_jobs_from_log(repo_root: Path) -> None:
   Notes:
     - Malformed lines, unknown outcomes, and entries with label values outside the closed
       set are skipped silently, so a corrupt log suffix never poisons the counters.
+    - A cancelled job is no attempt: its record moves neither metric.
 
   Args:
     repo_root: Absolute path to the repository root.

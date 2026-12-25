@@ -178,9 +178,9 @@ Outcome: `refreshed`, `unchanged`, or `absent`.
 
 ## Phase 10 — Align wiki routines
 
-The wiki routines (`lazy-wiki.scan`, `lazy-wiki.scan-deletes`, `lazy-wiki.relink-weekly`, `lazy-wiki.doctor-apply`, `lazy-wiki.tag-normalize`) and the `wiki.curator` expert run only while the wiki has a scope; `/lazy-wiki.install` aligns them with the scopes on record. Count the scopes on record now with `Bash("${LAZYCORTEX_PYTHON:-python3}" <core-cli> settings-get wiki --key scopes --cwd <settings-root>)`.
+The wiki routines (`lazy-wiki.scan`, `lazy-wiki.scan-deletes`, `lazy-wiki.relink-weekly`, `lazy-wiki.doctor-apply`, `lazy-wiki.tag-normalize`) and the `wiki.curator` expert follow whether the wiki has a scope; `/lazy-wiki.install` aligns them with the scopes on record. Count the scopes on record now with `Bash("${LAZYCORTEX_PYTHON:-python3}" <core-cli> settings-get wiki --key scopes --cwd <settings-root>)`.
 
-- `<before-count>` was 0 and a scope now exists (the first scope was created), or `<before-count>` was above 0 and none is left (the last scope was removed): invoke `Skill(skill: "lazycortex-wiki:lazy-wiki.install")` and take its Step 8 outcome lines into the report. Install registers the routines and the curator for a first scope; after the last scope it removes them, keeping `lazy-wiki.doctor-apply` until the removed scope's leftovers are cleared. Outcome `aligned`.
+- `<before-count>` was 0 and a scope now exists (the first scope was created), or `<before-count>` was above 0 and none is left (the last scope was removed): invoke `Skill(skill: "lazycortex-wiki:lazy-wiki.install")` and take its Step 8 outcome lines into the report. Install registers the routines and the curator for a first scope; after the last scope it removes them, keeping `lazy-wiki.doctor-apply` while its plan still finds work for it. Outcome `aligned`.
 - Any other change: the routines already match. Outcome `unchanged`.
 
 ## Domains branch — `/lazy-wiki.configure domains`
@@ -513,6 +513,11 @@ Skill(skill: "lazycortex-core:lazy-routine.register", args: "name=lazy-wiki.term
 
 **Edit mode needs no unregister.** The registration above runs in reconcile mode, so a changed `paths` reaches the routine's `path_filter` on the next run of this branch — the key is one of the plugin's own. **Remove mode** unregisters the routine.
 
+**The daily pass closes this section's incidents.** Run `Bash("${LAZYCORTEX_PYTHON:-python3}" <core-cli> routine-show 'lazy-wiki.doctor-apply' --cwd <settings-root>)`.
+
+- On `absent`, with at least one terms scope on record: invoke `Skill(skill: "lazycortex-wiki:lazy-wiki.install")`, which registers the routine, and take its Step 8 outcome lines into the report.
+- On `present`: nothing to do.
+
 Outcome: `registered` / `refreshed` / `unchanged` / `unregistered`.
 
 ### Terms 7 — Queue the curator sweep
@@ -646,6 +651,11 @@ Every request is written against the list placeholders, never `{path}` / `{old_p
 `filter` is deliberately absent from that list. The spec plugin's own install patches a stage exclusion into these routines' filter block, and a wiki run that reasserted the block would delete a sibling plugin's work on every pass. `protocols` is in the list: the structure protocol is the curator's wire contract, so every run sets it back to exactly the shipped value, and a protocol an operator attached beside it does not survive a re-run. `git_author` is absent because these three routines carry none: they dispatch an expert, and the identity their commits wear comes from that expert's own registration.
 
 Edit mode needs no special case: re-running this branch re-registers each routine in reconcile mode, which reports `registered`, `refreshed`, or `unchanged` per routine. Verify afterwards with the same command that derived the values, passing `--check`; it compares every registered structure-scan routine against the derivation and exits non-zero naming each difference.
+
+**The daily pass closes this section's incidents.** Run `Bash("${LAZYCORTEX_PYTHON:-python3}" <core-cli> routine-show 'lazy-wiki.doctor-apply' --cwd <settings-root>)`.
+
+- On `absent`: invoke `Skill(skill: "lazycortex-wiki:lazy-wiki.install")`, which registers the routine, and take its Step 8 outcome lines into the report.
+- On `present`: nothing to do.
 
 Outcome: `registered` / `refreshed` / `already-present`.
 

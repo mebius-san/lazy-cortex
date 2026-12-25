@@ -78,7 +78,7 @@ import spec_paths  # noqa: E402  # pylint: disable=import-error,wrong-import-pos
 # sys.path
 # pylint: disable-next=import-error,wrong-import-position
 from spec_keys import (  # noqa: E402
-    Gate, HistoryEvent, LangId, PluginErrorCause, SpecKey, SpecValue, UPSTREAM_ACTION_LABELS,
+    Gate, HistoryEvent, LangId, PluginErrorCause, PluginIncident, SpecKey, SpecValue, UPSTREAM_ACTION_LABELS,
     UPSTREAM_FROZEN_STATUSES, UpstreamAction, UpstreamKey, UpstreamRole, UpstreamSourceKey, UpstreamSourceStatus,
     UpstreamStatus,
 )
@@ -131,9 +131,6 @@ _WRITE_CURSOR = "cursor"
 
 # How a source's planning error is marked when the planner raised instead of reporting the failure
 _PLAN_RAISED_PREFIX = "planning raised: "
-
-# The prefix of the ledger incident key one unit's failed sync is reported under; the unit follows it
-_SYNC_INCIDENT_PREFIX = "upstream-sync:"
 
 
 class _K:
@@ -2343,7 +2340,7 @@ def _advance_unit(
 
   # one ledger incident per unit: opened while its sync fails, closed by its next clean sync, and closed as well
   # once the unit is no longer synced at all — held behind the release gate, excluded, or gone from its source
-  sync_incident = f"{_SYNC_INCIDENT_PREFIX}{repo_key}/{mount}/{unit_path}"
+  sync_incident = f"{PluginIncident.UPSTREAM_SYNC}{repo_key}/{mount}/{unit_path}"
 
   # guard: already-materialized unit whose mirrored canon note is an unreleased status note
   # — frozen wholesale, checked against the PRIOR tick's own mirror so a steady-state gated unit
@@ -2804,6 +2801,34 @@ def _update_source_note(
   )
 
 
+def is_configured(repo: Path, unit: str) -> bool:
+  """
+  Tell whether a unit's source and mount are still configured.
+
+  Args:
+    repo: Repository root.
+    unit: The unit as `<source key>/<mount>/<unit path>`.
+
+  Returns:
+    True when the settings hold the mount the unit belongs to; False otherwise, a checkout with no settings file
+    included.
+
+  Raises:
+    OSError: When the settings file cannot be read.
+    ValueError: When the settings file is not one JSON object.
+  """
+  # settings that cannot be read say nothing of the unit, so the reader's own failure goes to the caller
+  if (path := repo / _SETTINGS_REL).is_file():
+    spec_paths.read_settings(path)
+
+  # the settings read well, so an empty section means nothing is configured
+  cfg = _load_upstream_config(repo)
+  return any(
+      unit.startswith(f"{repo_key}/{mount}/") for repo_key in _source_keys(cfg)
+      for mount in _mount_source_paths(cfg[repo_key])
+  )
+
+
 def run(repo: Path) -> dict:
   """
   Execute one `lazy-spec.upstream-tick` fetch/detect pass.
@@ -2820,6 +2845,8 @@ def run(repo: Path) -> dict:
     - A root catalog note that was seeded but never committed, because the source-note commit meant to carry it
       failed, is carried by the next source-note commit that succeeds, in the same tick or a later one, for as long
       as git does not track it; a note git already tracks is never carried.
+    - The incident a unit's failed sync opened is closed once the unit is no longer in the list the pass walks; a
+      unit of a source whose planning failed keeps its incident.
 
   Args:
     repo: Repository root.
@@ -2850,6 +2877,10 @@ def run(repo: Path) -> dict:
   # succeeds, in the same tick or a later one, for as long as git does not track it. A note git
   # already tracks is never carried.
 
+  # Contract:
+  # The incident a unit's failed sync opened is closed once the unit is no longer in the list the pass walks; a unit
+  # of a source whose planning failed keeps its incident.
+
   # config + limits first — everything below reads from these
   cfg = _load_upstream_config(repo)
   content_root = spec_paths.spec_content_root(repo)
@@ -2863,6 +2894,15 @@ def run(repo: Path) -> dict:
   errors = sorted({
       f"{repo_key}: {error}" for repo_key, (_paths, error) in tree_by_source.items() if error is not None
   })
+
+  # a unit that left the list is synced no more, so an incident its last failure opened has nothing to wait for; a
+  # source that could not be read says nothing about its units
+  listed = { f"{repo_key}/{mount}/{unit_path}" for repo_key, mount, unit_path in ordered }
+  unread = tuple(f"{repo_key}/" for repo_key, (_paths, error) in tree_by_source.items() if error is not None)
+  for incident in error_report.find_all_open_incidents(repo, PluginIncident.UPSTREAM_SYNC):
+    unit = incident.removeprefix(PluginIncident.UPSTREAM_SYNC)
+    if unit not in listed and not unit.startswith(unread):
+      error_report.resolve_marked(repo, incident)
 
   # the root upstream catalog note is seeded once alongside the first configured source —
   # write-once, then operator-owned; it rides the first source note's own commit below that

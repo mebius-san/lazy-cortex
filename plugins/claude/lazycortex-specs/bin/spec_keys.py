@@ -1335,6 +1335,67 @@ class PluginErrorCause:
 
 
 # ----------------------------------------------------------------------------------------
+class PluginIncident:
+  """
+  The families of error-ledger incidents this plugin opens, each named by the lead-in of its incident keys.
+
+  A lead-in ending with a colon is followed by the subject the incident is about; one without a colon is the
+  whole key.
+
+  Attributes:
+    WAKE: A coordinator could not be woken.
+    PUBLISH_OWNER_WAKE: The owner of a published release could not be looked up.
+    WAITING_OWNERS: The products waiting for an asset could not be looked up.
+    CASCADE_LOOKUP: The changes waiting for a target could not be looked up.
+    RELEASE_LOOKUP: The open release an asset's change belongs to could not be looked up.
+    REQUIRES_DISPATCH: The search for the assets a feature needs could not be queued.
+    REQUIRES_APPLY: The search for the assets a feature needs gave no usable answer.
+    JOB_CANCEL: A queued coordinator job could not be cancelled.
+    JOB_STATE: The state of a job that could not be cancelled could not be read.
+    LANDING_REFUSED: A job's result could not be put in the asset folder.
+    COHERENCE_APPLY: A coherence check's result could not be applied.
+    UNCANCEL_STAMP: The cancellation's stamp stayed on an un-cancelled asset's last job.
+    REVIEW_REWAKE: A review that lost its job could not be woken again.
+    SIDECAR_CORRUPT: A runtime sidecar was no store and was moved aside.
+    UPSTREAM_SYNC: An upstream unit could not be synced.
+    ICON_REPAINT: The icons of a commit's notes could not be repainted.
+  """
+
+  # A coordinator could not be woken; followed by the note it was to be woken on.
+  WAKE = "spec-wake:"
+  # The owner of a published release could not be looked up; followed by the release's folder.
+  PUBLISH_OWNER_WAKE = "spec-publish-owner-wake:"
+  # The products waiting for an asset could not be looked up; followed by the asset's status note.
+  WAITING_OWNERS = "spec-waiting-owners:"
+  # The changes waiting for a target could not be looked up; followed by the target's folder.
+  CASCADE_LOOKUP = "spec-cascade-lookup:"
+  # The open release an asset's change belongs to could not be looked up; followed by the asset's status note.
+  RELEASE_LOOKUP = "spec-release-lookup:"
+  # The search for the assets a feature needs could not be queued; followed by the feature's status note.
+  REQUIRES_DISPATCH = "spec-requires-dispatch:"
+  # The search for the assets a feature needs gave no usable answer; followed by the feature's status note.
+  REQUIRES_APPLY = "spec-requires:"
+  # A queued coordinator job could not be cancelled; followed by `<expert>/<job id>`.
+  JOB_CANCEL = "spec-job-cancel:"
+  # The state of a job that could not be cancelled could not be read; followed by `<expert>/<job id>`.
+  JOB_STATE = "spec-job-state:"
+  # A job's result could not be put in the asset folder; followed by `<status note>/<expert>/<job id>`.
+  LANDING_REFUSED = "landing-refused:"
+  # A coherence check's result could not be applied; followed by `<folder-note>/<job id>`.
+  COHERENCE_APPLY = "spec-coherence-apply:"
+  # The cancellation's stamp stayed on an un-cancelled asset's last job; followed by the asset's status note.
+  UNCANCEL_STAMP = "spec-uncancel-stamp:"
+  # A review that lost its job could not be woken again; followed by the document.
+  REVIEW_REWAKE = "spec-review-rewake:"
+  # A runtime sidecar was no store and was moved aside; followed by the sidecar's file name.
+  SIDECAR_CORRUPT = "spec-sidecar-corrupt:"
+  # An upstream unit could not be synced; followed by `<source key>/<mount>/<unit>`.
+  UPSTREAM_SYNC = "upstream-sync:"
+  # The icons of a commit's notes could not be repainted; the whole key.
+  ICON_REPAINT = "spec-icon-repaint"
+
+
+# ----------------------------------------------------------------------------------------
 class CoordinatorTrigger:
   """
   Wake-trigger tokens a dispatched coordinator job carries in `payload.trigger`.
@@ -1805,6 +1866,8 @@ class ReleasePlanKey:
 
   Attributes:
     FILE: The plan's file name inside the releases folder.
+    ICON: The icon the plan is painted with.
+    COLOR: The colour paired with the icon.
     STATE_TEMPLATE: The name of the tracked state file, completed with the release owner's product key.
     PRODUCT: The stored release owner's product key.
     DIGEST: The stored digest of the text the conditions were translated from.
@@ -1822,6 +1885,10 @@ class ReleasePlanKey:
 
   # The plan's file name inside the releases folder.
   FILE = "plan.md"
+  # The icon the plan is painted with.
+  ICON = "LiMap"
+  # The colour paired with the icon.
+  COLOR = "#94a3b8"
   # The name of the tracked state file, completed with the release owner's product key.
   STATE_TEMPLATE = "lazy-spec.release-plan.{product}.json"
   # The stored release owner's product key.

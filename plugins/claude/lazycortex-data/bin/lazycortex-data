@@ -19,7 +19,8 @@ sys.path.insert(0, str(Path(__file__).parent))
 
 # Usage text printed with no arguments or a help flag
 USAGE = ("usage: lazycortex-data <subcommand> [args...]\n"
-         "Subcommands: knowledge-blocks, changed-files, config-get, exclude-tests")
+         "Subcommands: knowledge-blocks, changed-files, config-get, exclude-tests,\n"
+         "exclude-spec-catalog")
 
 # Verbs and the module that serves each
 _ROUTES = {
@@ -27,6 +28,7 @@ _ROUTES = {
   "changed-files": "data_changed_files",
   "config-get": "data_config_get",
   "exclude-tests": "data_test_exclude",
+  "exclude-spec-catalog": "data_spec_catalog",
 }
 
 # Exit code of an unknown subcommand

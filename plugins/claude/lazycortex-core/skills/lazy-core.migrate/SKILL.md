@@ -60,7 +60,7 @@ Every migration verb a step runs, and every verb a `verb` predicate names, answe
 | 2 | the verb itself broke and could not judge or act |
 | 3 | not applicable here: a precondition the step needs is absent in this repository (a feature not configured, say), so there is nothing it can do |
 
-As a predicate, exit 3 leaves the condition unmet, exactly as exit 1 does.
+As a predicate, exit 3 leaves the condition unmet, exactly as exit 1 does. A verb that Python itself ended (an uncaught exception, a module that does not import) exits 1 too, and that is no answer: `migrate-plan` lists the step under `invalid`, as it does for exit 2, for any code not in this table and for a verb killed by a signal.
 
 For one step, `<writes>` below stands for its `writes` globs, each passed as its own quoted pathspec in glob form, `":(glob)<glob>"`. A step with an empty `writes` list writes nothing: the `writes`-restricted status call is never run for it — a status call with no pathspec reports the whole tree — and stands as empty output wherever items 1 and 6 read it, so the dirty check passes, there are no inside paths, and any changed path is an outside path.
 
@@ -108,7 +108,15 @@ Then per step:
 
    and append `bin/lazycortex-<short>` to the root it prints. A non-zero exit is `failed: plugin-root: <stderr>`, with nothing written.
 4. **Run `## Steps`.** Execute the numbered steps in order, one command per `Bash` call, exactly as written apart from the CLI path resolved above and the `<repo-root>` placeholder, which stands for the resolved root, quotes kept. Never write a path outside `writes`, never ask the operator, never improvise a command the step does not name. A command that exits 3 ends the step with `not-applicable`: the rest of `## Steps` is not run and `## Done when` is not checked. A command that exits any other non-zero code ends the step with `failed: step <k>: <stderr>`, `<k>` being the step's number in `## Steps`. Keep the last non-empty stdout line of the last command the step ran as the step's **closing line**; it is quoted in the report.
-5. **Check `## Done when`.** Verify every condition with read-only calls — the verb the condition names, `Read` of a file it names, or `Bash(ls -d "<repo-root>/<path>")` for a path it says is present or absent (the path is present when the command lists it, absent when it fails with "No such file or directory") — `<repo-root>` substituted as in item 4. A condition is never checked through a file search: the condition names its paths. A condition that does not hold is `failed: not-done: <condition>`.
+5. **Check `## Done when`.** Verify every condition with read-only calls — the verb the condition names, run through `migrate-verb` as below, `Read` of a file it names, or `Bash(ls -d "<repo-root>/<path>")` for a path it says is present or absent (the path is present when the command lists it, absent when it fails with "No such file or directory") — `<repo-root>` substituted as in item 4. A condition is never checked through a file search: the condition names its paths. A condition that does not hold is `failed: not-done: <condition>`.
+
+   A condition written as `"${LAZYCORTEX_PYTHON:-python3}" <cli> <verb> <args>` is never run as written, because a crashed verb exits 1 like an honest "nothing to do". Run it through core, `<plugin>` being the plugin whose CLI `<cli>` stands for (`lazycortex-core` for core's own):
+
+   ```
+   Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-core" migrate-verb --repo "<repo-root>" -- <plugin> <verb> <args>)
+   ```
+
+   It exits with the verb's own 0, 1 or 3 and prints the verb's output unchanged; compare that code with the one the condition names. Exit 2 means the verb gave no answer: the outcome is `failed: not-done: <stderr>`, also when the condition expects another code.
 6. **Collect the step's changes.** Run both status commands from item 1 again, whatever items 3–5 ended in:
    - the `writes`-restricted one: since it printed nothing before the step, every path it prints now is the step's own change inside `writes` — the **inside paths**;
    - the unrestricted one: every path it prints that is not in the before-snapshot and not among the inside paths is a write outside `writes` — the **outside paths**.
