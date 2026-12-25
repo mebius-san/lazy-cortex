@@ -1,7 +1,7 @@
 ---
 chapter_type: troubleshooting
 summary: "Common failure modes across lazycortex-specs skills — symptoms, likely causes, and targeted fixes."
-last_regen: 2026-12-22
+last_regen: 2026-12-25
 no_diagram: true
 source_skills:
   - lazy-spec.add-asset-type
@@ -23,8 +23,8 @@ source_skills:
   - lazy-spec.sync-with-code
   - lazy-spec.upstream-run
   - lazy-spec.audit
-source_sha: 5d9902bb28f58d2489e0d914adbe1f19c2c59447
-surface_sha: 08c347aeaef3fa3c6eee10dc39c00577781d3cc34a30b1b78638536d8585296b
+source_sha: 0007c75cde8be241660986ccf7a59f312283c7fd
+surface_sha: f16dbb76628198c379f52939b5854a1665ff0da04fe7e259bbf3995145b53b61
 ---
 # Troubleshooting
 
@@ -50,7 +50,7 @@ surface_sha: 08c347aeaef3fa3c6eee10dc39c00577781d3cc34a30b1b78638536d8585296b
 
 ## `/lazy-spec.install` reports `refreshed` for a routine you already registered
 
-**Symptom**: A repeat install run reports `refreshed` (rather than `unchanged`) for one of the plugin's routines (`lazy-spec.gate-tick`, `lazy-spec.coordinator-watch`, `lazy-spec.coordinator-deletes`, `lazy-spec.collect`, `lazy-spec.runtime-gc`, `lazy-spec.request-open`, `lazy-spec.request-apply`, or `lazy-spec.upstream-tick`), even though you already ran install before.
+**Symptom**: A repeat install run reports `refreshed` (rather than `unchanged`) for one of the plugin's routines (`lazy-spec.gate-tick`, `lazy-spec.asset-coordinator-watch`, `lazy-spec.asset-coordinator-deletes`, `lazy-spec.release-plan-watch`, `lazy-spec.collect`, `lazy-spec.runtime-gc`, `lazy-spec.request-open`, `lazy-spec.request-apply`, or `lazy-spec.upstream-tick`), even though you already ran install before.
 
 **Likely cause**: Re-running `/lazy-spec.install` no longer leaves an existing routine alone — every registration step calls the routine registrar in reconcile mode. Install-managed keys (the routine type, its path mask or `path_filter`, its frontmatter filter, its `command:` worker) are rewritten to the current shipped shape on every run; the keys that are genuinely yours — `interval_sec`, `timeout_sec`, `priority`, `cron`, `branch`, `hooks_enabled`, `ignore_halt`, and a hand-set `group` — are left exactly as they stand. `refreshed` means one of the managed keys had drifted from what the plugin currently ships (an older filter shape, a narrower glob, a stale worker) and reconcile corrected it; `unchanged` means nothing needed correcting. `lazy-spec.collect` is the postman routine that delivers a finished expert job's terminal marker back into the asset's status folder-note. `lazy-spec.upstream-tick` runs the unattended `upstream/` fetch/detect pass on a schedule — install only registers it once at least one source is configured under `spec.upstream`, skipping silently otherwise.
 
@@ -65,6 +65,26 @@ surface_sha: 08c347aeaef3fa3c6eee10dc39c00577781d3cc34a30b1b78638536d8585296b
 **Likely cause**: The install step that reached this routine called the plain (non-reconcile) registrar instead of passing its `--managed` key list — the plain call refuses outright on a name it already knows, rather than reconciling it. This should not happen on a normal run of the shipped skill; it points at a stale or hand-modified install step.
 
 **Fix**: Re-invoke `/lazy-spec.install` — every shipped step calls the registrar in reconcile mode, so a normal re-run reports `refreshed` or `unchanged` instead of aborting. If the abort persists across re-runs, treat it as a bug in the install skill itself worth reporting rather than something to fix by hand.
+
+---
+
+## A question from the old `spec.coordinator` name gets no reaction after an update
+
+**Symptom**: You answer a coordinator question signed `> — spec.coordinator` and nothing wakes. You may also see a queued job fail, or both the old `lazy-spec.coordinator-watch` / `lazy-spec.coordinator-deletes` routines and the new ones running.
+
+**Likely cause**: The coordinator of assets is now the expert `spec.asset-coordinator`, with the agent `lazy-spec.asset-coordinator`, and its two routines are `lazy-spec.asset-coordinator-watch` and `lazy-spec.asset-coordinator-deletes`. A repository set up earlier still names the old ones in its settings, in the signatures of open questions, and in queued jobs. Re-running `/lazy-spec.install` alone leaves the old entries where they are.
+
+**Fix**: Run `/lazy-core.setup` after updating the plugin, or run `/lazy-core.migrate`. The migration step `034-rename-asset-coordinator` renames the settings keys, signs the open callouts anew, and moves the routine state and job markers. It never commits, so read the diff and commit it yourself.
+
+---
+
+## The asset-coordinator rename migration stops on a running job, or reports `not-this-host`
+
+**Symptom**: The migration step `034-rename-asset-coordinator` exits `2` and names a running job. Or it finishes and its `daemon` field reads `not-this-host`.
+
+**Likely cause**: A running job blocks the rename, and nothing is written in that case. `not-this-host` means the daemon runs on another machine, so its state and queued jobs did not move.
+
+**Fix**: For a running job, let the daemon finish it or cancel it with `/lazy-expert.cancel-job`, then run `/lazy-core.migrate` again. For `not-this-host`, commit and push the change, let the daemon's checkout pull it, then run `/lazy-core.migrate` there.
 
 ---
 
@@ -100,11 +120,11 @@ surface_sha: 08c347aeaef3fa3c6eee10dc39c00577781d3cc34a30b1b78638536d8585296b
 
 ## `/lazy-spec.install` refuses to reconcile a routine, asking `merge-shipped` or `keep-local`
 
-**Symptom**: An install run stops on one routine (most often `lazy-spec.coordinator-watch` or `lazy-spec.request-apply`) with a `RoutineConfigError`-driven question naming a shape conflict, offering `merge-shipped` or `keep-local`.
+**Symptom**: An install run stops on one routine (most often `lazy-spec.asset-coordinator-watch` or `lazy-spec.request-apply`) with a `RoutineConfigError`-driven question naming a shape conflict, offering `merge-shipped` or `keep-local`.
 
 **Likely cause**: Reconcile can rewrite individual managed keys, but it cannot merge across a genuine shape change — the recorded entry's `type` differs from what's shipped now, or it still carries an older shape (e.g. the `expert:` + `request:` pair where the shipped routine now uses `command:`). That only happens on a checkout whose routine was registered before a later plugin release changed the routine's shape.
 
-**Fix**: Pick `merge-shipped` to unregister the old entry and re-register the shipped shape, carrying your operator keys (schedule, branch, etc.) over from the removed entry — this is the normal choice. Pick `keep-local` only if you deliberately want to keep running the old shape; the conflict question resurfaces on every install run until you resolve it one way or the other. For `lazy-spec.coordinator-watch` you can instead run `/lazy-routine.unregister lazy-spec.coordinator-watch` and re-run `/lazy-spec.install`, which registers the shipped shape fresh.
+**Fix**: Pick `merge-shipped` to unregister the old entry and re-register the shipped shape, carrying your operator keys (schedule, branch, etc.) over from the removed entry — this is the normal choice. Pick `keep-local` only if you deliberately want to keep running the old shape; the conflict question resurfaces on every install run until you resolve it one way or the other. For `lazy-spec.asset-coordinator-watch` you can instead run `/lazy-routine.unregister lazy-spec.asset-coordinator-watch` and re-run `/lazy-spec.install`, which registers the shipped shape fresh.
 
 ---
 
@@ -264,7 +284,7 @@ surface_sha: 08c347aeaef3fa3c6eee10dc39c00577781d3cc34a30b1b78638536d8585296b
 
 **Symptom**: You resolved several findings, but a layout or body-shape one (a stray `docs/` subfolder, an old-shape note body, content outside the vault root) is still reported on the next run.
 
-**Likely cause**: Nothing in the plugin moves or rewrites existing spec content — no skill, no CLI verb. These findings exist to tell you what to move; they are never repaired for you.
+**Likely cause**: No skill and no CLI verb moves or rewrites content to repair a layout or body-shape finding. These findings exist to tell you what to move; they are never repaired for you.
 
 **Fix**: Resolve the finding by hand — move the files, rewrite the section — following the instruction the report gives for that specific finding, then re-run `/lazy-spec.audit` to confirm it clears.
 
@@ -354,7 +374,7 @@ surface_sha: 08c347aeaef3fa3c6eee10dc39c00577781d3cc34a30b1b78638536d8585296b
 
 **Symptom**: The report includes a WARN naming a file, a line and a callout type (`[!question]`, `[!decision-candidate]`, `[!asset-proposal]`, `[!note]`, `[!info]` or `[!attention]`) that carries no signature.
 
-**Likely cause**: Every one of those callouts must end with a blank `>` line followed by a signature line `> — <expert name>`. A callout without it has no recorded author, so the review loop leaves every move on it to its coordinator's model, and an unsigned question raised by the spec coordinator wakes no one. A `[!todo]` command and every other callout type need no signature and are never reported. Code fences and sections owned by another plugin are not scanned.
+**Likely cause**: Every one of those callouts must end with a blank `>` line followed by a signature line `> — <expert name>`. A callout without it has no recorded author, so the review loop leaves every move on it to its coordinator's model, and an unsigned question raised by the asset coordinator wakes no one. A `[!todo]` command and every other callout type need no signature and are never reported. Code fences and sections owned by another plugin are not scanned.
 
 **Fix**: Add the author's signature to the callout when you know who wrote it, then re-run `/lazy-spec.audit` to confirm the WARN clears.
 
@@ -512,7 +532,7 @@ surface_sha: 08c347aeaef3fa3c6eee10dc39c00577781d3cc34a30b1b78638536d8585296b
 
 ## The coordinator raises a question saying a newly declared type has no playbook
 
-**Symptom**: After `/lazy-spec.add-asset-type` finishes and an asset of the new type is created, `spec.coordinator` raises a `[!question]` on it saying the type carries no playbook.
+**Symptom**: After `/lazy-spec.add-asset-type` finishes and an asset of the new type is created, `spec.asset-coordinator` raises a `[!question]` on it saying the type carries no playbook.
 
 **Likely cause**: The declaration got written with neither `playbook` nor `alias_of` set — usually because a prior `/lazy-spec.add-asset-type` run was interrupted between writing the type block and choosing its playbook.
 
@@ -547,6 +567,46 @@ surface_sha: 08c347aeaef3fa3c6eee10dc39c00577781d3cc34a30b1b78638536d8585296b
 **Likely cause**: Nothing has created the inbox in this vault yet. Requests live in one vault-wide inbox, not in per-product folders.
 
 **Fix**: Create the `requests/` folder at the vault root and capture the idea again; the inbox is the only location the skill uses.
+
+---
+
+## A folder request with attachments is never opened
+
+**Symptom**: You put a request in `requests/<name>/` with its files, and it never gets frontmatter or a review. `/lazy-spec.audit` may stay silent about it.
+
+**Likely cause**: The settings were written by an earlier version that knew only single-file requests. The `lazy-spec.request-open` and `lazy-spec.request-apply` routines and the `request` review class then never match a folder request. The other possibility is the folder's shape: the note must be named after the folder, `requests/<name>/<name>.md` (see the next entry).
+
+**Fix**: Run `/lazy-core.setup` or `/lazy-core.migrate`, which apply the migration step `032-request-folders`. It adds the folder form to the routines and review classes and never commits, so read the diff and commit it.
+
+---
+
+## `/lazy-spec.audit` reports a request folder without its note, or one name taken twice
+
+**Symptom**: The audit WARNs that a folder in `requests/` holds no `<name>.md`, or FAILs a name held by both `requests/<name>.md` and `requests/<name>/<name>.md`.
+
+**Likely cause**: A folder request is read only through the note that carries the folder's name, so a differently named note is never opened as a request. A request name has to be unique across the file form and the folder form.
+
+**Fix**: For the WARN, name the note after its folder. For the FAIL, rename one of the two requests. These are your own files, so rename them yourself, then re-run `/lazy-spec.audit`.
+
+---
+
+## An applied request is no longer in `requests/`
+
+**Symptom**: After a request is applied, accepted or rejected, it has left `requests/`. Its name may also differ, for example with a `-2` suffix.
+
+**Likely cause**: This is by design. Applying a request moves it to `requests/archive/`, a folder request with everything in it. It takes the name from the routing decision's `request name=<slug>` line when there is one, and a name already held in the archive gets the first free numeric suffix. Links to the request are rewritten in the same commit.
+
+**Fix**: Nothing to do. Look in `requests/archive/`. Nothing processes the archive again.
+
+---
+
+## Requests applied before the update still lie in `requests/`
+
+**Symptom**: Accepted or rejected requests sit beside open ones in `requests/`, and apply never returns to them.
+
+**Likely cause**: An earlier version applied them in place, before the archive existed.
+
+**Fix**: Run `/lazy-core.setup` or `/lazy-core.migrate`, which apply the migration step `033-request-archive`. It moves each applied request into `requests/archive/` and rewrites the links to it. A draft, and an applied request you put back under review, stay where they are. The step never commits, so read the diff and commit it.
 
 ---
 
@@ -594,9 +654,9 @@ surface_sha: 08c347aeaef3fa3c6eee10dc39c00577781d3cc34a30b1b78638536d8585296b
 
 **Symptom**: `/lazy-spec.flip-gate <asset> <gate>` succeeded even though the gate's usual precondition (the doc it depends on isn't approved yet, or an earlier gate is still `false`) doesn't actually hold.
 
-**Likely cause**: The primitive no longer checks a gate's readiness before flipping — it performs the mutation unconditionally, refusing only an unknown gate name, a gate the note's own ladder does not carry, opening a middle gate on a design-only note, and any flip on a cancelled asset. Deciding whether a gate is actually ready is `spec.coordinator`'s job when IT calls the primitive (reasoning from `lazy-spec.coordination-playbook.md`); when you call `/lazy-spec.flip-gate` yourself, the interactive confirmation is your own chance to double-check, not a safety net the primitive re-verifies.
+**Likely cause**: The primitive no longer checks a gate's readiness before flipping — it performs the mutation unconditionally, refusing only an unknown gate name, a gate the note's own ladder does not carry, opening a middle gate on a design-only note, and any flip on a cancelled asset. Deciding whether a gate is actually ready is `spec.asset-coordinator`'s job when IT calls the primitive (reasoning from `lazy-spec.coordination-playbook.md`); when you call `/lazy-spec.flip-gate` yourself, the interactive confirmation is your own chance to double-check, not a safety net the primitive re-verifies.
 
-**Fix**: Check the readiness table in `lazy-spec.lifecycle-protocol.md` Part 2 for what the gate SHOULD require, then flip it back with `--off` (also unconditional apart from the gate-name, note-ladder and cancelled-asset refusals) if it was flipped prematurely. `spec.coordinator` will re-derive the correct state on its next wake and, for a derived gate (`spec_design_done`, or a release's `spec_plan_done`), may flip it forward again on its own once the actual precondition holds.
+**Fix**: Check the readiness table in `lazy-spec.lifecycle-protocol.md` Part 2 for what the gate SHOULD require, then flip it back with `--off` (also unconditional apart from the gate-name, note-ladder and cancelled-asset refusals) if it was flipped prematurely. `spec.asset-coordinator` will re-derive the correct state on its next wake and, for a derived gate (`spec_design_done`, or a release's `spec_plan_done`), may flip it forward again on its own once the actual precondition holds.
 
 ---
 
@@ -836,7 +896,7 @@ surface_sha: 08c347aeaef3fa3c6eee10dc39c00577781d3cc34a30b1b78638536d8585296b
 
 **Likely cause**: `spec_plan_done` doesn't read `true` yet. The skill checks this itself before proposing (`/lazy-spec.flip-gate` no longer double-checks a gate's readiness on its own — see "I flipped a gate out of order" above), so an unmet plan gate silently withholds the proposal rather than surfacing one that would land wrong. A design-only asset never gets this proposal: it has no `spec_develop_done` of its own, and a design-only asset whose code already works is marked done by the sync itself (see the entry on created documents above).
 
-**Fix**: Settle the release's plan — the build's architecture revision must be settled, and the release's `code-plan.md` must reach `spec_stage: approved` or `cancelled`, or the owner's `# Coordinator rules` must waive the code plan. A missing `code-plan.md` does not settle the plan on its own; without that waiver the gate stays open (and `/lazy-spec.audit` reports a true `spec_plan_done` over an absent code plan as a FAIL). Then flip the release's `spec_plan_done` yourself via `/lazy-spec.flip-gate`, or let `spec.coordinator` derive and flip it on its next wake. Re-run `/lazy-spec.sync-with-code` afterward.
+**Fix**: Settle the release's plan — the build's architecture revision must be settled, and the release's `code-plan.md` must reach `spec_stage: approved` or `cancelled`, or the owner's `# Coordinator rules` must waive the code plan. A missing `code-plan.md` does not settle the plan on its own; without that waiver the gate stays open (and `/lazy-spec.audit` reports a true `spec_plan_done` over an absent code plan as a FAIL). Then flip the release's `spec_plan_done` yourself via `/lazy-spec.flip-gate`, or let `spec.asset-coordinator` derive and flip it on its next wake. Re-run `/lazy-spec.sync-with-code` afterward.
 
 ---
 
@@ -1047,6 +1107,26 @@ surface_sha: 08c347aeaef3fa3c6eee10dc39c00577781d3cc34a30b1b78638536d8585296b
 **Likely cause**: The target asset carries `spec_halted: true` from an earlier, unrelated failure (a dead job, an import drift, …) — every automated action on a halted asset is refused until a human clears it.
 
 **Fix**: Resolve whatever halted the asset first (see its `# Gates` `[!failure]` callout for the reason), then re-confirm the routing once the asset is no longer halted.
+
+---
+
+## A request's apply pass refuses: attach target is cancelled
+
+**Symptom**: The apply worker refuses the attach because the target asset is cancelled.
+
+**Likely cause**: A cancelled asset takes no new requests.
+
+**Fix**: Either restore the asset with `/lazy-spec.flip-gate <asset> spec_cancelled --off` and confirm the routing again, or edit the `routing-decision` block in the request's `# Routing` section to name a different target.
+
+---
+
+## Editing a release plan changes nothing
+
+**Symptom**: You edit a product's `releases/plan.md` and no asset moves into a release. The product note may carry a `[!question]` about the plan, and its `# Status brief` says the plan waits for your answer.
+
+**Likely cause**: Either the text does not settle where something goes (two readings are possible, or a line names something that cannot be matched to one asset), and no new asset joins a release until you answer. Or the `lazy-spec.release-plan-watch` routine is not registered in this repository, so the edit wakes nothing. The routine reacts to commits, and a commit the plugin makes itself wakes nothing.
+
+**Fix**: If there is a question, tick the reading you mean on the product note. Otherwise run `/lazy-spec.install` to register the routine, then commit your edit to the plan. The plan stays plain text; you do not need to rewrite it as links or tables.
 
 ---
 

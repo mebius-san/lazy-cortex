@@ -1,11 +1,12 @@
 """
 Per-file gate-tick worker for the md-scan daemon.
 
-Invoked once per matched asset status folder-note. `spec.coordinator` (per
+Invoked once per matched asset status folder-note. `spec.asset-coordinator` (per
 `lazy-spec.coordination-playbook.md`, dispatched by the sibling `coordinator_dispatch.py` routine, not
 by this one) now owns every inter- and intra-asset sequencing decision — which gate to flip,
 which sibling doc to promote, which checkbox-equivalent job to dispatch next, whether a change
-cascades into its targets. This worker keeps only the four concerns no LLM needs to be woken for:
+cascades into its targets. A finished search for the assets of other products a feature needs is landed here too,
+through the `requires-apply` verb. This worker keeps the concerns no LLM needs to be woken for:
 
 - Active-job polling (`spec_job_markers.py`'s `active_job`): an asset tracking the marker has its
   job bundle's terminal marker (`DONE` / `DEAD` / `CANCELLED`, per the `lazycortex-core` job-runtime
@@ -53,7 +54,7 @@ cascades into its targets. This worker keeps only the four concerns no LLM needs
 
 A no-op tick (no active job with a terminal marker yet, note structurally clean) reports
 `{"action": "noop"}`. `coordinator_dispatch.py` is this worker's own sibling routine, not a step
-of this tick — it wakes `spec.coordinator` on its own schedule.
+of this tick — it wakes `spec.asset-coordinator` on its own schedule.
 """
 from __future__ import annotations
 
@@ -157,6 +158,10 @@ _TRAILING_NEWLINE_RE = r"\n?"
 _SPEC_CLI_NAME = "lazycortex-specs"
 _NOTE_CHECK_SUBVERB = "note-check"
 _COHERENCE_APPLY_SUBVERB = "coherence-apply"
+
+# The verb landing a finished search for the assets a feature needs, and the prefix of its failure's incident
+_REQUIRES_APPLY_SUBVERB = "requires-apply"
+_REQUIRES_INCIDENT_PREFIX = "spec-requires:"
 
 # The `coherence-apply` verb's flags naming the note whose history takes the check's line, the line and its day.
 COHERENCE_HISTORY_NOTE_FLAG = "--history-note"
@@ -825,6 +830,52 @@ def _poll_coherence_jobs(asset_note: Path, repo_root: Path, today_str: str) -> l
   return landed
 
 
+def _land_requires_job(asset_note: Path, repo_root: Path) -> None:
+  """
+  Land the search for the assets a feature needs, when one is tracked on the note and has finished.
+
+  Notes:
+    - A landing that fails is not raised: it is reported on stderr and to the error ledger as a warning, one incident
+      per note, and a search still tracked afterwards is tried again on the next tick.
+
+  Args:
+    asset_note: The feature's status note.
+    repo_root: The repository root holding the job queue and the job-marker sidecar.
+
+  Raises:
+    OSError: If the job-marker sidecar cannot be read.
+  """
+  job = spec_job_markers.read(repo_root, asset_note)[JobMarker.REQUIRES_JOB]
+
+  # guard: no search is tracked, or the tracked one still runs
+  if not isinstance(job, dict) or (
+      find_active_job_marker(repo_root, job[JobMarker.EXPERT], job[JobMarker.JOB_ID]) is None
+      and has_job_bundle(repo_root, job[JobMarker.EXPERT], job[JobMarker.JOB_ID])):
+    return
+
+  # Decision: subprocess the sibling CLI, not an in-process import — `requires_apply` reaches this module through
+  # `coordinator_dispatch`, so importing it here would be circular
+
+  # the sibling CLI that hosts the `requires-apply` verb, run against this repository
+  try:
+    proc = subprocess.run(
+        [ sys.executable, str(_BIN / _SPEC_CLI_NAME), _REQUIRES_APPLY_SUBVERB, str(asset_note) ],
+        capture_output = True, text = True, check = False, encoding = "utf-8", errors = _DECODE_ERRORS,
+        env = { **os.environ, _ENV_REPO_ROOT: str(repo_root) },
+    )
+    failure = proc.stderr.strip() or f"exit {proc.returncode}" if proc.returncode != 0 else ""
+  except OSError as error:
+    failure = f"{error}"
+
+  # a failed landing opens the incident the verb itself closes on its next success
+  if failure:
+    sys.stderr.write(f"gate-tick: requires-apply {asset_note.name}: {failure}\n")
+    error_report.report_marked_warning(
+        repo_root, cause = PluginErrorCause.REQUIRES_APPLY_FAILED,
+        incident = f"{_REQUIRES_INCIDENT_PREFIX}{asset_note.relative_to(repo_root).as_posix()}", detail = failure,
+    )
+
+
 def set_fm_json(fm_text: str, key: str, value: dict | list) -> str:
   """
   Set or insert `key: <compact-json>` in a frontmatter block.
@@ -1014,7 +1065,7 @@ def apply_job_marker(
   operator resolves it by hand, and leave the job bundle in place for diagnostics; a refused
   delivery is additionally reported as a `plugin_error` warning to the core error ledger,
   fire-and-forget. Deciding what happens next on the asset — dispatching a replacement job,
-  reacting to the halt — is `spec.coordinator`'s call; this pass only records the terminal outcome. The tracked
+  reacting to the halt — is `spec.asset-coordinator`'s call; this pass only records the terminal outcome. The tracked
   job is retired, the wake raised and `last_job` recorded only once the halt is committed, so a failed commit
   leaves the job tracked, with the folder-note put back to its text when putting it back succeeds.
 
@@ -1913,7 +1964,8 @@ def gate_tick(asset_note: Path, today: str | None = None) -> dict:
   """
   Poll one asset's coherence checks and jobs, then structurally check its folder-note.
 
-  Finished coherence checks tracked on the note land first, independently of everything else. An
+  Finished coherence checks tracked on the note land first, independently of everything else. A finished search for
+  the assets of other products the asset needs is landed as well, and a landing that fails is reported. An
   asset tracking an active expert job then has that job's terminal marker checked; the
   coordinator's own tracked job is checked the same way next. When neither has finished, the
   folder-note is structurally checked and any violations are reported without being repaired.
@@ -2011,6 +2063,7 @@ def gate_tick(asset_note: Path, today: str | None = None) -> dict:
 
   # the coherence checks land first and on their own, so the note the job polling reads below already carries them
   landed = _poll_coherence_jobs(asset_note, repo_root, today_str)
+  _land_requires_job(asset_note, repo_root)
   result = _poll_jobs(asset_note, repo_root, today_str)
   if landed:
     result[_COHERENCE_KEY] = landed

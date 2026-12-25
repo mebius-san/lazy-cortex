@@ -18,7 +18,7 @@ ladders share, so the role is what tells the two apart. A note declaring no
 role at all is read as an asset status note.
 
 `flip_gate` moves one gate from false to true (or, with `off`, back to
-false). The flip is unconditional on call — `spec.coordinator` (per
+false). The flip is unconditional on call — `spec.asset-coordinator` (per
 `lazy-spec.coordination-playbook.md`) is the sole judge of when a gate is ready
 to move, so this primitive no longer gates the mutation on a precondition
 table of its own. A cancelled asset refuses every flip except `spec_cancelled`

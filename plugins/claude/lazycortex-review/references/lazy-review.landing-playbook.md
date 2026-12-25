@@ -52,7 +52,7 @@ Extracted from `lazy-review.coordination-playbook.md` Chapter 4. Read this file 
 
 ## A job the sandbox blocked is the operator's, never re-dispatched by you
 
-- Before deciding a stuck job's turn ("The stuck marker", Chapter 4): read its `response.json`.
+- Before deciding the turn of a failed or stuck job ("The stuck marker", Chapter 4): read its reason under `failed` in the `collect-job` summary, or its `response.json`.
 - `outcome: error` with `error.category: sandbox_denied`: the runtime closed the job as blocked — the daemon's sandbox refused a check of it, and `error.message` starts with `blocked:` and names the refused paths and the check. The same turn meets the same refusal until the operator grants the path, so of the three decisions only escalation is yours:
   - clear the marker with `mark-job <file> writer --clear`;
   - write a `[!question] #review/question` callout in the document's language that quotes the refused paths and the check from `error.message` and says that the operator grants a project path by adding it to `.claude/lazy.settings.local.json` of the daemon's checkout — to `sandbox.filesystem.allowRead` for a path the job only reads, to `allowWrite` for one it writes; a tool cache is the plugin wrapper's to move, never a grant;

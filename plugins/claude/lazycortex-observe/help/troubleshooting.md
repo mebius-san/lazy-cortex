@@ -1,7 +1,7 @@
 ---
 chapter_type: troubleshooting
-summary: Common failure modes across lazycortex-observe install, uninstall, and audit — symptoms, likely causes, and fixes.
-last_regen: 2026-12-22
+summary: "Common failure modes across lazycortex-observe install, uninstall, and audit — symptoms, likely causes, and fixes."
+last_regen: 2026-12-25
 diagram_spec:
   anchor: "Diagnostic flowchart"
   request: "Decision tree rooted at the operator's situation: top-level branch on whether the shipper is installed at all (answer file present?); if not-installed, branch further on whether the Step 0 pre-flight found an already-covered host (routes to --integrate-only or --force-standalone guidance) versus a genuinely clear host (routes to plain install); if installed, branch on whether the host runs in integrate mode (scrape-targets file present and current vs missing/stale) or standalone mode — standalone then branches on whether the service is active, whether local /metrics is reachable, whether agent self-metrics show successful remote_write (token vs observer-reachability vs WAL-recovery sub-branches), and whether WAL is oversized. Separate top-level branch for uninstall failures (launchctl error 5 vs systemctl unit-not-found). Each leaf cites the troubleshooting entry that resolves it."
@@ -10,8 +10,8 @@ source_skills:
   - lazy-observe.install
   - lazy-observe.uninstall
   - lazy-observe.audit
-source_sha: 198142679f21325742a45f8a74b8c9fa6bd9b9be
-surface_sha: 72321abca5803d4c47d3fc88dc57d738e867b4759ee72b7d931b6ddf4f469a1a
+source_sha: 7a045082003fc81e6334a4db9c84ccaadd778734
+surface_sha: 675e036081678d4c1eced1f3854f92a6d7992700352ac810a598b961aa144904
 ---
 # Troubleshooting
 
@@ -217,11 +217,11 @@ surface_sha: 72321abca5803d4c47d3fc88dc57d738e867b4759ee72b7d931b6ddf4f469a1a
 
 ## New alert rules never fire, and the dashboard doesn't show a Deferred column
 
-**Symptom**: You've upgraded lazycortex-observe, but alerts named `LazyCortexExpertJobsFailing`, `LazyCortexDeadLetterQueueGrowing`, or `LazyCortexIncidentsOpening` never fire even when you know jobs are failing, bundles are parked, or the error ledger has open incidents. Separately, the Grafana dashboard's job tables still show only Jobs/Done/Failed/Dead columns with no Deferred column.
+**Symptom**: You've upgraded lazycortex-observe, but a critical incident in the error ledger raises no `LazyCortexCriticalIncident` alert, or older threshold alerts such as `LazyCortexExpertJobsFailing`, `LazyCortexDeadLetterQueueGrowing`, or `LazyCortexIncidentsOpening` are still listed. Separately, the Grafana dashboard's job tables still show only Jobs/Done/Failed/Dead columns with no Deferred column.
 
-**Likely cause**: This release added three alert rules and a Deferred column on the dashboard. Grafana reads alert rules only at startup, and it reflects a dashboard JSON change only after the file is re-provisioned or re-imported. If you upgraded the plugin but did not re-run install or restart Grafana, you are still on the old rule set and panel layout. Nothing looks broken, it is just stale. A host whose Prometheus reads `plugins/claude/lazycortex-observe/alerts/lazycortex-runtime.rules.yml` directly also needs a rule reload.
+**Likely cause**: The shipped alert rules are now two. `LazyCortexCriticalIncident` fires once per open incident of severity `crit`, and `LazyCortexNoMetricsScraped` fires when Prometheus cannot read a daemon's metrics. They replace the older threshold alerts. Grafana reads alert rules only at startup, and it reflects a dashboard JSON change only after the file is re-provisioned or re-imported. If you upgraded the plugin but did not re-run install or restart Grafana, you are still on the old rule set and panel layout. Nothing looks broken, it is just stale. A host whose Prometheus reads `plugins/claude/lazycortex-observe/alerts/lazycortex-runtime.rules.yml` directly also needs a rule reload.
 
-**Fix**: Run `/lazy-observe.audit`. Its Step 8 reports `WARN stale` when the alert rules Grafana holds differ from the shipped ones, and `WARN missing` when they are not installed at all. Re-run `/lazy-observe.install` (Step 10.6 rewrites the rules), then restart Grafana so it loads them. If your Prometheus loads the rule file itself, reload it (`kill -HUP <pid>`, the `/-/reload` endpoint if `--web.enable-lifecycle` is set, or a service restart) and confirm the three alerts appear on its Alerts/Rules page. For the Deferred column, re-run install if Grafana is local, or re-import `plugins/claude/lazycortex-observe/dashboards/lazycortex-runtime.json` into a remote Grafana.
+**Fix**: Run `/lazy-observe.audit`. Its Step 8 reports `WARN stale` when the alert rules Grafana holds differ from the shipped ones, and `WARN missing` when they are not installed at all. Re-run `/lazy-observe.install` (Step 10.6 rewrites the rules and marks the older ones for deletion), then restart Grafana so it loads the change. If your Prometheus loads the rule file itself, reload it (`kill -HUP <pid>`, the `/-/reload` endpoint if `--web.enable-lifecycle` is set, or a service restart) and confirm the two alerts appear on its Alerts/Rules page. For the Deferred column, re-run install if Grafana is local, or re-import `plugins/claude/lazycortex-observe/dashboards/lazycortex-runtime.json` into a remote Grafana.
 
 ---
 
@@ -229,9 +229,9 @@ surface_sha: 72321abca5803d4c47d3fc88dc57d738e867b4759ee72b7d931b6ddf4f469a1a
 
 **Symptom**: `/lazy-observe.audit` reports `WARN missing`, `WARN stale` or `WARN skipped-no-datasource` on Step 8 (Grafana alert rules current). Install may also have reported `skipped-no-datasource` at Step 10.6.
 
-**Likely cause**: `missing` means Grafana is on this host but the plugin's alert rules were never installed, so a daemon halt alerts nobody. `stale` means the installed rules differ from the shipped ones, or `/lazy-observe.uninstall` retired them. `skipped-no-datasource` means no single Prometheus data source with a `uid` was found beside Grafana's alerting directory: none is provisioned from a file, it carries no `uid`, or several exist and none is marked default.
+**Likely cause**: `missing` means Grafana is on this host but the plugin's alert rules were never installed, so a daemon halt alerts nobody. `stale` means the installed rules differ from the shipped ones. `skipped-no-datasource` means no single Prometheus data source with a `uid` was found beside Grafana's alerting directory: none is provisioned from a file, it carries no `uid`, or several exist and none is marked default.
 
-**Fix**: For `missing` and `stale`, run `/lazy-observe.install`, then restart Grafana, because it reads alert rules only at startup. Grafana also sends an alert only to the contact point its notification policy names, and setting that up is yours. For `skipped-no-datasource`, record the data source's UID as `grafana_datasource_uid` in `${XDG_CONFIG_HOME:-~/.config}/lazycortex/observe.toml` (and the alerting directory as `grafana_alerting_dir` if Grafana's own probe missed it), then re-run `/lazy-observe.install`. Uninstall removes the alert rules at Step 3.5, so `stale` after an uninstall is expected.
+**Fix**: For `missing` and `stale`, run `/lazy-observe.install`, then restart Grafana, because it reads alert rules only at startup. Grafana also sends an alert only to the contact point its notification policy names, and setting that up is yours. For `skipped-no-datasource`, record the data source's UID as `grafana_datasource_uid` in `${XDG_CONFIG_HOME:-~/.config}/lazycortex/observe.toml` (and the alerting directory as `grafana_alerting_dir` if Grafana's own probe missed it), then re-run `/lazy-observe.install`. Uninstall retires the alert rules at Step 3.5, and Grafana drops them when it restarts. After an uninstall the audit reports `INFO removed`, not `stale`. That is expected and needs no repair; run `/lazy-observe.install` only if you want the rules back.
 
 ---
 

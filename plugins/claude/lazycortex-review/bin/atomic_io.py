@@ -9,6 +9,8 @@ from pathlib import Path
 
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 import parser as _parser  # pylint: disable=import-error,deprecated-module
+# waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
+from review_termination_hold import TerminationHold  # pylint: disable=import-error
 
 from typing import TYPE_CHECKING
 if TYPE_CHECKING:
@@ -160,7 +162,9 @@ def write_text_atomic(path: Path, text: str) -> None:
   Replace the whole content of `path` with `text` so a reader never sees a partial write.
 
   Guarantees:
-    - When the call raises, the file at `path` is left exactly as it was before the call.
+    - When the call raises, the file at `path` is left exactly as it was before the call, except on
+      `WorkerTerminated`: the file then holds either its earlier state or the new content whole.
+    - No temporary file outlives the call, whether it returns or raises.
     - An existing file keeps its permission bits.
     - When `path` is a symlink, the file it points at is replaced and the link itself is kept.
     - `text` is written byte-for-byte as UTF-8, with no newline translation.
@@ -172,11 +176,15 @@ def write_text_atomic(path: Path, text: str) -> None:
   Raises:
     UnicodeEncodeError: When `text` holds a character UTF-8 cannot encode (a lone surrogate); nothing is written.
     OSError: When the write or the rename fails; the file is left as it was.
+    WorkerTerminated: When the runtime asked the worker to stop; the file is as it was or holds the new content
+      whole.
   """
 
   # Contract:
-  # When the call raises, the file at `path` MUST be left exactly as it was before the call;
-  # an existing file MUST keep its permission bits; a symlink at `path` MUST survive, with the
+  # When the call raises, the file at `path` MUST be left exactly as it was before the call, with the one
+  # exception of `WorkerTerminated`: the stop may be raised after the write, so the file then holds either its
+  # earlier state or the new content whole, never a part of it. No temporary file is left either way.
+  # An existing file MUST keep its permission bits; a symlink at `path` MUST survive, with the
   # file it points at replaced; `text` MUST land byte-for-byte as UTF-8, untranslated.
 
   # the text is encoded before any file is touched, so text that cannot be stored raises with nothing written
@@ -191,7 +199,9 @@ def write_bytes_atomic(path: Path, data: bytes) -> None:
 
   Guarantees:
     - When the call raises, the file at `path` is left exactly as it was before the call: its earlier bytes when it
-      existed, absent when it did not.
+      existed, absent when it did not. On `WorkerTerminated` it holds either that earlier state or the new bytes
+      whole.
+    - No temporary file outlives the call, whether it returns or raises.
     - An existing file keeps its permission bits.
 
   Args:
@@ -200,14 +210,35 @@ def write_bytes_atomic(path: Path, data: bytes) -> None:
 
   Raises:
     OSError: When the write or the rename fails.
+    WorkerTerminated: When the runtime asked the worker to stop; the file is as it was or holds the new bytes whole.
   """
 
   # Contract:
   # When the call raises, the file at `path` MUST be left exactly as it was before the call: its earlier
-  # bytes when it existed, absent when it did not. An existing file MUST keep its permission bits.
+  # bytes when it existed, absent when it did not. The one exception is `WorkerTerminated`: the stop may be
+  # raised after the write, so the file then holds either its earlier state or the new bytes whole, never a
+  # part of them. No temporary file is left either way. An existing file MUST keep its permission bits.
 
   # the bytes land beside the target and are swapped in whole; a reader never sees a part of them
   _replace_atomic(path, data, is_durable = False)
+
+
+def drop_leftovers(path: Path) -> None:
+  """
+  Remove the temp files a killed writer left beside a file.
+
+  Args:
+    path: The file whose replacement was cut short; a symlink stands for its target. No writer of it may be running.
+
+  Raises:
+    OSError: When the folder cannot be listed or a temp file cannot be removed.
+  """
+  # every plugin's writer names its temp file after the target, so nothing else matches
+  target = Path(os.path.realpath(path))
+  prefix = f".{target.name}."
+  for name in os.listdir(target.parent):
+    if name.startswith(prefix) and name.endswith(_TMP_SUFFIX):
+      (target.parent / name).unlink(missing_ok = True)
 
 
 def _replace_atomic(path: Path, data: bytes, *, is_durable: bool) -> None:
@@ -221,6 +252,7 @@ def _replace_atomic(path: Path, data: bytes, *, is_durable: bool) -> None:
 
   Raises:
     OSError: When the write or the rename fails; the target is left as it was.
+    WorkerTerminated: When the runtime asked the worker to stop; the target is as it was or holds `data` whole.
   """
   # a symlink is written through: the temp file sits beside the real target, never the link
   target = Path(os.path.realpath(path))
@@ -229,17 +261,19 @@ def _replace_atomic(path: Path, data: bytes, *, is_durable: bool) -> None:
   except FileNotFoundError:
     mode = _DEFAULT_FILE_MODE & ~_current_umask()
 
-  # write beside the target, flushed to disk when asked, then swap it in with one rename
-  fd, tmp_name = tempfile.mkstemp(dir = target.parent, prefix = f".{target.name}.", suffix = _TMP_SUFFIX)
-  try:
-    with os.fdopen(fd, _WRITE_MODE) as handle:
-      handle.write(data)
-      if is_durable:
-        handle.flush()
-        os.fsync(handle.fileno())
-    os.chmod(tmp_name, mode)
-    os.replace(tmp_name, target)
-  except BaseException:
-    # a failed write leaves no temp file behind and the target untouched
-    Path(tmp_name).unlink(missing_ok = True)
-    raise
+  # a stop asked for meanwhile waits for the rename, so the temp file never outlives the call
+  with TerminationHold.hold():
+    # write beside the target, flushed to disk when asked, then swap it in with one rename
+    fd, tmp_name = tempfile.mkstemp(dir = target.parent, prefix = f".{target.name}.", suffix = _TMP_SUFFIX)
+    try:
+      with os.fdopen(fd, _WRITE_MODE) as handle:
+        handle.write(data)
+        if is_durable:
+          handle.flush()
+          os.fsync(handle.fileno())
+      os.chmod(tmp_name, mode)
+      os.replace(tmp_name, target)
+    except BaseException:
+      # a failed write leaves no temp file behind and the target untouched
+      Path(tmp_name).unlink(missing_ok = True)
+      raise

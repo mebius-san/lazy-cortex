@@ -110,7 +110,7 @@ The first verb prints `{"outcome": "ok", "classes", "roles"}` and exits 0. When 
 Load the `experts` section: `Bash("${LAZYCORTEX_PYTHON:-python3}" <core-cli> settings-get experts <settings-flag>)`. Partition the entries (besides `_version`) into two groups:
 
 - **Domain entries** — entries whose key is `<domain>.<role>` with `<role>` a role of the table (the role is the key's part after its first dot), `<domain>` a value of the table's `domains` map or its `common_domain`, and whose `agent` is a `lazycortex-experts:` ref. These are the working expert sets this skill owns.
-- **System entries** — everything else: experts seeded by sibling plugins (`wiki.curator`, `review.doc_doctor`, `spec.coordinator`, `runtime.doctor`, …). They never count toward the class decision.
+- **System entries** — everything else: experts seeded by sibling plugins (`wiki.curator`, `review.doc_doctor`, `spec.asset-coordinator`, `runtime.doctor`, …). They never count toward the class decision.
 
 Decide on the **domain entries of a product domain only** — an entry under `common_domain` belongs to no class:
 
@@ -156,7 +156,7 @@ Seed the expert entries the **role table** from Step 3 prescribes for the class 
 
 ### Compose
 
-For each `(class, role)` pair, the expert key is `<domain>.<role>` — dot-separated — with `<domain>` the value the table's `domains` map holds for the class (a class the map does not list uses its own name). For a role of kind `common` the key is `<common_domain>.<role>`. Examples: `claude-plugin.designer`, `game.planner`, `common.interpreter`. This is the marketplace-wide expert-key convention `<domain>.<role>` (cf. `review.doc_doctor`, `wiki.curator`, `spec.coordinator`).
+For each `(class, role)` pair, the expert key is `<domain>.<role>` — dot-separated — with `<domain>` the value the table's `domains` map holds for the class (a class the map does not list uses its own name). For a role of kind `common` the key is `<common_domain>.<role>`. Examples: `claude-plugin.designer`, `game.planner`, `common.interpreter`. This is the marketplace-wide expert-key convention `<domain>.<role>` (cf. `review.doc_doctor`, `wiki.curator`, `spec.asset-coordinator`).
 
 The entry's `agent` is the role's `agent` ref from the table: two roles run an agent of another basename, and the table names it.
 

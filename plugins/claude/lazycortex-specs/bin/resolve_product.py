@@ -106,6 +106,7 @@ _ANSWER_IMPLEMENTER = "implementer"
 _ANSWER_WARNINGS = "warnings"
 _ANSWER_ERROR = "error"
 _ANSWER_RUNNERS = "runners"
+_ANSWER_WRAPPERS = "wrappers"
 _ANSWER_CHAIN = "chain"
 # The design material of a document, inside the chain answer: the top-level files of its products and the folders
 # of the assets its release includes.
@@ -123,7 +124,11 @@ _TRUE = "true"
 # The local overlay of the settings file, merged on top of the tracked file.
 _LOCAL_SETTINGS_REL = Path(".claude") / "lazy.settings.local.json"
 # The keys by which a settings section names the project's own check and test commands.
-_RUNNER_KEYS = ( "check_cmd", "test_cmd" )
+_CHECK_CMD_KEY = "check_cmd"
+_RUNNER_KEYS = ( _CHECK_CMD_KEY, "test_cmd" )
+# The folder the language plugins install their check wrappers into, and the prefix of a check wrapper's name.
+_WRAPPER_DIR = "cli"
+_CHECK_WRAPPER_PREFIX = "chk-"
 _IMPLEMENTER_CHAIN_KEY = "implementer_chain"
 _ASSET_TYPES_KEY = "asset_types"
 _GUIDELINES_KEY = "guidelines"
@@ -1124,6 +1129,86 @@ def build_runners(vault: Path) -> dict[str, dict]:
       name: { key: section.get(key) for key in _RUNNER_KEYS }
       for name, section in merged.items() if any( section.get(key) is not None for key in _RUNNER_KEYS )
   }
+
+
+def build_checkers(vault: Path) -> dict:
+  """
+  Build the list of the project's checkers.
+
+  A release build runs every checker of the project before it reports, so it is handed the complete list: the
+  installed check wrappers and the check commands the settings declare.
+
+  Guarantees:
+    - Every installed check wrapper is listed, whatever language it names; no fixed list of languages limits them.
+    - Every section that sets a check command in the settings of any directory from `vault` up to the checkout's
+      toplevel, both included, is answered, whatever its name. The level nearest `vault` wins, a level setting no
+      check command for a section never hides a farther one, and at each level the local overlay wins over the
+      tracked file.
+    - A settings root nested in the checkout still gets the wrappers installed at the checkout's root: every
+      directory from `vault` up to the checkout's toplevel, both included, contributes its wrappers.
+    - Each wrapper path is relative to the checkout's toplevel, never to a `vault` nested in it; outside git the
+      toplevel is `vault`.
+    - A project with no checker is answered with both parts empty; having none never raises.
+
+  Notes:
+    - Runs one core CLI subprocess per candidate settings section of each level and can block while it waits.
+
+  Args:
+    vault: Vault root directory, possibly nested in the checkout; the `.claude/lazy.settings.json` and local overlay
+      of it and of every directory above it up to the checkout's toplevel are read.
+
+  Returns:
+    `{ "wrappers", "runners" }` — the checkout-toplevel-relative paths of the `chk-` wrappers in the `cli` folders
+    from `vault` up to the toplevel, and section name to check command for every section that any of those levels
+    sets one for.
+
+  Raises:
+    ValueError: If the settings of any level from `vault` up to the checkout's toplevel cannot be read; a
+      `spec_paths.SettingsError` naming the settings file, also when no core CLI resolves.
+  """
+
+  # Contract:
+  # Every check wrapper installed in the project is listed, whatever language it names; the wrappers never
+  # come from a fixed list of languages.
+
+  # Contract:
+  # Every section that sets a check command in the settings of any directory from the settings root up to the
+  # checkout's toplevel, both included, is answered with it, whatever its name. The level nearest the settings
+  # root wins, a level that sets no check command for a section never hides a farther one, and at each level
+  # the local overlay wins over the tracked file.
+
+  # Contract:
+  # A settings root nested in the checkout still gets the wrappers installed at the checkout's root: every
+  # directory from the settings root up to the checkout's toplevel, both included, contributes its wrappers.
+
+  # Contract:
+  # Each wrapper path is relative to the checkout's toplevel, never to a settings root nested in it, so a
+  # build can run it in another checkout of the project. Outside git the toplevel is the settings root.
+
+  # Contract:
+  # A project that has no checker is answered with both parts empty; having none is never raised as an error.
+
+  # the settings root may be nested in the checkout, so checkers are looked for from it up to the checkout's root
+  root = vault.resolve()
+  toplevel = spec_locator.query_checkout_toplevel(root)
+  levels = [ level for level in ( root, *root.parents ) if level.is_relative_to(toplevel) ]
+
+  # the installed wrappers of every level, whatever language each one names
+  wrappers = sorted(
+      entry.relative_to(toplevel).as_posix()
+      for level in levels if (level / _WRAPPER_DIR).is_dir()
+      for entry in (level / _WRAPPER_DIR).iterdir()
+      if entry.name.startswith(_CHECK_WRAPPER_PREFIX) and entry.is_file()
+  )
+
+  # the check commands the settings of every level declare, the nearest level read last so that it wins; a section
+  # that declares only a test command names no checker
+  runners = {
+      name: section[_CHECK_CMD_KEY]
+      for level in reversed(levels)
+      for name, section in build_runners(level).items() if section[_CHECK_CMD_KEY] is not None
+  }
+  return { _ANSWER_WRAPPERS: wrappers, _ANSWER_RUNNERS: runners }
 
 
 def build_runners_by_path(vault: Path, rel_path: str) -> dict:

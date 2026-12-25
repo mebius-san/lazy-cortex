@@ -1,6 +1,6 @@
 ---
 name: lazy-spec.release-owner-playbook
-description: Release-owner chapter of the level playbook — which product owns releases, the `Start release` row that opens one and what holds it, the release start, and the `Revise architecture` row that keeps the product's `architecture.md` current with the approved designs. Read by `spec.catalog-coordinator` on a product note that owns releases, beside the catalog playbook.
+description: Release-owner chapter of the level playbook — which product owns releases, the `Start release` row that opens one and what holds it, the release start, the `Revise architecture` row that keeps the product's `architecture.md` current with the approved designs, and the release plan with the releases of other products it waits for. Read by `spec.catalog-coordinator` on a product note that owns releases, beside the catalog playbook.
 ---
 # Release owner — how `spec.catalog-coordinator` opens a release
 
@@ -18,15 +18,17 @@ The row joins the catalog playbook's launch-checkbox table (§ 3) on this produc
 
 | Checkbox | Appears when | On tick |
 |---|---|---|
-| `Start release` | the level is a product root that owns releases AND the delta is non-empty AND no release is open (§ 5) AND the architecture is current AND no conflict is open (below) | create the release from the delta, then wake its coordinator — the release start below |
+| `Start release` | the level is a product root that owns releases AND the delta is non-empty AND no release is open (§ 5) AND the architecture is current AND no conflict is open AND the plan and the releases of other products allow it (below) | create the release from the delta, then wake its coordinator — the release start below |
 | `Revise architecture` | the level is a product root that owns releases AND `architecture.md` is `approved` AND outside review AND `release-delta` reports `architecture.behind` non-empty | bring `architecture.md` up to date and open its review — § 4 below |
 
-**What holds `Start release`.** Both facts come from `"${LAZYCORTEX_PYTHON:-python3}" <specs-cli> release-delta <product-key>`, never from reading the tree by hand:
+**What holds `Start release`.** Every fact comes from `"${LAZYCORTEX_PYTHON:-python3}" <specs-cli> release-delta <product-key>`, never from reading the tree by hand:
 
 - **The architecture is current** when `architecture.behind` is empty: `architecture.md` is `approved`, and approved later than the start document of every asset in the delta. A product whose `# Coordinator rules` declare that it carries no architecture document is always current: call the verb there as `release-delta <product-key> --no-architecture`, which reports nothing in `architecture.behind` even while an `architecture.md` file exists. A product with no `architecture.md` file gets nothing behind without the flag.
 - **No conflict is open** when `conflicted` is empty: neither the product's level notes nor the notes of the delta's assets carry an open coherence conflict. The operator closes one with `Resolve here` or `Not a conflict` (`lazy-spec.coordination-playbook.md` Chapter 19).
 
-While either holds the row down, `# Status brief` says so in plain words: which approved designs the architecture does not cover yet and that `Revise architecture` waits for a tick — or `Write architecture`, when the document does not exist — and which notes carry a conflict.
+- **The plan and the releases of other products allow it** when `plan` is null, or when `plan.translated` is true, `waits` and `waits_pending` are empty, and no entry of `cycle` names this product with the release `plan.current` (§ 5).
+
+While any of them holds the row down, `# Status brief` says so in plain words, and the sentence goes on the wake where the reason is gone: which approved designs the architecture does not cover yet and that `Revise architecture` waits for a tick — or `Write architecture`, when the document does not exist — which notes carry a conflict, and what § 5 names.
 
 ## 3. The release start
 
@@ -43,3 +45,21 @@ On the tick, read `architecture.behind` from `release-delta` and write ONE `> [!
 The writer may leave the text as it is when the architecture already covers the designs. The approval of the review is what counts either way: it restamps the document's approval moment (`promote-approved --transitioned`, catalog playbook § 1), and `architecture.behind` reads empty from then on.
 
 **A verdict wakes an open release.** On the `DOC_TRANSITION` that turns `architecture.md` `approved`, find the open release with `release-delta`; when one is open, wake it with `"${LAZYCORTEX_PYTHON:-python3}" <specs-cli> coordinator-dispatch --release-start <release-note>`, where `<release-note>` is a repo-relative path, so it can hang its `Rebuild` row for the designs the architecture now covers (`lazy-spec.release-type.md`, "Rebuild"). A rejected revision wakes nothing and is not rolled back: `Start release` stays held until the document is approved again.
+
+## 5. The release plan
+
+The operator may say which assets go into which release, in plain text, in `<spec_path>/releases/plan.md`. A product without that file works by §§ 1–4 alone: `release-delta` prints `plan: null` with empty `waits`, `waits_pending` and `cycle`, and nothing below applies.
+
+**The text is translated once per edit.** The operator's edit of the file wakes this note. While `plan.translated` is false, read `lazy-spec.release-plan-playbook.md` and translate the plan before you act on the delta; until it is translated no new asset enters any release and `Start release` stays down. While it is true, never open the plan or that playbook: code applies the stored conditions, and an asset approved later joins its release by them.
+
+**The delta already follows the plan.** `included` holds what ships in the current release, `plan.current`. `excluded` names the rest: `planned-later` with its `release` is not a reason for anything on this wake and holds nothing; `not-in-plan` is an asset no release of the plan takes. The documents of a later release's assets are written and reviewed as usual; only their code waits.
+
+**An asset no release takes is asked about.** For every asset in `plan.unassigned`, raise one `[!question]` naming the asset and offering the current release, each later release of `plan.described`, and "leave outside the plan". One question may carry several assets, each with its own options. On the answer run `release-plan assign <product-key> <asset> --release <n>`, or `--outside`, then read `release-delta` again. The operator's text is never edited for it. An asset missing from `plan.unassigned` is settled and is never asked about again.
+
+**An open release that gained an asset is told.** After a `release-plan write` or `release-plan assign` that answered `done`, read `release-delta` again. When a release is open, `included` lists an asset that is not in its `spec_includes`, and `architecture.behind` is empty, wake the release with `coordinator-dispatch --release-start <release-note>`, so it can hang its `Rebuild` row.
+
+**A release waits for the releases it depends on.** `waits` lists what other products must release first: `asset` cannot work without the feature whose status note is `needs`, which release `release` of `product` carries, or no release yet when `release` is null. `waits_pending` lists assets whose needs are still being searched for; the search ends by itself and wakes this note with `asset-approved`. A search runs once per approved text, so a feature another product adds later is found only after the asset's start document changes and is approved again. `# Status brief` names each wait in one sentence: which asset, which feature, which release of which product. This note is woken with `release-published` when the needed feature is released or cancelled. The waits hold only a start: an asset the plan puts in an open release joins its `Rebuild` as usual.
+
+**A circle is the operator's to break.** When `cycle` is non-empty, the releases it lists wait for each other and none of them can start; each entry's `waits` names the assets that tie it to the next one. A circle that runs only through later releases holds nothing now, but is asked about all the same. Raise one `[!question]` per circle, naming the releases and the features behind them, and offer the ways out as options: moving a named asset to another release, or releasing without it. Apply the answer through `release-plan assign`, or, when the plan names the asset outright, say in `# Status brief` which line the operator has to change; `release-plan lines <product-key>` prints the lines. A circle the operator has already answered about is not asked about again: while it stands, only `# Status brief` names it.
+
+**The list of planned releases.** After the last verb that changes the delta, run `release-plan render`: it writes the `# Release plan` section of `releases/releases.md`, which shows what each release holds now and what it waits for. On a wake where `plan` is null, run it once when `releases.md` still carries that section, so the section goes. After a publish the released passage leaves `plan.md` by itself.

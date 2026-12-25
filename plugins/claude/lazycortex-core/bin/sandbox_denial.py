@@ -63,6 +63,11 @@ _PATTERN_PREFIX_ENDINGS = ( " *", ":*" )
 # A command that runs a plugin's check or test wrapper: `chk-<language>` or `tst-<language>`, bare or as `cli/<name>`
 _CHECK_COMMAND = re.compile(r"(?:^|[\s/;&|(])(?:chk|tst)-[a-z0-9]+(?=$|[\s;&|)])")
 
+# A path the shell gives a process substitution: the descriptor its output or input is read or written through
+_DESCRIPTOR_PATH = re.compile(r"/dev/fd/[0-9]+")
+# A process substitution written in a command line, reading `<(...)` or writing `>(...)`
+_PROCESS_SUBSTITUTION = re.compile(r"[<>]\(")
+
 
 # ----------------------------------------------------------------------------------------
 @dataclass(frozen = True)
@@ -467,3 +472,33 @@ def find_check_denials(stream: str, granted: list[str]) -> list[SandboxDenial]:
     if paths:
       denials.append(SandboxDenial(command = run.command, paths = tuple(paths)))
   return denials
+
+
+def find_substitution_paths(denial: SandboxDenial) -> list[str]:
+  """
+  Return the refused locations the shell opened for a process substitution written in the check's command line.
+
+  Guarantees:
+    - Only a refused path that is exactly `/dev/fd/<digits>` is returned, in the denial's order, and only when the
+      denial's own command line holds `<(` or `>(`.
+    - Any other command yields an empty list, so the path counts as one a script opened.
+
+  Args:
+    denial: A check command with the locations the sandbox refused it.
+
+  Returns:
+    The refused `/dev/fd/<n>` locations in the denial's order; empty when the command line holds no `<(...)` and no
+    `>(...)`, since such a descriptor was opened by a script the command runs.
+  """
+
+  # Contract:
+  # Only a refused path that is exactly `/dev/fd/<digits>` is returned, in the denial's order, and only
+  # when the denial's own command line holds `<(` or `>(`. Any other command MUST yield an empty list,
+  # so that the caller treats such a path as one a script opened.
+
+  # guard: without a substitution of its own the command cannot be cured by rewriting it
+  if _PROCESS_SUBSTITUTION.search(denial.command) is None:
+    return []
+
+  # a descriptor path alone, never a location that only looks like one
+  return [ path for path in denial.paths if _DESCRIPTOR_PATH.fullmatch(path) ]

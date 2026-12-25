@@ -1114,6 +1114,7 @@ class EnvVar:
   Attributes:
     LAZY_REPO_ROOT: The expert-runtime repo-root environment variable.
     PLUGIN_DIRS: The path-separated list of plugin source trees the runtime daemon exports to its subprocesses.
+    ROUTINE_TIMEOUT: The seconds a routine's worker may run before the runtime daemon stops it.
   """
 
   # The expert-runtime repo-root environment variable.
@@ -1121,6 +1122,9 @@ class EnvVar:
 
   # The path-separated list of plugin source trees the runtime daemon exports to its subprocesses.
   PLUGIN_DIRS = "LAZYCORTEX_PLUGIN_DIRS"
+
+  # The seconds a routine's worker may run before the runtime daemon stops it.
+  ROUTINE_TIMEOUT = "LAZY_ROUTINE_TIMEOUT_SEC"
 
 
 # ----------------------------------------------------------------------------------------

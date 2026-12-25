@@ -182,8 +182,9 @@ Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-core"
 | Routine | Mandatory protocol |
 |---|---|
 | `lazy-review.coordinator-watch` | `lazycortex-review:lazy-review.coordination-playbook` |
-| `lazy-spec.coordinator-watch` | `lazycortex-specs:lazy-spec.coordination-playbook` |
-| `lazy-spec.coordinator-deletes` | `lazycortex-specs:lazy-spec.coordination-playbook` |
+| `lazy-spec.asset-coordinator-watch` | `lazycortex-specs:lazy-spec.coordination-playbook` |
+| `lazy-spec.asset-coordinator-deletes` | `lazycortex-specs:lazy-spec.coordination-playbook` |
+| `lazy-spec.release-plan-watch` | `lazycortex-specs:lazy-spec.coordination-playbook` |
 | `lazy-wiki.scan` | `lazycortex-core:lazy-core.markdown-prose` |
 | `lazy-wiki.relink-weekly` | `lazycortex-core:lazy-core.markdown-prose` |
 | `lazy-wiki.domain-scan` | `lazycortex-core:lazy-core.markdown-prose` |

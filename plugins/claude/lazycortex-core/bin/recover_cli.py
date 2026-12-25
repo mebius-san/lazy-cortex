@@ -42,6 +42,7 @@ class Verb:
     PERMANENT_FAIL: Record a doctor diagnosis on a dead job bundle.
     REVERT_RETRY: Restore a dead job's dirty paths to `HEAD`, then re-arm the bundle for retry.
     DROP_STRAY_COPIES: Remove a job's byte-identical stray result copies from the repository's top-level `result/`.
+    REVERT_REVIEW_LEFTOVERS: Restore the review documents an interrupted review step left half-written.
   """
 
   # Print the halt block.
@@ -60,6 +61,8 @@ class Verb:
   REVERT_RETRY = "revert-retry"
   # Remove a job's byte-identical stray result copies from the repository's top-level `result/`.
   DROP_STRAY_COPIES = "drop-stray-copies"
+  # Restore the review documents an interrupted review step left half-written.
+  REVERT_REVIEW_LEFTOVERS = "revert-review-leftovers"
 
 
 
@@ -216,6 +219,11 @@ def _build_parser() -> argparse.ArgumentParser:
   # waiver: argparse CLI signature, not a domain key
   drop_stray.add_argument("jdir")
 
+  # revert-review-leftovers judges every dirty path itself, so it takes none
+  # waiver: argparse CLI signature and help strings, not domain keys
+  verbs.add_parser(Verb.REVERT_REVIEW_LEFTOVERS,
+                   help = "restore review documents an interrupted review step left half-written")
+
   # the job-bundle verbs take the bundle directory, permanent-fail also the diagnosis
   # waiver: argparse CLI signature and help strings, not domain keys
   clear_dead = verbs.add_parser(Verb.CLEAR_DEAD, help = "re-arm a dead job bundle for retry")
@@ -343,6 +351,24 @@ def _run_drop_stray_copies(repo: Path, args: argparse.Namespace) -> int:
   return 0
 
 
+def _run_revert_review_leftovers(repo: Path) -> int:
+  """
+  Run `revert-review-leftovers` and print the restored paths as a JSON array.
+
+  Args:
+    repo: Absolute repository root.
+
+  Returns:
+    Process exit code: 0 when the tree was judged, whether or not anything was restored; 1 on a git failure.
+  """
+  # the restored list is the whole answer, empty included; a git failure becomes an `error:` line
+  try:
+    print(json.dumps(recover.revert_review_leftovers(repo)))
+  except subprocess.CalledProcessError as error:
+    return _report_git_failure(error)
+  return 0
+
+
 def _run_tree_verb(repo: Path, args: argparse.Namespace) -> int:
   """
   Run `cleanup`, `revert`, or `resume` — the verbs that act on the working tree or the halt.
@@ -404,6 +430,9 @@ def cmd_recover(argv: list[str]) -> int:
     - On success the `drop-stray-copies` verb prints exactly one JSON array of the removed repository-relative
       paths, an empty array when nothing matched, and exits 0; on failure the output starts with an `error: `
       line and the exit code is 1.
+    - On success the `revert-review-leftovers` verb prints exactly one JSON array of the restored
+      repository-relative paths, an empty array when nothing matched, and exits 0; on a git failure the output
+      starts with an `error: ` line and the exit code is 1.
 
   Args:
     argv: Argument vector after the `recover` subcommand name.
@@ -427,6 +456,12 @@ def cmd_recover(argv: list[str]) -> int:
   # paths, an empty array when nothing matched, and exits 0; the doctor agent parses that array and branches
   # on empty versus non-empty. On failure the output starts with an `error: ` line and the exit code is 1.
 
+  # Contract:
+  # On success the `revert-review-leftovers` verb prints exactly one JSON array of the restored
+  # repository-relative paths, an empty array when nothing matched, and exits 0; the doctor agent parses that
+  # array and branches on empty versus non-empty. On a git failure the output starts with an `error: ` line and
+  # the exit code is 1.
+
   args = _build_parser().parse_args(argv)
   repo = query_repo_root(args.cwd)
 
@@ -443,4 +478,6 @@ def cmd_recover(argv: list[str]) -> int:
     return _run_revert_retry(repo, args)
   if args.verb == Verb.DROP_STRAY_COPIES:
     return _run_drop_stray_copies(repo, args)
+  if args.verb == Verb.REVERT_REVIEW_LEFTOVERS:
+    return _run_revert_review_leftovers(repo)
   return _run_tree_verb(repo, args)

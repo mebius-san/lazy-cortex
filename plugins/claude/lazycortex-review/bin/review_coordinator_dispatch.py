@@ -37,6 +37,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 from typing import TYPE_CHECKING
@@ -80,6 +81,10 @@ from keys import (  # noqa: E402  # pylint: disable=import-error,wrong-import-po
     BotIdentity, CoreCommand, EnvVar, JobFile, JobKey, JobMarker, Paths, PluginErrorCause, PluginErrorIncident,
     ReviewKey, ReviewProtocol, Trailer,
 )
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
+# pylint: disable-next=import-error,wrong-import-position
+from review_termination_hold import TerminationHold, WorkerTerminated  # noqa: E402
 
 
 # The fixed expert this worker ever dispatches — one persona for every document, never resolved
@@ -101,6 +106,13 @@ _LITERAL_PATHSPEC = ":(literal)"
 # The partial-failure line a `command` worker prints LAST on stdout so the daemon narrows the retry
 # to the named subset of the unit's `paths` (`lazy-core.routine-types-schema.md`).
 _FAILED_PATHS = "failed_paths"
+
+# The share of the routine's timeout after which no further document of a unit is started; the document under way
+# keeps the rest to finish in.
+_BUDGET_SHARE = 0.5
+
+# The exit code of a tick the runtime asked to stop, the shell's code for a SIGTERM.
+_TERMINATED_EXIT = 143
 
 # Bound on the buried-operator window scan — how many of the document's own commits below the item's sha are
 # examined before giving up, whether the window ends at the sidecar's `last_seen_sha` cursor or, with no cursor, at
@@ -1165,16 +1177,19 @@ def _dispatch(repo: Path,
           )
       ],
   }
-  job_id = str(core_dispatch_job(repo, bundle).get(JobKey.JOB_ID, ""))
 
-  # stamp the dedup marker in runtime state — no document write, so no commit and nothing an
-  # operator editing the document can break; the same write consumes the pending wake, so the same
-  # landed payload cannot wake a second coordinator job. A wake the entry trigger preempted keeps its
-  # flag and fires on a later tick instead.
-  changes: dict[str, str | None] = { JobMarker.COORDINATOR_JOB: job_id }
-  if trigger == _Trigger.JOB_DONE:
-    changes[JobMarker.PENDING_WAKE] = None
-  _job_markers.update(repo, asset_note, changes)
+  # a stop asked for while the job is queued waits for its marker, so a queued job is never left untracked
+  with TerminationHold.hold():
+    job_id = str(core_dispatch_job(repo, bundle).get(JobKey.JOB_ID, ""))
+
+    # stamp the dedup marker in runtime state — no document write, so no commit and nothing an
+    # operator editing the document can break; the same write consumes the pending wake, so the same
+    # landed payload cannot wake a second coordinator job. A wake the entry trigger preempted keeps its
+    # flag and fires on a later tick instead.
+    changes: dict[str, str | None] = { JobMarker.COORDINATOR_JOB: job_id }
+    if trigger == _Trigger.JOB_DONE:
+      changes[JobMarker.PENDING_WAKE] = None
+    _job_markers.update(repo, asset_note, changes)
   return { "action": "dispatched", "trigger": trigger, "job_id": job_id }
 
 
@@ -1411,9 +1426,10 @@ def _rekey_path_item(repo: Path, item: dict, raw_path: str) -> dict:
 
 def _dispatch_grouped(
     repo: Path, item: dict, paths: list, settle: Callable[[Path, Path, str, dict], dict] | None = None,
+    *, deadline: float | None = None,
 ) -> int:
   """
-  Fan a grouped git-watch unit out per path, reporting the paths whose dispatch raised.
+  Fan a grouped git-watch unit out per path, reporting the paths this run did not handle.
 
   Notes:
     - Prints one JSON result line per handled path to stdout, in member order.
@@ -1425,31 +1441,81 @@ def _dispatch_grouped(
     item: The grouped unit (`dir`, `paths`, `sha`, `author_name`, `author_email`).
     paths: The unit's member paths, iterated in order.
     settle: Asked first on an `operator-edit` or `review-entry` wake, or `None`.
+    deadline: The monotonic time from which no document but the first is started, or `None` for no limit.
 
   Returns:
-    Exit code: 0 when every path was handled; 1 when at least one raised, after printing
-    `{"failed_paths": [...]}` naming those paths as the last stdout line.
+    Exit code: 0 when every path was handled; 1 when at least one raised or was not started in time, after
+    printing `{"failed_paths": [...]}` naming those paths as the last stdout line.
+
+  Raises:
+    WorkerTerminated: When the runtime asked the worker to stop, after the paths not handled were printed.
   """
-  failed: list[str] = []
+  # a member that is not a usable path is nothing to dispatch on and nothing to retry
+  owed: list[str] = []
   for raw_path in paths:
-    # guard: a member that is not a usable path — nothing to dispatch on and nothing to retry
-    if not isinstance(raw_path, str) or not raw_path:
+    if isinstance(raw_path, str) and raw_path:
+      owed.append(raw_path)
+    else:
       sys.stderr.write(f"grouped git-watch item carries an unusable path: {raw_path!r}\n")
-      continue
-    try:
-      print(json.dumps(_dispatch_path(repo, raw_path, _rekey_path_item(repo, item, raw_path), settle)))
-    # waiver: this unit's per-path error boundary — one broken document must not hide the others' results
-    except Exception as error:
-      sys.stderr.write(f"coordinator-dispatch: {raw_path}: {error}\n")
-      failed.append(raw_path)
+
+  # Domain(review.coordinator):
+  # # A batch that does not fit its time continues on the next pass
+  # A batch of changed documents is worked through one document at a time. Once half of the time the runtime allows
+  # has passed, no further document is started, so the one under way has the other half to finish in. The first
+  # document is always attempted, so every pass makes progress. What is left goes to the next pass in a fixed
+  # order: the documents not started yet, then the ones that failed, then the one a stop interrupted. A document
+  # that never fits its time therefore does not keep the others from their turn.
+
+  # `owed` loses a document once it is handled, so at any moment it names what this run has not finished
+  failed: list[str] = []
+  total = len(owed)
+  try:
+    while owed:
+      # guard: too little time is left to start another document; the first one is always attempted
+      if len(owed) < total and deadline is not None and time.monotonic() >= deadline:
+        break
+      try:
+        result = _dispatch_path(repo, owed[0], _rekey_path_item(repo, item, owed[0]), settle)
+      # waiver: this unit's per-path error boundary — one broken document must not hide the others' results
+      except Exception as error:
+        # the document moves between the lists whole, whatever arrives meanwhile
+        with TerminationHold.hold():
+          sys.stderr.write(f"coordinator-dispatch: {owed[0]}: {error}\n")
+          failed.append(owed.pop(0))
+        continue
+
+      # the result line and the bookkeeping land together, whatever arrives meanwhile
+      with TerminationHold.hold():
+        print(json.dumps(result))
+        owed.pop(0)
+  except WorkerTerminated:
+    # the interrupted document goes last, so one that never fits its time does not keep the others from their turn
+    if unhandled := [ *owed[1:], *failed, *owed[:1] ]:
+      print(json.dumps({ _FAILED_PATHS: unhandled }))
+    raise
 
   # every path handled — a clean exit retries nothing
-  if not failed:
+  if not owed and not failed:
     return 0
 
-  # the LAST stdout line narrows the daemon's retry to the paths that actually failed
-  print(json.dumps({ _FAILED_PATHS: failed }))
+  # the LAST stdout line narrows the daemon's retry to the paths not handled, the ones not started first
+  print(json.dumps({ _FAILED_PATHS: [ *owed, *failed ] }))
   return 1
+
+
+def _read_budget_sec() -> float | None:
+  """
+  Read how long the worker may go on starting documents of a unit.
+
+  Returns:
+    The seconds from the worker's start, or `None` when the runtime names no usable timeout.
+  """
+  # guard: a timeout that is absent or no number sets no limit
+  try:
+    timeout = float(os.environ.get(EnvVar.ROUTINE_TIMEOUT, ""))
+  except ValueError:
+    return None
+  return timeout * _BUDGET_SHARE if timeout > 0 else None
 
 
 def main(argv: list[str], *, settle: Callable[[Path, Path, str, dict], dict] | None = None) -> int:
@@ -1466,9 +1532,10 @@ def main(argv: list[str], *, settle: Callable[[Path, Path, str, dict], dict] | N
   works and costs one cheap read per document instead of a coordinator turn.
 
   Guarantees:
-    - For a grouped unit in which at least one member path's dispatch raised, the last stdout line
-      is a JSON object whose `failed_paths` names exactly the failed member paths, and the exit
-      code is 1.
+    - For a grouped unit that leaves at least one member path unhandled, the last stdout line is a JSON object
+      whose `failed_paths` names exactly the unhandled member paths, the ones not started first; the exit code is 1.
+    - A worker asked to stop with SIGTERM ends with exit code 143; for a grouped unit it first names the unhandled
+      paths the same way, the interrupted one last.
 
   Notes:
     - Writes a diagnostic line to stderr for malformed input and for every path whose dispatch
@@ -1482,17 +1549,48 @@ def main(argv: list[str], *, settle: Callable[[Path, Path, str, dict], dict] | N
 
   Returns:
     Exit code: 0 on success; 1 when a grouped unit had at least one path whose dispatch raised, including a wake
-    refused for a marker store that cannot be read or is no store (the last stdout line is then
-    `{"failed_paths": [...]}`); 2 when the item JSON is malformed or carries neither a usable `path` nor a non-empty
+    refused for a marker store that cannot be read or is no store, or a path not started because half of the
+    routine's timeout had passed (the last stdout line is then `{"failed_paths": [...]}`); 143 when the worker was
+    asked to stop; 2 when the item JSON is malformed or carries neither a usable `path` nor a non-empty
     `paths` list. A single file-level item whose dispatch raises is not caught: the exception escapes and the
     process exits non-zero.
   """
 
   # Contract:
-  # For a grouped unit in which at least one member path's dispatch raised, the LAST stdout
-  # line MUST be a JSON object whose `failed_paths` names exactly the failed member paths,
-  # and the exit code MUST be 1; the daemon narrows its retry to those paths.
+  # For a grouped unit that leaves at least one member path unhandled, because its dispatch raised, the time ran out
+  # or the worker was asked to stop, the LAST stdout line MUST be a JSON object whose `failed_paths` names exactly
+  # the unhandled member paths, the ones not started first and an interrupted one last. The exit code MUST be 1, or
+  # 143 for a worker asked to stop; the daemon narrows its retry to those paths and keeps their order.
 
+  # the runtime asks a worker that outlived its timeout to stop before it kills it; the handler turns that request
+  # into an exception an unfinished move settles on, or holds it back until a commit lands
+  TerminationHold.install()
+  try:
+    return _run_tick(argv, settle)
+  except WorkerTerminated as stop:
+    sys.stderr.write(f"coordinator-dispatch: {stop}; what the tick left unfinished is owed to the next\n")
+    return _TERMINATED_EXIT
+
+
+def _run_tick(argv: list[str], settle: Callable[[Path, Path, str, dict], dict] | None) -> int:
+  """
+  Read the command line and run the tick it names.
+
+  Args:
+    argv: Command-line arguments, excluding the program name.
+    settle: Asked first on an `operator-edit` or `review-entry` wake of every document, or `None`.
+
+  Returns:
+    The tick's exit code: 0 on success, 1 when a grouped unit left paths unhandled, 2 on a malformed item.
+
+  Raises:
+    WorkerTerminated: When the runtime asked the worker to stop.
+  """
+  # the time left for a unit counts from the worker's start
+  budget = _read_budget_sec()
+  deadline = time.monotonic() + budget if budget is not None else None
+
+  # the CLI surface: the item and the repository it belongs to
   # waiver: argparse CLI signature, not a domain key
   parser = argparse.ArgumentParser(prog = "lazycortex-review coordinator-dispatch")
   # waiver: argparse CLI signature, not a domain key
@@ -1516,7 +1614,7 @@ def main(argv: list[str], *, settle: Callable[[Path, Path, str, dict], dict] | N
 
   # the grouped unit (`group: "all"` / `"dir"` / globs) fans out per member path in one tick
   if isinstance(paths, list) and paths:
-    return _dispatch_grouped(repo, item, paths, settle)
+    return _dispatch_grouped(repo, item, paths, settle, deadline = deadline)
 
   # the single file-level item names its one document under `path`
   raw_path = item.get(_ITEM_PATH) if isinstance(item, dict) else None

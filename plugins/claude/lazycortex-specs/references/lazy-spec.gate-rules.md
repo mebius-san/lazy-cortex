@@ -4,7 +4,7 @@ description: The gate rules every coordinator job carries — which gates each n
 ---
 # Gate rules
 
-Every coordinator job carries this file in its input; a job woken on a release note also carries `lazy-spec.release-gate-rules.md`, a job woken on a level note `lazy-spec.level-gate-rules.md`. Playbooks, protocols, skills and agents link here and never restate these rules. No code checks a closing condition: `spec.coordinator` and `spec.catalog-coordinator` apply them, and `lazy-spec.audit` reports a gate that reads true while its condition does not hold. The `flip-gate` mechanics (commit, `spec_<gate>_at` stamp, run log, `--halt`) are `lazy-spec.lifecycle-protocol.md`'s, "The single mutation channel".
+Every coordinator job carries this file in its input; a job woken on a release note also carries `lazy-spec.release-gate-rules.md`, a job woken on a level note `lazy-spec.level-gate-rules.md`. Playbooks, protocols, skills and agents link here and never restate these rules. No code checks a closing condition: `spec.asset-coordinator` and `spec.catalog-coordinator` apply them, and `lazy-spec.audit` reports a gate that reads true while its condition does not hold. The `flip-gate` mechanics (commit, `spec_<gate>_at` stamp, run log, `--halt`) are `lazy-spec.lifecycle-protocol.md`'s, "The single mutation channel".
 
 ## 1. Gates per note role
 

@@ -1,9 +1,9 @@
 """
-Note canonization verbs for `spec.coordinator`.
+Note canonization verbs for `spec.asset-coordinator`.
 
-`spec.coordinator` canonizes an asset status folder-note with two tools: its own pen for body
+`spec.asset-coordinator` canonizes an asset status folder-note with two tools: its own pen for body
 prose (`# Status brief`, `[!question]` callouts, `# Coordinator commands` locking — see
-`lazy-spec.coordinator.md`'s "Your pen" section) and the CLI verbs of this module for everything else.
+`lazy-spec.asset-coordinator.md`'s "Your pen" section) and the CLI verbs of this module for everything else.
 
 `note-set-key` validates and writes one frontmatter key drawn from the CLOSED schema the
 coordinator is allowed to own — its own lifecycle, cascade and release bookkeeping keys, nothing
@@ -95,6 +95,7 @@ from spec_keys import (  # noqa: E402  # pylint: disable=import-error,wrong-impo
     ConflictKey,
     Gate,
     ReleaseKey,
+    RequiresKey,
     Section,
     SpecCascadeKey,
     SpecCoordinatorDocStateKey,
@@ -296,6 +297,9 @@ _WRITABLE_SCHEMA = {
     ReleaseKey.BUILD_JOB: _Kind.STR,
     ReleaseKey.TEST_JOB: _Kind.STR,
     ReleaseKey.VERSION_PINNED: _Kind.BOOL,
+    # the assets of other products a feature needs and the digest of the text they were found for
+    RequiresKey.REQUIRES: _Kind.LIST,
+    RequiresKey.CHECKED_TEXT: _Kind.STR,
     # the asset's kind the coordinator records, held to the types declared in the note's product scope
     AssetTypeKey.TYPE: _Kind.STR,
     # the level ladder's own five gates, spread from the closed set so the schema cannot drift
@@ -365,7 +369,7 @@ _NOTE_SCHEMA = {
     SpecCascadeKey.ROUND_AT: _Kind.STR,
 }
 
-# Canonical required-section roster and order, per `lazy-spec.coordinator.md`'s asset-note templates
+# Canonical required-section roster and order, per `lazy-spec.asset-coordinator.md`'s asset-note templates
 # (Task 4). `# Summary` is template-present but plugin-owned (`summary_render.py`), not part of
 # the coordinator's own canonization concern, so it is not required here; an optional
 # `# Sources` section (`lazy-spec.sources-protocol.md`) is neither required nor flagged.
@@ -420,7 +424,7 @@ MULTI_TICKED_KEY = "question.multi-ticked"
 
 # The closing lines both coordinator personas sign their own `[!question]` callouts with, each the callout's last
 # quoted line; the one set every reader of a coordinator question recognises it by.
-QUESTION_SIGNATURES = frozenset({ "> — spec.coordinator", "> — spec.catalog-coordinator" })
+QUESTION_SIGNATURES = frozenset({ "> — spec.asset-coordinator", "> — spec.catalog-coordinator" })
 # A `[!question]` callout's head line.
 QUESTION_HEAD_RE = re.compile(r"^>\s*\[!question\]")
 # Any callout's head line.

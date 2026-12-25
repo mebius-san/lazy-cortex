@@ -5,7 +5,7 @@ allowed-tools: Read, Write, Edit, Skill, Bash(mkdir -p *), Bash(git rev-parse*),
 ---
 # Install lazycortex-specs
 
-Bootstrap the plugin in the right scope: ensure the consumer dir exists where per-product authored-doc template overrides live, read-or-seed the repo default language, register the `lazy-spec.gate-tick` routine so the daemon clears finished job markers and structurally checks each asset's status folder-note, register the `lazy-spec.coordinator-watch` routine so the daemon hands operator activity to `spec.coordinator` (the one that actually decides gates and flips them), wire the request-handler runtime, and report whether a product is registered (it never registers one — that is `/lazy-spec.product-config`).
+Bootstrap the plugin in the right scope: ensure the consumer dir exists where per-product authored-doc template overrides live, read-or-seed the repo default language, register the `lazy-spec.gate-tick` routine so the daemon clears finished job markers and structurally checks each asset's status folder-note, register the `lazy-spec.asset-coordinator-watch` routine so the daemon hands operator activity to `spec.asset-coordinator` (the one that actually decides gates and flips them), wire the request-handler runtime, and report whether a product is registered (it never registers one — that is `/lazy-spec.product-config`).
 
 ## Install philosophy (read before any action)
 
@@ -25,11 +25,11 @@ Every file this skill creates or updates — settings sections, routine entries,
 
 ## Routines are registered unconditionally — there is no daemon gate
 
-Steps 5, 5b (with its sub-step 5b-c), 5c, 5d, 6, and 6.7 register routines (`lazy-spec.gate-tick`, `lazy-spec.coordinator-watch`, `lazy-spec.coordinator-deletes`, `lazy-spec.collect`, `lazy-spec.runtime-gc`, `lazy-spec.request-open`, `lazy-spec.request-apply`, `lazy-spec.upstream-tick`). None of them is gated on `daemon.enabled`: `/lazy-runtime.tick` runs the registered set in the daemon's own priority order on a checkout that never starts one, so an unregistered routine is not a saved dead entry, it is a routine the operator cannot tick. The flag governs only what a live daemon process must own — the supervisor unit and the metrics endpoint — and both belong to `lazy-core.install`. Never read it here, and never ask about it.
+Steps 5, 5b (with its sub-steps 5b-c and 5b-d), 5c, 5d, 6, and 6.7 register routines (`lazy-spec.gate-tick`, `lazy-spec.asset-coordinator-watch`, `lazy-spec.asset-coordinator-deletes`, `lazy-spec.release-plan-watch`, `lazy-spec.collect`, `lazy-spec.runtime-gc`, `lazy-spec.request-open`, `lazy-spec.request-apply`, `lazy-spec.upstream-tick`). None of them is gated on `daemon.enabled`: `/lazy-runtime.tick` runs the registered set in the daemon's own priority order on a checkout that never starts one, so an unregistered routine is not a saved dead entry, it is a routine the operator cannot tick. The flag governs only what a live daemon process must own — the supervisor unit and the metrics endpoint — and both belong to `lazy-core.install`. Never read it here, and never ask about it.
 
 ## Routine registrations are reconciled, never skipped
 
-Every step that registers a routine (5, 5b, 5b-c, 5c, 5d, 6a, 6b, 6.7) calls the core `reconcile-routine` verb, passing the shipped `cfg` as one JSON object and the list of keys this plugin owns:
+Every step that registers a routine (5, 5b, 5b-c, 5b-d, 5c, 5d, 6a, 6b, 6.7) calls the core `reconcile-routine` verb, passing the shipped `cfg` as one JSON object and the list of keys this plugin owns:
 
 ```
 Bash("${LAZYCORTEX_PYTHON:-python3}" <core-cli> reconcile-routine <name> --cfg-json '<cfg-json>' --managed <key>,<key> --cwd <repo-root>)
@@ -234,7 +234,7 @@ Outcome: `language-set:<code>`.
 
 ## Step 5: Register the gate-tick routine
 
-The daemon clears finished job markers and structurally checks every asset's status folder-note (`spec_role: status`) — `spec.coordinator` (Step 5b) is what decides and flips gates. This step registers the `lazy-spec.gate-tick` md-scan routine through the core `reconcile-routine` verb (§ Routine registrations are reconciled, never skipped) — it does NOT hand-write the routine JSON into settings. The exact routine:
+The daemon clears finished job markers and structurally checks every asset's status folder-note (`spec_role: status`) — `spec.asset-coordinator` (Step 5b) is what decides and flips gates. This step registers the `lazy-spec.gate-tick` md-scan routine through the core `reconcile-routine` verb (§ Routine registrations are reconciled, never skipped) — it does NOT hand-write the routine JSON into settings. The exact routine:
 
 ```json
 {
@@ -275,13 +275,13 @@ Outcome: `registered`, `refreshed`, `unchanged`, or `registered-without-change-g
 
 ## Step 5b: Register the coordinator-watch routine
 
-The coordinators wake on the triggers `CoordinatorTrigger` in `${CLAUDE_PLUGIN_ROOT}/bin/spec_keys.py` lists; `coordinator_dispatch.py` resolves them. This routine carries the ones a commit raises: an operator's commit to a status or level note or to a typed document beside it, a command, an answer, and a document's `review_result` changing. The hops between notes and the sidecar flags (`job-done`, `tick-pending`) are dispatched directly by the worker that saw the change, never through this routine's filter. This step registers the `lazy-spec.coordinator-watch` **git-watch** routine through the core `reconcile-routine` verb (§ Routine registrations are reconciled, never skipped) — it does NOT hand-write the routine JSON into settings. Unlike `lazy-spec.gate-tick` (Step 5, an `md-scan` routine that re-scans every candidate file each tick), this routine watches the spec content root's own git history: the daemon computes each changed markdown file's last-changing commit and author once per tick (`lazy-core.routine-types-schema.md` § `git` / `watch: changed_files`) and hands that to the worker directly — there is no dirty-tree signal to read in the daemon's own checkout, and no separate "have I seen this commit" marker for the worker to maintain (the git-watch routine keeps its own cursor in `state.json`).
+The coordinators wake on the triggers `CoordinatorTrigger` in `${CLAUDE_PLUGIN_ROOT}/bin/spec_keys.py` lists; `coordinator_dispatch.py` resolves them. This routine carries the ones a commit raises: an operator's commit to a status or level note or to a typed document beside it, a command, an answer, and a document's `review_result` changing. The hops between notes and the sidecar flags (`job-done`, `tick-pending`) are dispatched directly by the worker that saw the change, never through this routine's filter. This step registers the `lazy-spec.asset-coordinator-watch` **git-watch** routine through the core `reconcile-routine` verb (§ Routine registrations are reconciled, never skipped) — it does NOT hand-write the routine JSON into settings. Unlike `lazy-spec.gate-tick` (Step 5, an `md-scan` routine that re-scans every candidate file each tick), this routine watches the spec content root's own git history: the daemon computes each changed markdown file's last-changing commit and author once per tick (`lazy-core.routine-types-schema.md` § `git` / `watch: changed_files`) and hands that to the worker directly — there is no dirty-tree signal to read in the daemon's own checkout, and no separate "have I seen this commit" marker for the worker to maintain (the git-watch routine keeps its own cursor in `state.json`).
 
-Pass the `cfg` below to the verb. The routine's `filter.any_of` matches two shapes, scoped to the spec content root via `path_filter` rather than `paths`: every coordination note, cancelled or not — an asset status folder-note, a product's level note, or the catalog root's level note (one composite member) — OR any typed document of the content root (the other member); `coordinator_dispatch` resolves each matched document to its owning note before deciding anything, and routes that note to `spec.coordinator` or `spec.catalog-coordinator` by its role:
+Pass the `cfg` below to the verb. The routine's `filter.any_of` matches two shapes, scoped to the spec content root via `path_filter` rather than `paths`: every coordination note, cancelled or not — an asset status folder-note, a product's level note, or the catalog root's level note (one composite member) — OR any typed document of the content root (the other member); `coordinator_dispatch` resolves each matched document to its owning note before deciding anything, and routes that note to `spec.asset-coordinator` or `spec.catalog-coordinator` by its role:
 
 ```json
 {
-  "name": "lazy-spec.coordinator-watch",
+  "name": "lazy-spec.asset-coordinator-watch",
   "cfg": {
     "type": "git",
     "branch": "<base_branch>",
@@ -310,7 +310,7 @@ Pass the `cfg` below to the verb. The routine's `filter.any_of` matches two shap
 
 The routine declares no `group` key, so the daemon's default `group: "all"` applies: every changed path the tick found reaches the worker as ONE `{"dir": ".", "paths": [...], "sha", "author_name", "author_email"}` item (`lazy-core.routine-types-schema.md` § git `group`) — one worker call per tick, whatever the number of changed files or registered products. The `dir` is the repo root, never an asset boundary: `coordinator-dispatch` splits the members by the nearest status folder-note above each one and dispatches once per owner, so a nested asset's own documents wake the nested asset, not the enclosing one, and a member no status note owns — a product's or the catalog root's own level document, a group folder-note — is re-routed through the single-file path, resolving to the folder-note that owns it. Nothing per product is registered on the routine: a spawned or configured product joins the watch the moment its files lie under `path_filter`. When some owners' dispatches raise, the worker still runs the rest, then prints `{"failed_paths": [...]}` — the failed owners' member paths — as its LAST stdout line and exits 1, so the daemon's retry cursor carries only those paths into the next tick (same schema, § Partial failure of a multi-path unit); the members that dispatched clean are never replayed.
 
-The first member excludes neither a cancelled note nor a released one. The commit that flips `spec_cancelled` has to reach the worker: on that crossing `coordinator-dispatch` wakes the release owner's level note and the cancelled note's own coordinator, so the note's state and the product's rows follow the cancellation. A cancelled note is otherwise quiet, like a released one. A released asset is still a status note the operator may edit, and its own `spec_released` flip wakes nothing upward — the one upward wake publication raises is `release-publish`'s `release-published` hop onto the release owner's level note (`${CLAUDE_PLUGIN_ROOT}/references/lazy-spec.catalog-playbook.md` § 5). A released asset is otherwise quiet — no gate moves, no checkbox hangs — so the widened member costs a resolved-and-discarded tick, never a spurious job. `product` and `catalog` never carry `spec_released` at all.
+The first member excludes neither a cancelled note nor a released one. The commit that flips `spec_cancelled` has to reach the worker: on that crossing `coordinator-dispatch` wakes the release owner's level note and the cancelled note's own coordinator, so the note's state and the product's rows follow the cancellation. A cancelled note is otherwise quiet, like a released one. A released asset is still a status note the operator may edit, and its own `spec_released` flip wakes nothing upward — the upward wakes publication raises are `release-publish`'s own `release-published` hops onto the release owner's level note and onto the level notes of products whose features need a released one (`${CLAUDE_PLUGIN_ROOT}/references/lazy-spec.catalog-playbook.md` § 5). A released asset is otherwise quiet — no gate moves, no checkbox hangs — so the widened member costs a resolved-and-discarded tick, never a spurious job. `product` and `catalog` never carry `spec_released` at all.
 
 The second member selects on the presence of `spec_doc_type` rather than on a closed list of filenames: an empty `in` declares no allow-list, and `not_in: [null]` rejects a file where the key is absent or null. That leaves exactly the typed documents of the content root — the canonical authored docs and an expert's markdown attachments alike, without the routine having to know either set by name. An untyped stray markdown file under the vault matches nothing and wakes no coordinator.
 
@@ -318,7 +318,7 @@ The second member selects on the presence of `spec_doc_type` rather than on a cl
 
 `<base_branch>` is the consumer's `daemon.git.base_branch` (the field is vestigial for a git-watch routine — the watch target is always local `HEAD` — but still required by the schema; see `lazy-routine.register/SKILL.md`'s git-type row). `<vault_root>` is the `spec.vault_root` setting (default `specs`), resolved the same way Step 5's `paths` glob resolves it.
 
-The daemon resolves `command[0]` (`lazycortex-specs`) to the plugin's bin script and runs it once per tick as `"${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-specs" coordinator-dispatch '<item-json>'` — a single JSON argv carrying the whole-list `{"dir": ".", "paths", "sha", "author_name", "author_email"}` item (`routine_types.dispatch_git`'s `command:` sub-shape), **not** a bare file path the way `lazy-spec.gate-tick` / `lazy-review.scan` pass one. A consumer that set `group: "file"` on the routine by hand gets the per-file `{"path", "status", "sha", "author_name", "author_email"}` item instead, and `group: "dir"` or a glob list a `{"dir", "paths", ...}` item per matched directory — every shape resolves against the worker's `cwd` (the repo root, set by the daemon). For each member of a grouped item — and for a single `path` item — `coordinator-dispatch` finds the owning note: a status folder-note named directly is checked for a wake trigger, and a sibling doc (the `any_of` filter's other member) resolves to the OWNING asset's status folder-note and is checked for a `review_result` transition against that note's own marker. Every member of one owner is scanned in one pass, so an asset dispatches at most one `spec.coordinator` job per tick regardless of how many of its members changed; a no-op tick touches nothing.
+The daemon resolves `command[0]` (`lazycortex-specs`) to the plugin's bin script and runs it once per tick as `"${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-specs" coordinator-dispatch '<item-json>'` — a single JSON argv carrying the whole-list `{"dir": ".", "paths", "sha", "author_name", "author_email"}` item (`routine_types.dispatch_git`'s `command:` sub-shape), **not** a bare file path the way `lazy-spec.gate-tick` / `lazy-review.scan` pass one. A consumer that set `group: "file"` on the routine by hand gets the per-file `{"path", "status", "sha", "author_name", "author_email"}` item instead, and `group: "dir"` or a glob list a `{"dir", "paths", ...}` item per matched directory — every shape resolves against the worker's `cwd` (the repo root, set by the daemon). For each member of a grouped item — and for a single `path` item — `coordinator-dispatch` finds the owning note: a status folder-note named directly is checked for a wake trigger, and a sibling doc (the `any_of` filter's other member) resolves to the OWNING asset's status folder-note and is checked for a `review_result` transition against that note's own marker. Every member of one owner is scanned in one pass, so an asset dispatches at most one `spec.asset-coordinator` job per tick regardless of how many of its members changed; a no-op tick touches nothing.
 
 **Managed keys — `type,watch,path_filter,filter,command`.** Pass them as `--managed type,watch,path_filter,filter,command` per § Routine registrations are reconciled, never skipped. The whole `filter` block is this plugin's — an install that predates the level coordinator recorded a filter matching `spec_role: status` only, so no level note ever reached `coordinator-dispatch` and every product's and the catalog root's system documents sat unstaged with nobody to promote them; reconcile rewrites the block whole, which is what keeps the next key added to the shipped filter from going missing in every repo that already has the routine. `branch`, `interval_sec`, `timeout_sec`, and a hand-set `group` are the operator's. A pre-existing `md-scan`-shaped entry from an install that predates the move to the git-watch shape cannot be merged into the git shape at all: the verb answers with a schema error, handled as the shape conflict that section describes. Outcome: `registered`, `refreshed`, or `unchanged`, whichever the verb returned.
 
@@ -327,7 +327,7 @@ The daemon resolves `command[0]` (`lazycortex-specs`) to the plugin's bin script
 The coordinator reasons from `lazy-spec.coordination-playbook.md` on every dispatched job, and its jobs (a release's `code-plan.md` writer and its build journals `code-report.md` / `test-report.md`, an opt-in `test-plan.md` writer, the coordinator's own `# Status brief` prose) all produce markdown in the vault — this routine, not `lazy-spec.gate-tick`, is the one that actually dispatches those jobs, so the playbook attaches here. The shapes the coordinator writes (`lazycortex-core:lazy-core.markdown-dispatcher-callouts`) are not seeded on the routine: the dispatch code puts that part into every coordinator job's bundle, whichever routine or verb raised the wake. Attach them regardless of whether this step registered the routine or found it already present — the union is idempotent and never removes what the operator added:
 
 ```
-Bash("${LAZYCORTEX_PYTHON:-python3}" <core-cli> add-protocols --routine lazy-spec.coordinator-watch --ids lazycortex-specs:lazy-spec.coordination-playbook --cwd <repo-root>)
+Bash("${LAZYCORTEX_PYTHON:-python3}" <core-cli> add-protocols --routine lazy-spec.asset-coordinator-watch --ids lazycortex-specs:lazy-spec.coordination-playbook --cwd <repo-root>)
 ```
 
 No question is asked here: a mandatory protocol is not an operator choice, and the step must also land under `lazy-core.autosetup`, where every question-gated step is skipped.
@@ -348,11 +348,11 @@ When the printed value is anything other than `pull_push`, REPORT it plainly in 
 
 ### 5b-c. Register the coordinator-deletes routine
 
-`watch: changed_files` keeps only added and modified rows, and a deleted file has no frontmatter for the filter above to match, so a commit that deletes a spec document never reaches `lazy-spec.coordinator-watch`. The owning folder-note then keeps launch rows and a `# Status brief` that still describe the deleted document. A second git-watch routine sees deletions and hands them to the same worker:
+`watch: changed_files` keeps only added and modified rows, and a deleted file has no frontmatter for the filter above to match, so a commit that deletes a spec document never reaches `lazy-spec.asset-coordinator-watch`. The owning folder-note then keeps launch rows and a `# Status brief` that still describe the deleted document. A second git-watch routine sees deletions and hands them to the same worker:
 
 ```json
 {
-  "name": "lazy-spec.coordinator-deletes",
+  "name": "lazy-spec.asset-coordinator-deletes",
   "cfg": {
     "type": "git",
     "branch": "<base_branch>",
@@ -365,15 +365,44 @@ When the printed value is anything other than `pull_push`, REPORT it plainly in 
 }
 ```
 
-`<base_branch>`, `<vault_root>`, `interval_sec` and `timeout_sec` are the values Step 5b used for `lazy-spec.coordinator-watch`. There is no `filter` block, because a deleted file has no frontmatter to match (the same shape as `lazy-wiki.scan-deletes`). Under the default `group: "all"` the worker receives every deleted path of the tick as one `{"dir": ".", "paths", "sha", "author_name", "author_email"}` item. A deletion by a non-`@bot.` author is an operator edit on the note that still owns the deleted file's place: the asset's status folder-note while the asset folder stands, or the owning product's level note when the whole asset folder went with it. A level document deleted from a product root or the content root wakes that level's own note. A bot-authored deletion, or a deleted path that no product owns, wakes nothing.
+`<base_branch>`, `<vault_root>`, `interval_sec` and `timeout_sec` are the values Step 5b used for `lazy-spec.asset-coordinator-watch`. There is no `filter` block, because a deleted file has no frontmatter to match (the same shape as `lazy-wiki.scan-deletes`). Under the default `group: "all"` the worker receives every deleted path of the tick as one `{"dir": ".", "paths", "sha", "author_name", "author_email"}` item. A deletion by a non-`@bot.` author is an operator edit on the note that still owns the deleted file's place: the asset's status folder-note while the asset folder stands, or the owning product's level note when the whole asset folder went with it. A level document deleted from a product root or the content root wakes that level's own note. A bot-authored deletion, or a deleted path that no product owns, wakes nothing.
 
 Run the `reconcile-routine` verb (§ Routine registrations are reconciled, never skipped) with this `cfg` and `--managed type,watch,path_filter,command`. Then attach the same playbook, because the coordinator jobs this routine dispatches are the same jobs:
 
 ```
-Bash("${LAZYCORTEX_PYTHON:-python3}" <core-cli> add-protocols --routine lazy-spec.coordinator-deletes --ids lazycortex-specs:lazy-spec.coordination-playbook --cwd <repo-root>)
+Bash("${LAZYCORTEX_PYTHON:-python3}" <core-cli> add-protocols --routine lazy-spec.asset-coordinator-deletes --ids lazycortex-specs:lazy-spec.coordination-playbook --cwd <repo-root>)
 ```
 
 This sub-step adds its own outcome to Step 5b's report: `deletes:<registrar-outcome>+protocol-seeded`.
+
+### 5b-d. Register the release-plan-watch routine
+
+The operator writes a product's release plan as plain text in `<spec_path>/releases/plan.md`, with no frontmatter, so the filter of `lazy-spec.asset-coordinator-watch` never matches it. A third git-watch routine selects that one file by its path and hands it to the same worker, which wakes the product's level note:
+
+```json
+{
+  "name": "lazy-spec.release-plan-watch",
+  "cfg": {
+    "type": "git",
+    "branch": "<base_branch>",
+    "watch": "changed_files",
+    "path_filter": ":(glob)<vault_root>/**/releases/plan.md",
+    "interval_sec": 60,
+    "timeout_sec": 60,
+    "command": ["lazycortex-specs", "coordinator-dispatch"]
+  }
+}
+```
+
+The placeholders and the schedule are the values Step 5b used for `lazy-spec.asset-coordinator-watch`. The plugin's own edit of the plan, made when a release is published, is bot-authored and wakes nothing. A deleted plan reaches the worker through `lazy-spec.asset-coordinator-deletes`.
+
+Run the `reconcile-routine` verb (§ Routine registrations are reconciled, never skipped) with this `cfg` and `--managed type,watch,path_filter,command`. Then attach the same playbook:
+
+```
+Bash("${LAZYCORTEX_PYTHON:-python3}" <core-cli> add-protocols --routine lazy-spec.release-plan-watch --ids lazycortex-specs:lazy-spec.coordination-playbook --cwd <repo-root>)
+```
+
+This sub-step adds its own outcome to Step 5b's report: `plan:<registrar-outcome>+protocol-seeded`.
 
 ## Step 5c: Register the collect routine
 
@@ -420,11 +449,11 @@ The daemon runs `"${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazy
 
 ## Step 6: Wire the request-handler runtime
 
-Request files at `<vault-root>/requests/` are processed by three runtime channels:
+A request at `<vault-root>/requests/` is a file `<name>.md`, or a folder `<name>/` holding the note `<name>.md` with attachments beside it (`${CLAUDE_PLUGIN_ROOT}/references/lazy-spec.request-protocol.md` § Location). Both forms are processed by three runtime channels:
 
 - **md-scan open (mechanical, command-based)** — fires on naked request files (no `review_active`, no `review_result`). Pure state flip: writes the opt-in frontmatter keys + Waiting banner and commits under the `lazy-spec.request-open` bot identity. No LLM spawn, ~1s latency. Routine `routines.lazy-spec.request-open` with `command:` shape pointing at `"${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-specs" open-request`.
-- **md-scan apply (mechanical, command-based)** — fires on post-finalize request files (`request_status: draft` + `review_result` in {`approved`, `approved-with-concerns`}). Reads the `<!-- routing-decision -->` block of `# Routing` (a ticked routing question still standing there is folded into it first), calls `"${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-specs" scaffold-asset` for spawn targets — asset folder + status folder-note only, the note carrying the `spec_source_requests` union and its `## Source requests` projection; no document is seeded and no review is opened at apply (documents come later, one launch-checkbox tick at a time, via `"${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-specs" seed-doc`) — records attribution on each attach target's primary doc (no callout) and re-opens its review, stamps terminal markers (`request_class`, `request_status`, mirror tag, status callout) and strips `# Routing`, atomic commit under `lazy-spec.request-apply` bot identity. No LLM dispatch — the worker is the Python primitive at `${CLAUDE_PLUGIN_ROOT}/bin/apply_request.py`, which also implements the attach and spawn enactment directly (no separate `spec.request-attach` / `spec.request-spawn` skills exist). Routine `routines.lazy-spec.request-apply` with `command:` shape pointing at `"${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-specs" apply-request`.
-- **lazy-review specialist** — `spec.catalog-coordinator`, running in its routing mode (`${CLAUDE_PLUGIN_ROOT}/references/lazy-spec.routing-playbook.md`, "Catalog-root lines"), runs all content work (classify, find candidates, surface the routing decision, fold the operator's ticks into the `<!-- routing-decision -->` block) during the review loop. Requires the agent registered as an expert AND a review class entry mapping `requests/*.md` to `spec.catalog-coordinator` under `terminal.routing` (the post-approve terminal-action section writer group that owns the `# Routing` heading — surfaces only after the operator approves the body, persists through finalize so the apply worker can read its `<!-- routing-decision -->` block, and never triggers revert-to-main since operator choices are not concerns). The class declares a separate `main` chain — the consumer-supplied interpreter expert.
+- **md-scan apply (mechanical, command-based)** — fires on post-finalize request files (`request_status: draft` + `review_result` in {`approved`, `approved-with-concerns`}). Reads the `<!-- routing-decision -->` block of `# Routing` (a ticked routing question still standing there is folded into it first), calls `"${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-specs" scaffold-asset` for spawn targets — asset folder + status folder-note only, the note carrying the `spec_source_requests` union and its `## Source requests` projection; no document is seeded and no review is opened at apply (documents come later, one launch-checkbox tick at a time, via `"${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-specs" seed-doc`) — records attribution on each attach target's primary doc (no callout) and re-opens its review, stamps terminal markers (`request_class`, `request_status`, mirror tag, status callout) and strips `# Routing`, moves the request to `requests/archive/` under the name the routing block gives it, atomic commit under `lazy-spec.request-apply` bot identity. No LLM dispatch — the worker is the Python primitive at `${CLAUDE_PLUGIN_ROOT}/bin/apply_request.py`, which also implements the attach and spawn enactment directly (no separate `spec.request-attach` / `spec.request-spawn` skills exist). Routine `routines.lazy-spec.request-apply` with `command:` shape pointing at `"${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-specs" apply-request`.
+- **lazy-review specialist** — `spec.catalog-coordinator`, running in its routing mode (`${CLAUDE_PLUGIN_ROOT}/references/lazy-spec.routing-playbook.md`, "Catalog-root lines"), runs all content work (classify, find candidates, surface the routing decision, fold the operator's ticks into the `<!-- routing-decision -->` block) during the review loop. Requires the agent registered as an expert AND a review class entry mapping `requests/*.md` and `requests/*/*.md` to `spec.catalog-coordinator` under `terminal.routing` (the post-approve terminal-action section writer group that owns the `# Routing` heading — surfaces only after the operator approves the body, persists through finalize so the apply worker can read its `<!-- routing-decision -->` block, and never triggers revert-to-main since operator choices are not concerns). The class declares a separate `main` chain — the consumer-supplied interpreter expert.
 
 Without all three wired, the request inbox is dead from the daemon's perspective. The request runtime is part of the plugin's own surface — enabling the plugin means wanting it — so this step writes the blocks unconditionally; there is no `wire-now` / `skip` opt-in (per § Install philosophy).
 
@@ -442,9 +471,8 @@ lazy-spec.request-open:
   interval_sec: 60
   timeout_sec: 30
   priority: 30
-  paths: ["<vault_root>/requests/*.md"]
+  paths: ["<vault_root>/requests/*.md", "<vault_root>/requests/*/*.md"]
   filter:
-    folder_note: false
     frontmatter:
       review_active: {in: [null], not_in: []}
       review_result: {in: [null], not_in: []}
@@ -453,11 +481,11 @@ lazy-spec.request-open:
 
 `<vault_root>` is the `spec.vault_root` setting (default `specs`), resolved exactly as Step 5's `paths` glob resolves it. A routine `paths` glob is repo-relative, unlike the `review.classes[]` globs of 6d, which are right-anchored and match at any depth. The daemon matches a `**`-free glob right-anchored, so a bare `requests/*.md` still finds `<vault_root>/requests/`, but it also fires on every other `requests/` folder in the repository — an inbox the open-request worker would stamp and commit as a spec request. The prefix keeps the sieve on the one inbox this plugin owns.
 
-The joint filter `review_active: [null] + review_result: [null]` catches files that have not yet entered the review loop — naked files (no frontmatter at all) AND partial-bootstrap files (`request_status: draft` set but `review_active` missing). The `review_result: [null]` clause excludes post-finalize files: finalize strips `review_active` AND stamps `review_result` (`approved` / `approved-with-concerns`), so those files match `review_active: [null]` alone but must be routed to the apply gate, not re-bootstrapped. The `folder_note: false` clause excludes the `requests/` folder-note (`requests/requests.md` — the Obsidian folder-note convention `<dir>/<dir>.md`): it is an inbox description carrying no `review_active` / `review_result`, so without this clause it matches the filter on every tick and the routine re-dispatches it forever (open-request finds nothing to do and never stamps the frontmatter that would drop it out). The command brings the file to canonical opt-in shape, atomic commit under `lazy-spec.request-open` bot identity.
+The joint filter `review_active: [null] + review_result: [null]` catches files that have not yet entered the review loop — naked files (no frontmatter at all) AND partial-bootstrap files (`request_status: draft` set but `review_active` missing). The `review_result: [null]` clause excludes post-finalize files: finalize strips `review_active` AND stamps `review_result` (`approved` / `approved-with-concerns`), so those files match `review_active: [null]` alone but must be routed to the apply gate, not re-bootstrapped. **The masks are wider than the set of requests, and the worker decides.** The second mask reaches the note of a folder request, and with it every other `.md` file attached there and every applied request that is a single file in `requests/archive/`; the first also reaches the inbox note `requests/requests.md`. No `folder_note` clause stands in the filter, because it would reject the note of a folder request too. `open-request` judges the path itself, answers `not-a-request` with exit 0 on anything that is no request, and writes nothing; the daemon does not run a successful command again on the same file until its folder changes. On a request the command brings the file to canonical opt-in shape, atomic commit under `lazy-spec.request-open` bot identity.
 
 Once the script commits with `review_active: true`, the file falls out of this routine's filter and into the review loop — `lazycortex-review`'s own `lazy-review.coordinator-watch` routine picks the commit up. After finalize stamps `review_result`, the apply routine (6b) takes over.
 
-**Managed keys — `type,paths,filter,command`.** Pass them as `--managed type,paths,filter,command` per § Routine registrations are reconciled, never skipped, so the joint `review_active` / `review_result` predicate and the `folder_note: false` clause reach an entry registered before either existed. `interval_sec`, `timeout_sec` and `priority` are the operator's — an entry still carrying the legacy `interval_sec: 5` keeps it, since nothing can tell that value apart from a cadence the operator chose. A deliberately narrowed `request_status: [null]` filter or an operator-set `folder_note: true` is inside the managed block and is rewritten with it; an operator who needs a different predicate here owns the whole routine and re-registers it.
+**Managed keys — `type,paths,filter,command`.** Pass them as `--managed type,paths,filter,command` per § Routine registrations are reconciled, never skipped, so the joint `review_active` / `review_result` predicate and the mask of folder requests reach an entry registered before either existed. `interval_sec`, `timeout_sec` and `priority` are the operator's — an entry still carrying the legacy `interval_sec: 5` keeps it, since nothing can tell that value apart from a cadence the operator chose. A deliberately narrowed `request_status: [null]` filter or an operator-set `folder_note` clause is inside the managed block and is rewritten with it; an operator who needs a different predicate here owns the whole routine and re-registers it.
 
 ### 6b. md-scan apply routine (mechanical, command-based)
 
@@ -469,16 +497,15 @@ lazy-spec.request-apply:
   interval_sec: 60
   timeout_sec: 60
   priority: 20
-  paths: ["<vault_root>/requests/*.md"]
+  paths: ["<vault_root>/requests/*.md", "<vault_root>/requests/*/*.md"]
   filter:
-    folder_note: false
     frontmatter:
       request_status: {in: ["draft"], not_in: []}
       review_result: {in: ["approved", "approved-with-concerns"], not_in: []}
   command: ["lazycortex-specs", "apply-request"]
 ```
 
-`<vault_root>` resolves exactly as in 6a.
+`<vault_root>` resolves exactly as in 6a, and `apply-request` tells a request from an attachment or the inbox note the same way `open-request` does.
 
 **Resolve `<review-cli>` once, before the first call.** It is the review plugin's `bin/lazycortex-review` file: `<root>/bin/lazycortex-review`, where `<root>` is what `Bash("${LAZYCORTEX_PYTHON:-python3}" <core-cli> plugin-root lazycortex-review --cwd <repo-root>)` prints — the `$LAZYCORTEX_PLUGIN_DIRS` entry first, then the dev-vault sibling, then the repo's own `plugins/claude/lazycortex-review/`, and last the `installPath` the install `~/.claude/plugins/installed_plugins.json` records; exit 1 with an `error:` line means the review plugin is not installed — abort and say so. Hold the absolute path and run every verb as `Bash("${LAZYCORTEX_PYTHON:-python3}" <review-cli> <verb> …)` — never as a bare command: the file carries no exec bit and no plugin `bin/` is on `PATH`.
 
@@ -492,18 +519,18 @@ The joint filter `request_status: ["draft"] + review_result: ["approved", "appro
 
 Each entry below is read and written by its own key, never as the whole `experts` section: `Bash("${LAZYCORTEX_PYTHON:-python3}" <core-cli> settings-get experts --key <name> --cwd <repo-root>)` prints the entry on record, or `null` when there is none; on `null`, `Bash("${LAZYCORTEX_PYTHON:-python3}" <core-cli> settings-set experts --key <name> --value '<entry-json>' --cwd <repo-root>)` writes the shipped entry and touches no other expert. A non-zero exit of `settings-get` means `lazy.settings.json` does not parse: write nothing, stop the step with outcome `settings-unparseable`, and name the file in the report. An entry on record is compared against the shipped shape per the File-sync policy, and only a genuine conflict asks.
 
-Under `experts` add the key `spec.coordinator` if missing:
+Under `experts` add the key `spec.asset-coordinator` if missing. An entry under its earlier name `spec.coordinator`, like the routines `lazy-spec.coordinator-watch` and `lazy-spec.coordinator-deletes`, stays as it is here: the plugin's migration step joins it with the new one, and it is never reported as an orphan or a conflict.
 
 ```yaml
-spec.coordinator:
-  agent: lazycortex-specs:lazy-spec.coordinator
+spec.asset-coordinator:
+  agent: lazycortex-specs:lazy-spec.asset-coordinator
   can_commit_in_repo: true
   git_author:
-    name: spec.coordinator
-    email: spec.coordinator@bot.invalid
+    name: spec.asset-coordinator
+    email: spec.asset-coordinator@bot.invalid
 ```
 
-The coordinator's own writes always carry this identity, and its `@bot.` substring is exactly what its own self-suppression check (`lazy-spec.coordination-playbook.md` § 1) relies on to never re-wake itself on its own commits. The dispatch worker that fires it, `coordinator_dispatch.py`, is wired as the `lazy-spec.coordinator-watch` routine (Step 5b) — that routine's registration is what actually resolves this expert; this step only needs the entry to exist.
+The coordinator's own writes always carry this identity, and its `@bot.` substring is exactly what its own self-suppression check (`lazy-spec.coordination-playbook.md` § 1) relies on to never re-wake itself on its own commits. The dispatch worker that fires it, `coordinator_dispatch.py`, is wired as the `lazy-spec.asset-coordinator-watch` routine (Step 5b) — that routine's registration is what actually resolves this expert; this step only needs the entry to exist.
 
 `can_commit_in_repo: true` is required, not optional — the same convention the `design` class's writer uses below. Absent, `expert_pump` extends the coordinator's spawn prompt with a no-commit clause forbidding it from committing its own pen writes (`# Status brief`, `[!question]` callouts, `# Coordinator commands` locking) — but the coordinator has no dispatcher-side apply path the way a reviewed document does, so those writes would either never land (the clause obeyed) or leave the tree dirty forever (the clause ignored), and a dirty tree after `lazy-expert.pump` halts the daemon before its next `_git_post` push, stranding the whole tick.
 
@@ -518,9 +545,9 @@ spec.catalog-coordinator:
     email: spec.catalog-coordinator@bot.invalid
 ```
 
-Both coordinators are fired by the SAME routine (Step 5b): `coordinator_dispatch.py` resolves the owning note of every changed document and routes it by `spec_role` — `status` to `spec.coordinator`, `product` / `catalog` to this one. There is no second routine to register, and the `can_commit_in_repo` / `@bot.` reasoning above applies to this entry identically.
+Both coordinators are fired by the SAME routine (Step 5b): `coordinator_dispatch.py` resolves the owning note of every changed document and routes it by `spec_role` — `status` to `spec.asset-coordinator`, `product` / `catalog` to this one. There is no second routine to register, and the `can_commit_in_repo` / `@bot.` reasoning above applies to this entry identically.
 
-Under `experts` also add the key `spec.coherence-checker` if missing — the agent that compares a freshly approved document with its approved neighbours and returns the contradictions it finds (`lazy-spec.coordination-playbook.md`, "Coherence"):
+Under `experts` also add the key `spec.coherence-checker` if missing — the agent that compares a freshly approved document with its approved neighbours and returns the contradictions it finds (`lazy-spec.coordination-playbook.md`, "Coherence"), and that names the features of other products an approved feature cannot work without, in a product that keeps a release plan (`lazy-spec.requires-protocol.md`):
 
 ```yaml
 spec.coherence-checker:
@@ -534,7 +561,7 @@ Both coordinators dispatch it through `coherence-dispatch` on every approval, an
 
 The apply transition does NOT register an expert — its routine is `command:`-shape (the Python primitive). The bot identity for the apply commit is hardcoded as `lazy-spec.request-apply` / `lazy-spec.request-apply@bot.invalid` in the worker's CLI defaults. Override with `--author-name` / `--author-email` if a consumer needs a different identity.
 
-If an older `spec.request-router` or `lazy-spec.request-apply` expert entry remains (from a previous install predating the coordinator model, where routing decisions were a dedicated LLM-dispatched router rather than `spec.coordinator`'s own call), it is now an orphan. Per the File-sync policy, orphans are left in place silently (`kept-orphan`); this skill never deletes consumer config.
+If an older `spec.request-router` or `lazy-spec.request-apply` expert entry remains (from a previous install predating the coordinator model, where routing decisions were a dedicated LLM-dispatched router rather than `spec.asset-coordinator`'s own call), it is now an orphan. Per the File-sync policy, orphans are left in place silently (`kept-orphan`); this skill never deletes consumer config.
 
 ### 6d. Review class
 
@@ -555,8 +582,11 @@ Under `review.classes` find the entry carrying `class: request` (fall back to ma
 
 ```yaml
 - class: request
-  paths: ["requests/*.md"]
+  paths: ["requests/*.md", "requests/*/*.md"]
   protocols: ["lazycortex-specs:lazy-spec.expert-signals-protocol", "lazycortex-core:lazy-core.markdown-expert-signals"]
+  context_from_verbs:
+    - name: request-attachments.json
+      command: ["lazycortex-specs", "request-attachments", "{doc}"]
   experts:
     main:
       - name: common.interpreter
@@ -567,7 +597,9 @@ Under `review.classes` find the entry carrying `class: request` (fall back to ma
         position: top
 ```
 
-Writer shapes per the new schema (audit-enforced): `main` is a LIST of `{name}` writer objects; each `validation` / `terminal` section is a SINGLE writer object `{name, section, position}` (no list, no `repo` — the deprecated `repo` field is omitted). `main` is the project's one interpreter expert, `common.interpreter`, which `/lazy-experts.install` registers once for all products. When `experts` holds no `common.interpreter` but holds a `<domain>.interpreter` an older install seeded, `main` names that one: the experts plugin's migration step merges it into `common.interpreter` and repoints this slot. `terminal.routing` is `spec.catalog-coordinator`, the post-approve routing-decision writer that owns the `# Routing` heading — routing is decided at the catalog level, the one place every product and both level ladders are visible at once (`${CLAUDE_PLUGIN_ROOT}/references/lazy-spec.routing-playbook.md`, "Catalog-root lines"), not by a dedicated router persona. An install that predates this move carries `spec.coordinator` in this slot, with `position: bottom`. That is **not** a genuine conflict and must never be surfaced as one: the File-sync policy reserves that class for a value where the skill cannot tell what should survive, and here it can — the asset coordinator has no routing mode left to serve the slot with, so the stale name is a shipped default that rotted, never an operator's choice. Rewrite `name` and `position` silently, the way every other install-managed value is refreshed. Ask only when the slot holds a name that is neither the shipped one nor any key under `experts` in this repo: that is a role the operator wired themselves, and it is theirs to keep or replace. Surfacing the stale default instead makes the step unfixable under `lazy-core.autosetup`, which skips every question and leaves the slot broken — the failure that kept nine consumer repos pointed at a writer whose agent declares routing is not its job, so `# Routing` was never written and `lazy-spec.request-apply` had no decision to enact. It fires only AFTER the operator approves the body, follows `lazy-review.doc-review-protocol` § `mode == terminal` (surfaces the routing decision as a `[!question]`, folds the operator's ticked answer into the `<!-- routing-decision -->` block through `routing-fold`), the `# Routing` section persists through finalize so `lazy-spec.request-apply` can read its `<!-- routing-decision -->` block, and the section never triggers revert-to-main (operator choices are not concerns). The coordinator declares no `frontmatter` block in this role — per the doc-review protocol, terminal-mode writers do not write frontmatter at all; everything it decides lives in its section body. `request_class` is stamped by `lazy-spec.request-apply` post-finalize (it reads the class verdict from the routing prose and writes the field alongside `request_status` and the mirror tag — see the `lazy-spec.request-apply` agent body for the full apply contract). `main` writers and validators likewise own the document BODY only; daemon state keys (`review_*`) are written mechanically, never through an expert overlay.
+`context_from_verbs` hands every writer of a request the list of its attachments, `request-attachments.json`; the files themselves are read in place (§ 6e, below the class table). An entry of this class already on record gains the second mask and the context entry through the plugin's migration step, never here.
+
+Writer shapes per the new schema (audit-enforced): `main` is a LIST of `{name}` writer objects; each `validation` / `terminal` section is a SINGLE writer object `{name, section, position}` (no list, no `repo` — the deprecated `repo` field is omitted). `main` is the project's one interpreter expert, `common.interpreter`, which `/lazy-experts.install` registers once for all products. When `experts` holds no `common.interpreter` but holds a `<domain>.interpreter` an older install seeded, `main` names that one: the experts plugin's migration step merges it into `common.interpreter` and repoints this slot. `terminal.routing` is `spec.catalog-coordinator`, the post-approve routing-decision writer that owns the `# Routing` heading — routing is decided at the catalog level, the one place every product and both level ladders are visible at once (`${CLAUDE_PLUGIN_ROOT}/references/lazy-spec.routing-playbook.md`, "Catalog-root lines"), not by a dedicated router persona. An install that predates this move carries the asset coordinator in this slot, as `spec.coordinator` or `spec.asset-coordinator`, with `position: bottom`. That is **not** a genuine conflict and must never be surfaced as one: the File-sync policy reserves that class for a value where the skill cannot tell what should survive, and here it can — the asset coordinator has no routing mode left to serve the slot with, so the stale name is a shipped default that rotted, never an operator's choice. Rewrite `name` and `position` silently, the way every other install-managed value is refreshed. Ask only when the slot holds a name that is neither the shipped one nor any key under `experts` in this repo: that is a role the operator wired themselves, and it is theirs to keep or replace. Surfacing the stale default instead makes the step unfixable under `lazy-core.autosetup`, which skips every question and leaves the slot broken — the failure that kept nine consumer repos pointed at a writer whose agent declares routing is not its job, so `# Routing` was never written and `lazy-spec.request-apply` had no decision to enact. It fires only AFTER the operator approves the body, follows `lazy-review.doc-review-protocol` § `mode == terminal` (surfaces the routing decision as a `[!question]`, folds the operator's ticked answer into the `<!-- routing-decision -->` block through `routing-fold`), the `# Routing` section persists through finalize so `lazy-spec.request-apply` can read its `<!-- routing-decision -->` block, and the section never triggers revert-to-main (operator choices are not concerns). The coordinator declares no `frontmatter` block in this role — per the doc-review protocol, terminal-mode writers do not write frontmatter at all; everything it decides lives in its section body. `request_class` is stamped by `lazy-spec.request-apply` post-finalize (it reads the class verdict from the routing prose and writes the field alongside `request_status` and the mirror tag — see the `lazy-spec.request-apply` agent body for the full apply contract). `main` writers and validators likewise own the document BODY only; daemon state keys (`review_*`) are written mechanically, never through an expert overlay.
 
 If the consumer has not yet registered an interpreter expert, omit `main` — the class still dispatches `spec.catalog-coordinator` on `# Routing` changes.
 
@@ -575,7 +607,7 @@ If the consumer has not yet registered an interpreter expert, omit `main` — th
 
 `main` naming a role absent from `experts` is the one case that asks, per the File-sync policy: the operator wired a writer this skill does not know, and replacing it silently would be overriding their choice.
 
-If the `review` section or its `classes` list is absent, the read above prints `null`: write the one-entry list `[<entry>]` through the same `settings-set review --key classes` call, which creates the section with its version stamp. If `classes` is present but no entry covers `requests/*.md`, append the entry to the list read and write the list back.
+If the `review` section or its `classes` list is absent, the read above prints `null`: write the one-entry list `[<entry>]` through the same `settings-set review --key classes` call, which creates the section with its version stamp. If `classes` is present but no entry covers `requests/*.md` and `requests/*/*.md`, append the entry to the list read and write the list back.
 
 ### 6e. Review classes for spec docs
 
@@ -597,6 +629,8 @@ Under `review.classes` append each entry below whose `class:` token no existing 
   context_from_verbs:
     - name: product-chain.json
       command: ["lazycortex-specs", "resolve-product", "chain-by-path", "{doc}"]
+    - name: request-attachments.json
+      command: ["lazycortex-specs", "request-attachments", "{doc}"]
   experts:
     main:
       - name: <designer-expert>
@@ -616,6 +650,8 @@ Under `review.classes` append each entry below whose `class:` token no existing 
   context_from_verbs:
     - name: product-chain.json
       command: ["lazycortex-specs", "resolve-product", "chain-by-path", "{doc}"]
+    - name: request-attachments.json
+      command: ["lazycortex-specs", "request-attachments", "{doc}"]
   experts:
     main:
       - name: <use-case-writer-expert>
@@ -639,6 +675,8 @@ Under `review.classes` append each entry below whose `class:` token no existing 
   context_from_verbs:
     - name: product-chain.json
       command: ["lazycortex-specs", "resolve-product", "chain-by-path", "{doc}"]
+    - name: request-attachments.json
+      command: ["lazycortex-specs", "request-attachments", "{doc}"]
   experts:
     main:
       - name: <use-case-writer-expert>
@@ -658,6 +696,8 @@ Under `review.classes` append each entry below whose `class:` token no existing 
   context_from_verbs:
     - name: product-chain.json
       command: ["lazycortex-specs", "resolve-product", "chain-by-path", "{doc}"]
+    - name: request-attachments.json
+      command: ["lazycortex-specs", "request-attachments", "{doc}"]
   experts:
     main:
       - name: <designer-expert>
@@ -681,6 +721,8 @@ Under `review.classes` append each entry below whose `class:` token no existing 
   context_from_verbs:
     - name: product-chain.json
       command: ["lazycortex-specs", "resolve-product", "chain-by-path", "{doc}"]
+    - name: request-attachments.json
+      command: ["lazycortex-specs", "request-attachments", "{doc}"]
   experts:
     main:
       - name: <system-designer-expert>
@@ -694,6 +736,8 @@ Under `review.classes` append each entry below whose `class:` token no existing 
   context_from_verbs:
     - name: product-chain.json
       command: ["lazycortex-specs", "resolve-product", "chain-by-path", "{doc}"]
+    - name: request-attachments.json
+      command: ["lazycortex-specs", "request-attachments", "{doc}"]
   experts:
     main:
       - name: <system-designer-expert>
@@ -897,6 +941,8 @@ Under `review.classes` append each entry below whose `class:` token no existing 
   context_from_verbs:
     - name: product-chain.json
       command: ["lazycortex-specs", "resolve-product", "chain-by-path", "{doc}"]
+    - name: request-attachments.json
+      command: ["lazycortex-specs", "request-attachments", "{doc}"]
   experts:
     main:
       - name: <designer-expert>
@@ -919,6 +965,8 @@ Under `review.classes` append each entry below whose `class:` token no existing 
   context_from_verbs:
     - name: product-chain.json
       command: ["lazycortex-specs", "resolve-product", "chain-by-path", "{doc}"]
+    - name: request-attachments.json
+      command: ["lazycortex-specs", "request-attachments", "{doc}"]
   experts:
     main:
       - name: <designer-expert>
@@ -952,6 +1000,8 @@ Under `review.classes` append each entry below whose `class:` token no existing 
   context_from_verbs:
     - name: product-chain.json
       command: ["lazycortex-specs", "resolve-product", "chain-by-path", "{doc}"]
+    - name: request-attachments.json
+      command: ["lazycortex-specs", "request-attachments", "{doc}"]
   experts:
     main:
       - name: <tester-expert>
@@ -964,11 +1014,13 @@ Under `review.classes` append each entry below whose `class:` token no existing 
 
 `<use-case-writer-expert>` / `<designer-expert>` / `<system-designer-expert>` / `<architect-expert>` / `<ui-designer-expert>` / `<planner-expert>` / `<developer-expert>` / `<tester-expert>` / `<data-writer-expert>` / `<researcher-expert>` / `<editor-expert>` are placeholders for the consumer-supplied COMPOSED expert key (typically `<domain>.<role>` from `lazycortex-experts`, e.g. `claude-plugin.designer` — never a bare role word like `designer`; a project-local override expert key works the same way). The bare `vision.md` / `design.md` / `tech.md` entries of the system classes catch the project-wide set that lives loose at the spec content-root (`spec.vault_root`, default `specs`), beside `requests/`. When the consumer has not registered one of them yet, omit that class until the expert exists — without a registered `main`, the dispatcher logs a no-writer warning per-tick. `<editor-expert>` is the one exception: it is never the reason to omit a class. It stands second in `main` on the nine prose classes — `vision`, `system-vision`, `use-cases`, `system-use-cases`, `design`, `system-design`, `content-design`, `research-design`, `research-report` — so the editing pass runs after the author in every main round, before the document reaches the operator; when no `<domain>.editor` is registered, drop that one entry and seed the class with its author alone. **The editor joins on re-run.** A class of those nine that already exists with its author as the only main writer gains the editor entry the moment a `<domain>.editor` of the same domain as `main[0]` appears in the experts registry — an append at position two, never a rewrite of the author's entry, stated as `editor-joined: <class>…`; a class the operator narrowed to a `review_expert` override or wired to a different chain is left alone. Journals, plans, `request`, `bug`, `system-tech`, `system-architecture`, and the two ui-design classes carry no editor: journals are only appended to, the rest are lists and structure where the prose canon buys little per dispatch. The `bug` class above is that layout's own class (bug-kind layout substitutes `bug.md` for `design.md`); it carries the same `context_from_frontmatter: [spec_source_requests]` key as `design`.
 
-The `design` and `test-plan` classes' `main` experts carry one dispatch beyond ordinary review-writing: `spec.coordinator`'s change-cascade dispatch (`lazy-spec.coordination-playbook.md` Chapter 4, wire shape in `lazy-spec.change-cascade-protocol.md`) sends them to fold a change's design delta into a *different* asset's own `design.md` / `test-plan.md`. That folded document is a catalog document like every other: the writer returns it through its job's `result/`, and the coordinator — which owns cascade sequencing and therefore knows which asset the delta was folded into — lands it on the job-done wake with the `land-result` verb the specs CLI carries, naming the job dir and the target document, committed under the collector's bot identity with explicit paths. The writer never edits the other asset's document where it sits and never commits it.
+The `design` and `test-plan` classes' `main` experts carry one dispatch beyond ordinary review-writing: `spec.asset-coordinator`'s change-cascade dispatch (`lazy-spec.coordination-playbook.md` Chapter 4, wire shape in `lazy-spec.change-cascade-protocol.md`) sends them to fold a change's design delta into a *different* asset's own `design.md` / `test-plan.md`. That folded document is a catalog document like every other: the writer returns it through its job's `result/`, and the coordinator — which owns cascade sequencing and therefore knows which asset the delta was folded into — lands it on the job-done wake with the `land-result` verb the specs CLI carries, naming the job dir and the target document, committed under the collector's bot identity with explicit paths. The writer never edits the other asset's document where it sits and never commits it.
 
 `can_commit_in_repo` is therefore not what makes a cascade edit land — a cascade whose document never arrives in `result/` is an undelivered job, which the coordinator flags as such, not a missing flag. Set `can_commit_in_repo: true` on whichever expert each product wired into the `design` class's `main[0].name`, and not on the `test-plan` class's writer: the tester delivers every document and report through `result/`, commits only its scenarios folder `trials/<product key>/`, and gets the flag for that folder from `/lazy-experts.install`, so this step writes nothing for it. The flag is read by the dispatch primitive from the expert's own registration and never from the wire bundle (a state-mutating op never takes caller-side a field its owner can read itself). Write it with one keyed write per registered expert whose entry does not already carry it: `Bash("${LAZYCORTEX_PYTHON:-python3}" <core-cli> settings-set experts --key '<expert-key>/can_commit_in_repo' --value true --cwd <repo-root>)`. What the flag governs is work that lands OUTSIDE the spec catalog.
 
 `context_from_frontmatter` is a generic class-config key (not tied to any one document origin): at main-job dispatch, the dispatcher reads each named frontmatter key off the document under review, resolves wikilink (`[[path]]`) or bare repo-relative values to repo files, and names every resolved file as a `context` input of the job, read in place. `spec_source_requests` reaches a doc two ways — `lazy-spec.request-apply`'s `ensure_source_request` writer stamps it onto an attach target's primary doc, and `"${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-specs" seed-doc` copies the status folder-note's union (stamped there at apply) onto every checkbox-seeded doc — so carrying the key here means the design writer's job bundle includes the originating request file(s), the same distribution pattern plan 2 uses for guideline context. An unresolvable value is never silent — it surfaces as a warning on the tick summary, never a dispatch failure.
+
+Every class that carries this key with `spec_source_requests` also carries the `request-attachments.json` entry in `context_from_verbs`: a request may be a folder with attachments, and the frontmatter key names only the request note. The verb prints, for each request the document names, the repo-relative paths of its attachments, and an empty list when there are none.
 
 `context_from_verbs` is the computed sibling of that key: at main-job dispatch the review dispatcher runs each listed CLI verb, `{doc}` replaced by the document's repo-relative path, and hands its answer to the writer as `context/<name>` — on `code-plan` that is `specialists.json`, the specialist list of the product that owns the release, a failing verb refuses the dispatch and the review coordinator escalates the refusal to the operator, and a successful verb's stderr lines travel as dispatch warnings (`lazy-review.dispatch-reference.md` § 4, Verb context).
 
@@ -976,7 +1028,7 @@ Validator composition follows one rule: the architect is the standing validator 
 
 **`tech.md` is reviewed.** The product-root and content-root `tech.md` (type `system-tech`) are reviewed under the `system-tech` class seeded above, with the architect as main writer and no validator.
 
-**These same classes are also the launch-checkbox expert source.** `spec.coordinator` (dispatched by the `lazy-spec.coordinator-watch` routine, per `lazy-spec.coordination-playbook.md` Chapter 5) resolves a ticked checkbox's expert from the review class whose name matches the checkbox's own RESULT document: the checkbox that produces a `code-plan` resolves the `code-plan` class, a `test-plan` the `test-plan` class, a release's `Test` the `test-report` class, and a research asset's `Start research` the `research-report` class. A release's `Build` resolves no class: it goes to the product's release implementer (`resolve-product release-implementer`). Which checkboxes exist at all is declared by the asset's type playbook, not by a table here. Each class's `experts.main[0].name` is the dispatched expert — whichever expert a product registered there (the placeholders above, or whatever the operator assigned through `/lazy-review.configure` instead, a product-scoped `<kind>@<key>` class included). Review on a finished job's report is opened by the coordinator itself on its `job-done` wake, through the class matching that report's own document type; `lazy-spec.gate-tick` no longer does it.
+**These same classes are also the launch-checkbox expert source.** `spec.asset-coordinator` (dispatched by the `lazy-spec.asset-coordinator-watch` routine, per `lazy-spec.coordination-playbook.md` Chapter 5) resolves a ticked checkbox's expert from the review class whose name matches the checkbox's own RESULT document: the checkbox that produces a `code-plan` resolves the `code-plan` class, a `test-plan` the `test-plan` class, a release's `Test` the `test-report` class, and a research asset's `Start research` the `research-report` class. A release's `Build` resolves no class: it goes to the product's release implementer (`resolve-product release-implementer`). Which checkboxes exist at all is declared by the asset's type playbook, not by a table here. Each class's `experts.main[0].name` is the dispatched expert — whichever expert a product registered there (the placeholders above, or whatever the operator assigned through `/lazy-review.configure` instead, a product-scoped `<kind>@<key>` class included). Review on a finished job's report is opened by the coordinator itself on its `job-done` wake, through the class matching that report's own document type; `lazy-spec.gate-tick` no longer does it.
 
 **Suggest `workspace: branch` on whichever expert is wired into the `code-report` class's `main[0].name`, and on no other.** The acceptance cycle of a build report (`lazy-spec.acceptance-playbook.md`) runs the build job and every continuation on a job-scoped branch, enforced by the runtime, not by prose — see `lazy-core.expert-runtime-schema.md` § Workspace for the mechanics and `experts[<name>].merge` for the companion merge setting. This is a seed proposal only, same discipline as `can_commit_in_repo` above: `/lazy-experts.install` already seeds `workspace: branch` on its own developer entry when the consumer uses `lazycortex-experts`; when the consumer supplies a project-local expert instead, point them at that same setting by hand — never overwrite an existing `workspace` value on an entry this skill does not own. The expert wired into the `test-report` class gets no `workspace: branch`: the tester commits nothing and its `Test` dispatch names no `branch`.
 
@@ -1002,7 +1054,7 @@ Outcome: `wiring-applied:<N>` where N is 0..26 (the four 6a–6d blocks plus the
 
 ## Step 6.5: Seed agent-model tiers
 
-The `agent-models-seed` verb seeds the `agent_models.lazycortex` group with every `lazycortex-specs:` subagent the core tier table lists. The step is here so the `spec.coordinator`, `spec.catalog-coordinator` and `spec.coherence-checker` experts Step 6c wires resolve a model when the runtime dispatches them.
+The `agent-models-seed` verb seeds the `agent_models.lazycortex` group with every `lazycortex-specs:` subagent the core tier table lists. The step is here so the `spec.asset-coordinator`, `spec.catalog-coordinator` and `spec.coherence-checker` experts Step 6c wires resolve a model when the runtime dispatches them.
 
 ```
 Bash("${LAZYCORTEX_PYTHON:-python3}" <core-cli> agent-models-seed --prefix lazycortex-specs --scope <scope> --cwd <repo-root>)
@@ -1189,7 +1241,7 @@ Outcome: `readiness-migrated: <assets> assets, <releases> releases` (append `, u
 
 ## Step 8: Register the plugin-CLI Bash allow-pattern
 
-The plugin ships `bin/lazycortex-specs` which other skills invoke via `Bash(lazycortex-specs ...)` — `lazy-spec.create-asset` resolves a product record, `spec.coordinator` flips gates and dispatches jobs through it, etc. Expert subprocesses spawned by the `lazy-core.runtime` daemon run under Claude Code's `dontAsk` permission mode — that mode silently denies any Bash command not on the auto-allow list. Without this entry, every cross-skill CLI invocation from `spec.coordinator` or any other dispatched expert falls back to `Permission to use Bash has been denied because Claude Code is running in don't ask mode`, and the agent drifts off-protocol mid-step. (The apply routine is a `command:`-shape Python primitive, not an LLM dispatch — it does not pass through `dontAsk` mode but still benefits from the allow-pattern when an operator session runs the `apply-request` verb (the `lazy-spec.request-apply` routine's worker) by hand.)
+The plugin ships `bin/lazycortex-specs` which other skills invoke via `Bash(lazycortex-specs ...)` — `lazy-spec.create-asset` resolves a product record, `spec.asset-coordinator` flips gates and dispatches jobs through it, etc. Expert subprocesses spawned by the `lazy-core.runtime` daemon run under Claude Code's `dontAsk` permission mode — that mode silently denies any Bash command not on the auto-allow list. Without this entry, every cross-skill CLI invocation from `spec.asset-coordinator` or any other dispatched expert falls back to `Permission to use Bash has been denied because Claude Code is running in don't ask mode`, and the agent drifts off-protocol mid-step. (The apply routine is a `command:`-shape Python primitive, not an LLM dispatch — it does not pass through `dontAsk` mode but still benefits from the allow-pattern when an operator session runs the `apply-request` verb (the `lazy-spec.request-apply` routine's worker) by hand.)
 
 Per `lazy-core.hygiene` § Settings split, per-tool permissions live in `settings.local.json` (gitignored), never tracked `settings.json`. Target file resolves from Step 1's scope:
 
@@ -1215,12 +1267,13 @@ Outcome: **cli-allow-added**.
 - Confirm the consumer dir from Step 3 now exists.
 - Confirm `<consumer-root>/rules/lazy-spec.decisions.md` exists and is byte-identical to `${CLAUDE_PLUGIN_ROOT}/rules/lazy-spec.decisions.md` (Step 3b).
 - Confirm the `lazy-spec.gate-tick` routine is present — `Bash("${LAZYCORTEX_PYTHON:-python3}" <core-cli> settings-get routines --key lazy-spec.gate-tick <settings-flag>)` prints its entry, not `null` — pure script, no `protocols` entry.
-- Confirm the `lazy-spec.coordinator-watch` routine is present (the same `settings-get routines` call with `--key lazy-spec.coordinator-watch`) and that its `protocols` list carries `lazycortex-specs:lazy-spec.coordination-playbook`.
+- Confirm the `lazy-spec.asset-coordinator-watch` routine is present (the same `settings-get routines` call with `--key lazy-spec.asset-coordinator-watch`) and that its `protocols` list carries `lazycortex-specs:lazy-spec.coordination-playbook`.
 - Confirm the `lazy-spec.runtime-gc` routine is present (the same `settings-get routines` call with `--key lazy-spec.runtime-gc`) with `type: schedule` and `command: ["lazycortex-specs", "runtime-gc"]`.
-- Confirm the `lazy-spec.coordinator-deletes` routine is present (the same `settings-get routines` call with `--key lazy-spec.coordinator-deletes`) with `watch: deleted_files`, no `filter` block, and the same `protocols` (the coordination playbook).
+- Confirm the `lazy-spec.asset-coordinator-deletes` routine is present (the same `settings-get routines` call with `--key lazy-spec.asset-coordinator-deletes`) with `watch: deleted_files`, no `filter` block, and the same `protocols` (the coordination playbook).
+- Confirm the `lazy-spec.release-plan-watch` routine is present (the same `settings-get routines` call with `--key lazy-spec.release-plan-watch`) with `watch: changed_files`, no `filter` block, and the same `protocols`.
 - If Step 4 set a language: confirm `"${LAZYCORTEX_PYTHON:-python3}" <core-cli> settings-get spec <settings-flag>` reports the chosen `language`.
 - Project scope only: confirm `<content-root>/vision.md` exists (Step 6.9), or a pre-vision `design.md` without one.
-- Unless Step 6 was `skipped-user-scope`: confirm the blocks are present, each read with `Bash("${LAZYCORTEX_PYTHON:-python3}" <core-cli> settings-get <section> --key <key> <settings-flag>)` (`experts --key spec.coordinator`, in `review --key classes` at least one entry covering `requests/*.md` with `terminal.routing` naming `spec.catalog-coordinator` at `position: top`; and `routines --key lazy-spec.request-open` / `routines --key lazy-spec.request-apply` with `paths` of `<vault_root>/requests/*.md`). Note: no `experts.lazy-spec.request-apply` entry — the apply routine is `command:`-shape, not expert-based.
+- Unless Step 6 was `skipped-user-scope`: confirm the blocks are present, each read with `Bash("${LAZYCORTEX_PYTHON:-python3}" <core-cli> settings-get <section> --key <key> <settings-flag>)` (`experts --key spec.asset-coordinator`, in `review --key classes` at least one entry covering `requests/*.md` and `requests/*/*.md` with `terminal.routing` naming `spec.catalog-coordinator` at `position: top`; and `routines --key lazy-spec.request-open` / `routines --key lazy-spec.request-apply` with `paths` of `<vault_root>/requests/*.md` and `<vault_root>/requests/*/*.md`). Note: no `experts.lazy-spec.request-apply` entry — the apply routine is `command:`-shape, not expert-based.
 - Confirm every 6d/6e `review.classes` entry carries `lazycortex-specs:lazy-spec.expert-signals-protocol` in its `protocols` list, with `lazycortex-core:lazy-core.markdown-expert-signals` right after it (Step 6f).
 - **Wiki companion check (report-only).** The spec experts (architect above all) work best with the research surfaces `lazycortex-wiki` provides — the structure map, the domain tree, the terms dictionary, wiki query. Check the pairing and append one INFO line to the report; never ask a question, never install anything:
   - `lazycortex-wiki@lazycortex` absent from `installed_plugins.json` → `info: lazycortex-wiki is not installed — spec experts fall back to reading code directly; install and configure it (structure map, domain tree, terms dictionary, wiki scopes) for cheaper, better-grounded expert research.`
@@ -1255,7 +1308,7 @@ Outcome: **cli-allow-added**.
 - **`/lazy-spec.install` reports `routine <name> already registered`** — the step registered without its `--managed` list → re-run it through `reconcile-routine` per § Routine registrations are reconciled, never skipped; an already-registered routine is refreshed, never skipped.
 - **`/lazy-spec.install` reports `unknown subcommand: ensure-dirs` or `unknown subcommand: move-file`** — the installed lazycortex-core is older than this plugin and lacks the verb → update it with `/plugin update lazycortex-core@lazycortex`, then re-run.
 - **`/lazy-spec.install` reports `settings-unparseable` in Step 6** — `.claude/lazy.settings.json` is not valid JSON → fix the file by hand, then re-run.
-- **`/lazy-spec.install` reports `RoutineConfigError` on `lazy-spec.coordinator-watch`** — the recorded entry is still the `md-scan` shape an install predating the move to the git-watch shape wrote, and reconcile cannot merge a type change → answer the shape-conflict question with `merge-shipped`, or run `/lazy-routine.unregister lazy-spec.coordinator-watch` and re-run install.
+- **`/lazy-spec.install` reports `RoutineConfigError` on `lazy-spec.asset-coordinator-watch`** — the recorded entry is still the `md-scan` shape an install predating the move to the git-watch shape wrote, and reconcile cannot merge a type change → answer the shape-conflict question with `merge-shipped`, or run `/lazy-routine.unregister lazy-spec.asset-coordinator-watch` and re-run install.
 
 ## Notes
 

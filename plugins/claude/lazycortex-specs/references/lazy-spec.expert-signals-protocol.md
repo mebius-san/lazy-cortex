@@ -1,11 +1,11 @@
 ---
 name: lazy-spec.expert-signals-protocol
-version: 9
+version: 10
 description: The wire this file owns — two `request.json` extra fields naming files the expert reads in place, the `outcome` values a spec job takes, one `response.json` extra field of its own (a report writer's `plan_verdict` is the review protocol's field, pointed to by name), the language obligation every writer resolves via the `resolve-language` primitive, the label shape of a document's numbered principles, and the closed list of things an expert dispatched against a spec asset is forbidden to do — among them restating or quoting another spec document. Every markup shape an expert writes to signal the coordinator (asset proposals, in-doc questions, decision-candidate markers) is drawn in `lazycortex-core:lazy-core.markdown-expert-signals`, pointed to below by name.
 ---
-# Expert → coordinator signal protocol v9
+# Expert → coordinator signal protocol v10
 
-This is the wire contract for the one-directional channel every expert dispatched against a spec asset (designer, architect, planner, developer, tester — any class, any product) uses to reach `spec.coordinator` without ever acting on the spec system directly. What the coordinator DOES once a signal arrives is its own reasoning, outside this file; `lazy-core.markdown-expert-signals` draws the concrete markup shape of every signal named below. This file owns only the two `request.json` extra fields, the `outcome` values, the one `response.json` extra field, the language and principle-label obligations, and the hard prohibitions — on a disagreement about a markup FORMAT, that part wins over any other text.
+This is the wire contract for the one-directional channel every expert dispatched against a spec asset (designer, architect, planner, developer, tester — any class, any product) uses to reach `spec.asset-coordinator` without ever acting on the spec system directly. What the coordinator DOES once a signal arrives is its own reasoning, outside this file; `lazy-core.markdown-expert-signals` draws the concrete markup shape of every signal named below. This file owns only the two `request.json` extra fields, the `outcome` values, the one `response.json` extra field, the language and principle-label obligations, and the hard prohibitions — on a disagreement about a markup FORMAT, that part wins over any other text.
 
 An expert reaches the coordinator through exactly three markup shapes, all authored INSIDE the document the expert is already writing or reporting into — never on a folder-note, never in another asset's document, never via a side channel:
 
@@ -27,6 +27,12 @@ Two extra fields, both optional, both arrays of repo-relative paths pointing int
 - `decisions` — the asset's own `decisions.md` first, the owning product's second, each omitted when its file does not exist. The two share a basename, so the order is the only thing that distinguishes them and is therefore fixed, never incidental. An absent registry is normal (they are created lazily) and is never a warning.
 
 **The expert opens these paths in the working tree directly.** They ride in the payload, not in the `source` / `context` manifests: a guideline and a decisions registry are living documents that other jobs keep writing to, and the expert reads the file as it stands when it runs. Nothing under `source/` or `context/` corresponds to them.
+
+## Attachments of a request
+
+A job on a request, and a job of the main writer or a validator on a document whose `spec_source_requests` names a request, may carry the context file `request-attachments.json`: `requests`, one entry per request that has attachments, each with the request note in `request` and its files in `attachments`, all as repo-relative paths. An empty list means no request brought any.
+
+**The expert opens every listed file in the working tree before writing** — a picture, a PDF or a table is part of the request exactly as its text is. The files are the operator's: the expert never edits, renames, moves or deletes one, and never copies one into `result/`; the document links to it by its path.
 
 ## `outcome` values
 

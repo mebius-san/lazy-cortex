@@ -7,7 +7,8 @@ with the delta's wikilinks in `spec_includes` and its version, and the refreshed
 note — and moves the closed releases into the archive. On a rebuild, it pulls the new approvals the owner's
 architecture covers into an open release's `spec_includes` without dropping anyone already carried; a product with
 no architecture document, or a refresh with `--no-architecture`, holds no approval back, and an asset the release's
-`spec_deferred` list keeps out is never pulled in.
+`spec_deferred` list keeps out is never pulled in. When the owner keeps a release plan, the create and refresh forms
+take from the delta only what the plan gives the current release.
 
 The `--include` form lists the named assets, of any product, in an open release and takes them off its deferred list.
 The `--defer` form leaves the named assets for a later release: they join the deferred list and leave the members.
@@ -132,27 +133,7 @@ def read_next_slug(releases_dir: Path) -> str:
   # reused, even when releases have gone missing from the sequence.
 
   # the numbers already taken, in the releases folder and in its archive, whatever their width
-  numbers = [ *_read_release_numbers(releases_dir), *_read_release_numbers(releases_dir / ReleaseKey.ARCHIVE) ]
-  return str(max(numbers, default = 0) + 1).zfill(ReleaseKey.SLUG_WIDTH)
-
-
-def _read_release_numbers(folder: Path) -> list[int]:
-  """
-  List the sequence numbers of the release folders directly in a folder.
-
-  Args:
-    folder: A releases folder or its archive, which may not exist.
-
-  Returns:
-    The number of every numbered subfolder; empty when the folder does not exist.
-  """
-  # guard: no folder, no releases in it
-  if not folder.is_dir():
-    return []
-
-  # every numbered subfolder counts, whether or not it carries a note
-  return [ int(name) for name in os.listdir(folder)
-           if name.isascii() and name.isdigit() and (folder / name).is_dir() ]
+  return str(release_delta.read_next_number(releases_dir)).zfill(ReleaseKey.SLUG_WIDTH)
 
 
 def _read_archive_moves(releases_dir: Path) -> list[tuple[Path, Path]]:
@@ -334,6 +315,8 @@ def scaffold_release(repo: Path, key: str, *, bump: str) -> dict:
   """
   Create the next release of a product from its delta.
 
+  When the release owner keeps a release plan, the new release takes only the assets the plan gives it.
+
   Scaffolding the next release also archives the closed ones: every other release folder directly in `releases/`
   moves into `releases/archive/`, renumbered to five digits with its note renamed to match.
 
@@ -369,8 +352,8 @@ def scaffold_release(repo: Path, key: str, *, bump: str) -> dict:
     refused.
 
   Raises:
-    ValueError: If the merged settings cannot be read; a `spec_paths.SettingsError` naming the settings file, also
-      when no core CLI resolves.
+    ValueError: If the owner's stored plan conditions cannot be read, or the merged settings cannot be read; the
+      latter is a `spec_paths.SettingsError` naming the settings file, also when no core CLI resolves.
     RuntimeError: If a note's own language and its product's yield nothing and the core plugin's CLI cannot be
       resolved, its language verb exits non-zero, or the verb exits zero but answers nothing.
     subprocess.CalledProcessError: If staging or committing the release fails.
@@ -514,7 +497,8 @@ def refresh_includes(repo: Path, release_note: Path, *, waived: bool = False) ->
   Pull the delta's new members into an open release's `spec_includes`.
 
   A new delta asset the owner's architecture does not cover yet stays out, and so does one the release's deferred
-  list names. Each newly listed member is woken once the commit that lists it has landed.
+  list names. When the owner keeps a release plan, only the assets the plan gives the current release are new. Each
+  newly listed member is woken once the commit that lists it has landed.
 
   Guarantees:
     - Every file the verb writes lands in its single commit: the release note, the members repainted as in-release
@@ -538,8 +522,9 @@ def refresh_includes(repo: Path, release_note: Path, *, waived: bool = False) ->
 
   Raises:
     OSError: If the release note or an included asset's note cannot be read or written.
-    ValueError: If `release_note` does not lie under `repo`, or if the merged settings cannot be read; the latter is
-      a `spec_paths.SettingsError` naming the settings file, also when no core CLI resolves.
+    ValueError: If `release_note` does not lie under `repo`, if the owner's stored plan conditions cannot be read, or
+      if the merged settings cannot be read; the latter is a `spec_paths.SettingsError` naming the settings file,
+      also when no core CLI resolves.
     subprocess.CalledProcessError: If the commit of the new members fails.
   """
 

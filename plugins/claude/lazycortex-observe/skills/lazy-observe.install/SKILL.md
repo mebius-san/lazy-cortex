@@ -290,7 +290,7 @@ Outcome: `installed` / `unchanged` / `skipped-no-grafana`.
 
 ## Step 10.6 — Provision Grafana alert rules
 
-Write the plugin's alert rules into the host Grafana's alerting provisioning directory, so a daemon halt, a failing expert or a silent scrape target reaches the operator through Grafana:
+Write the plugin's alert rules into the host Grafana's alerting provisioning directory, so an open critical incident of the error ledger or a silent scrape target reaches the operator through Grafana:
 
 ```
 Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/install.py" deploy-alerts)
@@ -300,7 +300,11 @@ It prints `{"outcome", "dir", "file", "datasource_uid", "reason"}`. The director
 
 The rules query the host's Prometheus data source by its UID, which the step finds itself and never asks for: a `grafana_datasource_uid` entry in the answer file wins; otherwise it reads the `datasources` directory beside the alerting directory and takes the one data source of type `prometheus`, or the one marked `isDefault` among several. Only the `name`, `type`, `uid` and `isDefault` lines of those files are read.
 
-The step writes one file, `lazycortex-runtime.yaml`, and nothing else: no contact point, no notification policy, no `grafana.ini`. Its rule UIDs never change, so a re-run updates the rules instead of adding copies. A host with no Grafana provisioning directory is not an error: report the skip and move on.
+The step writes one file, `lazycortex-runtime.yaml`, and nothing else: no contact point, no notification policy, no `grafana.ini`. Its rule UIDs never change, so a re-run updates the rules instead of adding copies.
+
+It installs two rules. `LazyCortexCriticalIncident` fires once per open incident of severity `crit` — a stopped daemon, a dead job, a daemon error — and closes when the error ledger closes the incident. A daemon stopped by a subscription limit lifts the stop itself, so that incident is `info` and raises no alert. `LazyCortexNoMetricsScraped` fires when Prometheus cannot read a daemon's metrics, which would leave the first rule blind. The file also carries `deleteRules` entries for the rules earlier versions installed, so Grafana drops them on the same restart. The step installs the rules again on a host where `/lazy-observe.uninstall` retired them.
+
+A host with no Grafana provisioning directory is not an error: report the skip and move on.
 
 Grafana reads alert rules only at startup. On `installed`, tell the operator that the rules take effect after Grafana restarts, and that Grafana sends an alert only to the contact point its notification policy names; setting that up is the operator's.
 

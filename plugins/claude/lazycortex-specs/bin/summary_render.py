@@ -25,6 +25,9 @@ if str(_BIN) not in sys.path:
 import note_explainers  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
+import request_paths  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
 import spec_frontmatter  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
@@ -484,11 +487,11 @@ def _read_request_status(text: str) -> str | None:
 
 def _is_requests_inbox(container_dir: Path) -> bool:
   """
-  Detect whether `container_dir` is a requests inbox (flat .md files with request_status).
+  Tell whether a folder is counted as a requests inbox rather than as an asset container.
 
-  An inbox is a directory with no asset subfolders that either is named
-  `requests` (the canonical inbox folder) or carries at least one flat `*.md`
-  file (other than its own folder-note) with a `request_status` frontmatter key.
+  The catalog's own requests folder is always an inbox, whatever it holds, folder requests included. Any other
+  folder is an inbox when it has no subfolder and either is named `requests` or carries at least one `*.md` file,
+  other than its own folder-note, with a `request_status` frontmatter key.
 
   Args:
     container_dir: Directory to inspect.
@@ -498,14 +501,22 @@ def _is_requests_inbox(container_dir: Path) -> bool:
   """
 
   # Domain(spec.requests):
-  # # A requests container is told apart from an asset category by shape, not by count
-  # A folder is read as a requests inbox — counted by intake status rather than by the asset
+  # # A requests container is told apart from an asset category by place or shape, not by count
+  # The catalog's own requests folder is always a requests inbox, whatever it holds. None of its subfolders is an
+  # asset: each one belongs to a request, as a request that came as a folder or as the files beside one, or is the
+  # archive of applied requests.
+  # Any other folder is read as a requests inbox — counted by intake status rather than by the asset
   # ladder — the moment it holds no subfolders of its own, because any subfolder is taken for an
   # asset, and a container that holds assets is always a category and never an inbox, no matter
   # what loose files sit beside them.
   # Within such a folder, the canonical inbox name settles the reading even while still empty,
   # and any other folder qualifies the moment one file inside it has already opted into intake.
 
+  # the catalog's own requests folder is an inbox whatever it holds, folder requests included
+  if container_dir.resolve() == request_paths.requests_dir(container_dir).resolve():
+    return True
+
+  # any other folder is judged by its shape
   dir_name = container_dir.name
   has_request_file = False
   for entry in container_dir.iterdir():
@@ -537,6 +548,8 @@ def _render_requests_stats(container_dir: Path, lang: str) -> str:
   """
   Compute the stats block for a requests inbox.
 
+  A request is a markdown file or a folder with its note; attachments are not counted, archived requests are.
+
   Args:
     container_dir: The requests inbox folder.
     lang: The language the request total's label and each status's label are written in.
@@ -545,22 +558,23 @@ def _render_requests_stats(container_dir: Path, lang: str) -> str:
     A multi-line markdown list headed by a request total item, with one nested item per non-zero
     request status beneath it. An empty inbox yields the request total item alone, with a zero count.
   """
-  dir_name = container_dir.name
+
+  # Domain(spec.requests):
+  # # Archived requests stay in the inbox counts
+  # The summary of the requests inbox counts the archived requests together with the open ones. Archiving changes
+  # where an applied request lies and not what became of it, so it never changes the total or the count of any
+  # status.
+
   counts: dict[str, int] = dict.fromkeys(_REQUEST_STATUSES, 0)
-  for entry in container_dir.iterdir():
-    # guard: not a regular file — nothing to read as a request
-    if not entry.is_file():
+  requests = [
+      *request_paths.list_requests(container_dir),
+      *request_paths.list_requests(container_dir / request_paths.ARCHIVE_DIR),
+  ]
+  for request in requests:
+    # guard: a folder read as an inbox by its shape has a note of its own name, which is no request
+    if request.name == f"{container_dir.name}.md":
       continue
-
-    # only markdown files are request candidates
-    # waiver: magic literal '.md' -- markdown extension is a fixed protocol token
-    if not entry.name.endswith(".md"):
-      continue
-
-    # the folder-note itself is no request
-    if entry.name == f"{dir_name}.md":
-      continue
-    status = _read_request_status(entry.read_text(encoding = "utf-8"))
+    status = _read_request_status(request.read_text(encoding = "utf-8"))
     if status in counts:
       counts[status] += 1
 
@@ -580,8 +594,9 @@ def is_shelf_note(note: Path) -> bool:
 
   This is the one transparency predicate: a caller refreshing stats regions upward climbs
   through exactly the folders it reports as shelves, and the tally descends through the same
-  set with two exceptions: it counts a release and never enters it, and it never enters the
-  reserved `releases` folder from above, although that folder's group note reads as a shelf.
+  set with these exceptions: it counts a release and never enters it, and it never enters the
+  reserved `releases` folder or the catalog's requests folder from above, although such a
+  folder's group note reads as a shelf.
 
   Args:
     note: The folder's own folder-note.
@@ -599,7 +614,8 @@ def _tally_children(container_dir: Path, buckets: dict[str, int], *,
   Tally one folder's status-note children into `buckets`, descending through group folders.
 
   Assets, nested products and releases each land in a bucket of their own. A release is counted
-  and never entered, and the reserved `releases` folder is never entered from above it.
+  and never entered, and neither the reserved `releases` folder nor the catalog's requests
+  folder is entered from above it.
 
   A folder is reached at most once per tally, whatever its bucket: a symlink pointing back up
   the tree neither loops nor double-counts the shelves behind it, and a second symlinked route
@@ -625,10 +641,15 @@ def _tally_children(container_dir: Path, buckets: dict[str, int], *,
   # toward nothing at product level. A release met by the walk, which only a summary of the
   # releases folder itself or of a group folder inside it can reach, is counted by its own
   # state and never entered.
+  # The catalog's requests folder is closed to an enclosing summary in the same way: nothing attached to a request
+  # is ever read as an asset.
 
   # a symlinked folder resolves to a path the walk may already be standing in, so the set of
   # reached folders is what bounds the descent rather than the depth of the tree on disk
-  seen = { container_dir.resolve() } if visited is None else visited
+  # the catalog's requests folder counts as reached from the start: nothing attached to a request is an asset
+  seen = visited if visited is not None else {
+      container_dir.resolve(), request_paths.requests_dir(container_dir).resolve(),
+  }
   for entry in sorted(container_dir.iterdir()):
     # only subfolders carrying a same-named folder-note count
     if not entry.is_dir():
@@ -702,11 +723,12 @@ def render_container_stats(container_dir: Path, *, lang: str = LangId.EN, signal
   """
   Compute the stats block for a group container from the assets below it.
 
-  Detects a requests inbox (flat `*.md` files with `request_status`) and emits
-  request-status counts; otherwise falls back to the asset-ladder counts. A nested product
-  or a release among the children is counted in an item of its own rather than as an asset,
-  and a group folder is transparent — its own children count here, the folder itself never does.
-  The reserved `releases` folder is not entered from above it.
+  A requests inbox is counted by request status, where a request is a file or a folder with its
+  note and attachments are not counted. Any other container is counted by the asset ladder. A
+  nested product or a release among the children is counted in an item of its own rather than as
+  an asset, and a group folder is transparent — its own children count here, the folder itself
+  never does. Neither the reserved `releases` folder nor the catalog's requests folder is entered
+  from above it.
 
   Args:
     container_dir: The group folder (e.g. `bugs/`) or requests inbox.

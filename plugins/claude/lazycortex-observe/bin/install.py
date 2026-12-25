@@ -174,7 +174,7 @@ _DATASOURCE_KEYS = ("name", _DATASOURCE_TYPE_KEY, _DATASOURCE_UID_KEY, _DATASOUR
 _YAML_TRUE = "true"
 # Grafana organisation the plugin's alert rules belong to
 _GRAFANA_ORG_ID = 1
-# A rule entry of the shipped alert-rule file; group 1 is the rule UID
+# A rule or delete entry of the shipped alert-rule file; group 1 is the rule UID
 _RULE_UID_RE = re.compile(r"^\s+(?:-\s+)?uid:\s*(\S+)\s*$", re.MULTILINE)
 # A top-level key line of a YAML file; group 1 is the key
 _YAML_TOP_KEY_RE = re.compile(r"^([A-Za-z_][\w-]*):")
@@ -184,6 +184,9 @@ _YAML_ITEM_RE = re.compile(r"^(\s*)-\s+(.*)$")
 _YAML_PAIR_RE = re.compile(r"^([A-Za-z_][\w-]*):\s*(.*)$")
 # A trailing YAML comment after whitespace
 _YAML_COMMENT_RE = re.compile(r"\s+#.*$")
+# Top-level keys of a Grafana alert file: the rules it installs and the rules it deletes
+_ALERT_GROUPS_KEY = "groups"
+_ALERT_DELETIONS_KEY = "deleteRules"
 # Reason the alert-rule step gives when no data-source UID can be found
 NO_DATASOURCE_REASON = (
   "no single Prometheus data source with a uid was found in {dir}; "
@@ -1691,27 +1694,62 @@ def _render_alert_rules(datasource_uid: str) -> bytes:
   """
   Return the alert-rule file the plugin installs for a data source.
 
+  Notes:
+    - Reads the shipped alert-rule file from disk and writes nothing.
+
   Args:
     datasource_uid: UID of the Prometheus data source the rules query.
 
   Returns:
     The shipped alert-rule file with every data-source placeholder replaced by `datasource_uid`.
+
+  Raises:
+    OSError: If the shipped alert-rule file cannot be read.
   """
   return GRAFANA_ALERT_RULES.read_bytes().replace(_DATASOURCE_UID_TOKEN.encode(), datasource_uid.encode())
 
 
 def _render_alert_rule_deletions() -> bytes:
   """
-  Return a provisioning file that deletes every alert rule the plugin ships.
+  Return a provisioning file that deletes every alert rule the plugin ships or shipped before.
+
+  Notes:
+    - Reads the shipped alert-rule file from disk and writes nothing.
 
   Returns:
-    A Grafana provisioning file holding one `deleteRules` entry per rule UID of the shipped file.
+    A Grafana provisioning file holding one `deleteRules` entry per rule UID of the shipped file, the rules
+    that file itself deletes included.
+
+  Raises:
+    OSError: If the shipped alert-rule file cannot be read.
   """
-  # one delete entry per shipped rule, in file order
+  # one delete entry per shipped or already retired rule, in file order
   uids = _RULE_UID_RE.findall(GRAFANA_ALERT_RULES.read_text(encoding = "utf-8"))
   entries = "".join(f"  - orgId: {_GRAFANA_ORG_ID}\n    uid: {uid}\n" for uid in uids)
   return f"# lazycortex-observe alert rules retired by /lazy-observe.uninstall\napiVersion: 1\n\n" \
          f"# the plugin's rules Grafana deletes on its next start\ndeleteRules:\n{entries}".encode()
+
+
+def _is_alert_rule_deletion(path: Path) -> bool:
+  """
+  Tell whether an installed alert file only deletes the plugin's rules.
+
+  Notes:
+    - Reads the file from disk on every call.
+
+  Args:
+    path: The installed alert file.
+
+  Returns:
+    True when the file carries delete entries and no rule group, whichever plugin version wrote it.
+
+  Raises:
+    OSError: If the file cannot be read.
+  """
+  # the top-level keys alone tell a file of rules from a file of deletions
+  lines = path.read_text(encoding = "utf-8").splitlines()
+  keys = { match.group(1) for line in lines if (match := _YAML_TOP_KEY_RE.match(line)) }
+  return _ALERT_DELETIONS_KEY in keys and _ALERT_GROUPS_KEY not in keys
 
 
 def _resolve_alert_rules_target() -> tuple[Path | None, str | None]:
@@ -1824,6 +1862,7 @@ def remove_alert_rules() -> dict[str, object]:
       directory is left untouched.
     - The plugin's file is never deleted: it stays in place as delete entries for the plugin's rules, so
       Grafana drops them on its next start.
+    - The delete entries cover every alert rule the plugin ships or shipped before.
 
   Notes:
     - Rewrites the plugin's rule file in place only when the outcome is `removed`.
@@ -1842,7 +1881,9 @@ def remove_alert_rules() -> dict[str, object]:
   # disappears, so removing the file never retires the rules. A rule is dropped only when a provisioning
   # file names it in an explicit delete entry, and the tool applies the entry on its next start. Retiring the
   # plugin's rules therefore rewrites the plugin's own file into delete entries for exactly the rules the
-  # plugin shipped, and the file stays in place. Rules the operator wrote themselves are never named in it.
+  # plugin ships or shipped in an earlier version, and the file stays in place. An ordinary installation also
+  # carries delete entries for the rules that only earlier versions installed, beside the rules it installs,
+  # so an update drops them. Rules the operator wrote themselves are never named in a delete entry.
 
   # Contract:
   # The plugin's own rule file is the only file this call ever writes; every other file in the
@@ -1851,6 +1892,10 @@ def remove_alert_rules() -> dict[str, object]:
   # Contract:
   # The plugin's rule file is never deleted: it stays in place, rewritten into delete entries
   # for the plugin's rules, because Grafana keeps a provisioned rule after its file disappears.
+
+  # Contract:
+  # The delete entries MUST cover every alert rule the plugin ships or shipped before, so a host that
+  # installed an earlier version keeps none of them.
 
   # guard: a host without Grafana provisioning has nothing to retire
   if (alerting := detect_grafana_alerting_dir()) is None:
@@ -1874,10 +1919,16 @@ def verify_alert_rules() -> dict[str, object]:
 
   Guarantees:
     - Nothing on the host is created, changed or deleted, whatever the outcome.
+    - An installed file that only deletes rules is never reported `stale`: with a resolvable data source it is
+      `removed`, whichever plugin version wrote it.
+
+  Notes:
+    - Reads the answer file and the host's data-source provisioning files to settle the target, and the
+      installed rule file to compare it.
 
   Returns:
-    A mapping with `outcome` (`current`, `stale`, `missing`, `skipped-no-grafana` or
-    `skipped-no-datasource`), `dir` and `file`.
+    A mapping with `outcome` (`current`, `stale`, `removed`, `missing`, `skipped-no-grafana` or
+    `skipped-no-datasource`), `dir` and `file`. `removed` means the rules were retired on purpose.
 
   Raises:
     OSError: If the answer file, a data-source file, the shipped rules or the installed file cannot be read.
@@ -1886,6 +1937,10 @@ def verify_alert_rules() -> dict[str, object]:
   # Contract:
   # This call is read-only: nothing on the host is created, changed or deleted, whatever the
   # outcome, so an audit can run it on any host without side effects.
+
+  # Contract:
+  # An installed file that only deletes rules MUST NEVER be reported `stale`: with a resolvable data source
+  # it is `removed`, whichever plugin version wrote it.
 
   # resolve the alerting directory and the data source the rules would query
   alerting, uid = _resolve_alert_rules_target()
@@ -1904,6 +1959,17 @@ def verify_alert_rules() -> dict[str, object]:
   if not (target := alerting / _ALERT_RULES_FILE).is_file():
     # waiver: outcome tokens of the alert-rule step contract
     return { "outcome": "missing", "dir": str(alerting), "file": None }
+
+  # Domain(observe.alert-provisioning):
+  # # Rules retired on purpose are not outdated ones
+  # A plugin's rule file that holds delete entries and no rules records that the operator's host had the rules
+  # retired on purpose. It is told apart from an outdated installation and is not a fault to repair, whichever
+  # version of the plugin wrote it. A new installation brings the rules back.
+
+  # guard: rules retired on purpose are not outdated ones
+  if _is_alert_rule_deletion(target):
+    # waiver: outcome tokens of the alert-rule step contract
+    return { "outcome": "removed", "dir": str(alerting), "file": str(target) }
 
   # the installed file is current only when it matches the rendered rules byte for byte
   # waiver: outcome tokens of the alert-rule step contract

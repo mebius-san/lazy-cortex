@@ -65,7 +65,7 @@ Requires these plugins from the same marketplace:
 | `lazy-spec.create-from-code` | Use when the operator asks to write a spec FROM existing code — 'spec this codebase', 'document this product from its source', 'spec this feature from the code' — for a product already registered with a `source` binding via /lazy-spec.product-config. Pick it over /lazy-spec.sync-with-code when no spec exists yet; sync updates one that does. |
 | `lazy-spec.create-request` | Use when the user has a raw idea, complaint, or ask they want written down into the vault's `requests/` inbox rather than acted on now — 'note this down', 'file a request for X', 'I want this somewhere so it does not get lost'. Runs a 3-5 question wizard first, then writes a body-only file; the request-handling routines add frontmatter and route it from there. |
 | `lazy-spec.drive` | Use when the operator wants to drive one spec asset through its ladder by hand, in one session, with no runtime daemon acting on this checkout — `/lazy-spec.drive <asset-note-path>`. It performs each gesture only on the operator's word, never as its own decision, and refuses to start while a live daemon could act on the same checkout. |
-| `lazy-spec.flip-gate` | Run when the operator declares an asset's progression gate reached or wants one walked back — 'design is approved', 'tests pass now', 'this is released', 'un-flip spec_released'. Interactive by default (one confirm question); non-interactive callers such as `spec.coordinator` pass `--auto`. |
+| `lazy-spec.flip-gate` | Run when the operator declares an asset's progression gate reached or wants one walked back — 'design is approved', 'tests pass now', 'this is released', 'un-flip spec_released'. Interactive by default (one confirm question); non-interactive callers such as `spec.asset-coordinator` pass `--auto`. |
 | `lazy-spec.gate-tick` | Dispatched per status folder-note by the daemon's `lazy-spec.gate-tick` md-scan routine; not for direct use. |
 | `lazy-spec.install` | Run when the operator asks to set up the spec system in a repo, after enabling or updating lazycortex-specs, or when spec skills misbehave because the `spec` settings section, the `lazy-spec.gate-tick` routine, or the vault spec (`vision.md`) is missing. Products are registered separately by /lazy-spec.product-config. |
 | `lazy-spec.lookup` | Use when an agent doing research over the spec tree, or the operator asking where something lives in specs or what depends on it, needs a bounded slice around a product or asset — a question or token plus an optional anchor, returning matching paths with short excerpts, never whole documents. |
@@ -87,15 +87,15 @@ Step-by-step walkthroughs, troubleshooting decision-tree, and FAQ for the scenar
 - [asset-to-release](https://github.com/mebius-san/lazy-cortex/blob/main/plugins/claude/lazycortex-specs/help/walkthroughs/asset-to-release.md) — Take one spec asset from a blank slate through its approved design to its publication in a product release.
 - [new-product-from-code](https://github.com/mebius-san/lazy-cortex/blob/main/plugins/claude/lazycortex-specs/help/walkthroughs/new-product-from-code.md) — Register a product bound to existing code, generate vision/design/tech docs from source, then gap-scan for anything missed.
 - [troubleshooting](https://github.com/mebius-san/lazy-cortex/blob/main/plugins/claude/lazycortex-specs/help/troubleshooting.md) — Common failure modes across lazycortex-specs skills — symptoms, likely causes, and targeted fixes.
-- [faq](https://github.com/mebius-san/lazy-cortex/blob/main/plugins/claude/lazycortex-specs/help/faq.md) — FAQ on products, assets, vision/design docs, gates, release specialists and build/test rules, requests, decisions, and lookups.
+- [faq](https://github.com/mebius-san/lazy-cortex/blob/main/plugins/claude/lazycortex-specs/help/faq.md) — FAQ on products, assets, design docs, gates, release plans, build and test rules, requests, decisions, and lookups.
 
 ## Agents
 
 | Agent | Description |
 |---|---|
+| `lazy-spec.asset-coordinator` | Dispatched by the runtime on a wake against an asset's status folder-note, or by /lazy-spec.drive; not for direct use. |
 | `lazy-spec.catalog-coordinator` | Dispatched by the runtime on a wake against a catalog-root or product level note, or by /lazy-spec.drive; not for direct use. |
-| `lazy-spec.coherence-checker` | Dispatched by the spec coordinators through `coherence-dispatch` after a spec document is approved; not for direct use. |
-| `lazy-spec.coordinator` | Dispatched by the runtime on a wake against an asset's status folder-note, or by /lazy-spec.drive; not for direct use. |
+| `lazy-spec.coherence-checker` | Dispatched by the lazycortex-specs runtime after a spec document is approved; not for direct use. |
 
 ## Commands
 

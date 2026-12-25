@@ -1,7 +1,7 @@
 ---
 chapter_type: faq
-summary: Non-obvious answers on install, daemon setup, LLM providers, the runtime daemon and experts, routines, scaffolding, git staging, and MCP permissions.
-last_regen: 2026-12-22
+summary: "Non-obvious answers on install, daemon setup, LLM providers, the runtime daemon and experts, routines, scaffolding, git staging, and MCP permissions."
+last_regen: 2026-12-25
 no_diagram: true
 source_skills:
   - lazy-core.install
@@ -45,8 +45,8 @@ source_skills:
   - lazy-log.recall
   - lazy-log.summary
   - lazy-log.timeline
-source_sha: dca527602d82b2414c5a1c904c6f27f3cfaaf041
-surface_sha: 00d7c1b9b195948c0748e157302e593fb6bd081054d75871b4a7b64ee53e2b6c
+source_sha: 0007c75cde8be241660986ccf7a59f312283c7fd
+surface_sha: 7a60fb81a5b890b3a6e371b9ccd2b4151aa63fabf58611e5364117065504b24b
 ---
 # FAQ
 
@@ -552,7 +552,7 @@ A provider-bound expert job never receives your own Anthropic credentials — ev
 A routine whose jobs write markdown into your vault must carry the protocol that fixes the shape of that prose. Without it the job still runs, but nothing catches prose in the wrong shape. The plugin that owns the routine seeds the protocol when you install it, so the protocol goes missing only when a routine entry was edited by hand, or when a settings file was restored from before the plugin shipped the seed. The doctor checks only routines your merged registry actually contains; a routine that is absent means its plugin is not installed here and is never a finding. The checked routines and their protocols are:
 
 - `lazy-review.coordinator-watch` carries the review coordination playbook.
-- `lazy-spec.coordinator-watch` and `lazy-spec.coordinator-deletes` carry the specs coordination playbook.
+- `lazy-spec.asset-coordinator-watch`, `lazy-spec.asset-coordinator-deletes` and `lazy-spec.release-plan-watch` carry the specs coordination playbook.
 - `lazy-wiki.scan`, `lazy-wiki.relink-weekly`, `lazy-wiki.domain-scan` and `lazy-wiki.domain-full` carry the core markdown prose protocol.
 
 The finding is a WARN naming the routine and the missing protocol. The repair follows mechanically from what the doctor read, so the doctor applies it without a question: it adds the missing protocol to the routine's `protocols` list and keeps every protocol you attached yourself. A coordinator's own markdown part is not stored on the routine at all; it travels with each coordinator job from the dispatch code, so you never need to add it. Optional protocols are never checked or offered by the doctor; attach those with `/lazy-routine.offer-protocols`.

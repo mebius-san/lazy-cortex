@@ -179,7 +179,7 @@ The request a section writer receives (`terminal`; a `validation` one is identic
   "mode": "terminal",
   "role": "router",
   "round": 3,
-  "expert": "spec.coordinator",
+  "expert": "spec.asset-coordinator",
   "section_id": "routing",
   "section": "Routing",
   "position": "bottom",

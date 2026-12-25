@@ -41,6 +41,8 @@ import metrics  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 import expert_runtime  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
+import runtime_gc  # pylint: disable=import-error
+# waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 import runtime_state  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 from plugin_dirs import is_cache_root  # pylint: disable=import-error
@@ -1186,7 +1188,7 @@ def record_halt(repo_root: Path,
 
   Guarantees:
     - Opens one `daemon_halt` incident keyed `halt:<repo name>` in the error ledger, with `reason`
-      as its cause.
+      as its cause. A `rate_limit` halt, which lifts itself, is `info`; every other halt is `crit`.
     - Counts the halt once in the daemon-halt counter when metrics are enabled in this process; a
       writer without metrics (the expert pump's subprocess) marks the standing block's count pending
       instead, and the daemon takes it when it next observes the block. Either way the halt is
@@ -1212,6 +1214,9 @@ def record_halt(repo_root: Path,
   # The incident carries the `expert` and `job_id` of the job that raised the halt when the caller
   # names them, and omits both fields otherwise.
 
+  # Contract:
+  # A `rate_limit` halt MUST be recorded as `info`, and every other halt as `crit`.
+
   # the halt counter moves once per block: here when this process has metrics, otherwise the block
   # carries the pending mark and the daemon counts it when it next observes the block
   if metrics.is_enabled():
@@ -1223,7 +1228,7 @@ def record_halt(repo_root: Path,
   incident = {
     IncidentKey.INCIDENT: f"halt:{repo_root.name}", IncidentKey.PHASE: IncidentPhase.OPENED,
     IncidentKey.KIND: IncidentKind.DAEMON_HALT,
-    IncidentKey.SEVERITY: IncidentSeverity.CRIT,
+    IncidentKey.SEVERITY: error_ledger.derive_severity(IncidentKind.DAEMON_HALT, reason),
     IncidentKey.CAUSE: reason, IncidentKey.ACTOR: triggered_by or IncidentActor.DAEMON,
     IncidentKey.DETAIL: detail[:200],
   }
@@ -1459,7 +1464,7 @@ def _resolve_routine_incident(repo_root: Path, name: str, open_keys: set[str] | 
 
 def _maybe_prune_errors(repo_root: Path) -> None:
   """
-  Prune the error journal by the configured retention window.
+  Close the job incidents whose job is already settled and prune the error journal by the retention window.
 
   Reads `daemon.errors.retention_days` (default 30) and prunes the journal by that window: an incident is
   dropped only when it is closed and its last event is older than the window, and an open or
@@ -1471,6 +1476,9 @@ def _maybe_prune_errors(repo_root: Path) -> None:
   daemon = load_section(repo_root / SettingsFile.REL, SettingsKey.DAEMON)
   # waiver: inline numeric/default literal, not a domain constant
   retention = int(daemon.get(DaemonKey.ERRORS, {}).get(DaemonKey.RETENTION_DAYS, 30))
+
+  # a job incident whose job is already settled closes first, then the closed ones past the window go
+  runtime_gc.close_settled_job_incidents(repo_root)
   error_ledger.prune(repo_root, retention)
 
 

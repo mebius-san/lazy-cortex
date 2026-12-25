@@ -24,7 +24,7 @@ from pathlib import Path
 
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 from constants import (  # pylint: disable=import-error
-  IncidentKind, IncidentResolution, IncidentSeverity, JobErrorCategory,
+  HaltReason, IncidentKind, IncidentResolution, IncidentSeverity, JobErrorCategory,
 )
 
 from typing import TYPE_CHECKING
@@ -74,6 +74,10 @@ _F_EXPERT = "expert"
 _F_JOB_ID = "job_id"
 _F_ROUTINE = "routine"
 _F_STATE = "state"
+# Fields of a folded incident naming the event its current opening began with
+_F_OPENED_TS = "opened_ts"
+_F_OPENED_CAUSE = "opened_cause"
+_F_OPENED_SOURCE = "opened_source"
 _UTF8 = "utf-8"
 _UTF8_ERRORS_REPLACE = "replace"
 # waiver: 0o644 file-permission literal — octal intent is clear at call site; no Enum gain
@@ -102,6 +106,7 @@ _SEVERITY_BY_CAUSE = {
   _CAUSE_INBOX_QUARANTINED: IncidentSeverity.INFO,
   JobErrorCategory.TRANSIENT: IncidentSeverity.INFO,
   JobErrorCategory.SANDBOX_DENIED: IncidentSeverity.WARN,
+  HaltReason.RATE_LIMIT: IncidentSeverity.INFO,
 }
 # Severity of an incident by its kind, when its cause sets none
 _SEVERITY_BY_KIND = {
@@ -188,12 +193,13 @@ def derive_severity(kind: str | None, cause: str | None) -> str:
   # Every incident carries one of four levels: `info`, `warn`, `error` and `crit`. They tell the operator
   # what needs a fix now and what can wait. A cause is checked first and sets the level whatever the class
   # of the incident: a quarantined inbox item and a transient failure are `info`, a run the sandbox refused
-  # is `warn`. Without such a cause the class decides. A stopped daemon, a failed daemon and a dead job are
-  # `crit`. A failed job, a failed routine and a failed worktree task are `error`. A report from a plugin
-  # and a dispatch with no pinned model are `warn`. Any other class is `error`. A writer that knows more
-  # sets the level itself: a transient job failure whose retries are spent is `error`, and a writer may
-  # lower a failure the work went on past to `warn`. An event written before levels existed reads with the level that
-  # these rules give it.
+  # is `warn`. A daemon stop caused by a closed subscription rate-limit window is `info` too, because the
+  # daemon lifts that stop itself when the window reopens. Without such a cause the class decides. Every
+  # other daemon stop, a failed daemon and a dead job are `crit`. A failed job, a failed routine and a failed
+  # worktree task are `error`. A report from a plugin and a dispatch with no pinned model are `warn`. Any
+  # other class is `error`. A writer that knows more sets the level itself: a transient job failure whose
+  # retries are spent is `error`, and a writer may lower a failure the work went on past to `warn`. An event
+  # written before levels existed reads with the level that these rules give it.
 
   # a cause that sets the level wins over the class
   if (by_cause := _SEVERITY_BY_CAUSE.get(cause or "")) is not None:
@@ -537,6 +543,32 @@ def _fold_state(events: list[dict]) -> str:  # type: ignore[type-arg]
   return _ST_OPEN
 
 
+# waiver: event dicts carry mixed-type values; Any is banned; bare dict is the lesser evil
+def _is_opening(event: dict, previous: dict | None, kind: str | None) -> bool:  # type: ignore[type-arg]
+  """
+  Tell whether an event begins a new opening of its incident.
+
+  Args:
+    event: The event to judge.
+    previous: The incident's event right before it, or None when it is the first.
+    kind: The kind the incident's earlier events last carried, or None when none did.
+
+  Returns:
+    True for the first event, and for an event other than a closing one that follows a closing or carries
+    another kind.
+  """
+  # guard: the first event of an incident always opens it
+  if previous is None:
+    return True
+
+  # guard: a closing event opens nothing
+  if event.get(_F_PHASE) == _PH_RESOLVED:
+    return False
+
+  # an event without a kind belongs to the kind its incident already has
+  return previous.get(_F_PHASE) == _PH_RESOLVED or (event.get(_F_KIND) or kind) != kind
+
+
 # waiver: dict[str, object] annotation is caller-hostile — event dicts carry mixed-type values;
 # Any is the correct type but banned; bare dict is the lesser evil
 def read_incidents(repo: Path, *,
@@ -549,6 +581,9 @@ def read_incidents(repo: Path, *,
     - A row carries the last severity any of the incident's events recorded, so a closed incident keeps its
       level; only when none of its events has one is the severity derived from the incident's kind and the
       last cause its events recorded.
+    - A row's `opened_ts`, `opened_cause` and `opened_source` describe the event the incident's current opening
+      began with: its first event, the first after a closing, or the first of another kind. The source is that
+      event's expert, else its routine. A later event of the same kind, a triage included, never changes them.
 
   Notes:
     - Memory scales with the incident count, not the total number of events in the journal.
@@ -563,8 +598,15 @@ def read_incidents(repo: Path, *,
 
   Returns:
     A list of incident dicts (`id`, `incident`, `state`, `kind`, `cause`, `severity`,
-    `expert`, `job_id`, `routine`, `detail`, `ts`, `events`).
+    `expert`, `job_id`, `routine`, `detail`, `ts`, `opened_ts`, `opened_cause`, `opened_source`,
+    `events`).
   """
+
+  # Contract:
+  # A row's `opened_ts`, `opened_cause` and `opened_source` MUST describe the event the incident's current
+  # opening began with: its first event, the first after a closing, or the first of another kind. The source is
+  # that event's expert, else its routine. A later event of the same kind, a triage included, NEVER changes them.
+
   # folding only needs each incident's last event plus a count — never the full event lists
   # waiver: dict[str, dict] inner value is a mixed-type event dict; Any is banned; bare dict is the lesser evil
   last_by_incident: dict[str, dict] = {}  # type: ignore[type-arg]
@@ -572,9 +614,26 @@ def read_incidents(repo: Path, *,
   kinds: dict[str, str] = {}
   causes: dict[str, str] = {}
   severities: dict[str, str] = {}
+
+  # Domain(runtime.incidents):
+  # # The current opening of an incident
+  # An incident's current opening tells since when the present trouble has lasted, what caused it at the start
+  # and which source, an expert or a routine, it came from. It begins with the incident's first event, with the
+  # first event after the incident was closed, or with the first event of another class. A failed job that later
+  # died therefore counts from its death. A later event of the same class, a triage among them, neither restarts
+  # the opening nor changes it, even when it names another cause or source: the trouble is the same one.
+
+  # the event each incident's current opening began with
+  # waiver: dict[str, dict] inner value is a mixed-type event dict; Any is banned; bare dict is the lesser evil
+  openings: dict[str, dict] = {}  # type: ignore[type-arg]
   for event in chain(_read_snapshot(repo).get(_SNAP_OPEN, []), _iter_journal(repo)):
     inc = event.get(_F_INCIDENT)
     if inc:
+      # remember the event the newest opening of the incident begins with
+      if _is_opening(event, last_by_incident.get(inc), kinds.get(inc)):
+        openings[inc] = event
+
+      # the newest event carries the state, and every event counts
       last_by_incident[inc] = event
       counts[inc] = counts.get(inc, 0) + 1
 
@@ -608,7 +667,9 @@ def read_incidents(repo: Path, *,
       _F_SEVERITY: severities.get(inc) or derive_severity(kinds.get(inc), causes.get(inc)),
       _F_EXPERT: last.get(_F_EXPERT), _F_JOB_ID: last.get(_F_JOB_ID),
       _F_ROUTINE: last.get(_F_ROUTINE), _F_DETAIL: last.get(_F_DETAIL, ""),
-      _F_TS: last.get(_F_TS), "events": counts[inc],
+      _F_TS: last.get(_F_TS), _F_OPENED_TS: openings[inc].get(_F_TS),
+      _F_OPENED_CAUSE: openings[inc].get(_F_CAUSE),
+      _F_OPENED_SOURCE: openings[inc].get(_F_EXPERT) or openings[inc].get(_F_ROUTINE), "events": counts[inc],
     })
   out.sort(key = lambda row: row.get(_F_TS) or "", reverse = True)
   return out
@@ -763,10 +824,12 @@ def prune(repo: Path, retention_days: int) -> dict:  # type: ignore[type-arg]
       events. An incident is dropped as a whole only when it is closed and its last event is older
       than `retention_days`; a closed incident whose last event is inside the window keeps all of
       its events as far as age is concerned.
-    - Every incident that survives pruning keeps its first 10 and its last 40 events, in their
-      original order; the events in between are dropped. The all-time per-kind counters still count
-      every dropped `opened` event, so the snapshot counter plus the kept `opened` events equals all
-      `opened` events ever recorded.
+    - Every incident that survives pruning keeps its first 10 and its last 40 events, plus at most six more
+      that its fold rests on, in their original order; the other events are dropped. The all-time per-kind
+      counters still count every dropped `opened` event, so the snapshot counter plus the kept `opened` events
+      equals all `opened` events ever recorded.
+    - Pruning never changes a surviving incident's folded state, kind, severity, `opened_ts`, `opened_cause`
+      or `opened_source`.
 
   Notes:
     - Dropped `opened` events bump cumulative per-kind counters retained in the snapshot.
@@ -796,10 +859,14 @@ def prune(repo: Path, retention_days: int) -> dict:  # type: ignore[type-arg]
   # window keeps all of its events as far as age is concerned.
 
   # Contract:
-  # Every incident that survives pruning keeps its first 10 and its last 40 events, in their
-  # original order; the events in between are dropped. The all-time per-kind counters still count
-  # every dropped `opened` event, so the snapshot counter plus the kept `opened` events equals all
+  # Every incident that survives pruning keeps its first 10 and its last 40 events, plus at most six more that
+  # its fold rests on, in their original order; the other events are dropped. The all-time per-kind counters
+  # still count every dropped `opened` event, so the snapshot counter plus the kept `opened` events equals all
   # `opened` events ever recorded.
+
+  # Contract:
+  # Pruning MUST NEVER change a surviving incident's folded state, kind, severity, `opened_ts`, `opened_cause`
+  # or `opened_source`.
 
   # Domain(runtime.incidents):
   # # Retention drops whole closed incidents and caps the rest
@@ -811,10 +878,14 @@ def prune(repo: Path, retention_days: int) -> dict:  # type: ignore[type-arg]
   # closed and then reopened by a new event counts as open, so a recently reopened incident is never
   # written off as old. Retention snapshot entries that an earlier pass carried forward stay until
   # their incident expires.
-  # Every incident also keeps only its first 10 and its last 40 events; the events in between are
-  # dropped, so one noisy incident can never grow the journal without bound. The first events show
-  # how the incident began and the last ones show where it stands now. The periodic prune applies
-  # this cap, not the write.
+  # Every incident also keeps only its first 10 and its last 40 events, and at most six more; the other
+  # events in between are dropped, so one noisy incident can never grow the journal without bound. The first
+  # events show how the incident began and the last ones show where it stands now. Three of the extra ones
+  # hold the current opening: the event it began with and the events that make it recognisable as an opening,
+  # namely the event right before it and the last earlier event that carried a class. The other three are the
+  # last events that recorded the incident's class, its cause and its level. Retention therefore never
+  # changes since when, why and where the current trouble began, nor the class, the cause and the level the
+  # incident reads with. The periodic prune applies this cap, not the write.
   # Only a dropped `opened` event advances the all-time per-kind counters, so an incident's later
   # phases are never counted as new occurrences of the same kind. The all-time count therefore still
   # covers dropped events, and the gap between it and the kept history shows how many were lost.
@@ -823,15 +894,35 @@ def prune(repo: Path, retention_days: int) -> dict:  # type: ignore[type-arg]
   # waiver: dict[str, dict] inner value is a mixed-type event dict; Any is banned; bare dict is the lesser evil
   latest: dict[str, dict] = {}  # type: ignore[type-arg]
   totals: dict[str, int] = {}
+
+  # the kind each incident last carried, and per incident the journal position of the last event that carried a
+  # kind, a cause and a severity
+  kinds: dict[str, str] = {}
+  carriers: dict[str, dict[str, int]] = {}
   for event in snap.get(_SNAP_OPEN, []):
     inc = event.get(_F_INCIDENT)
     if inc:
       latest[inc] = event
+      if event.get(_F_KIND):
+        kinds[inc] = event[_F_KIND]
+
+  # journal positions, per incident, of the current opening and of the two events that make it one: the event
+  # right before it, which may be the closing, and the last one before it that carried a kind
+  anchors: dict[str, set[int]] = {}
   for event in _iter_journal(repo):
     inc = event.get(_F_INCIDENT)
     if inc:
-      latest[inc] = event
       totals[inc] = totals.get(inc, 0) + 1
+      if _is_opening(event, latest.get(inc), kinds.get(inc)):
+        anchors[inc] = { totals[inc], totals[inc] - 1, carriers.get(inc, {}).get(_F_KIND, 0) }
+
+      # the event becomes the newest one the next event is compared with
+      latest[inc] = event
+      if event.get(_F_KIND):
+        kinds[inc] = event[_F_KIND]
+      for field in ( _F_KIND, _F_CAUSE, _F_SEVERITY ):
+        if event.get(field):
+          carriers.setdefault(inc, {})[field] = totals[inc]
 
   # an incident leaves the ledger whole only when it is closed and its last event aged past the window
   expired = {
@@ -853,8 +944,11 @@ def prune(repo: Path, retention_days: int) -> dict:  # type: ignore[type-arg]
         seen[inc] = seen.get(inc, 0) + 1
 
         # an expired closed incident loses every event; a live one keeps only its first _CAP_HEAD and
-        # last _CAP_TAIL events; an incident appended after pass 1 has no total yet and is kept whole
-        drop = inc in expired or _CAP_HEAD < seen[inc] <= totals.get(inc, 0) - _CAP_TAIL
+        # last _CAP_TAIL events, the anchors of its current opening and the last carriers of its kind, cause and
+        # severity; an incident appended after pass 1 has no total yet and is kept whole
+        middle = _CAP_HEAD < seen[inc] <= totals.get(inc, 0) - _CAP_TAIL
+        vital = seen[inc] in anchors.get(inc, ()) or seen[inc] in carriers.get(inc, {}).values()
+        drop = inc in expired or (middle and not vital)
       else:
         # an event outside any incident has nothing to keep it alive, so age alone retires it
         drop = _event_unix(event) < cutoff

@@ -1,12 +1,12 @@
 {
   "name": "lazycortex-specs",
-  "version": "22.0.0",
+  "version": "23.0.0",
   "description": "Specification and design skills for Claude Code",
   "author": {
     "name": "Mebius-san"
   },
   "dependencies": ["lazycortex-core", "lazycortex-diagram", "lazycortex-review"],
-  "provides_experts": ["spec.coordinator", "spec.catalog-coordinator", "spec.coherence-checker"],
+  "provides_experts": ["spec.asset-coordinator", "spec.catalog-coordinator", "spec.coherence-checker"],
   "provides_guidelines": {
     "architect": ["lazycortex-specs:lazy-spec.plan-architecture-guidelines"],
     "planner": ["lazycortex-specs:lazy-spec.design-material-guidelines"],

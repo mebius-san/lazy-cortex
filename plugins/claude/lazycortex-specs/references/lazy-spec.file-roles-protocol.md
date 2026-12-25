@@ -1,6 +1,6 @@
 ---
 name: lazy-spec.file-roles-protocol
-version: 5
+version: 6
 description: What a spec document IS — the open `spec_doc_type` set, the closed `spec_role` set and its path constraints, the non-role files (requests, upstream unit notes, attachments), role-only filenames, the mandatory body header, and the path-qualified wikilink form.
 ---
 # File-roles protocol — document type, roles, naming, header, wikilinks
@@ -87,7 +87,7 @@ Three same-name-as-folder folder-notes DO carry a `spec_role`: the asset status 
 
 ### Request files
 
-A request file (`<content-root>/requests/<slug>.md`) is free-form user intake captured before classification. It carries `spec_role: request`, one of the three intake roles in § Roles, and is otherwise governed by [request-format](./lazy-spec.request-protocol.md): its own `request_*` frontmatter and lifecycle.
+A request file is free-form user intake captured before classification: `<content-root>/requests/<slug>.md`, or `<content-root>/requests/<slug>/<slug>.md` when the request is a folder with attachments; once applied, the same under `<content-root>/requests/archive/`. The attachments beside the note carry no role, no owner key and no registry row; they are the operator's, and experts only read them. It carries `spec_role: request`, one of the three intake roles in § Roles, and is otherwise governed by [request-format](./lazy-spec.request-protocol.md): its own `request_*` frontmatter and lifecycle.
 
 ### Upstream unit notes
 
@@ -143,13 +143,13 @@ Filenames are **role-only** — a plugin-owned spec doc's basename is its role, 
 | `product` | `<product>.md` (matches parent folder name) | product root `<spec_path>/` |
 | `catalog` | `<basename>.md` (matches the content-root folder name) | content-root |
 | group folder-note (no role) | `<group>.md` (matches parent folder name) | group folder root |
-| request | `<slug>.md` | `<content-root>/requests/` (vault-wide inbox) |
+| request | `<slug>.md` | `<content-root>/requests/` (vault-wide inbox), or its own folder `<content-root>/requests/<slug>/` when the request carries attachments; `<content-root>/requests/archive/` once applied |
 
 - No scope suffix, no name prefix, no underscores. `design.md` is just `design.md` everywhere.
 - **Exception: the `status` role uses a filename matching its parent asset folder** — `chapter-log/chapter-log.md`, `changes/rename-chapter-log/rename-chapter-log.md`. This is the Obsidian folder-note convention: clicking the folder opens this file, and the file itself is hidden in the file tree. An asset folder without its status folder-note has no lifecycle state — `lazy-spec.audit` flags it.
 - **Exception: level notes and group folder-notes also use the folder-note convention** — `<spec_path>/<product>.md` and the catalog root's note carry `spec_role: product` and `spec_role: catalog`; `bugs/bugs.md` and `<spec_path>/<group>/<group>.md` are operator-zone, carry NO `spec_role` and only the managed `iconize_*` keys plus `description` — see Part 2.
 - **Exception: an attachment's filename is free.** An attachment is not a role-bearing document — it carries `spec_owner_doc` and `spec_doc_type` instead of a `spec_role`, and nothing reads its basename. See Part 2 § Attachments.
-- **Exception: a `request` file uses a user-controlled `<slug>.md` filename.** Requests have no per-folder identity, so the slug IS the identity. Slugs are lowercase-with-hyphens, globally unique across the content-root `requests/` inbox. See [request-format](./lazy-spec.request-protocol.md).
+- **Exception: a `request` file uses a user-controlled `<slug>.md` filename.** The slug IS the identity; a request folder takes the same slug as the note inside it. Slugs are lowercase-with-hyphens, unique across the content-root `requests/` inbox, files and folders together, and separately across its `archive/`, where apply may rename the request. See [request-format](./lazy-spec.request-protocol.md).
 - Folder names carry identity: group folders and asset folders use lowercase-with-hyphens; the same is recommended for product folders (the plugin reads no meaning from folder names above `spec_path`).
 - **Reserved product slugs.** A product folder MUST NOT be named `vision`, `use-cases`, `design`, `ui-design`, `architecture`, `test-plan`, `tech` or `decisions`: its folder-note (`<product>.md`) would then collide with the product-level doc of that name that sits loose at the product root. `lazy-spec.audit` flags a product slug in this reserved set.
 - Basenames intentionally collide across the vault (every feature and every change has a `design.md`). Collisions are disambiguated by path (in file references) and by the in-file header section (when reading).
@@ -241,7 +241,7 @@ Examples, with the content-root at `specs/`:
 
 A **term link** points outside the catalog: at a term's file in a terms dictionary directory, in the vault form from the vault root (`[[<dir>/<stem>|<display text>]]`, the display text being the term as the sentence uses it). The file may not exist yet — a link to a new term stays unresolved until the dictionary's curator enters it, and `lazy-spec.audit` does not report it as a broken target. How and where a term is linked is `lazycortex-core`'s `references/lazy-core.markdown-prose.md` § Terms.
 
-Asset folder names are NOT required to be globally unique across products — the wikilink path disambiguates them. Request slugs, by contrast, are globally unique across the single content-root `requests/` inbox.
+Asset folder names are NOT required to be globally unique across products — the wikilink path disambiguates them. Request slugs, by contrast, are unique across the single content-root `requests/` inbox, files and folders together, and separately across its `archive/`.
 
 ## Characteristic lines
 

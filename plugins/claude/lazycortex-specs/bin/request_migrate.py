@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import re
 import sys
 from pathlib import Path
@@ -25,6 +24,9 @@ _BIN = Path(__file__).resolve().parent
 if str(_BIN) not in sys.path:
   sys.path.insert(0, str(_BIN))
 
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
+import request_paths  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
 import spec_locator  # noqa: E402  # pylint: disable=import-error,wrong-import-position
@@ -54,7 +56,6 @@ _DECISION_RE = re.compile(
 _EXPERTS_FIELD_RE = re.compile(r"[ \t]+experts=\S*")
 
 _LF = "\n"
-_MD_SUFFIX = ".md"
 
 # The exit code of a run that failed to read or write the catalog, never an answer `--check` gives.
 _EXIT_FAILED = 2
@@ -67,6 +68,8 @@ _SKIPPED_KEY = "skipped"
 def migrate(repo: Path, *, dry_run: bool = False) -> dict:
   """
   Remove the retired `experts=` field from the `spawn-product` decision lines of every open spec request.
+
+  Requests of both forms are covered, a single markdown file and the note of a request folder.
 
   Guarantees:
     - Only the `experts=` field and the blanks ahead of it leave a `spawn-product` line of a request's routing
@@ -81,7 +84,7 @@ def migrate(repo: Path, *, dry_run: bool = False) -> dict:
 
   Returns:
     `{"changed", "skipped"}` — the requests rewritten and the requests already current or closed, each a list of
-    paths relative to the settings root, in file-name order.
+    paths relative to the settings root, ordered by the name of each request's entry in the requests folder.
 
   Raises:
     OSError: When a request cannot be read or written.
@@ -98,22 +101,12 @@ def migrate(repo: Path, *, dry_run: bool = False) -> dict:
   # unknown, and the default one must never be migrated in its place
   settings_root = spec_paths.find_settings_root(repo)
   spec_paths.require_valid_settings(settings_root)
-  requests_dir = spec_paths.spec_content_root(settings_root) / _K.REQUESTS_DIR
   result: dict = { _CHANGED_KEY: [], _SKIPPED_KEY: [] }
 
-  # guard: a catalog without a requests folder holds no request
-  if not requests_dir.is_dir():
-    return result
-
-  # every request file of the folder, its folder-note aside, in a stable order
-  for name in sorted(os.listdir(requests_dir)):
-
-    # guard: only markdown files other than the folder-note are requests
-    if not name.endswith(_MD_SUFFIX) or name == _K.REQUESTS_NOTE:
-      continue
+  # every request of the catalog in either form, in a stable order; an attachment is never among them
+  for request in request_paths.list_requests(request_paths.requests_dir(settings_root)):
 
     # the request's text and its status, read once for every check below
-    request = requests_dir / name
     text = spec_paths.read_text(request)
     fm_values, fm_end = parse_frontmatter(text)
 

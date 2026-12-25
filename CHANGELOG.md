@@ -4,6 +4,16 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 
 ## lazycortex-core
 
+### 16.1.1 — 2026-12-25 UTC
+
+- A `command` routine that runs past its time limit is now asked to stop and gets up to 60 seconds to commit or restore what it is writing before it is killed. The hourly runtime doctor also restores review documents left half-written by a killed step, so the daemon can resume.
+- A git-watch worker stopped at its timeout can now report which documents it did not handle, and only those are retried. Retries follow the reported order, so a document that keeps failing can be put behind the rest.
+- Incidents of background jobs now close once the job is settled, whether it was cancelled, failed for good and had its result collected, or succeeded on a retry. Before, they could stay open until the job folder was removed.
+- A check blocked by the sandbox because its own command uses shell process substitution now says so and advises temporary files, instead of blaming a plugin wrapper.
+- New metric `lazycortex_runtime_critical_incident_opened_timestamp` reports when each open critical incident began, so an alert can report each one once.
+- A daemon stop caused by a subscription rate limit is now recorded as `info` instead of `crit`, because the daemon lifts it by itself.
+- The default model tier, the doctor's routine check and the callout reference now use the specs plugin's new coordinator name, `spec.asset-coordinator`. The doctor also checks the new `lazy-spec.release-plan-watch` routine.
+
 ### 16.1.0 — 2026-12-22 UTC
 
 - Agent callouts in reviewed documents now carry their author's signature, and the audits warn about unsigned ones. An operator `[!todo]` callout with a body is a command by its type alone, and the watch worker settles mechanical operator edits and review entries itself, journaling each decision.
@@ -1007,6 +1017,19 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 
 ## lazycortex-specs
 
+### 23.0.0 — 2026-12-25 UTC
+
+- **Breaking:** A request can now be a folder, so the update edits your tracked `.claude/lazy.settings.json` and, if you have one, `.claude/lazy.settings.local.json`. It teaches the request routines and review classes to pick up folder requests and to hand experts the list of attachments; `/lazy-core.setup` applies it.
+- **Breaking:** Applied requests now live in `requests/archive/`, so the update moves your accepted and rejected requests there and rewrites the links to them. Drafts and requests you put back under review stay where they are; `/lazy-core.setup` applies it.
+- **Breaking:** The asset coordinator is renamed from `spec.coordinator` to `spec.asset-coordinator`, along with its agent and its two routines. The update renames them in project, local and user-level settings, re-signs open questions in your notes, and carries over routine state and queued jobs; `/lazy-core.setup` applies it.
+- A request can be a folder, `requests/<name>/`, holding a note of the same name plus screenshots, PDFs, tables and other attachments. `lazy-spec.create-request` builds the folder when you hand it files, and experts receive the attachment list.
+- An applied request, accepted or rejected, moves to `requests/archive/`, so `requests/` shows only what still waits. Routing can give it a clearer name on the way, and links to it follow.
+- You can now plan releases in plain text in a product's `releases/plan.md`. Each release takes only what is planned for it, and you are asked about assets the plan does not mention; products without a plan work as before.
+- With a release plan, a release now waits for features it needs from other products. The product note says what it is waiting for and asks you to resolve circular waits.
+- The `lazy-spec.coherence-checker` agent now answers to any run the plugin starts after a spec document is approved, which includes the new search for needed features of other products.
+- The `lazy-spec.flip-gate` skill now names `spec.asset-coordinator` as the caller that flips gates without a confirmation question.
+- Release builds now receive every checker your project declares and run each one over the whole project before reporting.
+
 ### 22.0.0 — 2026-12-22 UTC
 
 - **Breaking:** Updating changes every product's level note on disk. Each one gets or loses the `spec_signal: waits-operator` key, according to whether any of its assets or releases waits on the operator. Run `/lazy-core.setup` to apply it.
@@ -1652,6 +1675,10 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 
 ## lazycortex-obsidian
 
+### 8.0.1 — 2026-12-25 UTC
+
+- `lazy-obsidian.install` no longer stops on permission prompts while syncing CSS snippets, so unattended rollouts get past this step; locally edited snippets are still merged as before.
+
 ### 8.0.0 — 2026-12-22 UTC
 
 - **Breaking:** Iconize keeps its recently used icons inside its `settings` block, and earlier releases looked for them at the top level. Manifests that an earlier release already processed still carry that list, so every icon pick on any device shows up as manifest drift. Running `/lazy-core.setup` applies a migration step that strips the list from `.obsidian.manifest.json`. It leaves every other key, its value and its order unchanged, and it never touches `.obsidian/`.
@@ -2119,6 +2146,13 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 
 ## lazycortex-review
 
+### 6.18.1 — 2026-12-25 UTC
+
+- Approving many documents at once no longer leaves uncommitted changes that halt the daemon when the review watch runs out of time. Unhandled documents are picked up on the next run.
+- A collect sweep that runs out of time no longer leaves a half-written document behind. Work already taken in is committed, and the rest waits for the next sweep.
+- A document no longer waits silently for a writer whose job ended in an error. The coordinator is now woken with the reason, so it can retry, ask you, or drop the turn.
+- A document is no longer closed on the silence of a validator whose job ended in an error.
+
 ### 6.18.0 — 2026-12-22 UTC
 
 - Agent callouts in a reviewed document now end with their author's signature. The audits warn about unsigned ones, and the document parser lists each agent callout with its signer.
@@ -2493,6 +2527,13 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 
 ## lazycortex-observe
 
+### 2.8.0 — 2026-12-25 UTC
+
+- Alerting is down to two rules: one alert for each open critical incident, saying what happened, where, since when and what to do, and one for daemon metrics that cannot be read. The incident alert closes with its incident and relies on a `lazycortex-core` that publishes incident opening times; a daemon stopped by a subscription limit raises no alert.
+- The eight earlier alerts are retired. Run `/lazy-observe.install` again and restart Grafana to drop them; if you load the Prometheus rules file yourself, replace your copy, which also no longer defines the `lazycortex:routine_error_rate:5m` recording rule.
+- The audit now reports alert rules you removed on purpose as removed rather than outdated, and uninstall also retires the rules that earlier versions installed.
+- The `Open incidents by group` dashboard table now colours only the `Severity` cell, in softer shades, instead of filling the whole row.
+
 ### 2.7.0 — 2026-12-22 UTC
 
 - The Runtime dashboard now has a Dashboards dropdown in its header that lists every other dashboard.
@@ -2704,6 +2745,11 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 - Initial scaffold. Ship lazycortex-core runtime metrics to a Prometheus-compatible observer (Grafana Alloy or OpenTelemetry Collector) — vendor-neutral, observer-server-blind, headless-portable.
 
 ## lazycortex-experts
+
+### 6.1.3 — 2026-12-25 UTC
+
+- Before reporting work finished, the developer now runs every checker of the project over the whole codebase, including those for languages it did not change, and records each outcome in its journal.
+- The expert agents and `lazy-experts.install` now refer to the spec system's asset coordinator by its new name, `spec.asset-coordinator`.
 
 ### 6.1.2 — 2026-12-22 UTC
 

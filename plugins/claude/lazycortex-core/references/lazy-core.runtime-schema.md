@@ -54,7 +54,7 @@ The `errors` key (nested under the flat `daemon` section) is optional and tunes 
 
 | Field | Type | Default | Meaning |
 |---|---|---|---|
-| `retention_days` | int | `30` | On its hourly maintenance pass the daemon drops a whole incident from the error journal (`.runtime/errors.jsonl`) once it is closed and its last event is older than this window. An open or needs-operator incident is never dropped by age, and a closed incident with a recent last event keeps all its events. The same pass caps every incident at its first 10 and last 40 events, dropping the ones between. |
+| `retention_days` | int | `30` | On its hourly maintenance pass the daemon drops a whole incident from the error journal (`.runtime/errors.jsonl`) once it is closed and its last event is older than this window. An open or needs-operator incident is never dropped by age, and a closed incident with a recent last event keeps all its events. The same pass caps every incident at its first 10 and last 40 events, dropping the ones between; up to six events more stay when they lie between: those its current opening began with, and the last ones that recorded its kind, cause and severity. |
 
 ### `daemon.rate_limit_guard` sub-fields
 

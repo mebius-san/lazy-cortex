@@ -14,6 +14,7 @@ import json
 import os
 import shutil
 import stat
+import sys
 import time
 from pathlib import Path
 
@@ -28,7 +29,7 @@ from job_response import classify_response, is_job_bundle, read_response  # pyli
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 from constants import (  # pylint: disable=import-error
   DaemonKey, IncidentActor, IncidentKey, IncidentKind, IncidentPhase, IncidentResolution, IncidentState, JobArtifact,
-  JobMarker, JobStatus,
+  JobErrorCategory, JobMarker, JobStatus,
   RuntimeFile, RuntimeGcKey, RuntimeGcKind, SettingsFile, SettingsKey,
 )
 
@@ -48,6 +49,8 @@ RUNTIME_DIR = ".runtime"
 JOURNAL_REL = ".logs/lazy-core/runtime-gc.jsonl"
 # Error-ledger cause of a queued job nobody claimed within the staleness age.
 CAUSE_QUEUED_TOO_LONG = "queued-too-long"
+# Prefix of the incident key of a job, followed by the job's expert and id.
+_JOB_INCIDENT_PREFIX = "job:"
 # Severity of the queued-too-long event: the job is waiting, nothing has failed yet.
 _SEVERITY_WARN = "warn"
 # UTC timestamp format of a journal line and of the event detail.
@@ -393,6 +396,96 @@ def sweep(repo: Path, *, dry_run: bool = False) -> SweepSummary:
   # never stop the sweep of the other entries.
 
   return _Sweep(Path(repo), dry_run = dry_run).run()
+
+
+def close_settled_job_incidents(repo: Path) -> int:
+  """
+  Close the waiting job incidents whose job has already been settled.
+
+  Notes:
+    - Reads the error ledger and the job folders from disk, and records a resolution in the ledger for each
+      incident it closes.
+    - A job folder that cannot be judged is reported on stderr and keeps its incident.
+
+  Args:
+    repo: Repository root.
+
+  Returns:
+    The number of incidents closed.
+  """
+
+  # Domain(runtime.incidents):
+  # # A settled job leaves no incident waiting
+  # The step that settles a job normally closes its incident in the same moment. An incident can still be left
+  # waiting, for example when an older release settled the job, and nothing would look at it again until the job's
+  # folder is removed days later. The regular upkeep of the error ledger therefore compares every waiting job
+  # incident with the state of its job. A cancelled job closes it as cancelled. A job that ended in a failure for
+  # good and whose result its owner has taken closes it as consumed. A job that succeeded after a transient
+  # failure, or after it died and was revived, closes it as recovered by a retry. That includes a death already
+  # handed to the operator whose job the operator then revived, because reviving reopens the incident. Only a
+  # handed-over death whose job was not revived stays with the operator. A failure nobody has taken yet, a job
+  # still waiting for its retry and a warning of a successful run keep their incidents.
+
+  closed = 0
+  waiting = (
+    error_ledger.read_incidents(repo, state = IncidentState.OPEN)
+    + error_ledger.read_incidents(repo, state = IncidentState.NEEDS_OPERATOR)
+  )
+  for incident in waiting:
+    key = str(incident.get(IncidentKey.INCIDENT, ""))
+
+    # guard: only a job incident names a job bundle
+    if not key.startswith(_JOB_INCIDENT_PREFIX):
+      continue
+
+    # a bundle that cannot be judged keeps its incident and never stops the pass over the others
+    try:
+      resolution = _settled_resolution(repo / JOBS_BASE / key[len(_JOB_INCIDENT_PREFIX):], incident)
+    # waiver: a bundle's own files are untrusted data; whatever their content raises must stop at this bundle
+    except Exception as error:  # pylint: disable=broad-exception-caught
+      sys.stderr.write(f"runtime-gc: {key}: cannot be judged: {type(error).__name__}: {error}\n")
+      continue
+
+    # guard: a job that is not settled, or whose folder is gone, keeps its incident here
+    if resolution is None:
+      continue
+    error_ledger.resolve(repo, key, resolution = resolution, kind = incident.get(IncidentKey.KIND),
+                         actor = IncidentActor.RUNTIME_GC)
+    closed += 1
+  return closed
+
+
+def _settled_resolution(jdir: Path, incident: dict) -> str | None:
+  """
+  Return the resolution a waiting job incident closes with, judged from the state of its job.
+
+  Args:
+    jdir: The job bundle the incident names.
+    incident: The waiting incident.
+
+  Returns:
+    The resolution, or `None` when the job gives no reason to close the incident.
+  """
+  # cancellation outranks every other marker
+  if (jdir / JobMarker.CANCELLED).exists():
+    return IncidentResolution.CANCELLED
+  is_dead = (jdir / JobMarker.DEAD).exists()
+
+  # guard: a job that has not ended may still be retried
+  if not is_dead and not (jdir / JobMarker.DONE).exists():
+    return None
+  status = JobStatus.FAILED if is_dead else classify_response(read_response(jdir))
+
+  # a failure for good is settled once its owner took the result
+  if status == JobStatus.FAILED:
+    return IncidentResolution.CONSUMED if (jdir / JobMarker.CONSUMED).exists() else None
+
+  # a success settles only the transient failure or the death of an earlier attempt, never a warning of its own
+  is_earlier = incident.get(IncidentKey.STATE) == IncidentState.OPEN and (
+    incident.get(IncidentKey.CAUSE) == JobErrorCategory.TRANSIENT
+    or incident.get(IncidentKey.KIND) == IncidentKind.JOB_DEAD
+  )
+  return IncidentResolution.RETRIED_OK if status == JobStatus.DONE and is_earlier else None
 
 
 def _newest_entry_mtime(directory: Path) -> float:

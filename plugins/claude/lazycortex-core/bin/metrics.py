@@ -5,7 +5,10 @@ Every label value is meant to come from a closed, declared set, and keeping to t
 Values derived from raw user input, raw exception text, file paths, job ids, branch names, commit shas, or
 hostnames do not belong in a label. The module itself rejects only values with characters outside the plain
 set `[A-Za-z0-9._-]` (spaces, path separators, free-form text); a value built from allowed characters passes
-whatever it names. The `daemon_name` label is intentionally a constant — operator identity (hostname) must
+whatever it names. The one exception is the `incident` label of
+`lazycortex_runtime_critical_incident_opened_timestamp`: it carries an incident key, a job id among them, with
+each character outside the plain set replaced by `.`. Its series count is bounded by the critical incidents open
+at the moment, and a series goes away when its incident closes. The `daemon_name` label is intentionally a constant — operator identity (hostname) must
 not leak into metric streams.
 
 The module is inert until `init()` is called: the daemon invokes it only when
@@ -31,8 +34,8 @@ from wsgiref.simple_server import WSGIRequestHandler, make_server
 import error_ledger  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 from constants import (  # pylint: disable=import-error
-  HaltReason, IncidentKey, IncidentKind, IncidentPhase, IncidentState, JobLogOutcome, JobMarker, JobStatus,
-  MetricLabel, MetricStateKey, RateLimitRecordKey, RuntimeFile,
+  HaltReason, IncidentKey, IncidentKind, IncidentPhase, IncidentSeverity, IncidentState, JobLogOutcome, JobMarker,
+  JobStatus, MetricLabel, MetricStateKey, RateLimitRecordKey, RuntimeFile,
 )
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 from job_response import classify_response, is_job_bundle, read_response  # pylint: disable=import-error
@@ -49,6 +52,12 @@ _LABEL_VALUE_RE = re.compile(r"^[A-Za-z0-9._-]+\Z")
 _SOURCE = "source"
 # The labels of an open-incident group, in render order
 _OPEN_INCIDENT_LABELS = ( "repo", "kind", "cause", _SOURCE, "state", "severity" )
+# The labels of one open critical incident, in render order
+_CRITICAL_INCIDENT_LABELS = ( "repo", "kind", "cause", _SOURCE, "incident" )
+# A character an incident key may hold and a label value may not
+_LABEL_FOREIGN_RE = re.compile(r"[^A-Za-z0-9._-]")
+# The character an incident key carries in a label in place of a foreign one
+_LABEL_FILLER = "."
 # The label value an open-incident group carries in place of a value outside the label charset
 _UNLABELABLE = "unlabelable"
 # The folded incident states that count as not yet closed
@@ -57,6 +66,10 @@ _UNCLOSED_STATES = frozenset({ IncidentState.OPEN, IncidentState.NEEDS_OPERATOR 
 _LEDGER_TS_FMT = "%Y-%m-%dT%H:%M:%SZ"
 # The field of an incident row carrying its newest event's timestamp
 _LEDGER_TS = "ts"
+# The fields of an incident row naming when, why and in which expert or routine its current opening began
+_LEDGER_OPENED_TS = "opened_ts"
+_LEDGER_OPENED_CAUSE = "opened_cause"
+_LEDGER_OPENED_SOURCE = "opened_source"
 # Why a label value is refused; the stable tail of every rejection message.
 LABEL_REJECT_REASON = "closed-vocabulary guard rejects values outside [A-Za-z0-9._-]"
 # The leading character of a record name the daemon writes about itself rather than about a routine.
@@ -90,6 +103,10 @@ def _validate_label_value(label: str, value: str) -> None:
   # characters passes whatever it names. A value outside that character set is rejected outright,
   # never sanitized, so a violation is caught at the call site instead of entering the metric
   # stream in a mangled form.
+  # One label is the exception: the one that names a single open critical incident. It carries the
+  # incident's key with every character outside the plain set replaced, not rejected, because an open
+  # critical incident must always raise its alert. Its distinct values are still bounded, by the critical
+  # incidents open at the moment, and a value goes away when its incident closes.
 
   # guard: closed-vocabulary check rejects anything outside the allowed character set
   if not _LABEL_VALUE_RE.match(value):
@@ -569,6 +586,13 @@ def init(repo_label: str, version: str, daemon_name: str) -> None:
     "Unix timestamp of the newest event among the not-yet-closed incidents of each group.",
     _OPEN_INCIDENT_LABELS, empty_ok = ( _SOURCE, ),
   )
+  _state[MetricStateKey.CRITICAL_INCIDENTS] = _Gauge(
+    # waiver: external Prometheus metric name, not a domain constant
+    "lazycortex_runtime_critical_incident_opened_timestamp",
+    # waiver: external Prometheus HELP text, not a domain constant
+    "Unix timestamp at which each not-yet-closed critical incident opened.",
+    _CRITICAL_INCIDENT_LABELS, empty_ok = ( _SOURCE, ),
+  )
 
   # the two constant series carry no per-tick data, so they are set once at init
   _state[MetricStateKey.UP].set(None, 1)
@@ -903,8 +927,8 @@ def render() -> bytes:
       MetricStateKey.ERRORS, MetricStateKey.TOKENS, MetricStateKey.DURATION, MetricStateKey.LAST_TICK,
       MetricStateKey.QUEUE_DEPTH, MetricStateKey.EXPERT_JOBS, MetricStateKey.EXPERT_JOB_DURATION,
       MetricStateKey.INCIDENTS, MetricStateKey.OPEN_INCIDENTS, MetricStateKey.OPEN_INCIDENTS_LAST,
-      MetricStateKey.DAEMON_HALTED, MetricStateKey.DAEMON_PAUSED, MetricStateKey.HALT_COUNT,
-      MetricStateKey.DIRTY_TREE, MetricStateKey.RATE_LIMIT_DEFERRED,
+      MetricStateKey.CRITICAL_INCIDENTS, MetricStateKey.DAEMON_HALTED, MetricStateKey.DAEMON_PAUSED,
+      MetricStateKey.HALT_COUNT, MetricStateKey.DIRTY_TREE, MetricStateKey.RATE_LIMIT_DEFERRED,
     ):
       metric = _state.get(key)
 
@@ -1433,7 +1457,7 @@ def aggregate_incidents_from_ledger(repo_root: Path) -> None:
 # waiver: an incident row's field is untyped JSON, any value or None; Any is banned, object is the honest type
 def _to_incident_label(value: object) -> str:
   """
-  Turn one field of an incident into an open-incident group label value.
+  Turn one field of an incident into an incident gauge's label value.
 
   Args:
     value: The field as the ledger fold gives it.
@@ -1491,25 +1515,33 @@ def _query_ledger_stamp(repo_root: Path) -> tuple[tuple[int, int, int] | None, .
 
 def refresh_open_incidents_from_ledger(repo_root: Path) -> None:
   """
-  Republish the open-incident gauges from the error ledger as it stands now.
+  Republish the incident gauges from the error ledger as it stands now.
 
   Publishes one series per group of not-yet-closed incidents that share repo, kind, cause, source, state and
   severity, so a dashboard can show the open incidents as a table. `lazycortex_runtime_open_incidents` holds the
   number of incidents in the group; `lazycortex_runtime_open_incidents_last_event_timestamp` holds the Unix time
-  of the group's newest event. Incidents are folded the way `error-list` folds them.
+  of the group's newest event. `lazycortex_runtime_critical_incident_opened_timestamp` holds one series per
+  not-yet-closed incident of severity `crit`, valued with the Unix time its current opening began, so each such
+  incident can be alerted on by itself. Incidents are folded the way `error-list` folds them.
 
   Guarantees:
-    - Every call replaces the full contents of both gauges with the current ledger's result; a group whose
-      incidents have all closed does not survive into the next scrape and is never left at 0, so the total and
-      the table of open incidents never count closed incidents.
-    - A ledger that cannot be read never raises into the caller; both gauges are left empty.
+    - Every call replaces the full contents of all three incident gauges with the current ledger's result; a
+      group whose incidents have all closed does not survive into the next scrape and is never left at 0, so the
+      total and the table of open incidents never count closed incidents.
+    - `lazycortex_runtime_critical_incident_opened_timestamp` carries exactly one series per not-yet-closed
+      incident of severity `crit`, its `source` label taken from the event the current opening began with. A
+      later event of the same kind, a triage or a repeat naming another expert included, never changes the
+      series' labels or value, and the series is gone once the incident closes.
+    - A ledger that cannot be read never raises into the caller; all three incident gauges are left empty.
 
   Notes:
     - Only incidents in the `open` and `needs_operator` states count.
-    - The source of an incident is its expert, else its routine, else empty.
-    - A field value outside the label charset is published as `unlabelable`.
+    - The source of an incident is its expert, else its routine, else empty. The group gauges take it from the
+      incident's newest event; the critical gauge takes it from the event the current opening began with.
+    - A field value outside the label charset is published as `unlabelable`. The `incident` label is the
+      exception: each of its characters outside the charset is published as `.`.
     - Reads the error ledger from disk; does nothing when metrics are off.
-    - Returns at once, leaving the published groups as they were, while the ledger is unchanged since the
+    - Returns at once, leaving the published series as they were, while the ledger is unchanged since the
       previous fold.
 
   Args:
@@ -1523,19 +1555,19 @@ def refresh_open_incidents_from_ledger(repo_root: Path) -> None:
   # the expert of a job and the routine of a routine, and it is empty for a daemon halt, which belongs to
   # neither. Only incidents not yet closed are shown: those still open and those waiting for the operator, and
   # the two states never share a group. Severity splits groups too, so an incident of another level never hides
-  # inside a group of a milder one, and the table colours each row by its level. Each group reports how many
-  # incidents it holds and when its newest event
-  # happened, so the table can say how long ago that was. The keys and the details of single incidents stay out
-  # of the table; they remain with the terminal listing. An incident whose text falls outside the characters a
-  # label may carry is not dropped, as it is when incidents are counted at opening: it is grouped under a
-  # placeholder value, because an open incident must never vanish from the table for the shape of its text.
+  # inside a group of a milder one, and the table shows the level of each row by colouring its severity cell
+  # alone. Each group reports how many incidents it holds and when its newest event happened, so the table can
+  # say how long ago that was. The keys and the details of single incidents stay out of the table; they remain
+  # with the terminal listing. An incident whose text falls outside the characters a label may carry is not
+  # dropped, as it is when incidents are counted at opening: it is grouped under a placeholder value, because an
+  # open incident must never vanish from the table for the shape of its text.
 
   # guard: metrics are off — skip the ledger read entirely
   if not is_enabled():
     return
 
   # Contract:
-  # A ledger that cannot be read never raises into the caller; both open-incident gauges are left empty.
+  # A ledger that cannot be read never raises into the caller; all three incident gauges are left empty.
 
   # opt: assumes the fold changes only when the ledger journal or its snapshot file changes; the identity covers
   # size, modification and status-change time of both, so any write, rewrite or permission change refolds
@@ -1559,6 +1591,9 @@ def refresh_open_incidents_from_ledger(repo_root: Path) -> None:
   # one group per repo, kind, cause, source, state and severity: its incident count and its newest event
   counts: dict[tuple[str, str, str, str, str, str], int] = {}
   newest: dict[tuple[str, str, str, str, str, str], float] = {}
+
+  # every critical incident on its own: when it opened
+  opened: dict[tuple[str, str, str, str, str], float] = {}
   for row in rows:
     # only incidents not yet closed are on the operator's table
     if row.get(IncidentKey.STATE) not in _UNCLOSED_STATES:
@@ -1570,16 +1605,42 @@ def refresh_open_incidents_from_ledger(repo_root: Path) -> None:
     counts[key] = counts.get(key, 0) + 1
     newest[key] = max(newest.get(key, 0.0), _parse_ledger_ts(row.get(_LEDGER_TS)))
 
+    # Domain(runtime.incidents):
+    # # Every critical incident is also reported on its own
+    # Every incident of the highest level, `crit`, that is not yet closed is reported one by one, besides being
+    # counted in its group. Each report carries the time, the cause and the source, an expert or a routine, that
+    # the incident opened with, so the operator gets one alert per incident, and that alert closes when the
+    # incident closes. A later event of the same class, a triage among them, changes none of the three, even when
+    # it names another cause or source, so the same incident never looks like a new one.
+
+    # a critical incident keeps the cause and the source it opened with, so no later event makes it another series
+    if row.get(IncidentKey.SEVERITY) == IncidentSeverity.CRIT:
+      repo, kind, *_ = key
+      opened[( repo, kind, _to_incident_label(row.get(_LEDGER_OPENED_CAUSE)),
+               _to_incident_label(row.get(_LEDGER_OPENED_SOURCE)),
+               _LABEL_FOREIGN_RE.sub(_LABEL_FILLER, str(row.get(IncidentKey.INCIDENT))) )] = \
+        _parse_ledger_ts(row.get(_LEDGER_OPENED_TS))
+
   # Contract:
-  # Every call replaces the full contents of both open-incident gauges with the current ledger's result; a group
+  # Every call replaces the full contents of all three incident gauges with the current ledger's result; a group
   # whose incidents have all closed does not survive into the next scrape and is never left at 0, so the total
   # and the table of open incidents never count closed incidents.
 
-  # republish both gauges from scratch so a group whose incidents all closed stops being exported
+  # Contract:
+  # `lazycortex_runtime_critical_incident_opened_timestamp` MUST carry exactly one series per not-yet-closed
+  # incident of severity `crit`, its `source` label taken from the event the current opening began with. A later
+  # event of the same kind, a triage or a repeat naming another expert included, NEVER changes the series' labels
+  # or value, and the series is gone once the incident closes.
+
+  # republish every gauge from scratch so a group whose incidents all closed stops being exported
   with _state[MetricStateKey.LOCK]:
     _state[MetricStateKey.OPEN_INCIDENTS].clear()
     _state[MetricStateKey.OPEN_INCIDENTS_LAST].clear()
+    _state[MetricStateKey.CRITICAL_INCIDENTS].clear()
     for group, num in counts.items():
       labels = dict(zip(_OPEN_INCIDENT_LABELS, group, strict = True))
       _state[MetricStateKey.OPEN_INCIDENTS].set(labels, num)
       _state[MetricStateKey.OPEN_INCIDENTS_LAST].set(labels, newest[group])
+    for single, since in opened.items():
+      labels = dict(zip(_CRITICAL_INCIDENT_LABELS, single, strict = True))
+      _state[MetricStateKey.CRITICAL_INCIDENTS].set(labels, since)

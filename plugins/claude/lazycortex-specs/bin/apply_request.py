@@ -4,7 +4,8 @@ Deterministic apply-transition worker — the Python primitive backing the
 
 Replaces the LLM-driven `lazy-spec.request-apply` agent. Reads the resolved
 routing prose from a post-finalize request file, enacts the named
-attach / spawn / reference targets — a spawn scaffolds the asset folder
+attach / spawn / reference targets, and moves the applied request into the
+archive of the requests folder — a spawn scaffolds the asset folder
 and its folder-note alone (documents come later, from the coordinator's
 launch checkboxes), an attach records the request's attribution on the
 existing target's primary doc, a reference registers a link only —
@@ -67,6 +68,12 @@ writes the `products[<key>]` record, creates the spec folder, backfills the
 product level note, seeds its `vision.md`, stamps the request's attribution on
 that document and opens its review — all inside the one apply commit.
 
+A `request name=<slug>` line names no target: it gives the request its name in
+the archive. A valid name is lowercase latin letters and digits in groups joined
+by single hyphens, and the first valid one counts. An invalid name is ignored
+with a warning. A request given no valid name keeps its own, and a name already
+taken in the archive gets a number appended.
+
 An `attach` target naming a level document (`vision.md` / `design.md` /
 `tech.md` sitting directly in the content root or in a registered product's
 `spec_path`, plus `use-cases.md` / `ui-design.md` at a product root) is stamped on the
@@ -86,7 +93,8 @@ Inputs read:
 - `<repo>/.claude/lazy.settings.json[products]` — to map a product key
   to its `spec_path` (used during spawn-target enaction to resolve the
   folder-note path the scaffolder writes).
-- The post-finalize request file passed as the positional argument.
+- The post-finalize request note passed as the positional argument, a request file or the note of a
+  request folder; any other markdown file is answered `not-a-request` and left untouched.
 
 Outputs written:
 
@@ -133,10 +141,19 @@ Outputs written:
   A non-`SystemExit` error propagates unchanged after the halt.
 - Each populated doc: review cycle opened via the `lazycortex-review`
   CLI's `start` subcommand (opening writer round), never `submit`.
+- The archive move, on every outcome, rejection included: the request moves to
+  `requests/archive/`, a request folder whole, before any link to it is
+  written. The path-qualified wikilinks to it, and the relative links the move
+  would break, are rewritten in the catalog's documents.
 - Request file: `request_class` / `request_status` frontmatter,
   `request/<status>` mirror tag, status callout above first H1,
   `# Routing` stripped.
-- One atomic commit under the bot identity covering every path.
+- One atomic commit under the bot identity covering every path, the move
+  included.
+
+A pass that fails before its commit puts the request back at its original path
+with its original bytes. It also reverts the rewritten links of every document
+that nobody wrote since the rewrite.
 
 Exit codes: `0` on success (including idempotent no-op on a
 terminal-status file); `1` on a logical error written to stdout as a
@@ -173,7 +190,7 @@ import spec_locator  # noqa: E402  # pylint: disable=import-error,wrong-import-p
 # sys.path
 # pylint: disable-next=import-error,wrong-import-position
 from spec_paths import (  # noqa: E402
-    find_settings_root, read_text, require_plugin_cli, require_valid_settings, resolve_core_cli, spec_content_root,
+    read_text, require_plugin_cli, require_valid_settings, resolve_core_cli, spec_content_root,
     write_text_atomic,
 )
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
@@ -185,6 +202,7 @@ from spec_keys import (  # noqa: E402  # pylint: disable=import-error,wrong-impo
     HaltReason,
     JobMarker,
     LevelDoc,
+    Outcome,
     PlanReview,
     Section,
     SpecHaltKey,
@@ -204,7 +222,18 @@ import flip_gate  # noqa: E402  # pylint: disable=import-error,wrong-import-posi
 import iconize_inline  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
+import request_paths  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
+# pylint: disable-next=import-error,wrong-import-position
+from request_archive import Relocation, RequestArchive  # noqa: E402
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
 import resolve_product  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
+# pylint: disable-next=import-error,wrong-import-position
+from termination_hold import TerminationHold, WorkerTerminated  # noqa: E402
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
 import note_ops  # noqa: E402  # pylint: disable=import-error,wrong-import-position
@@ -260,8 +289,6 @@ class _K:
     SETTINGS_FILE: Filename of the settings file.
     PRODUCTS: Settings key holding the product registry.
     SPEC_PATH: Settings key naming a product's spec directory.
-    REQUESTS_DIR: Directory segment holding request files.
-    REQUESTS_NOTE: Filename of the requests folder-note.
     ROUTING_H1: Heading marking a request's routing section.
     HISTORY_H1: Heading marking a file's history log section.
     ROUTING_DECISION_OPEN: Opening marker of an embedded routing-decision comment.
@@ -272,6 +299,10 @@ class _K:
       asset the router judges already implements the request; registers a link, spawns/attaches
       nothing.
     DECISION_VERB_SPAWN_PRODUCT: The routing-decision verb registering a whole design-only product.
+    EXIT_TERMINATED: The exit code of a worker stopped by SIGTERM.
+    DECISION_VERB_REQUEST: The routing-decision verb of the line about the request itself.
+    DECISION_NAME_PREFIX: Prefix marking the `name=` field giving the request its archive name.
+    REQUEST_NAME_PATTERN: The shape of a request name the routing decision may give.
     DECISION_KEY_PREFIX: Prefix marking the mandatory `key=` field naming a spawned product's key.
     SETTINGS_SPEC: Settings section holding the vault-wide spec configuration.
     LANGUAGE: Settings key naming a product's authoring language.
@@ -327,6 +358,7 @@ class _K:
     OUTCOME_SUCCESS: Outcome token for a completed apply transition.
     OUTCOME_ERROR: Outcome token for a failed apply transition.
     OUTCOME_TERMINAL_SKIP: Outcome token for a no-op on an already-terminal request.
+    OUTCOME_NOT_A_REQUEST: Outcome token for a no-op on a file that is no request.
     OUTCOME_NO_ROUTING_SKIP: Outcome token for a no-op on a request with no routing section.
     CLASS_ENUM: The closed set of valid `request_class` verdicts.
   """
@@ -373,10 +405,6 @@ class _K:
   PRODUCTS = "products"
   # Settings key naming a product's spec directory.
   SPEC_PATH = "spec_path"
-  # Directory segment holding request files.
-  REQUESTS_DIR = "requests"
-  # Filename of the requests folder-note.
-  REQUESTS_NOTE = "requests.md"
   # Heading marking a request's routing section.
   ROUTING_H1 = "# Routing"
   # Heading marking a file's history log section.
@@ -392,6 +420,14 @@ class _K:
   # The routing-decision verb for a reference target — an existing asset the router judges already implements the
   # request; registers a link, spawns/attaches nothing.
   DECISION_VERB_REFERENCE = "reference"
+  # The routing-decision verb of the line about the request itself.
+  DECISION_VERB_REQUEST = "request"
+  # The exit code of a worker stopped by SIGTERM.
+  EXIT_TERMINATED = 143
+  # Prefix marking the `name=` field giving the request its archive name.
+  DECISION_NAME_PREFIX = "name="
+  # The shape of a request name the routing decision may give.
+  REQUEST_NAME_PATTERN = r"[a-z0-9]+(?:-[a-z0-9]+)*"
   # The routing-decision verb registering a whole design-only product.
   DECISION_VERB_SPAWN_PRODUCT = "spawn-product"
   # Prefix marking the mandatory `key=` field naming a spawned product's key.
@@ -434,7 +470,8 @@ class _K:
   STATUS_TAG_PATTERN = r"#status/\S+"
   # Recovery-hint text appended to a rejection callout.
   REJECT_HINT = (
-      "To re-open: set request_status: draft and delete review_result; the request-open routine re-opens the review."
+      "To re-open: move the request back to requests/, set request_status: draft and delete review_result; the "
+      "request-open routine re-opens the review."
   )
   # Default rejection reason when routing names no target.
   REJECT_REASON_DEFAULT = "Routing prose named no resolvable target."
@@ -508,6 +545,8 @@ class _K:
   OUTCOME_ERROR = "error"
   # Outcome token for a no-op on an already-terminal request.
   OUTCOME_TERMINAL_SKIP = "terminal-state-skip"
+  # Outcome token for a no-op on a file that is no request.
+  OUTCOME_NOT_A_REQUEST = Outcome.NOT_A_REQUEST
   # Outcome token for a no-op on a request with no routing section.
   OUTCOME_NO_ROUTING_SKIP = "no-routing-skip"
   # The closed set of valid `request_class` verdicts.
@@ -932,6 +971,33 @@ def _parse_attach_drops(block: str) -> dict[str, list[str]]:
           drops[tokens[1]] = names
         break
   return drops
+
+
+def _parse_request_name(block: str) -> tuple[str | None, list[str]]:
+  """
+  Scan a routing-decision block for the name the request takes in the archive.
+
+  Args:
+    block: Inner text of the comment block (between the opening and closing markers).
+
+  Returns:
+    The first valid name of a `request name=<slug>` line, or None when no line carries one, and the invalid values
+    met before it, in block order.
+  """
+  invalid: list[str] = []
+  for raw_line in block.splitlines():
+    tokens = raw_line.split()
+
+    # only a `request ...` line is read here, every other verb belongs to another parser
+    if not tokens or tokens[0].lower() != _K.DECISION_VERB_REQUEST:
+      continue
+    for tok in tokens[1:]:
+      if tok.startswith(_K.DECISION_NAME_PREFIX):
+        name = tok[len(_K.DECISION_NAME_PREFIX):]
+        if re.fullmatch(_K.REQUEST_NAME_PATTERN, name):
+          return name, invalid
+        invalid.append(name)
+  return None, invalid
 
 
 def _extract_decision_block(routing_text: str) -> str | None:
@@ -1668,6 +1734,10 @@ class _Apply:
     self.cancelled_assets: set[Path] = set()
     self.spawn_product_dirs: list[Path] = []
     self.settings_written = False
+    self._archive: RequestArchive | None = None
+    self._committed = False
+    self._relocation: Relocation | None = None
+    self._relinked_docs: list[Path] = []
 
   @property
   def request_wikilink(self) -> str:
@@ -2596,6 +2666,30 @@ class _Apply:
     ))
     write_text_atomic(self.file_path, fm_text + body)
 
+  def _is_committable(self, path: Path) -> bool:
+    """
+    Tell whether git has anything to commit at a path.
+
+    Args:
+      path: The document or folder to judge.
+
+    Returns:
+      False for an ignored document, an empty folder and a folder holding ignored files alone, whose paths the
+      commit would refuse.
+
+    Raises:
+      SystemExit: When git cannot list the path.
+    """
+    listed = subprocess.run(
+        [ _K.GIT, "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", str(path) ],
+        cwd = str(self.repo), capture_output = True, check = False,
+    )
+
+    # guard: an unanswered question is no "nothing to commit", which would leave the moved files out of the commit
+    if listed.returncode != 0:
+      _fail(_K.CAT_LOGICAL, f"git ls-files failed: {os.fsdecode(listed.stderr or b'').strip()[:240]}")
+    return bool(listed.stdout)
+
   def _touched_paths(self, inbox: Path) -> list[str]:
     """
     Collect the repo-relative paths this apply pass is responsible for.
@@ -2606,7 +2700,9 @@ class _Apply:
     Returns:
       Repo-relative path strings — the request file, the inbox note when present, each
       populated document, each attach target, the whole folder of each spawned asset and of each
-      spawned product, and the settings file when this pass registered anything in it.
+      spawned product, and the settings file when this pass registered anything in it; also the documents whose
+      links followed the request into the archive and the folder that moved with it, each when git has anything to
+      commit there.
     """
     paths = [ self.file_path ]
     if inbox.is_file():
@@ -2627,6 +2723,13 @@ class _Apply:
     if self.settings_written:
       paths.append(self._settings_path)
 
+    # the documents whose links followed the request, and the folder it moved with, attachments included
+    # an ignored document is rewritten on disk alone, since git refuses its path
+    followed = list(self._relinked_docs)
+    if self._relocation is not None and self._relocation.folder is not None:
+      followed.append(self._relocation.folder[1])
+    paths.extend(path for path in followed if self._is_committable(path))
+
     # the same path can arrive from several sources, and git rejects a duplicated pathspec
     pathspec: list[str] = []
     for path in paths:
@@ -2641,6 +2744,8 @@ class _Apply:
 
     Notes:
       - The requests inbox note's stats line is refreshed first and joins the commit.
+      - The place the request left joins the commit as a deletion.
+      - Once the commit has landed, the request stays in the archive whatever fails afterwards.
 
     Args:
       subject: One-line commit subject describing the pass.
@@ -2649,7 +2754,7 @@ class _Apply:
       SystemExit: When the commit itself fails.
     """
     # the inbox stats line goes stale on every apply, so refresh it before it joins the commit set
-    inbox = spec_content_root(find_settings_root(self.file_path.parent)) / _K.REQUESTS_DIR / _K.REQUESTS_NOTE
+    inbox = request_paths.requests_dir(self.file_path.parent) / request_paths.REQUESTS_NOTE
     if inbox.is_file():
       apply_container_stats(inbox)
 
@@ -2665,26 +2770,40 @@ class _Apply:
     # drops out of the pathspec on its own, and a re-run that changed nothing commits nothing
     dropped = [ str(doc.resolve().relative_to(self.repo)) for doc in self.dropped_docs ]
     touched_paths.extend(rel for rel in dict.fromkeys(dropped) if rel not in touched_paths)
-    try:
-      flip_gate.commit_paths(
-          self.repo, touched_paths, subject = subject,
-          author_name = self.author_name, author_email = self.author_email, repaint = False,
-      )
 
-    # a failed commit leaves the tree dirty and would halt the daemon silently, so the run aborts loudly
-    except subprocess.CalledProcessError as error:
-      _fail(_K.CAT_LOGICAL,
-            f"git commit failed: exit={error.returncode} stderr={os.fsdecode(error.stderr or b'').strip()[:240]}")
+    # the place the request left rides the commit as a deletion too
+    if self._relocation is not None:
+      left = [ path.relative_to(self.repo).as_posix() for path in self._relocation.sources() ]
+      touched_paths.extend(rel for rel in left if rel not in touched_paths)
 
-    # git that cannot be run at all fails the commit the same way, so the run aborts as loudly
-    except OSError as error:
-      _fail(_K.CAT_LOGICAL, f"git commit failed: {type(error).__name__}: {error}")
+    # a termination waits until the landed commit is recorded, so a move already committed is never taken back
+    with TerminationHold.hold():
+      try:
+        flip_gate.commit_paths(
+            self.repo, touched_paths, subject = subject,
+            author_name = self.author_name, author_email = self.author_email, repaint = False,
+        )
+
+      # a failed commit leaves the tree dirty and would halt the daemon silently, so the run aborts loudly
+      except subprocess.CalledProcessError as error:
+        _fail(_K.CAT_LOGICAL,
+              f"git commit failed: exit={error.returncode} stderr={os.fsdecode(error.stderr or b'').strip()[:240]}")
+
+      # git that cannot be run at all fails the commit the same way, so the run aborts as loudly
+      except OSError as error:
+        _fail(_K.CAT_LOGICAL, f"git commit failed: {type(error).__name__}: {error}")
+
+      # from here on the request stays in the archive, whatever fails after
+      self._committed = True
 
   def run(self) -> int:
     """
     Drive one apply transition on the request file.
 
     Guarantees:
+      - An applied request, a rejected one included, lies in the archive in the same commit as the rest of the pass,
+        and every link to it that the pass writes names that place.
+      - A pass that raises before its commit leaves the request at its original path with its original bytes.
       - Every attach and reference target is resolved and checked before any document is dropped or any
         expert job cancelled; a refusal aborts the run with no attached asset touched. Assets the same request
         spawns are created before the checks and are not covered.
@@ -2712,7 +2831,8 @@ class _Apply:
         of the request computed from default lookups.
 
     Returns:
-      Exit code: `0` on success or idempotent terminal-state skip.
+      Exit code: `0` on success, on an idempotent terminal-state skip, or, with nothing written, on a markdown file
+      that is no request, which is answered `not-a-request`.
 
     Raises:
       SystemExit: On any logical refusal — an unresolvable or refused target, a `drop=` name that is not a
@@ -2726,9 +2846,17 @@ class _Apply:
         stamp or commit — carrying a JSON error object on stdout and exit `1`.
       ValueError: When the settings file exists but cannot be read as a JSON object (a `spec_paths.SettingsError`
         naming the file); raised before anything is written.
+      OSError: When the move into the archive cannot read or write a document or move the request.
       Exception: Any non-`SystemExit` error raised after a document was dropped or an expert job was cancelled
         propagates unchanged, after the assets that lost documents or whose job was cancelled are halted.
     """
+
+    # Contract:
+    # An applied request, a rejected one included, MUST lie in the archive in the same commit as the rest of the
+    # pass, and every link to it that the pass writes names that place.
+
+    # Contract:
+    # A pass that raises before its commit MUST leave the request at its original path with its original bytes.
 
     # Contract:
     # Every attach and reference target MUST be resolved and checked against its refusal guards before any
@@ -2789,9 +2917,53 @@ class _Apply:
     # attribution, the review not reopening, or the pass not being recorded. An asset around such an asset or nested
     # inside it lost nothing of its own and is never halted.
 
+    # a pass that does not reach its commit leaves the request where it was, so the next one starts afresh
+    try:
+      return self._enact()
+    except BaseException:
+      self._put_request_back()
+      raise
+
+  def _put_request_back(self) -> None:
+    """
+    Take the request out of the archive again, unless the commit that moved it has landed.
+
+    Notes:
+      - Does nothing when the pass has not moved the request.
+
+    Raises:
+      OSError: When a rename, or a read or write of a document, fails.
+    """
+    # guard: the pass stopped before it moved anything, or after its commit, which carries the move
+    if self._archive is None or self._relocation is None or self._committed:
+      return
+
+    # a termination arriving meanwhile waits, so the request is never left half restored
+    with TerminationHold.hold():
+      self._archive.undo()
+      self.file_path = self._relocation.request
+
+  def _enact(self) -> int:
+    """
+    Carry out the pass `run` promises.
+
+    Returns:
+      The exit code of `run`.
+
+    Raises:
+      SystemExit: On any logical refusal `run` names.
+      ValueError: When the settings file exists but cannot be read as a JSON object.
+      OSError: When the move into the archive cannot read or write a document or move the request.
+    """
     # settings that cannot be read as a JSON object refuse the pass before anything is written: every lookup below
     # would otherwise answer from the shipped defaults, and the request would be rejected on that answer
     require_valid_settings(self.settings_root)
+
+    # guard: the routine's masks also reach attachments and the folder's own note; exit 0 keeps the daemon from
+    # running the command on the same file again
+    if not request_paths.is_request(self.file_path):
+      print(json.dumps({ _K.OUT_OUTCOME: _K.OUTCOME_SUCCESS, _K.OUT_SKIP: _K.OUTCOME_NOT_A_REQUEST }))
+      return 0
 
     # the frontmatter status decides whether this pass has anything left to do
     text = read_text(self.file_path)
@@ -2843,6 +3015,33 @@ class _Apply:
     # filters out `# Routing` and `# History` sections.
     request_display = _request_h1_title(_request_content_block(body))
 
+    # Domain(spec.requests):
+    # # An applied request leaves the inbox for the archive
+    # Applying a request takes it out of the requests folder into the archive kept inside that folder, whatever the
+    # outcome: accepted, accepted as a mere reference to what already exists, or rejected. The inbox therefore shows
+    # only the requests that still wait for work. The request takes the name the routing decision gives it, which
+    # describes its content better than whatever the operator typed, and keeps its own name when the routing gives
+    # none. A given name that is not a valid name is ignored with a warning.
+    #
+    # The path changes once, straight to its final form and before any link to the request is written, so every
+    # record of this application already names the archived place. The move is part of the same commit as the rest
+    # of the application. A pass that fails before that commit puts the request back where it waited, unchanged, and
+    # the next pass starts afresh; a document somebody else has written meanwhile keeps that writing. Once the
+    # commit has landed, the request stays archived whatever fails afterwards.
+
+    # the request takes its archive place before any link to it is written; a pass that does not reach its commit
+    # puts everything back, so the request waits where it was, byte for byte
+    name, invalid_names = _parse_request_name(decision_block or "")
+    self.warnings.extend(f"request name: '{raw}' is not a valid name" for raw in invalid_names)
+    self._archive = RequestArchive(self.settings_root)
+    relocation = self._archive.plan(self.file_path, name)
+
+    # a termination waits until the move is recorded, so whatever has moved is known to the rollback
+    with TerminationHold.hold():
+      self._relinked_docs = self._archive.run()
+      self._relocation = relocation
+      self.file_path = relocation.note
+
     # a routing section naming no target of any kind has nothing to apply, so the request is
     # rejected outright — a `reference`-only decision is NOT this case: it is a full accept
     # (playbook Chapter 7 / upstream § 10 — a request made up of reference targets alone is
@@ -2858,7 +3057,7 @@ class _Apply:
           subject = f"apply: stamp rejected on {self.file_path.relative_to(self.repo)}",
       )
       print(json.dumps({ _K.OUT_OUTCOME: _K.OUTCOME_SUCCESS, _K.OUT_RESULT: _K.STATUS_REJECTED,
-                         _K.OUT_REQUEST_CLASS: request_class }))
+                         _K.OUT_REQUEST_CLASS: request_class, _K.OUT_WARNINGS: self.warnings }))
       return 0
 
     # the wikilinks of every target this pass resolves, stamped into the accepted request's callout
@@ -3021,6 +3220,10 @@ class _Apply:
           subject = f"apply: stamp accepted + strip Routing on {self.file_path.relative_to(self.repo)}",
       )
     except BaseException:
+      # guard: a termination raised once the commit has landed interrupts nothing, the pass is complete
+      if self._committed:
+        raise
+
       # each attach asset whose documents this run deleted, or whose job it cancelled, is halted, its deletions in
       # the commit; a drop names bare siblings only, so an asset's deletions sit directly in its own folder and a
       # nested asset's never count toward the asset around it. An asset halts itself in its own drop only before it
@@ -3060,15 +3263,18 @@ def main(argv: list[str]) -> int:
       nothing else, and leaves `lazy.settings.json` byte-identical.
     - Nested `spawn-product` targets are registered enclosing-product-first, whatever order the decision
       lists them in.
-    - A `reference` routing decision touches nothing on the referenced asset: no doc edit, no
-      `spec_source_requests` attribution, no review opened.
+    - A `reference` routing decision touches nothing on the referenced asset: no `spec_source_requests` attribution,
+      no review opened, and no doc edit beyond the links that follow the request into the archive.
+    - A SIGTERM before the pass's commit puts the request back at its original path with its original bytes; one that
+      arrives during the commit lets it land. Either way the process ends with exit code 143 and one stderr line.
 
   Args:
     argv: Subcommand argv tail (positional `<file>` + optional `--author-*` flags).
 
   Returns:
-    Process exit code: `0` on success or idempotent skip; `2` when the file does not exist or
-    is not a markdown file.
+    Process exit code: `0` on success, on an idempotent skip, or, with nothing written, on a markdown file that is
+    no request, which is answered `not-a-request`; `2` when the file does not exist or is not a markdown file;
+    `143` when the worker was asked to stop.
 
   Raises:
     SystemExit: With status `2` when argument parsing fails, or with status `1` when the apply
@@ -3110,16 +3316,28 @@ def main(argv: list[str]) -> int:
   # decision lists them in.
 
   # Contract:
-  # A reference routing decision touches nothing on the referenced asset: no doc edit,
-  # no spec_source_requests attribution, no review opened. The link lives only on the
-  # request file's own spec_targets.
+  # A reference routing decision touches nothing on the referenced asset: no
+  # spec_source_requests attribution, no review opened, and no doc edit beyond the links that
+  # follow the request into the archive. The reference link lives only on the request file's
+  # own spec_targets.
 
-  # one apply pass over the request, its exit code handed straight back
-  return _Apply(
-      file_path = file_path,
-      author_name = args.author_name,
-      author_email = args.author_email,
-  ).run()
+  # Contract:
+  # A SIGTERM before the pass's commit puts the request back at its original path with its original bytes; one that
+  # arrives during the commit lets it land. Either way the process ends with exit code 143 and one stderr line, never
+  # a traceback.
+
+  # the runtime asks a worker that outlived its timeout to stop before it kills it; the handler turns that request
+  # into an exception the archive move rolls back on
+  TerminationHold.install()
+  try:
+    return _Apply(
+        file_path = file_path,
+        author_name = args.author_name,
+        author_email = args.author_email,
+    ).run()
+  except WorkerTerminated as stop:
+    sys.stderr.write(f"apply-request: {stop}; the pass stopped\n")
+    return _K.EXIT_TERMINATED
 
 
 if __name__ == "__main__":

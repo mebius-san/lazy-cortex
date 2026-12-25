@@ -61,6 +61,9 @@ import history_journal  # noqa: E402  # pylint: disable=import-error,wrong-impor
 import note_explainers  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
+import request_paths  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
 import resolve_language  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
@@ -186,7 +189,6 @@ class _K:
     DEST: `remote-mirror` request field naming the sync/plan destination directory.
     SKIP_FETCH: `remote-mirror` request field reusing an existing clone without a network
       round-trip — set on every per-unit sync, since the tick's own plan call already fetched.
-    REQUESTS_DIR: Content-root-relative dir a Phase C request lands under.
     REQUEST_H1: Heading of a request body's sole, service-only section.
     REQUEST_STATUS_KEY: Frontmatter key naming a request file's lifecycle status.
     REQUEST_REVIEW_ACTIVE_KEY: Frontmatter key naming whether a request is under active review.
@@ -341,8 +343,6 @@ class _K:
   # `remote-mirror` request field reusing an existing clone without a network round-trip — set on every per-unit
   # sync, since the tick's own plan call already fetched.
   SKIP_FETCH = "skip_fetch"
-  # Content-root-relative dir a Phase C request lands under.
-  REQUESTS_DIR = "requests"
   # Heading of a request body's sole, service-only section.
   REQUEST_H1 = "# Upstream"
   # Frontmatter key naming a request file's lifecycle status.
@@ -1956,25 +1956,6 @@ def _render_request_body(
   return "".join(lines)
 
 
-def _unique_request_path(requests_dir: Path, slug: str) -> Path:
-  """
-  Resolve a collision-free request filename under `requests/` (§ 9: numeric-suffix collisions).
-
-  Args:
-    requests_dir: The vault's `requests/` directory.
-    slug: The unit's own slug (its directory basename), the request's preferred filename stem.
-
-  Returns:
-    `requests_dir/<slug>.md`, or the first `requests_dir/<slug>-<n>.md` not already on disk.
-  """
-  candidate = requests_dir / f"{slug}{_K.MD_SUFFIX}"
-  suffix = 2
-  while candidate.exists():
-    candidate = requests_dir / f"{slug}-{suffix}{_K.MD_SUFFIX}"
-    suffix += 1
-  return candidate
-
-
 def _dispatch_request(
     repo: Path, content_root: Path, unit_dir: Path, note_path: Path, unit_path: str,
     source_cfg: dict, resume_status: str, revision: str,
@@ -2017,9 +1998,9 @@ def _dispatch_request(
   note_wikilink = str(note_path.resolve().relative_to(repo).with_suffix(""))
   full_unit_path = str(unit_dir.resolve().relative_to(repo))
   slug = unit_path.rsplit("/", 1)[-1]
-  requests_dir = content_root / _K.REQUESTS_DIR
+  requests_dir = content_root / request_paths.REQUESTS_DIR
   requests_dir.mkdir(parents = True, exist_ok = True)
-  request_path = _unique_request_path(requests_dir, slug)
+  request_path = requests_dir / f"{request_paths.pick_free_name(requests_dir, slug)}{_K.MD_SUFFIX}"
   request_wikilink = str(request_path.resolve().relative_to(repo).with_suffix(""))
 
   # fail-safe write order: the note, frozen onto the request that's about to exist, lands before

@@ -16,18 +16,20 @@ Store shape — `<repo>/.runtime/lazy-specs.jobs.json`, keyed by the note's repo
         "pending_wake":    "job-done" | "declined" | null,
         "last_job":        {"checkbox": ..., "expert": ..., "job_id": ..., "outcome": ..., "marker": ...,
                              "unlanded": true, "retired_by_cancel": true} | null,
-        "coherence_jobs":  [{"doc": ..., "expert": ..., "job_id": ..., "dropped": ...}, ...] | null
+        "coherence_jobs":  [{"doc": ..., "expert": ..., "job_id": ..., "dropped": ...}, ...] | null,
+        "requires_job":    {"doc": ..., "expert": ..., "job_id": ...} | null
       }
     }
 
-The three job fields (`coordinator_job`, `active_job` and `last_job`, the launch job last retired on the note) carry
-native JSON objects validated against the closed sub-schema their key declares, and every member of the
-`coherence_jobs` list is validated the same way, so a malformed value refuses at write time rather than crashing a
-later tick. A `coherence_jobs` member's `dropped` is optional, and so are `last_job`'s two flags, each the literal
-true when present: `unlanded` marks a job let go before its result landed, `retired_by_cancel` a job whose result the
-asset's cancellation kept from landing. An absent key and an all-null entry mean the same thing; `update` prunes an
-entry once every field is null, so an untouched note leaves no row. Writes are atomic (temp file + rename) — the
-daemon's main loop is serial by contract, so nothing beyond atomicity is needed.
+The four job fields (`coordinator_job`, `active_job`, `last_job`, the launch job last retired on the note, and
+`requires_job`, the search for the assets of other products a feature needs) carry native JSON objects validated
+against the closed sub-schema their key declares, and every member of the `coherence_jobs` list is validated the
+same way, so a malformed value refuses at write time rather than crashing a later tick. A `coherence_jobs` member's
+`dropped` is optional, and so are `last_job`'s two flags, each the literal true when present: `unlanded` marks a job
+let go before its result landed, `retired_by_cancel` a job whose result the asset's cancellation kept from landing.
+An absent key and an all-null entry mean the same thing; `update` prunes an entry once every field is null, so an
+untouched note leaves no row. Writes are atomic (temp file + rename) — the daemon's main loop is serial by contract,
+so nothing beyond atomicity is needed.
 
 A job let go is kept as the note's `last_job`: helpers read the terminal marker its bundle carries, build the record
 from it and tell a record of a cancelled job from the rest.
@@ -101,11 +103,11 @@ _STAGE_LAG_SIDECAR = "lazy-specs.stage-lag.json"
 # The closed field schema of one note's entry. A field outside it is refused, so a typo never becomes state.
 _FIELDS = (
     JobMarker.COORDINATOR_JOB, JobMarker.ACTIVE_JOB, JobMarker.PENDING_WAKE, JobMarker.COHERENCE_JOBS,
-    JobMarker.LAST_JOB,
+    JobMarker.LAST_JOB, JobMarker.REQUIRES_JOB,
 )
 
 # The dict-valued fields, whose values are validated against a closed sub-schema below.
-_DICT_FIELDS = (JobMarker.COORDINATOR_JOB, JobMarker.ACTIVE_JOB, JobMarker.LAST_JOB)
+_DICT_FIELDS = (JobMarker.COORDINATOR_JOB, JobMarker.ACTIVE_JOB, JobMarker.LAST_JOB, JobMarker.REQUIRES_JOB)
 
 # The list-valued field, each member of which is validated against the field's closed sub-schema below.
 _LIST_FIELDS = (JobMarker.COHERENCE_JOBS,)
@@ -159,6 +161,10 @@ _SUB_SCHEMAS: dict[str, tuple[frozenset[str], dict[str, frozenset[str]]]] = {
         { JobMarker.TRIGGER: _enum_values(CoordinatorTrigger) },
     ),
     JobMarker.COHERENCE_JOBS: (
+        frozenset({ JobMarker.DOC, JobMarker.EXPERT, JobMarker.JOB_ID }),
+        {},
+    ),
+    JobMarker.REQUIRES_JOB: (
         frozenset({ JobMarker.DOC, JobMarker.EXPERT, JobMarker.JOB_ID }),
         {},
     ),

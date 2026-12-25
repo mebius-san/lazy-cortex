@@ -1,12 +1,12 @@
 ---
 chapter_type: block
 summary: "Assemble a named specialist by pairing one generic agent with aspects in lazy.settings.json[experts], following the role table that assigns aspects by role."
-last_regen: 2026-12-11
+last_regen: 2026-12-25
 no_diagram: true
 source_skills:
   - lazy-experts.install
-source_sha: 1764b75a7040b602f70d65c5f733571f9dced953
-surface_sha: 682bf2f5f759226dd95f3593b5d88dfc15d329df6c56dd639801280fa358f0fd
+source_sha: 0007c75cde8be241660986ccf7a59f312283c7fd
+surface_sha: 11a7dd1a0e5643cb7a9f40ca51bb42cded59b759411265b28553d3d3d0da1656
 ---
 # Assembling a specialist from agents and aspects
 
@@ -109,7 +109,7 @@ Declare the entry in `<repo>/.claude/lazy.settings.json` under the `experts` key
 
 Note that `sci-fi.fiction-writer` carries no `can_commit_in_repo` flag — `fiction-writer` delivers through the review payload channel rather than landing a file in the tree, so it stays without commit rights, same as `interpreter` and `reviewer`. `game.designer`, `config-plugin.designer`, and `claude-plugin.docs-writer` each get `can_commit_in_repo: true` because their agents write a document in place; `claude-plugin.docs-writer` additionally gets `workspace: "branch"` because `docs-writer` is one of the roles that changes code or data in the repository and commits it on a job-scoped branch itself.
 
-The entry key (`"game.designer"`, `"sci-fi.fiction-writer"`, `"config-plugin.designer"`, `"claude-plugin.docs-writer"`) becomes the specialist's identity — the name a dispatching routine uses to look up which agent and aspects to load. Keep names lowercase and descriptive, following the marketplace-wide `<domain>.<role>` convention the built-in entries use — dot-separated between domain and role, e.g. `claude-plugin.designer`, `game.planner`, `sci-fi.fiction-writer`, `common.interpreter` (cf. `review.doc_doctor`, `wiki.curator`, `spec.coordinator`). A domain name that carries its own hyphen (`claude-plugin`, `data-pipeline`) keeps that hyphen; only the domain/role boundary uses a dot. Entries that `/lazy-experts.install` seeds also carry a `git_author` — a deterministic bot identity built from the key, such as `Claude Plugin Designer` with the email `claude-plugin.designer@bot.invalid` — so commits attributed to an expert are visibly distinct from yours; the examples above leave it out for brevity. The seeded keys use a short domain for two classes: class `game-dev` becomes `game` (`game.designer`) and class `software-product` becomes `software` (`software.planner`); the other classes keep their own name, and a class this plugin does not list keeps its name verbatim.
+The entry key (`"game.designer"`, `"sci-fi.fiction-writer"`, `"config-plugin.designer"`, `"claude-plugin.docs-writer"`) becomes the specialist's identity — the name a dispatching routine uses to look up which agent and aspects to load. Keep names lowercase and descriptive, following the marketplace-wide `<domain>.<role>` convention the built-in entries use — dot-separated between domain and role, e.g. `claude-plugin.designer`, `game.planner`, `sci-fi.fiction-writer`, `common.interpreter` (cf. `review.doc_doctor`, `wiki.curator`, `spec.asset-coordinator`). A domain name that carries its own hyphen (`claude-plugin`, `data-pipeline`) keeps that hyphen; only the domain/role boundary uses a dot. Entries that `/lazy-experts.install` seeds also carry a `git_author` — a deterministic bot identity built from the key, such as `Claude Plugin Designer` with the email `claude-plugin.designer@bot.invalid` — so commits attributed to an expert are visibly distinct from yours; the examples above leave it out for brevity. The seeded keys use a short domain for two classes: class `game-dev` becomes `game` (`game.designer`) and class `software-product` becomes `software` (`software.planner`); the other classes keep their own name, and a class this plugin does not list keeps its name verbatim.
 
 When you list more than one aspect, composition is additive: the expert runtime lists each aspect in declaration order, the expert applies all of them, and overlapping obligations stack. Declaration order sets no precedence — no aspect overrides another. In the `config-plugin.designer` example above, the expert owes both the `claude-plugin-aspect` obligations and the `dotfiles-aspect` obligations, whichever is listed first.
 

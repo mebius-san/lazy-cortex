@@ -1,13 +1,13 @@
 ---
 chapter_type: block
 summary: "Bootstrap lazycortex-experts via a synced rule, seeded tiers and composed experts, then verify with the plugin's own read-only audit skill."
-last_regen: 2026-12-11
+last_regen: 2026-12-25
 no_diagram: true
 source_skills:
   - lazy-experts.install
   - lazy-experts.audit
-source_sha: 1764b75a7040b602f70d65c5f733571f9dced953
-surface_sha: b2b19eda06012655ec328f082a848a5d1a243389b945f2ed2dc8d9a154de4f0b
+source_sha: 0007c75cde8be241660986ccf7a59f312283c7fd
+surface_sha: 305ea897cf89781cd7a5b829d9f889b12612c1df7cebaaf6aa9d934d4058a5e3
 ---
 # Installing and auditing lazycortex-experts
 
@@ -88,7 +88,7 @@ Each limit is reported on the entry's outcome line as `added` (the key was absen
 
 **A common role waits for its migration.** Older installs seeded a role of kind `common` once per class. When your `experts` section still holds such an entry under a product domain, install does not seed the shared one beside it; it reports `pending-migration: <common-domain>.<role>`, because the plugin's migration step builds the shared entry from the per-class one so your edits to it survive.
 
-**Checking system-expert completeness.** Separately from the classes you compose yourself, several sibling plugins register their own "system experts" through their own install skills. Each plugin declares the expert keys its install seeds in a `provides_experts` array in its `.claude-plugin/plugin.json`, and `/lazy-experts.install` builds its registry at run time from the plugins this repo enables, as the setup chain's own discovery step reports them from your project's `settings.json` and `settings.local.json`. A plugin update that adds a new system expert is therefore picked up without this skill needing an edit. Examples are `wiki.curator`, `review.doc_doctor`, `spec.coordinator`, and `runtime.doctor`. `/lazy-experts.install` never seeds any of these (the owning plugin's own install is the sole writer), but for every enabled plugin it checks whether each declared key is present and reports a missing one with the plugin's own install skill as the fix. A plugin that is enabled but has no sources on this machine is reported as `skipped` and contributes no keys; a plugin your repo doesn't enable is left out entirely, even if it was installed once for this repo. A system entry in your `experts` section that no enabled plugin's manifest declares is listed as `unknown`, which is informational only and a legitimate leftover when you removed or disabled the plugin that seeded it. A plugin that declares no system experts is a valid answer, not a finding.
+**Checking system-expert completeness.** Separately from the classes you compose yourself, several sibling plugins register their own "system experts" through their own install skills. Each plugin declares the expert keys its install seeds in a `provides_experts` array in its `.claude-plugin/plugin.json`, and `/lazy-experts.install` builds its registry at run time from the plugins this repo enables, as the setup chain's own discovery step reports them from your project's `settings.json` and `settings.local.json`. A plugin update that adds a new system expert is therefore picked up without this skill needing an edit. Examples are `wiki.curator`, `review.doc_doctor`, `spec.asset-coordinator`, and `runtime.doctor`. `/lazy-experts.install` never seeds any of these (the owning plugin's own install is the sole writer), but for every enabled plugin it checks whether each declared key is present and reports a missing one with the plugin's own install skill as the fix. A plugin that is enabled but has no sources on this machine is reported as `skipped` and contributes no keys; a plugin your repo doesn't enable is left out entirely, even if it was installed once for this repo. A system entry in your `experts` section that no enabled plugin's manifest declares is listed as `unknown`, which is informational only and a legitimate leftover when you removed or disabled the plugin that seeded it. A plugin that declares no system experts is a valid answer, not a finding.
 
 **Verifying.** After seeding, the skill reads each written section back to confirm it parses and holds the `lazycortex-experts:*` tier entries and every expert key the role table prescribes for your class set. For each seeded expert it also verifies that every aspect ref the role gives it resolves to a real reference file (a `lazycortex-core` aspect under that plugin, everything else under this one) and that the `agent` ref resolves to an actual agent file in the plugin, catching a stale or mistyped reference before you ever dispatch a job against it.
 
@@ -135,7 +135,7 @@ Each finding comes back as `PASS`, `WARN`, `FAIL`, or `INFO`, grouped by severit
 
 **Keeping a role on `workspace: main`.** `developer`, `data-writer`, `docs-writer`, and `debugger` default to `workspace: "branch"`: their launch-checkbox job and every continuation run isolated. If you want one of these roles to stay on the implicit main workspace instead, set `workspace: "main"` explicitly on its entry; an explicit value, in either direction, is your choice and stays untouched. Only an entry that carries no `workspace` key at all is backfilled to `"branch"` on the next run. `researcher` and `tester` stay on main by design, and a leftover `workspace: "branch"` on one of them from an older install is a stale value the next `/lazy-experts.install` run removes on its own, reported `refreshed`.
 
-**A sibling plugin's system expert is reported missing.** This isn't something `/lazy-experts.install` fixes. It only detects the gap by reading each enabled plugin's `provides_experts` manifest entry. Run the owning plugin's own install skill instead, for example `/lazy-core.install` for `runtime.doctor`, `/lazy-review.install` for `review.doc_doctor`, `/lazy-spec.install` for `spec.coordinator`, or `/lazy-wiki.install` for `wiki.curator`.
+**A sibling plugin's system expert is reported missing.** This isn't something `/lazy-experts.install` fixes. It only detects the gap by reading each enabled plugin's `provides_experts` manifest entry. Run the owning plugin's own install skill instead, for example `/lazy-core.install` for `runtime.doctor`, `/lazy-review.install` for `review.doc_doctor`, `/lazy-spec.install` for `spec.asset-coordinator`, or `/lazy-wiki.install` for `wiki.curator`.
 
 **A job aborts saying an agent ref or aspect ref doesn't resolve.** Run `/lazy-experts.audit` first to pin down exactly which expert key and which ref are broken (it distinguishes a bad `agent` ref on your entry from a missing shipped file), then apply the fix it names: a re-run of `/lazy-experts.install`, `/lazy-core.setup` for a ref a migration step retires, a hand-correction of a stray `agent` ref, or `/plugin update lazycortex-experts@lazycortex` if the plugin's own files are incomplete.
 

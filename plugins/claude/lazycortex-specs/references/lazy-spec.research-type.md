@@ -4,7 +4,7 @@ description: Type playbook for research assets — a research design (the questi
 ---
 # Research type playbook — an asset whose deliverable is the answer itself
 
-This file is the law of the wake on which `spec.coordinator` works an asset whose status folder-note carries `spec_asset_type: research`. The type is the one with no implementation at all: a definition half that ends at an approved research design, and a report, `research.md`, written by the researcher inside the review loop, whose approval is both the asset's result and its release.
+This file is the law of the wake on which `spec.asset-coordinator` works an asset whose status folder-note carries `spec_asset_type: research`. The type is the one with no implementation at all: a definition half that ends at an approved research design, and a report, `research.md`, written by the researcher inside the review loop, whose approval is both the asset's result and its release.
 
 ## What this type is
 

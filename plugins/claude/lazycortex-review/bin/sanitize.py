@@ -5,11 +5,13 @@ Repairs ONLY the four file-provable stuck states of the review loop — a
 finding with any doubt in it reads as not-a-problem and is left exactly as found:
 
 - **Lost writer wake**: the sidecar's `active_job` marker names a bundle that reached a terminal
-  state the postman's own sweep never collects — DEAD, CANCELLED, vanished from disk, already
-  CONSUMED, or DONE without a deliverable (`edited`) payload. `collect-tick` re-raises the wake
-  for a DONE-and-`edited` bundle every minute on its own, so that case is deliberately skipped
-  here; every other terminal shape lands nowhere without this sweep. Repair: clear the marker
-  (kept in place for the DONE-without-payload shape, which the coordinator judges off the stuck
+  state — DEAD, CANCELLED, vanished from disk, already CONSUMED, or DONE without a deliverable
+  (`edited`) payload. `collect-tick`, the postman's own minutely sweep, wakes the coordinator itself
+  for a DONE writer's job that is `edited`, `empty`, ended in `error`, or whose response can never be
+  read as an object. It passes over a DONE job with no response or with an unknown outcome, and DEAD,
+  CANCELLED, vanished and CONSUMED jobs. This sweep deliberately skips only PENDING and DONE-and-`edited`
+  bundles; for the other DONE shapes `collect-tick` hands over, it is a second look. Repair: clear the
+  marker (kept in place for the DONE-without-payload shape, which the coordinator judges off the stuck
   marker per `collect_ops`'s contract), raise the `job-done` pending wake, and dispatch the
   coordinator directly.
 - **Lost coordinator wake**: the sidecar's coordinator job, dispatched for an operator action, ended
@@ -147,8 +149,7 @@ def _read_done_outcome(jdir: Path) -> str:
 
   Returns:
     The `response.json` outcome value, or an empty string when the response is absent, unreadable, not UTF-8
-    text, not JSON, not a JSON object, or carries an outcome that is not a string — a shape the postman will
-    never collect either.
+    text, not JSON, not a JSON object, or carries an outcome that is not a string.
   """
   # `ValueError` covers both a JSON syntax error and bytes that are not UTF-8 text
   try:
@@ -163,12 +164,14 @@ def _read_done_outcome(jdir: Path) -> str:
 
 def _repair_lost_wake(repo: Path, doc: Path, entry: dict) -> bool:
   """
-  Repair one document's lost writer wake, when its tracked job is certainly beyond collection.
+  Repair one document's lost writer wake, when its tracked job is certainly over.
 
   A bundle still running (no terminal marker) and a DONE bundle with an `edited` payload (the
   postman's own minutely sweep re-raises that wake itself) are both skips. Every other terminal
-  shape — DEAD, CANCELLED, vanished, CONSUMED, DONE without a deliverable payload — lands
-  nowhere without this repair: the wake goes up and the coordinator is dispatched to judge.
+  shape — DEAD, CANCELLED, vanished, CONSUMED, DONE without a deliverable payload — is repaired:
+  the wake goes up and the coordinator is dispatched to judge. The minutely sweep also hands over a
+  DONE writer's job that is `empty`, ended in `error`, or whose response can never be read as an
+  object; for those this repair is a second look.
   The marker is cleared except in the DONE-without-payload shape, where the coordinator's
   judgment reads off the stuck marker (`collect_ops`'s own contract).
 
@@ -186,8 +189,8 @@ def _repair_lost_wake(repo: Path, doc: Path, entry: dict) -> bool:
   # A writer's job can reach an end state that never triggers the round it was supposed to
   # advance — the runtime gave up on it, an operator cancelled it, its bundle disappeared, or
   # it already finished but left nothing to hand back to the document. Every one of these
-  # endings is a wake the review loop would otherwise never receive, and each is treated the
-  # same way once discovered: the loop is told the writer's turn is over so the next step can
+  # endings can leave the review loop waiting on a turn that is already over, and each is treated
+  # the same way once discovered: the loop is told the writer's turn is over so the next step can
   # be decided, even though nothing was actually collected from the writer. A job that
   # finished with something to hand back is excluded on purpose — a separate, more frequent
   # sweep already raises that wake, and doubling it here would just be a second path to the

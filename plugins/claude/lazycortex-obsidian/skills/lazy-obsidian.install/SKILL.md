@@ -1,7 +1,7 @@
 ---
 name: lazy-obsidian.install
 description: "Run when the operator asks to set up Obsidian for this repo or wire up a fresh vault, after a plugin update, or when tag pages render empty, the tag-page template is missing from `.claude/templates/`, icons are unpainted, or diagrams render unstyled. The plugin family's root entry point; it chains `/lazy-obsidian.iconize-install` and `/lazy-obsidian.diagram-install`."
-allowed-tools: Read, Write, Edit, Bash(mkdir -p *), Bash(git rev-parse*), Bash(cp *), Bash(ls *), Bash(date *), Bash(diff *), Bash(printenv *), Bash("${LAZYCORTEX_PYTHON:-python3}" *), AskUserQuestion, Skill, Agent
+allowed-tools: Read, Write, Edit, Bash(git rev-parse*), Bash(ls *), Bash(date *), Bash(diff *), Bash(printenv *), Bash("${LAZYCORTEX_PYTHON:-python3}" *), AskUserQuestion, Skill, Agent
 ---
 # Install lazycortex-obsidian
 
@@ -177,14 +177,21 @@ Installs every CSS snippet the plugin ships and enables all of them with one `ap
 
 ### Sync (file-sync policy)
 
-Enumerate `Bash(ls "${CLAUDE_PLUGIN_ROOT}/templates/obsidian/snippets/"*.css)` — never hardcode the snippet list, so a plugin update that adds a new snippet lands here without an install-skill edit. `mkdir -p <vault>/snippets` first. For each `<name>.css`:
+Run one `file-sync` call over the whole snippets directory, without `--copy-diverged`. The verb enumerates the shipped set itself, so never hardcode the snippet list and never copy a snippet with a command of your own: a shell command that names the plugin cache stops the run on a permission prompt.
 
-- Source: `${CLAUDE_PLUGIN_ROOT}/templates/obsidian/snippets/<name>.css`.
-- Target: `<vault>/snippets/<name>.css`.
+```
+Bash("${LAZYCORTEX_PYTHON:-python3}" <core-cli> file-sync --src "${CLAUDE_PLUGIN_ROOT}/templates/obsidian/snippets" --dst "<vault>/snippets")
+```
 
-These are quiet-sync artifacts — no per-file install prompt, no drift overwrite/keep prompt. The three cases:
+The verb creates `<vault>/snippets` when missing and prints a JSON receipt. Its `results` entries are the shipped set, one per `<name>.css`, with the source path in `src` and the target path in `dst`. Take each snippet's outcome from its `state`:
 
-- **Absent or byte-identical** (target missing, or present and equal to source) → `cp <source> <target>` silently (`mkdir -p` parents first). State **installed** (missing) or **unchanged** (identical). No prompt.
+- **`installed`** — the target was missing and has been copied. State **installed**. No prompt.
+- **`unchanged`** — the target is byte-identical and was not written. State **unchanged**. No prompt.
+- **`failed`** (exit 3) — the copy did not land. State **failed**; go on with the other snippets.
+- **`diverged`** — the target differs and was left as it is. Only these snippets need the merge below.
+
+A `diverged` snippet is a quiet-sync artifact — no drift overwrite/keep prompt. The two cases:
+
 - **Locally changed, shipped delta applies cleanly** — the local file differs from source but the difference is confined to regions the shipped version did not change (the local edits and the shipped edits touch disjoint regions). Apply the shipped delta on top of the local edits silently. State **merged**.
 - **Genuine conflict** — the local file and the shipped version changed the *same* region incompatibly, and there is no way to tell which should survive. This is the ONLY case that prompts:
 
@@ -201,7 +208,7 @@ Use `Read` + `Write` so the merge stays visible. "Conflict" means same region ch
 
 **Under a no-questions run** (`lazy-core.autosetup` and anything else driving this skill without an operator channel), keep the local region, apply the rest of the shipped delta, and state **kept-local-unattended**, naming the file. A question nobody can answer must still leave a determinate outcome; reporting `needs-interactive` on every unattended run is not one.
 
-Outcome: per-snippet status word from `installed` / `unchanged` / `merged` / `kept-local`. Record for Step 7.
+Outcome: per-snippet status word from `installed` / `unchanged` / `merged` / `kept-local` / `kept-local-unattended` / `failed`. Record for Step 7.
 
 ### Enable in appearance.json
 
@@ -242,7 +249,7 @@ Invoke `/lazy-obsidian.diagram-install` as the next skill call. Record **chained
   - Tag-page template: state (**installed**, **kept-local**, or **failed**) and target `<path>` — omit when scope is `user`
   - Dataview install: `plugin-install` state tuple (`binary=... overrides=... community=...`) or **failed:`<reason>`** — omit when scope is `user`
   - iconize-install chain: **chained** — omit when scope is `user`. This line is mandatory in project scope; emit it unconditionally so a missing line is a visible gap in the report.
-  - Snippets (Step 6.5) — one bullet per snippet: sync state (**installed** / **unchanged** / **merged** / **kept-local**) and appearance.json state (**enabled** / **already-enabled** / **deferred** / **refused: `<reason>`**), with target `<path>` — omit when scope is `user`.
+  - Snippets (Step 6.5) — one bullet per snippet: sync state (**installed** / **unchanged** / **merged** / **kept-local** / **kept-local-unattended** / **failed**) and appearance.json state (**enabled** / **already-enabled** / **deferred** / **refused: `<reason>`**), with target `<path>` — omit when scope is `user`.
   - diagram-install chain: **chained** — omit when scope is `user`. This line is mandatory in project scope; emit it unconditionally so a missing line is a visible gap in the report.
 
 ## Step 8: Seed lazy.settings.json

@@ -1,7 +1,7 @@
 """
 Deterministic read/write primitives for one review document.
 
-The `parse-note` report (`build_report`) is what the `spec.coordinator`-style watch worker and
+The `parse-note` report (`build_report`) is what the `spec.asset-coordinator`-style watch worker and
 coordinator agent read to decide what a review document needs next, without re-implementing
 frontmatter / banner / section parsing themselves. Structural breakage (no frontmatter, or a
 malformed one) is reported as `parse_failed: true` rather than raised — a caller dispatches on

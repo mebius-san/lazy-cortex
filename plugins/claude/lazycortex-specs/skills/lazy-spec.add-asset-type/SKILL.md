@@ -169,7 +169,7 @@ Outcome: `registered`.
 
 ## Step 7 — Choose the type playbook
 
-The playbook is the type's law: the reference `spec.coordinator` loads on every wake of an asset carrying this `spec_asset_type`, describing what defines an asset of the type, which gates close the definition half, and which checkboxes hang before work starts. It is the one field without which the type is inert.
+The playbook is the type's law: the reference `spec.asset-coordinator` loads on every wake of an asset carrying this `spec_asset_type`, describing what defines an asset of the type, which gates close the definition half, and which checkboxes hang before work starts. It is the one field without which the type is inert.
 
 **Alias branch.** When Step 2 captured an alias base, SKIP this step entirely: the alias borrows the base's playbook by construction, and writing a `playbook` of its own would defeat the borrowing the operator just chose. Outcome `skipped-alias`.
 
@@ -179,9 +179,9 @@ Otherwise ask for the playbook:
 Context (print before asking):
 - Where: /lazy-spec.add-asset-type · Step 7 — Choose the type playbook; target products[<product>].asset_types.<name>.playbook
 - Found: Step 6 wrote the declaration without `playbook`; `<name>` is standalone (no alias_of), start doc <file>:<doc_type>
-- Why asking: the playbook is the type's law — what `spec.coordinator` loads on every wake of an asset carrying `spec_asset_type: <name>`; without it the type is inert, and no shipped flow can be assumed to fit
+- Why asking: the playbook is the type's law — what `spec.asset-coordinator` loads on every wake of an asset carrying `spec_asset_type: <name>`; without it the type is inert, and no shipped flow can be assumed to fit
 - Answers: a shipped reference — written verbatim as `playbook` (`shipped`); `own playbook (I will write it)` — a stub lands at `.claude/references/<name>-playbook.md` and its bare name is written (`stub-written`). Never re-asked
-AskUserQuestion: header "Type playbook", question "Which playbook should spec.coordinator work `<name>` assets on <product> under?", options: the shipped type playbooks plus the own-playbook path, each with the description below.
+AskUserQuestion: header "Type playbook", question "Which playbook should spec.asset-coordinator work `<name>` assets on <product> under?", options: the shipped type playbooks plus the own-playbook path, each with the description below.
 ```
 
 - **`lazycortex-specs:lazy-spec.feature-type`** — a capability defined design-first, with an opt-in vision; its plan and code live on the release that ships it.
@@ -193,7 +193,7 @@ AskUserQuestion: header "Type playbook", question "Which playbook should spec.co
 
 **Shipped-playbook branch.** Take the chosen reference verbatim as `<playbook-ref>`. Outcome sub-tag `shipped`.
 
-**Own-playbook branch.** The reference is the bare name `<name>-playbook` (bare names resolve against the consumer's own `.claude/references/`). Write the stub at `.claude/references/<name>-playbook.md` — `Bash(mkdir -p .claude/references)` then the `Write` tool, never chained. The stub carries `description:` frontmatter naming it as the type playbook for `<name>`, an H1 title, one sentence stating that this file is the law of the wake on which `spec.coordinator` works an asset whose status folder-note carries `spec_asset_type: <name>`, and these five H2 headings, each holding a one-line `<!-- TBD: … -->` placeholder until the operator fills it (headings in English, placeholder prose in the product's `language`):
+**Own-playbook branch.** The reference is the bare name `<name>-playbook` (bare names resolve against the consumer's own `.claude/references/`). Write the stub at `.claude/references/<name>-playbook.md` — `Bash(mkdir -p .claude/references)` then the `Write` tool, never chained. The stub carries `description:` frontmatter naming it as the type playbook for `<name>`, an H1 title, one sentence stating that this file is the law of the wake on which `spec.asset-coordinator` works an asset whose status folder-note carries `spec_asset_type: <name>`, and these five H2 headings, each holding a one-line `<!-- TBD: … -->` placeholder until the operator fills it (headings in English, placeholder prose in the product's `language`):
 
 - `## What this type is` — what an asset of this type covers, and what it is not.
 - `## The definition documents` — which documents define the asset beyond the `start_doc`, and what each is for.

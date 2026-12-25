@@ -5,7 +5,7 @@ description: End-to-end narration of one asset cycle — design approved in revi
 
 Extracted from `lazy-spec.lifecycle-protocol.md`, where it closed the contract as a worked illustration: the protocol carries the shapes, this file walks one cycle through them. Every "Part N" cross-reference below names a Part of that protocol.
 
-The old cross-layer chain in that file described a fully automatic sequence with no operator step in the middle. That sequence no longer exists as code — every link below is now a `spec.coordinator` decision, woken by a commit to the asset's folder-note that has reached the *daemon's own checkout* (`daemon.run_here` — never the operator's checkout, per the model-audit's Step 0 topology), reasoning from `lazy-spec.coordination-playbook.md` plus the playbooks the asset's own frontmatter names. Every arrow marked "operator" below is a full commit + push + pull round trip, not an in-process step:
+The old cross-layer chain in that file described a fully automatic sequence with no operator step in the middle. That sequence no longer exists as code — every link below is now a `spec.asset-coordinator` decision, woken by a commit to the asset's folder-note that has reached the *daemon's own checkout* (`daemon.run_here` — never the operator's checkout, per the model-audit's Step 0 topology), reasoning from `lazy-spec.coordination-playbook.md` plus the playbooks the asset's own frontmatter names. Every arrow marked "operator" below is a full commit + push + pull round trip, not an in-process step:
 
 `<specs-cli>` stands for the specs plugin's `bin/lazycortex-specs` file — the copy under `~/.claude/plugins/cache/lazycortex/lazycortex-specs/<version>/` that `~/.claude/plugins/installed_plugins.json` records as installed, or `plugins/claude/lazycortex-specs/` in a checkout that authors the plugin. Every verb runs through the interpreter, `"${LAZYCORTEX_PYTHON:-python3}" <specs-cli> <verb>`: the file carries no exec bit and is not on `PATH`.
 
@@ -13,11 +13,11 @@ The old cross-layer chain in that file described a fully automatic sequence with
 design.md approved in lazy-review (review_result: approved)
   → operator's review-approval commit is pushed from wherever the operator worked
   → the daemon's next `_git_pre` pull fast-forwards it into this checkout
-  → this commit touches design.md, not the status folder-note — but `lazy-spec.coordinator-watch`'s
+  → this commit touches design.md, not the status folder-note — but `lazy-spec.asset-coordinator-watch`'s
     `filter.any_of` also matches sibling-doc basenames, so the git-watch item fires on design.md
     directly; `coordinator_dispatch.py` resolves it to the owning asset's status folder-note and
     compares design.md's `review_result` against the value it last recorded there
-  → the value transitioned (nothing recorded yet → `approved`) → spec.coordinator wakes
+  → the value transitioned (nothing recorded yet → `approved`) → spec.asset-coordinator wakes
     (playbook § 1, trigger 6 doc-transition, `CoordinatorTrigger.DOC_TRANSITION`)
   → FIRST act of the wake: the coordinator reads `spec_asset_type` off the status note and
     loads the type playbook it resolves to. That playbook and the common one, and no
@@ -41,7 +41,7 @@ design.md approved in lazy-review (review_result: approved)
   → the daemon's next pull fast-forwards the tick's commit in — spec.catalog-coordinator wakes,
     creates the release with `release-scaffold`, and wakes the release note once with
     `coordinator-dispatch --release-start`
-  → the release's spec.coordinator reconciles the release note's rows and dispatches no job on
+  → the release's spec.asset-coordinator reconciles the release note's rows and dispatches no job on
     this wake; once the plan is settled it hangs `Build` (release playbook, "The build")
   → operator ticks `Build` on the release note, commits, and pushes; on the wake that tick
     raises, the coordinator dispatches the `Build` job through dispatch-job with its role,
@@ -51,7 +51,7 @@ design.md approved in lazy-review (review_result: approved)
   → the job runs on its own branch, returns `code-report.md`, reports DONE
   → gate_tick's active-job poll (Part 2's pure-poller pass) clears the active_job marker, runs
     the `land-result` collector, records the retired job as `last_job` with its outcome, and raises pending_wake: job-done; that raised
-    flag wakes the release's spec.coordinator again (`CoordinatorTrigger.JOB_DONE`, Part 2 —
+    flag wakes the release's spec.asset-coordinator again (`CoordinatorTrigger.JOB_DONE`, Part 2 —
     fires whoever authored the commit)
   → on that wake the coordinator reads the finished job from `last_job` and, unless its outcome is
     `error` (a failed build, a `Rebuild` reason), calls lazy-review.submit on the landed report — the ONLY thing
@@ -64,4 +64,4 @@ design.md approved in lazy-review (review_result: approved)
     the asset this example started from.
 ```
 
-Every step above is a `spec.coordinator` decision executed through an unconditional primitive — there is no longer a deterministic script chain that runs from one approve to S2 without an LLM in the loop. The primitives (`lazy-spec.set-stage`, `lazy-spec.flip-gate`, `gate-tick`'s poller) are exactly as fast and exactly as auditable as before; what moved is who decides to call them, and when. **Reaction latency is the daemon's pull cadence, not the routine's `interval_sec`** — a wake can only happen after an operator gesture has been committed, pushed, and picked up by this checkout's next `_git_pre` fetch/pull, and a coordinator answer is only visible to the operator after the matching `_git_post` push reaches them by their own pull. `interval_sec` bounds how often the daemon *looks*, not how fast a gesture crosses the checkout boundary in either direction.
+Every step above is a `spec.asset-coordinator` decision executed through an unconditional primitive — there is no longer a deterministic script chain that runs from one approve to S2 without an LLM in the loop. The primitives (`lazy-spec.set-stage`, `lazy-spec.flip-gate`, `gate-tick`'s poller) are exactly as fast and exactly as auditable as before; what moved is who decides to call them, and when. **Reaction latency is the daemon's pull cadence, not the routine's `interval_sec`** — a wake can only happen after an operator gesture has been committed, pushed, and picked up by this checkout's next `_git_pre` fetch/pull, and a coordinator answer is only visible to the operator after the matching `_git_post` push reaches them by their own pull. `interval_sec` bounds how often the daemon *looks*, not how fast a gesture crosses the checkout boundary in either direction.

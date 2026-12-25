@@ -3,10 +3,11 @@ Logic behind the `lazycortex-specs release-delta <product-key>` and `release-typ
 
 The `release-delta` verb names the assets a product's next release carries — every approved, unreleased,
 uncancelled asset of the product that owns releases and of the nested products that ship with it, for a change once
-its cascade into the target designs is done — finds the product's open release, if any, and reports the two facts a
+its cascade into the target designs is done — finds the product's open release, if any, and reports the facts a
 release start waits on: whether the owner's `architecture.md` is approved later than every design the release
-carries, and which notes carry an open coherence conflict. A product with no architecture document, or a run with
-`--no-architecture`, holds no design back.
+carries, which notes carry an open coherence conflict, and what the owner's release plan holds it for. A product
+with no architecture document, or a run with `--no-architecture`, holds no design back. An owner that keeps a release
+plan ships only what the plan gives its current release.
 
 The `release-type-guidelines` verb answers, for one release note, which guideline files the type of each included
 asset declares, each a repo-relative path or an absolute path into a plugin tree, so a caller reads the guidelines
@@ -18,7 +19,8 @@ import argparse
 import json
 import os
 import sys
-from dataclasses import dataclass
+from collections import deque
+from dataclasses import dataclass, replace
 from operator import attrgetter
 from pathlib import Path
 
@@ -42,10 +44,16 @@ import flip_gate  # noqa: E402  # pylint: disable=import-error,wrong-import-posi
 import gate_dispatch  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
+import release_plan  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
 import resolve_product  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
 import spec_frontmatter  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
+import spec_job_markers  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
 import spec_locator  # noqa: E402  # pylint: disable=import-error,wrong-import-position
@@ -55,8 +63,8 @@ import spec_paths  # noqa: E402  # pylint: disable=import-error,wrong-import-pos
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
 from spec_keys import (  # noqa: E402  # pylint: disable=import-error,wrong-import-position
-    RESEARCH_ASSET_TYPE, AssetTypeKey, ConflictKey, Gate, LevelDoc, ReleaseKey, SpecCascadeKey, SpecKey,
-    SpecMomentKey, SpecValue, Stage, StageKey,
+    RESEARCH_ASSET_TYPE, AssetTypeKey, ConflictKey, Gate, JobMarker, LevelDoc, ReleaseKey, RequiresKey,
+    SpecCascadeKey, SpecKey, SpecMomentKey, SpecValue, Stage, StageKey,
 )
 
 
@@ -70,6 +78,9 @@ CHANGE_ASSET_TYPE = "change"
 REASON_CASCADE = "cascade-pending"
 REASON_NO_START_DOC = "no-start-doc"
 REASON_IN_OTHER_RELEASE = "in-other-release"
+REASON_PLANNED_LATER = "planned-later"
+REASON_NOT_IN_PLAN = "not-in-plan"
+REASON_PLAN_NOT_TRANSLATED = "plan-not-translated"
 
 # Summary keys
 _OWNER = "owner"
@@ -83,6 +94,17 @@ _DOC = "doc"
 _APPROVED_AT = "approved_at"
 _BEHIND = "behind"
 _CONFLICTED = "conflicted"
+_PLAN = "plan"
+_PATH = "path"
+_TRANSLATED = "translated"
+_CURRENT = "current"
+_DESCRIBED = "described"
+_UNASSIGNED = "unassigned"
+_WAITS = "waits"
+_WAITS_PENDING = "waits_pending"
+_CYCLE = "cycle"
+_PRODUCT = "product"
+_NEEDS = "needs"
 
 # Type-guidelines answer keys and its warning prefixes
 _RELEASE = "release"
@@ -113,8 +135,11 @@ class DeltaEntry:
     token: The asset folder's path relative to the release owner's root.
     asset_type: The asset's `spec_asset_type`.
     reason: Why the asset is held back, empty for an included one.
-    approved_at: The approval moment of the asset's start document, empty when it carries none or the asset is
-      held back.
+    approved_at: The approval moment of the asset's start document, empty when it carries none, or when the asset
+      is held back for a reason other than the release plan.
+    base_type: The type the asset's type is an alias of, or the type itself; empty for an asset held back for a
+      reason other than the release plan.
+    release: The number of the later release the plan puts the asset in; None for any other entry.
   """
 
   note: Path
@@ -122,6 +147,27 @@ class DeltaEntry:
   asset_type: str
   reason: str = ""
   approved_at: str = ""
+  base_type: str = ""
+  release: int | None = None
+
+
+# ----------------------------------------------------------------------------------------
+@dataclass(frozen = True)
+class ReleaseWait:
+  """
+  One asset another product must release before the asset that needs it can ship.
+
+  Attributes:
+    token: The waiting asset's folder, relative to its release owner's root.
+    needs: The status note of the needed asset.
+    owner_key: The product key of the needed asset's release owner.
+    release: The number of the release that carries the needed asset; None when no release takes it yet.
+  """
+
+  token: str
+  needs: Path
+  owner_key: str
+  release: int | None
 
 
 def _member_roots(repo: Path, owner_key: str, registry: dict) -> list[Path]:
@@ -259,7 +305,7 @@ def _read_asset_verdict(repo: Path, owner_root: Path, note: Path, *,
   # the entry, named by its folder relative to the owner's root
   entry = DeltaEntry(
       note = note, token = note.parent.relative_to(owner_root).as_posix(), asset_type = asset_type,
-      approved_at = str(start_fm.get(SpecMomentKey.APPROVED_AT, "")).strip(),
+      approved_at = str(start_fm.get(SpecMomentKey.APPROVED_AT, "")).strip(), base_type = base,
   )
 
   # a change ships only once its delta is folded into the targets' designs; until then it is held back
@@ -274,7 +320,8 @@ def find_all_delta_entries(repo: Path, key: str, *,
   Name the assets the next release of a product carries, and the ones held back.
 
   An asset that the open release of another release owner already lists is held back too, so one asset never ships
-  in two releases at once.
+  in two releases at once. When the owner keeps a release plan, only the assets the plan puts in the current release
+  are included, beside the ones its open release already lists.
 
   Args:
     repo: Repository root.
@@ -284,12 +331,14 @@ def find_all_delta_entries(repo: Path, key: str, *,
 
   Returns:
     The included entries and the excluded entries, each sorted by token. An excluded entry carries its reason: a
-    pending cascade, no start document, or `in-other-release` for an asset another owner's open release lists.
+    pending cascade, no start document, `in-other-release` for an asset another owner's open release lists,
+    `planned-later` for one the plan puts in a later release, `not-in-plan` for one no release of the plan takes, or
+    `plan-not-translated` for one that waits until the edited plan is read.
 
   Raises:
-    ValueError: If no product in the key's chain owns releases, or if `products` is None and the merged settings
-      cannot be read; the latter is a `spec_paths.SettingsError` naming the settings file, also when no core CLI
-      resolves.
+    ValueError: If no product in the key's chain owns releases, if the owner's stored plan conditions cannot be read,
+      or if `products` is None and the merged settings cannot be read; the latter is a `spec_paths.SettingsError`
+      naming the settings file, also when no core CLI resolves.
   """
   # the registry the whole release is looked up in, as the runtime dispatches from it unless the caller read it
   registry = products if products is not None else resolve_product.read_runtime_products(repo)
@@ -324,9 +373,477 @@ def find_all_delta_entries(repo: Path, key: str, *,
   excluded.extend(DeltaEntry(entry.note, entry.token, entry.asset_type, REASON_IN_OTHER_RELEASE)
                   for entry in carried)
 
+  # the operator's release plan, when the owner keeps one, decides which of the ready assets ship now
+  included, planned_out = _split_by_plan(repo, owner_key, included, registry = registry)
+  excluded.extend(planned_out)
+
   # both lists come back in token order, so the summary reads the same on every run
   by_token = attrgetter(_TOKEN)
   return sorted(included, key = by_token), sorted(excluded, key = by_token)
+
+
+def read_release_numbers(folder: Path) -> list[int]:
+  """
+  List the sequence numbers of the release folders directly in a folder.
+
+  Args:
+    folder: A releases folder or its archive, which may not exist.
+
+  Returns:
+    The number of every numbered subfolder; empty when the folder does not exist.
+  """
+  # guard: no folder, no releases in it
+  if not folder.is_dir():
+    return []
+
+  # every numbered subfolder counts, whether or not it carries a note
+  return [ int(name) for name in os.listdir(folder)
+           if name.isascii() and name.isdigit() and (folder / name).is_dir() ]
+
+
+def read_next_number(releases_dir: Path) -> int:
+  """
+  Number the next release of a product.
+
+  Args:
+    releases_dir: The product's `releases/` folder, which may not exist yet.
+
+  Returns:
+    The highest number already taken in the folder and its archive, plus one; 1 when there is none.
+  """
+  return max([ *read_release_numbers(releases_dir), *read_release_numbers(releases_dir / ReleaseKey.ARCHIVE) ],
+             default = 0) + 1
+
+
+def find_current_release(repo: Path, owner_key: str, *, products: dict) -> int:
+  """
+  Number the release a product works on now.
+
+  Args:
+    repo: Repository root.
+    owner_key: The release owner's product key.
+    products: The products registry the release is looked up in.
+
+  Returns:
+    The number of the open release, or the number the next one will take when none is open.
+  """
+  if (note := find_open_release(repo, owner_key, products = products)) is not None:
+    return int(note.parent.name)
+  return read_next_number(_owner_root(repo, owner_key, products) / ReleaseKey.FOLDER)
+
+
+def _owner_root(repo: Path, owner_key: str, products: dict) -> Path:
+  """
+  Name the root folder of a product.
+
+  Args:
+    repo: Repository root.
+    owner_key: The product's key.
+    products: The products registry.
+
+  Returns:
+    The folder the product's record names under the content root.
+  """
+  return spec_paths.spec_content_root(repo) / products[owner_key][_SPEC_PATH_KEY]
+
+
+def read_owner_plan(repo: Path, owner_key: str, *, products: dict) -> release_plan.ReleasePlan | None:
+  """
+  Read the release plan of a release owner.
+
+  Args:
+    repo: Repository root.
+    owner_key: The release owner's product key.
+    products: The products registry.
+
+  Returns:
+    The plan; None when the product keeps none.
+
+  Raises:
+    ValueError: If the plan's stored conditions cannot be read.
+  """
+  return release_plan.read_plan(repo, owner_key, _owner_root(repo, owner_key, products))
+
+
+def _split_by_plan(repo: Path, owner_key: str, ready: list[DeltaEntry], *,
+                   registry: dict) -> tuple[list[DeltaEntry], list[DeltaEntry]]:
+  """
+  Split the assets ready to ship into those of the current release and those the release plan keeps out of it.
+
+  Args:
+    repo: Repository root.
+    owner_key: The release owner's product key.
+    ready: The assets that pass every other rule of the delta.
+    registry: The products registry the release is looked up in.
+
+  Returns:
+    The entries of the current release, and the others with their reasons. Without a plan every entry is of the
+    current release.
+
+  Raises:
+    ValueError: If the plan's stored conditions cannot be read.
+  """
+
+  # Domain(spec.lifecycle):
+  # # A release takes only what the plan gives it
+  # A product with a release plan ships in its current release only the ready assets the plan gives to that release.
+  # The current release is the open one, or the next to start when none is open. This one composition serves the
+  # start of a release and every later refresh of it, so an asset planned for a later release neither joins the
+  # current one nor holds it back. An asset the open release already carries stays in it, whatever the plan says
+  # later. After the operator edits the plan and until it is read again, no new asset enters any release.
+
+  plan = read_owner_plan(repo, owner_key, products = registry)
+
+  # guard: a product without a plan ships everything that is ready
+  if plan is None:
+    return ready, []
+
+  # the members of the open release never leave it because of the plan
+  open_note = find_open_release(repo, owner_key, products = registry)
+  carried = spec_frontmatter.read_list(open_note.read_text(encoding = _ENCODING), ReleaseKey.INCLUDES) \
+      if open_note is not None else []
+  current = find_current_release(repo, owner_key, products = registry)
+  content_root = spec_paths.spec_content_root(repo)
+
+  # every other ready asset goes where the plan puts it
+  included: list[DeltaEntry] = []
+  excluded: list[DeltaEntry] = []
+  for entry in ready:
+    planned = plan.find_release(entry.token, { entry.asset_type, entry.base_type }, current)
+    if _render_link(content_root, entry.note) in carried or (plan.translated and planned == current):
+      included.append(entry)
+    elif not plan.translated:
+      excluded.append(replace(entry, reason = REASON_PLAN_NOT_TRANSLATED))
+    elif planned is None:
+      excluded.append(replace(entry, reason = REASON_NOT_IN_PLAN))
+    else:
+      excluded.append(replace(entry, reason = REASON_PLANNED_LATER, release = planned))
+  return included, excluded
+
+
+def _find_all_unassigned(repo: Path, owner_key: str, plan: release_plan.ReleasePlan, excluded: list[DeltaEntry], *,
+                         registry: dict) -> list[str]:
+  """
+  Name the assets the operator has to be asked about: ready, in no release of the plan, and not answered yet.
+
+  Args:
+    repo: Repository root.
+    owner_key: The release owner's product key.
+    plan: The owner's plan.
+    excluded: The delta's excluded entries.
+    registry: The products registry.
+
+  Returns:
+    The tokens in the order of `excluded`; an asset the open release's deferred list names is left out.
+  """
+  open_note = find_open_release(repo, owner_key, products = registry)
+  deferred = spec_frontmatter.read_list(open_note.read_text(encoding = _ENCODING), ReleaseKey.DEFERRED) \
+      if open_note is not None else []
+  content_root = spec_paths.spec_content_root(repo)
+  current = find_current_release(repo, owner_key, products = registry)
+  return [ entry.token for entry in excluded
+           if entry.reason == REASON_NOT_IN_PLAN and not plan.is_answered(entry.token, current)
+           and _render_link(content_root, entry.note) not in deferred ]
+
+
+def find_all_waits(repo: Path, owner_key: str, notes: dict[str, Path], *, products: dict) -> list[ReleaseWait]:
+  """
+  Name what other products must release before the given assets can ship.
+
+  Args:
+    repo: Repository root.
+    owner_key: The release owner of the given assets.
+    notes: The status notes of the assets, by token.
+    products: The products registry.
+
+  Returns:
+    One entry per needed asset that is neither released nor cancelled and ships in the releases of another owner, in
+    the order of `notes` and of each note's list. A needed asset whose note is gone is left out.
+
+  Raises:
+    ValueError: If the stored conditions of another owner's plan cannot be read.
+  """
+
+  # Domain(spec.lifecycle):
+  # # A release waits for the releases it depends on
+  # A feature may be unable to work without a feature of another product. Then the release that carries it waits for
+  # the release that carries the needed one: it is not offered for a start until the needed feature is released. The
+  # wait names the release the other product's plan puts the needed feature in, or the release that product works on
+  # now when it keeps no plan. A needed feature already released, or abandoned, holds nothing back, and two products
+  # that ship in the same releases never wait for each other.
+
+  waits: list[ReleaseWait] = []
+  for token, note in notes.items():
+    for link in spec_frontmatter.read_list(note.read_text(encoding = _ENCODING), RequiresKey.REQUIRES):
+      needed = spec_paths.resolve_wikilink(_bare_target(link), repo)
+
+      # guard: a needed asset that is gone, already released or abandoned is nothing to wait for
+      if not needed.is_file():
+        continue
+      fm_values, _end = spec_frontmatter.parse(needed.read_text(encoding = _ENCODING))
+      if _is_true(fm_values, Gate.RELEASED) or _is_true(fm_values, Gate.SPEC_CANCELLED):
+        continue
+
+      # guard: an asset that ships in the same owner's releases, or in nobody's, makes no release wait
+      key, _record = resolve_product.resolve_product_by_path(repo, needed.relative_to(repo).as_posix(),
+                                                             products = products)
+      other = resolve_product.find_release_owner_key(repo, key, products = products) if key is not None else None
+      if other is None or other == owner_key:
+        continue
+      carrier = find_carrying_release(repo, other, needed, products = products)
+      waits.append(ReleaseWait(token, needed, other, carrier))
+  return waits
+
+
+def find_carrying_release(repo: Path, owner_key: str, note: Path, *, products: dict) -> int | None:
+  """
+  Number the release that carries, or will carry, an asset.
+
+  Args:
+    repo: Repository root.
+    owner_key: The asset's release owner.
+    note: The asset's status note.
+    products: The products registry.
+
+  Returns:
+    The number of the open release listing the asset, else the one the owner's plan puts it in, else the owner's
+    current release when it keeps no plan; None when the plan is not translated or takes the asset nowhere.
+
+  Raises:
+    ValueError: If the plan's stored conditions cannot be read.
+  """
+  current = find_current_release(repo, owner_key, products = products)
+  open_note = find_open_release(repo, owner_key, products = products)
+
+  # the open release already lists it, whatever the plan says
+  if open_note is not None and _render_link(spec_paths.spec_content_root(repo), note) in \
+      spec_frontmatter.read_list(open_note.read_text(encoding = _ENCODING), ReleaseKey.INCLUDES):
+    return current
+  plan = read_owner_plan(repo, owner_key, products = products)
+
+  # guard: without a plan the asset ships as soon as it is ready
+  if plan is None:
+    return current
+
+  # guard: an edited plan says nothing until it is read again
+  if not plan.translated:
+    return None
+
+  # the plan's own answer, by the asset's type and the type it borrows from
+  token = note.parent.relative_to(_owner_root(repo, owner_key, products)).as_posix()
+  return plan.find_release(token, { asset_types.type_of(note), _read_base_type(repo, note, products) }, current)
+
+
+def find_all_live_notes(repo: Path, owner_key: str, *, products: dict) -> dict[str, Path]:
+  """
+  Collect the assets of a release owner that can still ship: neither released nor cancelled, and no research.
+
+  Args:
+    repo: Repository root.
+    owner_key: The release owner's product key.
+    products: The products registry.
+
+  Returns:
+    The assets' status notes by token, approved or not.
+  """
+  content_root = spec_paths.spec_content_root(repo)
+  roots = _member_roots(repo, owner_key, products)
+  foreign = [ path for record in products.values() if isinstance(record, dict) and record.get(_SPEC_PATH_KEY)
+              if (path := content_root / record[_SPEC_PATH_KEY]) not in roots ]
+  notes: dict[str, Path] = {}
+  for note in _find_all_status_notes(roots[0], foreign):
+    fm_values, _end = spec_frontmatter.parse(note.read_text(encoding = _ENCODING))
+    if fm_values.get(SpecKey.ROLE, "").strip() == SpecValue.ROLE_STATUS and \
+        not _is_true(fm_values, Gate.RELEASED) and not _is_true(fm_values, Gate.SPEC_CANCELLED) and \
+        _read_base_type(repo, note, products) != RESEARCH_ASSET_TYPE:
+      notes[note.parent.relative_to(roots[0]).as_posix()] = note
+  return notes
+
+
+def _read_base_type(repo: Path, note: Path, products: dict) -> str:
+  """
+  Read the type an asset's type is an alias of.
+
+  Args:
+    repo: Repository root.
+    note: The asset's status note.
+    products: The products registry.
+
+  Returns:
+    The base type, or the type itself when it borrows from none.
+  """
+  asset_type = asset_types.type_of(note)
+  _key, record = resolve_product.effective_record_by_path(repo, note.relative_to(repo).as_posix(),
+                                                          products = products, catalog_guidelines = {})
+  return asset_types.alias_base(asset_type, record or {}) or asset_type
+
+
+def is_ready(repo: Path, note: Path, *, products: dict) -> bool:
+  """
+  Tell whether an asset is ready to ship, whichever release takes it.
+
+  Args:
+    repo: Repository root.
+    note: The asset's status note.
+    products: The products registry.
+
+  Returns:
+    True when the asset's start document is approved and, for a change, its cascade is done.
+  """
+  return _read_asset_verdict(repo, spec_paths.spec_content_root(repo), note, registry = products)[0] is not None
+
+
+def find_all_release_members(repo: Path, owner_key: str, *, products: dict) -> dict[int, dict[str, Path]]:
+  """
+  Collect what the current release of a product and every release its plan describes hold.
+
+  Args:
+    repo: Repository root.
+    owner_key: The release owner's product key.
+    products: The products registry.
+
+  Returns:
+    The status notes by token, by release number, the numbers rising from the current release. A token is the asset's
+    folder relative to the owner's root, or to the content root for an asset lying outside it.
+
+  Raises:
+    ValueError: If a plan's stored conditions cannot be read.
+  """
+  root = _owner_root(repo, owner_key, products)
+  content_root = spec_paths.spec_content_root(repo)
+  current = find_current_release(repo, owner_key, products = products)
+  plan = read_owner_plan(repo, owner_key, products = products)
+
+  # the releases to name; an unread plan describes nothing beyond the current one
+  described = { section.release for section in plan.releases if section.release >= current } \
+      if plan is not None and plan.translated else set()
+  members: dict[int, dict[str, Path]] = { number: {} for number in sorted({ current, *described }) }
+
+  # everything the open release lists, wherever the asset lies and whatever became of its approval
+  if (open_note := find_open_release(repo, owner_key, products = products)) is not None:
+    for note in resolve_included_notes(repo, open_note.read_text(encoding = _ENCODING)):
+      if note.is_file() and not _is_true(spec_frontmatter.parse(note.read_text(encoding = _ENCODING))[0],
+                                         Gate.SPEC_CANCELLED):
+        base = root if note.is_relative_to(root) else content_root
+        members[current][note.parent.relative_to(base).as_posix()] = note
+
+  # everything else that is ready for the current release
+  included, _excluded = find_all_delta_entries(repo, owner_key, products = products)
+  members[current].update(( entry.token, entry.note ) for entry in included)
+
+  # a described release also holds what the plan gives it before it is ready, but nothing another owner ships
+  elsewhere = find_all_other_release_members(repo, owner_key, products = products)
+  for token, note in find_all_live_notes(repo, owner_key, products = products).items() if described else ():
+    number = find_carrying_release(repo, owner_key, note, products = products)
+    if number in described and _render_link(content_root, note) not in elsewhere:
+      members[number][token] = note
+  return members
+
+
+def find_all_waiting_owners(repo: Path, notes: list[Path], *, products: dict | None = None) -> list[str]:
+  """
+  Name the release owners whose unreleased assets need one of the given assets.
+
+  Args:
+    repo: Repository root.
+    notes: The status notes of assets that were just released or cancelled.
+    products: An already-read products registry; None reads the merged one the expert runtime dispatches from.
+
+  Returns:
+    The product keys, sorted; only owners that keep a release plan.
+
+  Raises:
+    ValueError: If `products` is None and the merged settings cannot be read, or a plan's stored conditions cannot be
+      read.
+  """
+  registry = products if products is not None else resolve_product.read_runtime_products(repo)
+  settled = { note.resolve() for note in notes }
+  waiting: list[str] = []
+  for owner in find_all_planned_owners(repo, registry):
+    # what the owner's assets still in play need
+    needed = { spec_paths.resolve_wikilink(_bare_target(link), repo).resolve()
+               for note in find_all_live_notes(repo, owner, products = registry).values()
+               for link in spec_frontmatter.read_list(note.read_text(encoding = _ENCODING), RequiresKey.REQUIRES) }
+    if needed & settled:
+      waiting.append(owner)
+  return waiting
+
+
+def find_all_planned_owners(repo: Path, products: dict) -> list[str]:
+  """
+  Name the release owners that keep a release plan.
+
+  Args:
+    repo: Repository root.
+    products: The products registry.
+
+  Returns:
+    The product keys, sorted.
+
+  Raises:
+    ValueError: If a plan's stored conditions cannot be read.
+  """
+  return [ key for key in sorted(products)
+           if resolve_product.find_release_owner_key(repo, key, products = products) == key
+           and read_owner_plan(repo, key, products = products) is not None ]
+
+
+def find_release_cycle(repo: Path, owner_key: str, *, products: dict) -> list[tuple[str, int, list[ReleaseWait]]]:
+  """
+  Find releases of a product that wait for themselves through other releases.
+
+  Args:
+    repo: Repository root.
+    owner_key: The release owner's product key.
+    products: The products registry.
+
+  Returns:
+    The releases of one circle as `(product key, number, waits)`, each waiting for the next and the last for the
+    first: the shortest circle through the earliest release of the product that is in one; empty when none is. The
+    waits are those that tie the release to the next one, empty when it only follows an earlier release of its own
+    product.
+
+  Raises:
+    ValueError: If a plan's stored conditions cannot be read.
+  """
+
+  # Domain(spec.lifecycle):
+  # # Releases that wait for each other
+  # Releases of different products can end up waiting for each other in a circle, and then none of them can ever
+  # start. A later release of a product also waits for its earlier ones, because a product has one open release at a
+  # time, so a circle can run through two releases of one product. Only the operator can break it, by moving an asset
+  # to another release or by dropping the plan's order.
+
+  # what each planned release waits for in the releases of other products
+  edges: dict[tuple[str, int], dict[tuple[str, int], list[ReleaseWait]]] = {}
+  for owner in find_all_planned_owners(repo, products):
+    notes = find_all_live_notes(repo, owner, products = products)
+    for wait in find_all_waits(repo, owner, notes, products = products):
+      carrier = find_carrying_release(repo, owner, notes[wait.token], products = products)
+      if carrier is not None and wait.release is not None:
+        edges.setdefault(( owner, carrier ), {}).setdefault(( wait.owner_key, wait.release ), []).append(wait)
+
+  # a product's later release waits for its earlier ones
+  nodes = set(edges) | { needed for targets in edges.values() for needed in targets }
+  for owner, number in nodes:
+    targets = edges.setdefault(( owner, number ), {})
+    for other, earlier in nodes:
+      if other == owner and earlier < number:
+        targets.setdefault(( other, earlier ), [])
+
+  # the shortest way from each release of the product back to itself, breadth first
+  for start in sorted(node for node in nodes if node[0] == owner_key):
+    paths = deque([ [ start ] ])
+    seen: set[tuple[str, int]] = set()
+    while paths:
+      path = paths.popleft()
+      for following in sorted(edges[path[-1]]):
+        if following == start:
+          return [ ( *node, edges[node][after] ) for node, after in zip(path, [ *path[1:], start ], strict = True) ]
+        if following not in seen:
+          seen.add(following)
+          paths.append([ *path, following ])
+  return []
 
 
 def _render_link(content_root: Path, note: Path) -> str:
@@ -594,9 +1111,84 @@ def _find_all_include_targets(release_text: str) -> list[str]:
 
   # each member loses its brackets first, then whatever follows the target inside them
   for link in spec_frontmatter.read_list(release_text, ReleaseKey.INCLUDES):
-    bare = link.strip().removeprefix(WIKILINK_OPEN).removesuffix(WIKILINK_CLOSE)
-    targets.append(bare.split(_WIKILINK_DISPLAY, 1)[0].split(_WIKILINK_ANCHOR, 1)[0].strip())
+    targets.append(_bare_target(link))
   return targets
+
+
+def _bare_target(link: str) -> str:
+  """
+  Strip a wikilink down to its target.
+
+  Args:
+    link: The wikilink, its brackets optional.
+
+  Returns:
+    The target without brackets, display text or anchor.
+  """
+  bare = link.strip().removeprefix(WIKILINK_OPEN).removesuffix(WIKILINK_CLOSE)
+  return bare.split(_WIKILINK_DISPLAY, 1)[0].split(_WIKILINK_ANCHOR, 1)[0].strip()
+
+
+def _render_need(repo: Path, wait: ReleaseWait) -> dict:
+  """
+  Render the pair of assets behind a wait.
+
+  Args:
+    repo: Repository root.
+    wait: The wait.
+
+  Returns:
+    `{"asset", "needs"}`: the waiting asset's token and the needed asset's repo-relative status note.
+  """
+  return { _ASSET: wait.token, _NEEDS: wait.needs.relative_to(repo).as_posix() }
+
+
+def build_plan_summary(repo: Path, owner_key: str, included: list[DeltaEntry], excluded: list[DeltaEntry], *,
+                       products: dict) -> dict:
+  """
+  Build the part of the delta summary that answers for the release plan.
+
+  Args:
+    repo: Repository root.
+    owner_key: The release owner's product key.
+    included: The delta's included entries.
+    excluded: The delta's excluded entries.
+    products: The products registry.
+
+  Returns:
+    `{"plan", "waits", "waits_pending", "cycle"}`: the plan's path, whether it is translated, the current release,
+    the releases it describes from the current one on, and the tokens the operator has to be asked about; what the
+    included assets wait for; the included assets whose search for needed assets still runs; the releases that wait
+    for each other, each with the assets it waits through. `plan` is None and the lists are empty for a product that
+    keeps no plan.
+
+  Raises:
+    ValueError: If a plan's stored conditions cannot be read.
+  """
+  plan = read_owner_plan(repo, owner_key, products = products)
+
+  # guard: a product without a plan answers as if plans did not exist
+  if plan is None:
+    return { _PLAN: None, _WAITS: [], _WAITS_PENDING: [], _CYCLE: [] }
+
+  # the search jobs are tracked per checkout, beside the notes they are about
+  markers_root = spec_locator.query_repo_root(repo)
+  current = find_current_release(repo, owner_key, products = products)
+  waits = find_all_waits(repo, owner_key, { entry.token: entry.note for entry in included }, products = products)
+  return {
+      _PLAN: {
+          _PATH: plan.path.relative_to(repo).as_posix(), _TRANSLATED: plan.translated,
+          _CURRENT: current,
+          _DESCRIBED: sorted({ section.release for section in plan.releases if section.release >= current })
+              if plan.translated else [],
+          _UNASSIGNED: _find_all_unassigned(repo, owner_key, plan, excluded, registry = products),
+      },
+      _WAITS: [ { **_render_need(repo, wait), _PRODUCT: wait.owner_key, _RELEASE: wait.release } for wait in waits ],
+      _WAITS_PENDING: [ entry.token for entry in included
+                        if spec_job_markers.read(markers_root, entry.note)[JobMarker.REQUIRES_JOB] is not None ],
+      _CYCLE: [ { _PRODUCT: key, _RELEASE: number, _WAITS: [ _render_need(repo, wait) for wait in tied ] }
+                for key, number, tied in find_release_cycle(repo, owner_key, products = products) ],
+  }
 
 
 def read_type_guidelines(repo: Path, release_note: Path) -> dict:
@@ -718,15 +1310,21 @@ def main(argv: list[str]) -> int:
     - `behind` lists the tokens of the included assets in the order of `included`; `conflicted` lists
       repo-relative note paths, sorted.
     - The `--no-architecture` flag empties `behind`.
+    - The summary always carries `plan`, `waits`, `waits_pending` and `cycle`, which read null and three empty lists
+      for a product without a release plan; a release start is held while the plan is not translated, while
+      `waits` or `waits_pending` is non-empty, or while `cycle` lists the product's current release.
     - A failed run exits 1 with the reason on standard error and prints no JSON summary; the summary is read only
       on exit 0, and a failed run, an unreadable settings file included, is never data about a release owner.
 
   Notes:
     - Prints a JSON summary on stdout with the keys `owner`, `open_release` (repo-relative note path or null),
-      `included` (tokens), `excluded` (objects with `token` and `reason`), `architecture` (an object with `doc`,
-      the repo-relative path of the owner's `architecture.md`; `approved_at`, its approval moment or null; and
-      `behind`, the tokens of the included assets it does not cover yet) and `conflicted` (repo-relative paths of
-      the notes that carry an open coherence conflict).
+      `included` (tokens), `excluded` (objects with `token`, `reason` and, for an asset planned later, `release`),
+      `architecture` (an object with `doc`, the repo-relative path of the owner's `architecture.md`; `approved_at`,
+      its approval moment or null; and `behind`, the tokens of the included assets it does not cover yet),
+      `conflicted` (repo-relative paths of the notes that carry an open coherence conflict), `plan` (null, or an
+      object with `path`, `translated`, `current`, `described` and `unassigned`), `waits` (objects with `asset`,
+      `needs`, `product` and `release`), `waits_pending` (tokens) and `cycle` (objects with `product`, `release` and
+      `waits`, the `asset` and `needs` pairs that tie the release to the next one).
     - With `--no-architecture`, `behind` is always empty, so a product's own rules can waive the architecture.
 
   Args:
@@ -734,7 +1332,8 @@ def main(argv: list[str]) -> int:
       architecture.
 
   Returns:
-    Exit code: 0 on success; 1 when the settings cannot be read or no product in the key's chain owns releases.
+    Exit code: 0 on success; 1 when the settings or a plan's stored conditions cannot be read, or no product in the
+    key's chain owns releases.
   """
 
   # Contract:
@@ -743,6 +1342,11 @@ def main(argv: list[str]) -> int:
   # start, and a start is held while `behind` or `conflicted` is non-empty. `behind` lists the tokens of the
   # included assets in the order of `included`; `conflicted` lists repo-relative note paths, sorted. The flag
   # `--no-architecture` empties `behind`.
+
+  # Contract:
+  # The summary always carries `plan`, `waits`, `waits_pending` and `cycle`; for a product without a release plan
+  # they read null and three empty lists. The product coordinator holds a start while the plan is not translated,
+  # while `waits` or `waits_pending` is non-empty, or while `cycle` lists the product's current release.
 
   # Contract:
   # A run that fails, whether the settings cannot be read or no product in the key's chain owns releases, exits 1,
@@ -775,8 +1379,14 @@ def main(argv: list[str]) -> int:
     sys.stderr.write(f"no release owner above product {args.product!r}\n")
     return 1
 
-  # the delta and the release currently open
-  included, excluded = find_all_delta_entries(repo, owner_key, products = registry)
+  # the delta, the release currently open and what the release plan says about both; conditions that cannot be read
+  # are an error, never a product without a plan
+  try:
+    included, excluded = find_all_delta_entries(repo, owner_key, products = registry)
+    plan_summary = build_plan_summary(repo, owner_key, included, excluded, products = registry)
+  except ValueError as error:
+    sys.stderr.write(f"{error}\n")
+    return 1
   note = find_open_release(repo, owner_key, products = registry)
 
   # the two facts a release start waits on: the architecture's lag and the open conflicts
@@ -787,11 +1397,13 @@ def main(argv: list[str]) -> int:
       _OWNER: owner_key,
       _OPEN_RELEASE: note.relative_to(repo).as_posix() if note is not None else None,
       _INCLUDED: [ entry.token for entry in included ],
-      _EXCLUDED: [ { _TOKEN: entry.token, _REASON: entry.reason } for entry in excluded ],
+      _EXCLUDED: [ { _TOKEN: entry.token, _REASON: entry.reason,
+                     **({ _RELEASE: entry.release } if entry.release is not None else {}) } for entry in excluded ],
       _ARCHITECTURE: {
           _DOC: doc.relative_to(repo).as_posix(), _APPROVED_AT: approved_at, _BEHIND: behind,
       },
       _CONFLICTED: [ path.relative_to(repo).as_posix() for path in conflicted ],
+      **plan_summary,
   }))
   return 0
 

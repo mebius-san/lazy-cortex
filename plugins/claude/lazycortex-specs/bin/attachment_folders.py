@@ -40,9 +40,11 @@ _MD_SUFFIX = ".md"
 # The folder of one build's attachments inside a test report's attachment folder.
 _BUILD_FOLDER = "build-{build}"
 
-# The capture groups of the patterns below: a heading's build number, a link's opening delimiter and its target.
+# The capture groups of the patterns below: a heading's build number, a link's opening delimiter, the
+# angle bracket that may follow it, and the link's target.
 _GROUP_BUILD = "build"
 _GROUP_OPEN = "open"
+_GROUP_ANGLE = "angle"
 _GROUP_TARGET = "target"
 
 # The heading of one build's entry in a report journal.
@@ -50,8 +52,14 @@ _ENTRY_RE = re.compile(r"^#### build[ \t]+(?P<build>\d+)[ \t]*\r?\n?$")
 
 # A link target in one of the four shapes a writer spells it in: an inline link `[a](x)`, a titled inline
 # link `[a](x "t")`, a reference definition `[a]: x`, and an HTML source attribute `src="x"`. Only the
-# opening delimiter is captured and replayed, so whatever closes each shape stays as written.
-_LINK_RE = re.compile(r"""(?P<open>\]\(|\]:[ \t]*|src[ \t]*=[ \t]*["'])(?P<target>[^)"'\s]+)""")
+# opening delimiter is captured and replayed, so whatever closes each shape stays as written. A target in angle
+# brackets runs to the closing one, blanks included. Any other may hold balanced parentheses, two deep, as long as
+# the link closes right after it; a target whose parentheses do not balance ends at the first closing one.
+_BALANCED = r"""(?:[^()"'\s]|\((?:[^()"'\s]|\([^()"'\s]*\))*\))+"""
+_LINK_RE = re.compile(
+    r"""(?P<open>(?P<inline>\]\()|\]:[ \t]*|src[ \t]*=[ \t]*["'])(?P<angle><)?"""
+    r"""(?P<target>(?(angle)[^<>\r\n]+(?=>)|(?:"""
+    + _BALANCED + r"""(?(inline)(?=\)|[ \t]+["'(])|(?=["'\s]|$))|[^)"'\s]+)))""")
 
 # An inline code span: a backtick run, the shortest text, and a closing run of the same length.
 _CODE_SPAN_RE = re.compile(r"(`+).+?(?<!`)\1(?!`)")
@@ -130,7 +138,8 @@ def rewrite_links(lines: list[str], replace: LinkReplacer) -> list[str]:
   """
   Rewrite the link targets of a markdown document through a callback.
 
-  Covers an inline link, a titled inline link, a reference definition, and an HTML `src` attribute. A target inside a
+  Covers an inline link, a titled inline link, a reference definition, and an HTML `src` attribute. A target may hold
+  balanced parentheses, and one in angle brackets is offered, and replaced, without them. A target inside a
   fenced block or an inline code span is an example and is never offered to the callback.
 
   Args:
@@ -153,7 +162,7 @@ def rewrite_links(lines: list[str], replace: LinkReplacer) -> list[str]:
     # one target, replaced when the callback names a new one
     def _swap(match: re.Match, build: int | None = builds[index]) -> str:
       new = replace(match.group(_GROUP_TARGET), build)
-      return match.group(0) if new is None else f"{match.group(_GROUP_OPEN)}{new}"
+      return match.group(0) if new is None else f"{match.group(_GROUP_OPEN)}{match.group(_GROUP_ANGLE) or ''}{new}"
 
     # the prose pieces between code spans are rewritten, the spans themselves kept as written
     prose = [ _LINK_RE.sub(_swap, part) for part in _CODE_SPAN_RE.split(line)[::2] ]

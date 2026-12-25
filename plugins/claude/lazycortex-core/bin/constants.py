@@ -1967,6 +1967,7 @@ class MetricStateKey:
     INCIDENTS: The error-ledger incident counter instrument.
     OPEN_INCIDENTS: The gauge of not-yet-closed error-ledger incidents per group.
     OPEN_INCIDENTS_LAST: The gauge of the newest event time of each not-yet-closed incident group.
+    CRITICAL_INCIDENTS: The gauge of the opening time of each not-yet-closed critical incident.
     OPEN_INCIDENTS_STAMP: The file identity of the error ledger the open-incident gauges were last folded from.
     TOKEN_OFFSET: The byte offset into the token log read so far.
     JOBS_OFFSET: The byte offset into the job log read so far.
@@ -2023,6 +2024,8 @@ class MetricStateKey:
   OPEN_INCIDENTS = "open_incidents"
   # The gauge of the newest event time of each not-yet-closed incident group.
   OPEN_INCIDENTS_LAST = "open_incidents_last"
+  # The gauge of the opening time of each not-yet-closed critical incident.
+  CRITICAL_INCIDENTS = "critical_incidents"
   # The file identity of the error ledger the open-incident gauges were last folded from.
   OPEN_INCIDENTS_STAMP = "open_incidents_stamp"
   # The byte offset into the token log read so far.

@@ -48,6 +48,10 @@ from errors import SettingsReadError  # noqa: E402  # pylint: disable=import-err
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
 from keys import BotIdentity, JobKey  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
+# pylint: disable-next=import-error,wrong-import-position
+from review_termination_hold import TerminationHold  # noqa: E402
 
 
 # The coordinator's expert name; its registered settings identity wins over the shipped fallback.
@@ -84,6 +88,8 @@ def _append_history(repo: Path, file_path: Path, lines: tuple[str, ...]) -> None
 
   Raises:
     RuntimeError: When the core CLI cannot be resolved or refuses a line.
+    WorkerTerminated: When the runtime asked the worker to stop; a line under way is finished first, and the
+      lines after it are not appended.
   """
   # guard: nothing to journal this wake
   if not lines:
@@ -91,12 +97,14 @@ def _append_history(repo: Path, file_path: Path, lines: tuple[str, ...]) -> None
   # no core CLI reachable raises — the line cannot land, and a silent skip would lose it
   cli = _git_ops.require_core_cli(repo)
   for line in lines:
-    proc = subprocess.run(
-        [sys.executable, str(cli), _HistoryWire.VERB, str(file_path), _HistoryWire.LINE_FLAG, line],
-        cwd = str(repo), capture_output = True, text = True, check = False, encoding = "utf-8",
-        # waiver: stdlib decode-error mode, not a domain constant
-        errors = "replace",
-    )
+    # a stop asked for meanwhile waits for the verb, which killed midway would leave its temp file behind
+    with TerminationHold.hold():
+      proc = subprocess.run(
+          [sys.executable, str(cli), _HistoryWire.VERB, str(file_path), _HistoryWire.LINE_FLAG, line],
+          cwd = str(repo), capture_output = True, text = True, check = False, encoding = "utf-8",
+          # waiver: stdlib decode-error mode, not a domain constant
+          errors = "replace",
+      )
 
     # guard: the verb refused (empty line, no section it could create) — surface its own message
     if proc.returncode != 0:
@@ -137,7 +145,7 @@ def _coordinator_author(settings_root: Path) -> dict:
 
 def commit_doc(
     repo: Path, file_path: Path, subject: str, *,
-    extra_paths: tuple[str, ...] = (), history: tuple[str, ...] = (),
+    extra_paths: tuple[str, ...] = (), history: tuple[str, ...] = (), is_repainted: bool = True,
 ) -> dict:
   """
   Commit the document's working-tree state as the coordinator's single wake commit.
@@ -158,6 +166,7 @@ def commit_doc(
       put beside the document — committed together with it; each is taken literally, never as a pattern, in the
       dirty check and in the commit, and an untracked one is found whatever the repository's status settings say.
     history: The wake's `# History` lines, appended through the core verb before the commit.
+    is_repainted: Whether the document's icon repaint runs and rides the commit.
 
   Returns:
     `{"committed": true, "sha": <sha>}` when a commit was made, or `{"committed": false}`
@@ -166,6 +175,8 @@ def commit_doc(
   Raises:
     RuntimeError: When `git status` fails (nothing is written), or when a history line cannot be landed (no core
       CLI, or the verb refused it).
+    WorkerTerminated: When the runtime asked the worker to stop; a history line or a commit under way is finished
+      first, and history lines already appended may be left uncommitted.
   """
   rel = str(file_path.relative_to(repo))
   proc = subprocess.run(
@@ -184,7 +195,7 @@ def commit_doc(
 
   # the journal line lands after the status read and rides in this same commit
   _append_history(repo, file_path, history)
-  extras = _git_ops.repaint_inline(repo, [rel])
+  extras = _git_ops.repaint_inline(repo, [rel]) if is_repainted else []
 
   # Contract:
   # A wake that leaves the document unmodified, every extra path clean (an untracked one counts as dirty, whatever
@@ -201,7 +212,7 @@ def commit_doc(
     return {"committed": False}
   sha = _git_ops.commit_mechanical(
       repo, file_path, author = _coordinator_author(_core_settings.query_settings_root_for(file_path)),
-      message = subject, extra_paths = tuple(extra_paths),
+      message = subject, extra_paths = tuple(extra_paths), is_repainted = is_repainted,
   )
   # waiver: 'committed'/'sha' are this verb's own wire-shape keys, printed for the coordinator to read
   return {"committed": True, "sha": sha}

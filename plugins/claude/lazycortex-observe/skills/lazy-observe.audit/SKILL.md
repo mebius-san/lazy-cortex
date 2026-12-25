@@ -137,8 +137,9 @@ Outcomes:
 
 - `PASS current` — the installed rules match the shipped ones.
 - `INFO skipped-no-grafana` — no Grafana provisioning directory on this host; nothing to check.
+- `INFO removed` — the rules were retired on purpose by `/lazy-observe.uninstall`; nothing to repair. `/lazy-observe.install` brings them back.
 - `WARN missing` — Grafana is here but the plugin's alert rules are not installed, so a daemon halt alerts nobody → run `/lazy-observe.install`, then restart Grafana.
-- `WARN stale` — the installed rules differ from the shipped ones, or were retired by `/lazy-observe.uninstall` → run `/lazy-observe.install`, then restart Grafana.
+- `WARN stale` — the installed rules differ from the shipped ones → run `/lazy-observe.install`, then restart Grafana.
 - `WARN skipped-no-datasource` — no single Prometheus data source with a `uid` was found beside the alerting directory → record it as `grafana_datasource_uid` in `${XDG_CONFIG_HOME:-~/.config}/lazycortex/observe.toml`, then run `/lazy-observe.install`.
 
 ## Step 9 — Report

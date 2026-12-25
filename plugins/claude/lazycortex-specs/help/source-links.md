@@ -1,7 +1,7 @@
 ---
 chapter_type: block
 summary: "Build root links from spec documents to the product's code files and resolve product dependencies, so every spec link opens the file it names."
-last_regen: 2026-12-22
+last_regen: 2026-12-25
 diagram_spec:
   anchor: "How the two skills compose"
   request: "Show how lazy-spec.source-url and lazy-spec.resolve-dependency work: lazy-spec.source-url takes a repo-relative path, returns a root link [name](/path) for a file or the backticked path for a folder; lazy-spec.resolve-dependency classifies an entry as product or external, reads the product record from lazy.settings.json[products] for a product entry and returns a spec wikilink, and returns the spec_url and dev_url of an external entry as-is. Output is a link or a dep record."
@@ -22,14 +22,14 @@ Neither skill is meant to be typed on its own. Every `spec.*` skill and agent th
 ## When you'd use this
 
 - A spec document carries a code link that opens nothing, or a folder link that made Obsidian create an empty note, and you want to know what the right form is.
-- `/lazy-spec.audit` reports a root link to a folder or a root link to a missing file, and you want to fix it by hand. The audit does not report forge links into this repository: the catalog migration rewrites those into root links.
+- `/lazy-spec.audit` reports a root link to a folder, a root link to a missing file, or a link with a line fragment, and you want to fix it by hand. The audit does not report forge links into this repository: the catalog migration rewrites those into root links.
 - You're running `/lazy-spec.product-config` and it asks about dependencies — the wizard calls `/lazy-spec.resolve-dependency` to classify each entry, so knowing the two entry shapes (`product:`, `external:`) helps you answer accurately.
 
 ## How it fits together
 
 `/lazy-spec.source-url` is the only place that writes a code link. A link always starts with `/` and is relative to the repository root, never to the document holding it. It points at a file, never at a folder: Obsidian reads a link to a folder as a new note and creates it, so the skill hands back a folder as `` `path/to/folder/` `` text instead. The link always opens the file in the current tree — there is no branch in it and nothing to rewrite after a branch merges. A spec mirror in another repository carries the link as written, and there it does not resolve, because the code is not copied along.
 
-Source links belong in the product `tech.md`, in `code-plan.md` and `test-plan.md`, and in the `## Related code / logs` section of a `bug.md`. Design, vision, use-cases, ui-design and architecture documents describe behaviour and shape and carry no code links.
+Source links belong in `tech.md` (a product's or the project-wide one), in `code-plan.md` and `test-plan.md`, in the `## Related code / logs` section of a `bug.md`, and in a research report's `## Sources` section or beside the finding that cites the file. Design, vision, use-cases, ui-design and architecture documents describe behaviour and shape and carry no code links.
 
 `/lazy-spec.resolve-dependency` handles the dependency side. A product's `dependencies` array in `lazy.settings.json` accepts two entry shapes. A `product:` entry names another product by compound key; the skill looks it up and returns a wikilink to its design doc — that product's code is in this repository too, so the wikilink is all the navigation the record carries. The record also lists the product's own code locations as `code_paths`, each one a backticked path and never a link, because a link to a folder makes Obsidian create a note there; a design-only product has no `source` and so no `code_paths`. An `external:` entry already has `spec_url` and `dev_url` spelled out — the skill validates that all three fields (`name`, `spec_url`, `dev_url`) are present and returns them as-is, with the spec link as a plain markdown link. The output is always `{kind, spec_link, dev_link?, local_spec_path?, code_paths?}`, with `dev_link` present only for an external tool and `code_paths` present only for a product that has a `source`.
 
@@ -44,6 +44,7 @@ Source links belong in the product `tech.md`, in `code-plan.md` and `test-plan.m
 ## When resolution stops
 
 - **Malformed dependency entry, or product not found** — each `dependencies` entry must match exactly one of the two shapes, and a `product:` key must be registered. Correct the entry or register the missing product through `/lazy-spec.product-config`. Entries are resolved one per call; the primitive never fetches the links it returns.
+- **`lazycortex-core` is not installed** — resolving a `product:` entry needs it, so the skill stops and says so. Install `lazycortex-core`, then run `/lazy-spec.product-config` again.
 
 `/lazy-spec.source-url` refuses nothing and does not check that a file exists; `/lazy-spec.audit` reports a link whose target is missing.
 

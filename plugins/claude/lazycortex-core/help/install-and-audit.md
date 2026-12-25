@@ -1,7 +1,7 @@
 ---
 chapter_type: block
 summary: "Bootstrap and verify lazycortex-core — the shared scaffolding layer every other plugin depends on."
-last_regen: 2026-12-22
+last_regen: 2026-12-25
 diagram_spec:
   anchor: "Bootstrap order"
   request: "Flowchart of the single-plugin vs multi-plugin bootstrap path — install/setup, optional restart, audit, and the optional optimize+doctor branch — ending at bootstrap complete."
@@ -14,8 +14,8 @@ source_skills:
   - lazy-core.autosetup
   - lazy-core.autocheckup
   - lazy-core.daemon-setup
-source_sha: 8edf68c49f68a7c0b995b846ba590dd854dcbf36
-surface_sha: b5a289a45e15d28c21aa8acab1e84a7a194f4d0dedb83deb3b4ae5bb8e434486
+source_sha: 0007c75cde8be241660986ccf7a59f312283c7fd
+surface_sha: 0784a4a7158fa47bd137131e02e185ad4221eaafa17b1106c5578c3c9fa5ec09
 ---
 # Install, audit, and maintain lazycortex-core
 

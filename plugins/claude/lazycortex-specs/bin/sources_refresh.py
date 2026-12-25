@@ -91,7 +91,7 @@ class SourcesRefreshRefusedError(Exception):
     self.reason: str = reason
 
 
-def _parse_target(member: str) -> str:
+def parse_target(member: str) -> str:
   """
   Reduce a frontmatter list member to its wikilink target.
 
@@ -207,9 +207,9 @@ def refresh_sources(doc: Path, *, set_docs: list[str] | None = None, today: str 
                                                               for target in set_docs ])
 
   # the targets both sub-sections project, each named once in listed order
-  docs = list(dict.fromkeys(_parse_target(member) for member in spec_frontmatter.read_list(front, SOURCE_DOCS)))
+  docs = list(dict.fromkeys(parse_target(member) for member in spec_frontmatter.read_list(front, SOURCE_DOCS)))
   requests = list(dict.fromkeys(
-      _parse_target(member) for member in spec_frontmatter.read_list(front, SOURCE_REQUESTS)))
+      parse_target(member) for member in spec_frontmatter.read_list(front, SOURCE_REQUESTS)))
 
   # both sub-sections are projected from the frontmatter, requests first as the container lays them out
   markers = Markers()

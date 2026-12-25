@@ -45,6 +45,9 @@ import note_explainers  # noqa: E402  # pylint: disable=import-error,wrong-impor
 import release_delta  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
+import release_plan  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
 import release_version  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
@@ -383,9 +386,12 @@ def publish(repo: Path, release_note: Path, *, today: str | None = None) -> dict
   The release note itself is marked `spec_released` with its moment, which is what `spec_released` means on a
   release: published.
 
+  The published release's section leaves the release owner's plan, when the plan is translated and describes it.
+
   Once the publish commit has landed, the release owner's level note is woken once (`release-published`) and so is
-  every member the publish wrote. The wakes are best-effort: any failure finding or waking them is written to
-  stderr and reported to the error ledger as a warning, and never changes the publish outcome.
+  every member the publish wrote. The other release owners whose features need a released asset are woken too. The
+  wakes are best-effort: any failure finding or waking them is reported to the error ledger as a warning, and never
+  changes the publish outcome.
 
   A product whose manifest version cannot be replaced in place is refused before any review is stopped.
 
@@ -395,9 +401,10 @@ def publish(repo: Path, release_note: Path, *, today: str | None = None) -> dict
     - A release whose product names a manifest whose version cannot be replaced in place is refused before any
       review is stopped; every file keeps its bytes.
     - A successful publish lands every write — the documents whose review it stopped, the included assets' notes, the
-      release note, the manifest and the container notes whose stats region changed — in one commit under the
-      publish bot identity, so no intermediate state is ever committed. The owner wake that follows, and anything its
-      job later commits, are not part of that commit.
+      release note, the manifest, the release plan and its stored conditions when the release's section left them
+      and the container notes whose stats region changed — in one commit under the publish bot identity, so no
+      intermediate state is ever committed. The owner wake that follows, and anything its job later commits, are not
+      part of that commit.
     - A member reading `spec_cancelled: true` keeps its bytes, never takes the version's tag and is reported under
       `cancelled`.
     - A member whose start document, or approved `ui-design.md`, was approved after the release's build moment —
@@ -413,7 +420,8 @@ def publish(repo: Path, release_note: Path, *, today: str | None = None) -> dict
       stopped document, the failing one included, its bytes back and raise again the `job-done` wake of every review
       whose stop cancelled a job or left no readable report.
     - An exception raised while the publish writes, before its commit has landed, also restores every held file —
-      the release note, the members, the manifest and the containers — and is re-raised.
+      the release note, the members, the manifest, the release plan with its stored conditions and the containers —
+      and is re-raised.
     - An exception raised after the publish commit has landed restores no file and raises no wake: the committed
       tree stays as HEAD has it, and the exception is re-raised.
     - `assets` lists only the released members, and only those are counted in the History `published` line.
@@ -445,7 +453,8 @@ def publish(repo: Path, release_note: Path, *, today: str | None = None) -> dict
 
   Raises:
     ValueError: If the settings file exists but cannot be read, is not valid JSON, not UTF-8 text or not a JSON
-      object (a `spec_paths.SettingsError` naming the file), or an included note lies outside `repo`.
+      object (a `spec_paths.SettingsError` naming the file), an included note lies outside `repo`, or the release
+      plan's stored conditions cannot be read.
     VaultRootError: If the spec content root cannot be resolved: `spec.vault_root` is refused, or the settings file
       cannot be read as a JSON object.
     RuntimeError: If the history verb refuses to journal a line on the release note.
@@ -457,8 +466,9 @@ def publish(repo: Path, release_note: Path, *, today: str | None = None) -> dict
 
   # Contract:
   # When the publish succeeds, every file it writes MUST land in the one commit it makes, in a repository: the
-  # documents whose review it stopped, the included notes, the release note, the manifest and every container note
-  # above the release folder or a written member whose stats region changed; no write of a successful publish is left
+  # documents whose review it stopped, the included notes, the release note, the manifest, the release plan with
+  # its stored conditions and every container note above the release folder or a written member whose stats region
+  # changed; no write of a successful publish is left
   # for a later commit. The owner wake that follows the commit, and anything the job it starts later commits, are
   # outside that commit and are not writes of the publish.
 
@@ -500,8 +510,8 @@ def publish(repo: Path, release_note: Path, *, today: str | None = None) -> dict
 
   # Contract:
   # An exception raised while the publish writes, before its commit has landed, restores every file it holds — the
-  # release note, the members, the manifest and the containers above them — to its bytes from before the call, and
-  # is re-raised.
+  # release note, the members, the manifest, the release plan with its stored conditions and the containers above
+  # them — to its bytes from before the call, and is re-raised.
 
   # Contract:
   # An exception raised after the publish commit has landed restores no file and raises no wake: the committed tree
@@ -575,11 +585,11 @@ def publish(repo: Path, release_note: Path, *, today: str | None = None) -> dict
 
   # the product record names the manifest
   vault = spec_paths.find_settings_root(release_note.resolve().parent)
-  _key, record = resolve_product.effective_record_by_path(
+  owner_key, record = resolve_product.effective_record_by_path(
       vault, release_note.resolve().relative_to(vault).as_posix())
 
   # guard: rejects a release note that no product covers
-  if record is None:
+  if owner_key is None or record is None:
     return _create_refusal(_MSG_NO_PRODUCT)
 
   # the included notes the release names, and those of them no longer on disk
@@ -603,6 +613,11 @@ def publish(repo: Path, release_note: Path, *, today: str | None = None) -> dict
     except (ValueError, OSError) as error:
       return _create_refusal(f"manifest {manifest}: {error}")
 
+  # the operator's plan of the product that holds the release, and the conditions kept for it
+  slug = release_note.parent.name
+  owner_root = release_note.parent.parent.parent
+  plan_files = [ release_plan.plan_path(owner_root), release_plan.state_path(vault, owner_key) ]
+
   # every review still running in the release folder stops before anything else is written: a frozen release takes
   # no further rounds, and a stop that fails refuses the publish with every review taken back
   halt = review_halt.ReviewHalt()
@@ -616,7 +631,7 @@ def publish(repo: Path, release_note: Path, *, today: str | None = None) -> dict
   # their wakes
   # noinspection PyBroadException
   try:
-    halt.keep([ release_note, *assets, *( [ repo / manifest ] if manifest else [] ),
+    halt.keep([ release_note, *assets, *( [ repo / manifest ] if manifest else [] ), *plan_files,
                 *_find_all_containers([ release_note.parent, *( note.parent for note in assets ) ]) ])
     halt.hold_head(repo)
 
@@ -663,6 +678,9 @@ def publish(repo: Path, release_note: Path, *, today: str | None = None) -> dict
     written_members = [ *reapproved, *unbuilt, *released ]
     touched.extend(_refresh_containers([ release_note.parent, *( note.parent for note in written_members ) ]))
 
+    # the published release's passage leaves the operator's plan in the same commit
+    touched.extend(release_plan.drop_release(vault, owner_key, owner_root, int(slug) if slug.isdigit() else 0))
+
     # one commit carries the whole publish
     release_version.commit_paths(repo, touched, author = PUBLISH_NAME,
                                  subject = f"{PUBLISH_NAME}: {version} published from {release_note.parent.name}")
@@ -687,6 +705,9 @@ def publish(repo: Path, release_note: Path, *, today: str | None = None) -> dict
         repo, cause = PluginErrorCause.RELEASE_OWNER_WAKE_FAILED,
         incident = f"{_OWNER_WAKE_INCIDENT_PREFIX}{release_rel}", detail = f"{error}",
     )
+
+  # the products whose features needed a released asset are told as well; the call reports its own failures
+  coordinator_dispatch.wake_waiting_owners(repo, released, today = today)
 
   # every member the publish wrote is told once, so its brief follows the state the publish painted on it
   try:

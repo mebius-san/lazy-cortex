@@ -4,7 +4,7 @@ description: Type playbook for bug assets — the bug-typed primary document wri
 ---
 # Bug type playbook — from reproduction to an approved defect
 
-This file is the law of the wake on which `spec.coordinator` works an asset whose status folder-note carries `spec_asset_type: bug`. It covers the whole flow of the asset, which is design-only: what defines the asset, what closes `spec_design_done`, which checkboxes hang on the note, and how the fix reaches a product release. The build and its verification happen inside the release and are declared by `lazy-spec.release-type.md` — their labels are not duplicated here.
+This file is the law of the wake on which `spec.asset-coordinator` works an asset whose status folder-note carries `spec_asset_type: bug`. It covers the whole flow of the asset, which is design-only: what defines the asset, what closes `spec_design_done`, which checkboxes hang on the note, and how the fix reaches a product release. The build and its verification happen inside the release and are declared by `lazy-spec.release-type.md` — their labels are not duplicated here.
 
 ## What this type is
 

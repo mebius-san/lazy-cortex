@@ -62,11 +62,13 @@ the round still closes within one sweep. An `edited` job whose result cannot be 
 malformed request or response, or a result that cannot be parsed or landed — is retired
 (consumed) and named under `failed` with its reason, so the caller decides the turn. A bundle
 whose files cannot be read right now (`OSError`) is left uncollected and unconsumed for a later
-pass, and so is any outcome other than `edited` / `empty`. In the sweep, a finished bundle whose
-own request can never be used (not a request object, or naming a target that cannot be turned into a path)
-is retired and named once in the sweep's `error`, while a finished bundle whose `response.json` can never be
-read as a response object is named in the sweep's `error` and handed to the coordinator, whose landing retires
-it under `failed`; and a job whose attachment cannot be put in place lands nothing and is retired
+pass. A writer's job (its request names a `mode`) that ended in `error` is retired under `failed` unless a
+later job replaced it, and any other outcome than `edited` / `empty` is left uncollected.
+In the sweep, a finished bundle whose own request can never be used (not a request object, or naming a
+target that cannot be turned into a path) is retired and named once in the sweep's `error`,
+while a finished bundle whose `response.json` can never be read as a response object is named
+in the sweep's `error` and handed to the coordinator, whose landing retires it
+under `failed`; and a job whose attachment cannot be put in place lands nothing and is retired
 under `failed`, unless its attachments cannot all be put back to their earlier state: that job stays finished and
 unconsumed and is named under `unfinished`. Before anything is written, git is asked once about every file an
 attachment would replace, and each must be tracked and unmodified, or its name must be new; a job with an attachment
@@ -99,7 +101,7 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
   from typing import Final
 
-  from collections.abc import Collection
+  from collections.abc import Callable, Collection
 
 
 _BIN = Path(__file__).resolve().parent
@@ -155,6 +157,10 @@ import reapply as _reapply  # noqa: E402  # pylint: disable=import-error,wrong-i
 # the two modules name each other, so each reads the other's members only when called, never at import
 # pylint: disable-next=import-error,wrong-import-position
 import review_continuation as _continuation  # noqa: E402
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
+# pylint: disable-next=import-error,wrong-import-position
+from review_termination_hold import TerminationHold, WorkerTerminated  # noqa: E402
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
 import review_stall as _review_stall  # noqa: E402  # pylint: disable=import-error,wrong-import-position
@@ -232,6 +238,14 @@ _ORPHAN_REVIEW_REASON = "a review job whose document nothing names; kept for the
 # The reason a main writer's job is retired with when the operator committed to the document after its dispatch.
 _STALE_REASON = "the operator committed to the document after this job was dispatched"
 
+# The reason a writer's job that ended in error is retired with, filled with the expert, the section it owns when it
+# owns one, the error category and the message.
+_WRITER_ERROR_TEMPLATE = "{expert}{section} ended in error ({category}): {message}"
+# The section part of that reason, filled with the section id.
+_WRITER_ERROR_SECTION_TEMPLATE = " (section {section_id})"
+# What that reason says for a category or a message the job did not give.
+_UNSTATED = "not stated"
+
 # The key a `failed` entry of the `collect-job` result carries, set to true, when the job was retired because the
 # operator committed to the document after its dispatch; absent on every other entry.
 _STALE = "stale"
@@ -246,6 +260,9 @@ _UNCONSUMED = "unconsumed"
 
 # The key of a sweep's summary that counts the documents whose next move the sweep made itself.
 _CONTINUED = "continued"
+
+# The exit code of a sweep the runtime asked to stop, the shell's code for a SIGTERM.
+_TERMINATED_EXIT = 143
 
 # The key of a sweep's summary that counts the stalled reviews the sweep woke.
 _STALLED = "stalled"
@@ -889,6 +906,106 @@ def _require_entry_lands(source: Path, dest: Path | None, document: Path) -> Non
     raise PayloadError(f"attachment would overwrite a spec document: {source.name!r}")
 
 
+def _is_failed_turn(request: dict, response: dict) -> bool:
+  """
+  Tell whether a finished job is a writer's turn that ended in error.
+
+  Args:
+    request: Parsed `request.json` contents.
+    response: Parsed `response.json` contents.
+
+  Returns:
+    True when the job was asked of a writer and its outcome is `error`; False for any other outcome and for a
+    coordinator's own job.
+  """
+  # every writer's request names a mode, and the coordinator's own never does
+  return response.get(JobKey.OUTCOME) == Outcome.ERROR and isinstance(request.get(JobKey.MODE), str)
+
+
+def _build_failure_reason(jdir: Path, request: dict, response: dict) -> str:
+  """
+  Build the reason a writer's job that ended in error is retired with.
+
+  Args:
+    jdir: The job-bundle directory.
+    request: Parsed `request.json` contents.
+    response: Parsed `response.json` contents.
+
+  Returns:
+    One text naming the expert, the section it owns when it owns one, the error category and the message.
+  """
+  error = response.get(JobKey.ERROR)
+  section_id = request.get(JobKey.SECTION_ID)
+
+  # an error told as plain text is the message itself
+  fields = error if isinstance(error, dict) else { JobKey.MESSAGE: error }
+  return _WRITER_ERROR_TEMPLATE.format(
+      expert = jdir.parent.name,
+      section = _WRITER_ERROR_SECTION_TEMPLATE.format(section_id = section_id) if section_id is not None else "",
+      category = fields.get(JobKey.CATEGORY) or _UNSTATED, message = fields.get(JobKey.MESSAGE) or _UNSTATED,
+  )
+
+
+def _is_superseded(repo: Path, jdir: Path, request: dict, target: Path) -> bool:
+  """
+  Tell whether a later job of the same expert was asked for the same turn on the same document.
+
+  Args:
+    repo: Absolute path to the repository root.
+    jdir: The job-bundle directory.
+    request: The bundle's parsed `request.json` contents.
+    target: The document the job targets.
+
+  Returns:
+    True when the expert's queue holds a later-queued job, in any state, with the same document, mode and section.
+
+  Raises:
+    OSError: When the queue cannot be listed or the job's own request cannot be looked at right now.
+  """
+  queued_at = (jdir / JobFile.REQUEST).stat().st_mtime_ns
+  document = target.resolve()
+  for peer in jdir.parent.iterdir():
+    # a neighbour that cannot be read or is no job proves nothing about this one
+    try:
+      if peer == jdir or (peer / JobFile.REQUEST).stat().st_mtime_ns <= queued_at:
+        continue
+      asked = _read_json_object(peer / JobFile.REQUEST) or {}
+
+      # the same turn is the same mode and the same section of the same document
+      if any(asked.get(key) != request.get(key) for key in ( JobKey.MODE, JobKey.SECTION_ID )):
+        continue
+      other = _read_bundle_target(repo, peer)
+    except (OSError, ValueError):
+      continue
+    if other is not None and other.resolve() == document:
+      return True
+  return False
+
+
+def _is_superseded_failure(repo: Path, jdir: Path, target: Path) -> bool:
+  """
+  Tell whether a finished job is a writer's failed turn that a later job already replaced.
+
+  Args:
+    repo: Absolute path to the repository root.
+    jdir: The job-bundle directory.
+    target: The document the job targets.
+
+  Returns:
+    True when the job failed and was replaced; False otherwise, also when its files cannot be read right now.
+  """
+  # files that cannot be read right now say nothing here; the sweep judges such a bundle on its own terms
+  try:
+    request = _read_json_object(jdir / JobFile.REQUEST)
+    response = _read_json_object(jdir / JobFile.RESPONSE)
+    return (
+        request is not None and response is not None and _is_failed_turn(request, response)
+        and _is_superseded(repo, jdir, request, target)
+    )
+  except OSError:
+    return False
+
+
 def _attachment_names(request: dict, response: dict, jdir: Path) -> list[str]:
   """
   Resolve the response's attachment entries to their basenames.
@@ -1519,7 +1636,7 @@ def consume_job(repo: Path, jdir: Path) -> None:
 # ------------------------------------------------------------------- collect
 
 
-def collect_for_file(repo: Path, file_path: Path) -> dict:
+def collect_for_file(repo: Path, file_path: Path, *, before_write: Callable[[], None] | None = None) -> dict:
   """
   Land every DONE-and-not-CONSUMED job targeting `file_path` into the working tree.
 
@@ -1548,11 +1665,24 @@ def collect_for_file(repo: Path, file_path: Path) -> dict:
   document and their attachments stay beside it.
 
   Guarantees:
+    - `before_write` is called exactly once by every call that gets past the refusals of the whole call, also when
+      the document has no finished job, and never by a call that raises before that point. It is called after git,
+      the review settings and the document's history have been asked what can refuse the call, and before the call
+      writes the document, an attachment or a job marker, or consumes a job.
     - An `empty` job is consumed and counted with the document left byte-identical.
     - Nothing is committed and no `pending_wake` is raised, whatever the batch holds.
     - One finished job whose result cannot be applied never stops the other finished jobs of the document from
       landing, and is never left behind: it is consumed and named under `failed` with its reason, and an edit that
       cannot be applied is traced on stderr and named the same way.
+    - A finished writer's job (its request names a `mode`) with outcome `error`, which no later job has replaced,
+      lands nothing: it is consumed and named under `failed`.
+    - The `failed` reason of such a job names the expert, the section it owns when there is one, the error category
+      and the whole error message. The coordinator reads the category from it, `sandbox_denied` among them, so the
+      category appears as the job gave it.
+    - A coordinator's own job that ended in error (its request names no `mode`) is left untouched by this call: it
+      is never consumed and never named under `failed`.
+    - A writer's failed job already replaced by a later-queued job of the same expert, document, mode and section
+      is left untouched and not named under `failed`: the sweep retires it while the document is under review.
     - A document whose folder is not inside the repository, as given or once its links are followed, is refused
       before anything else happens: `ValueError` is raised, nothing is written, and no job is consumed. A folder
       that cannot be resolved at all is refused the same way. The folder is judged from the path as given,
@@ -1665,6 +1795,8 @@ def collect_for_file(repo: Path, file_path: Path) -> dict:
   Args:
     repo: Absolute path to the repository root.
     file_path: Absolute path to the review document.
+    before_write: Called when git, the settings and the history have been asked and before the document, an
+      attachment or a job is touched, so a caller can guard the rest against an interruption; `None` calls nothing.
 
   Returns:
     `{"collected": N}` — the number of jobs landed by this call: `edited` payloads applied plus `empty` writers
@@ -1807,6 +1939,16 @@ def collect_for_file(repo: Path, file_path: Path) -> dict:
   # clears the `active_job` marker — the round closes instead of stranding the marker until
   # the daily sanitizer.
 
+  # Contract:
+  # `before_write` is called exactly once by every call that gets past the refusals of the whole call, also when the
+  # document has no finished job, and NEVER by a call that raises before that point. It is called after git, the
+  # review settings and the document's history have been asked what can refuse the call, and before the call writes
+  # the document, an attachment or a job marker, or consumes a job.
+
+  # from here on the call writes, so the caller may close it to interruptions
+  if before_write is not None:
+    before_write()
+
   # apply each parseable bundle: `edited` lands its payload, `empty` is drained content-free
   for jdir in candidates:
 
@@ -1823,6 +1965,41 @@ def collect_for_file(repo: Path, file_path: Path) -> dict:
     try:
       request = json.loads((jdir / JobFile.REQUEST).read_text(encoding = "utf-8"))
       response = json.loads((jdir / JobFile.RESPONSE).read_text(encoding = "utf-8"))
+
+      # Contract:
+      # A finished writer's job (its request names a `mode`) with outcome `error`, which no later job has replaced,
+      # lands nothing: it is consumed and named under `failed`.
+
+      # Contract:
+      # The `failed` reason of a writer's job that ended in error names the expert, the section it owns when there
+      # is one, the error category and the whole error message. The coordinator reads the category from this
+      # reason, `sandbox_denied` among them, so the category MUST appear in it as the job gave it.
+
+      # Contract:
+      # A coordinator's own job that ended in error (its request names no `mode`) is left untouched by this call:
+      # it is NEVER consumed and NEVER named under `failed`.
+
+      # Contract:
+      # A writer's failed job already replaced by a later-queued job of the same expert, document, mode and section
+      # is left untouched and NOT named under `failed`: the sweep retires it while the document is under review.
+
+      # Domain(review.jobs):
+      # # A writer that ended in error has failed its turn
+      # A writer whose job ended in error has failed its turn for good, because the runtime spends its own retries
+      # before the job counts as finished. Nothing of such a job reaches the document. The job is taken in, which
+      # also closes its incident, and the coordinator is told the expert, the section it owns when there is one, the
+      # kind of failure and the message. The coordinator then decides what happens to the turn. A turn that was
+      # already asked again is not put before it. A coordinator's own failed job is not a writer's turn and is not
+      # taken in this way.
+
+      # a writer that ended in error lands nothing and is retired with what it reported; a failure a later job
+      # already replaced is the sweep's to retire
+      if _is_failed_turn(request, response):
+        if not _is_superseded(repo, jdir, request, file_path):
+          failure = _build_failure_reason(jdir, request, response)
+          sys.stderr.write(f"collect-job: {jdir}: {failure}\n")
+          failed.append(( jdir, failure ))
+        continue
 
       # Contract:
       # A `main` job that will be consumed (outcome `edited` or `empty`) on a report-class document MUST carry
@@ -2527,6 +2704,15 @@ def collect_tick(repo: Path) -> dict:
       that is not UTF-8 text, or whose frontmatter does not parse, is not skipped silently: it is logged to
       stderr and its bundle is named in the summary's `error`, with no wake, no dispatch, not counted in
       `files`, the bundle left unconsumed and tried again by a later sweep.
+    - For a document under review, a finished writer's job with outcome `error` that a later-queued job of the
+      same expert, document, mode and section has replaced is consumed by the sweep itself: it raises no wake,
+      dispatches no coordinator and is not counted in `files`. When core refuses the consume, the bundle stays
+      unconsumed and is named in `error`, and the next sweep tries again.
+    - For a document under review, a finished writer's job (its request names a `mode`) with outcome `error` that no
+      later job has replaced counts as finished work: the document is counted in `files`, and when no coordinator job
+      is live for it, its `job-done` wake is raised, `active_job` is cleared and the coordinator is dispatched. The
+      sweep does not consume the job: the coordinator's `collect-job` does. A coordinator's own failed job (its
+      request names no `mode`) never raises a wake.
     - A job queue root that exists but cannot be listed never makes the sweep raise: it returns `files` and
       `dispatched` as zero and an `error` naming the root.
     - An expert folder of the job queue that cannot be listed never stops the sweep and never hides the finished
@@ -2559,20 +2745,22 @@ def collect_tick(repo: Path) -> dict:
     return _finish_pass(repo, {"files": 0, "dispatched": 0, _CONTINUED: 0})
 
   # Domain(review.jobs):
-  # # Only a landable verdict earns a wake
-  # A sweep counts a document as having finished work only when at least one of its jobs
-  # reached a verdict the postman can actually land — an edit or a deliberate no-change. A job
-  # still being worked, one the runtime has already given up on, or one whose verdict the
-  # postman cannot interpret must never count toward that decision: counting it would raise the
-  # same wake every sweep forever, since nothing about the job's own state would ever change to
-  # make it stop qualifying.
+  # # Only a job the coordinator can take in earns a wake
+  # A sweep counts a document as having finished work only when at least one of its jobs is one the
+  # coordinator can take in: an edit, a deliberate no-change, a writer's failure, or an answer nobody
+  # can read. A writer's failure counts because the coordinator takes it in and decides what happens to
+  # the turn. A failed job does not change by itself, so without a wake the document would wait for
+  # that writer while nobody decides the turn. A failure that the same writer has already been asked
+  # again about needs no decision. A job still being worked, one the runtime has already given up on,
+  # a coordinator's own job, or one with any other verdict must never count: nobody would take it in,
+  # so it would raise the same wake on every sweep forever.
 
-  # walk every DONE-and-not-CONSUMED job once, collecting its target file and job ids. Only an
-  # outcome `collect-job` will consume counts: an `edited` payload is landed, an `empty` writer
-  # is consumed without a document change. A coordinator's own DONE job (`handled`), an `error`
-  # writer (the pump's retry ladder owns it), and a response-less bundle would never be
-  # consumed — counting them would re-dispatch the coordinator every tick forever (found live:
-  # 16 self-fed coordinator wakes).
+  # walk every DONE-and-not-CONSUMED job once, collecting its target file and job ids. Only work the
+  # coordinator can take in counts: an `edited` payload is landed, an `empty` writer is consumed without
+  # a document change, a writer's `error` and an unreadable response are retired under `failed`. A
+  # coordinator's own DONE job (`handled` or failed) and a response-less bundle would never be consumed —
+  # counting them would re-dispatch the coordinator every tick forever (found live: 16 self-fed
+  # coordinator wakes). A writer's failure that a later job replaced is retired here and wakes nobody.
   targets: dict[Path, list[Path]] = {}
   broken: list[str] = []
 
@@ -2724,6 +2912,23 @@ def collect_tick(repo: Path) -> dict:
         if not _is_review_active(resolved):
           continue
 
+        # Contract:
+        # For a document under review, a finished writer's job with outcome `error` that a later-queued job of the
+        # same expert, document, mode and section has replaced is consumed by the sweep itself: it raises no wake,
+        # dispatches no coordinator and is not counted in `files`. When core refuses the consume, the bundle stays
+        # unconsumed and is named in `error`, and the next sweep tries again.
+
+        # Domain(review.jobs):
+        # # A failed turn that was already asked again needs no decision
+        # When a writer's turn ended in error and the same writer has since been asked for the same turn again, there
+        # is nothing left to decide about the failure. While the document is under review, the sweep retires the
+        # failed job quietly: the coordinator is not woken and the failure is not reported to it.
+
+        # guard: a failed turn a later job already replaced is settled, so it is retired without waking anyone
+        if _is_superseded_failure(repo, jdir, resolved):
+          consume_job(repo, jdir)
+          continue
+
         # the job's verdict is read from its response
         response_path = jdir / JobFile.RESPONSE
 
@@ -2757,11 +2962,19 @@ def collect_tick(repo: Path) -> dict:
         # it. So the job counts as finished work for its document, and the coordinator is woken to land
         # it; the landing finds nothing it can apply, retires the job and tells the coordinator why.
 
-        # only an outcome `collect-job` consumes is deliverable — everything else stays for the
-        # pump's retry ladder or the daily sanitizer to judge, and a counted-but-never-consumed
-        # bundle would re-raise this wake every sweep; a response that will never parse is consumed
-        # by `collect-job` too, as a failed job, so it is deliverable
-        if response is not None and response.get(JobKey.OUTCOME) not in (Outcome.EDITED, Outcome.EMPTY):
+        # Contract:
+        # For a document under review, a finished writer's job (its request names a `mode`) with outcome `error`
+        # that no later job has replaced counts as finished work: the document is counted in `files`, and when no
+        # coordinator job is live for it, its `job-done` wake is raised, `active_job` is cleared and the coordinator
+        # is dispatched. The sweep does not consume the job: the coordinator's `collect-job` does. A coordinator's
+        # own failed job (its request names no `mode`) NEVER raises a wake.
+
+        # only work the coordinator can take in is deliverable: a landable outcome, a writer's failure, and a
+        # response that will never parse, the last two of which `collect-job` retires under `failed`. Everything
+        # else raises no wake here: it is the daily sanitizer's to judge, and a counted-but-never-consumed
+        # bundle would re-raise this wake every sweep
+        if response is not None and response.get(JobKey.OUTCOME) not in (Outcome.EDITED, Outcome.EMPTY) \
+            and not _is_failed_turn(_read_json_object(jdir / JobFile.REQUEST) or {}, response):
           continue
 
         # Contract:
@@ -2977,6 +3190,12 @@ def main_tick(argv: list[str]) -> int:
 
   Prints one JSON line with the sweep's `files`, `dispatched`, `continued` and `stalled` counts.
 
+  Guarantees:
+    - A sweep asked to stop with SIGTERM ends with exit code `143` and leaves no review document written and
+      uncommitted. A landing under way is finished, committed and handed to the coordinator, and work not taken in
+      yet stays finished for the next sweep. Only a landing or a settling that itself failed is left as it is, and
+      stderr names it.
+
   Args:
     argv: Command-line arguments, excluding the program name; `--repo` names a directory inside the repository
       (default: `$LAZY_REPO_ROOT`, then the working directory); the sweep covers the root of the checkout that
@@ -2984,7 +3203,7 @@ def main_tick(argv: list[str]) -> int:
 
   Returns:
     Exit code: `0` when the sweep completed with nothing left uncollected, `1` when at least
-    one target failed to collect.
+    one target failed to collect, `143` when the runtime asked the sweep to stop with SIGTERM.
   """
   # waiver: argparse CLI signature, not a domain key
   parser = argparse.ArgumentParser(prog="lazycortex-review collect-tick")
@@ -2992,13 +3211,26 @@ def main_tick(argv: list[str]) -> int:
   parser.add_argument("--repo", default = None)
   args = parser.parse_args(argv)
 
+  # Contract:
+  # A sweep asked to stop with SIGTERM ends with exit code 143 and leaves no review document written and
+  # uncommitted: a landing under way is finished, committed and handed to the coordinator, and work not taken in yet
+  # stays finished for the next sweep. Only a landing or a settling that itself failed is left as it is, and stderr
+  # names it.
+
   # sweep the checkout root of --repo, $LAZY_REPO_ROOT or the cwd; the CLI's whole contract is this one summary line
-  summary = collect_tick(_review_locator.query_repo_root(args.repo))
-  # waiver: 'files'/'dispatched' are collect_tick's own wire-shape keys, not keys.py-promoted constants
-  print(json.dumps({
-      "files": summary["files"], "dispatched": summary["dispatched"], _CONTINUED: summary[_CONTINUED],
-      _STALLED: summary[_STALLED],
-  }))
+  TerminationHold.install()
+  try:
+    summary = collect_tick(_review_locator.query_repo_root(args.repo))
+    # waiver: 'files'/'dispatched' are collect_tick's own wire-shape keys, not keys.py-promoted constants
+    print(json.dumps({
+        "files": summary["files"], "dispatched": summary["dispatched"], _CONTINUED: summary[_CONTINUED],
+        _STALLED: summary[_STALLED],
+    }))
+  except WorkerTerminated as stop:
+    sys.stderr.write(f"collect-tick: {stop}; what the sweep left is owed to the next\n")
+    return _TERMINATED_EXIT
+
+  # a target that failed to collect is the sweep's failure
   return 1 if JobKey.ERROR in summary else 0
 
 

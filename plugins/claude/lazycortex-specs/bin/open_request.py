@@ -1,7 +1,7 @@
 """Mechanical opt-in handler for request files.
 
-Invoked by the `lazy-spec.request-open` md-scan routine for files in
-`<vault-root>/requests/*.md` that are not yet in the review loop
+Invoked by the `lazy-spec.request-open` md-scan routine for markdown files in
+`<vault-root>/requests/` and its direct subfolders that are not yet in the review loop
 (`review_active` missing or false-without-finalize). The handler writes only
 the spec-side frontmatter — `spec_role`, `request_status`, `request_class`,
 the `request/draft` tag, and clearing a stale `review_result` — then
@@ -13,6 +13,8 @@ here. No LLM dispatch.
 
 State table for the input file:
 
+- **Not a request** (an attachment, the requests folder's own note, any
+  file outside the requests folder) → outcome `not-a-request`, no-op.
 - **Naked** (no frontmatter)
   → write fresh shape, commit, outcome `opened`.
 - **Partial bootstrap** (request_status: draft, missing review_active
@@ -66,13 +68,16 @@ if str(_BIN) not in sys.path:
 import flip_gate  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
+import request_paths  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
 # pylint: disable-next=import-error,wrong-import-position
 from spec_keys import BannerTag, Outcome, PlanReview, SpecKey, SpecValue, State  # noqa: E402
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
 # pylint: disable-next=import-error,wrong-import-position
 from spec_paths import (  # noqa: E402
-    find_settings_root, read_text, require_plugin_cli, spec_content_root, write_text_atomic,
+    read_text, require_plugin_cli, write_text_atomic,
 )
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
@@ -104,7 +109,7 @@ _NO_COMMIT_FLAG = "--no-commit"
 # `lazy-spec.request-open` routine bounds this handler at 30s, hence a local 20s rather than the
 # shared `PlanReview.START_TIMEOUT_S` (60s), which would never trip here. That shared constant
 # has no margin at its own call sites either — `lazy-spec.gate-tick` and
-# `lazy-spec.coordinator-watch` are both `timeout_sec: 60`, so the daemon's kill and the inner
+# `lazy-spec.asset-coordinator-watch` are both `timeout_sec: 60`, so the daemon's kill and the inner
 # timeout land together and spawn time decides which wins. Fixing those is their modules' call.
 _BOOTSTRAP_TIMEOUT_S = 20
 
@@ -436,8 +441,7 @@ def _atomic_commit(
 
   # the commit carries the request file, plus the inbox summary when its container stats changed
   add_paths: list[str] = [str(file_path)]
-  # waiver: inbox path segments are fixed protocol constants; no constants class in this module
-  inbox = spec_content_root(find_settings_root(file_path.parent)) / "requests" / "requests.md"
+  inbox = request_paths.requests_dir(file_path.parent) / request_paths.REQUESTS_NOTE
   if inbox.is_file() and apply_container_stats(inbox):
     add_paths.append(str(inbox))
 
@@ -457,7 +461,8 @@ def main(argv: list[str]) -> int:
     argv: Command-line arguments, excluding the program name.
 
   Returns:
-    Exit code: 0 on success, 2 when the file does not exist or is not a markdown file.
+    Exit code: 0 on success, or with nothing written when the markdown file is no request; 2 when the file does not
+    exist or is not a markdown file.
 
   Raises:
     SystemExit: When the review CLI cannot be resolved or exits non-zero while opening
@@ -493,6 +498,12 @@ def main(argv: list[str]) -> int:
   if not file_path.exists() or file_path.suffix.lower() != ".md":
     sys.stderr.write(f"not a markdown file: {file_path}\n")
     return 2
+
+  # guard: the routine's masks also reach attachments and the folder's own note; exit 0 keeps the daemon from
+  # running the command on the same file again
+  if not request_paths.is_request(file_path):
+    print(f"open_request: {file_path} -> {Outcome.NOT_A_REQUEST}")
+    return 0
 
   # open or repair the opt-in, then commit it unless the caller asked for an uncommitted run
   outcome = open_naked_file(file_path)

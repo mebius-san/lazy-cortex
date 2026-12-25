@@ -245,7 +245,7 @@ The ladder is the coordinator's own reasoning; key names, phase tokens and gestu
 
 **The postman.** `lazy-review.collect` runs on its own interval, with no scheduling judgement, and lands or commits nothing but a move it makes itself (landing playbook, "A landing the postman made").
 
-- For every document with at least one DONE, unconsumed job whose outcome `collect-job` consumes — `edited` or `empty`, nothing else — and whose coordinator is not busy, it clears `active_job`, raises the `job-done` pending wake, and dispatches the coordinator directly.
+- For every document with at least one DONE, unconsumed job whose outcome `collect-job` consumes — `edited`, `empty`, or a writer's `error` — and whose coordinator is not busy, it clears `active_job`, raises the `job-done` pending wake, and dispatches the coordinator directly.
 - A coordinator still busy at the sweep: nothing changes, no wake raised; `active_job` keeps naming the finished job and the jobs stay DONE for a later sweep or for a `collect-job` in the busy wake.
 - The first move of a job-done wake without `landing` is `collect-job <file>`: it applies every finished payload to the working tree and consumes the jobs; the wake's settle writes go on top, and `commit-doc` lands both as one commit. Never reason about a document that does not yet contain the work.
 
@@ -256,11 +256,13 @@ The ladder is the coordinator's own reasoning; key names, phase tokens and gestu
 **The stuck marker — an `error` outcome and a died job are the coordinator's to decide.**
 
 - An `empty` wake is an ordinary job-done wake whose landing changes no bytes; the ladder reads it like any other.
-- A DONE job reporting `error`, and a died job, are left as found — not landed, not consumed, `active_job` not cleared, no wake raised — so no job-done wake comes (an `error` belongs to the pump's retry ladder until spent).
-- An `active_job` naming a job that is DONE with an outcome other than `error` and not consumed is not stuck: it is finished work waiting to be collected. The wake's first move is `collect-job <file>` before deciding anything, exactly as in a job-done wake, with `--also` for every landed path at `commit-doc`.
+- A DONE job reporting `error` is final: the pump's retries are spent. `collect-job <file>` lands nothing of it, consumes it, and names it under `failed`, its `reason` carrying the expert, the section when it owns one, the error category and the message. Its job-done wake comes like any other, with `active_job` already cleared.
+- A died job is left as found: not landed, not consumed, `active_job` not cleared, no wake raised, so no job-done wake comes.
+- A failed job a later job of the same turn already replaced is retired by the postman; `collect-job` does not name it, and nothing about it is yours to decide.
+- An `active_job` naming a job that is DONE and not consumed is finished work waiting to be collected, whatever its outcome. The wake's first move is `collect-job <file>` before deciding anything, exactly as in a job-done wake, with `--also` for every landed path at `commit-doc`.
 - `dispatch-writer` refuses a main or `--repair` turn while the same expert's job on the document is in flight or finished and uncollected: exit 2 with `held_job` and `held_status`. On `done` run `collect-job <file>` and decide from what landed; on `pending` dispatch nothing for that turn and wait for the job-done wake. Never retry the dispatch.
-- A wake reading an `active_job` in `job_markers` whose job sits in any other terminal state: decide — re-dispatch the same turn, escalate to the operator, or drop the turn and clear the marker. Deciding is mandatory: an uncleared marker never wakes on job-done again; a dead job never counts as having spoken.
-- Read the stuck job's `response.json` before deciding: a job the sandbox blocked is the operator's (`${CLAUDE_PLUGIN_ROOT}/references/lazy-review.landing-playbook.md`).
+- A wake whose `collect-job` names a job under `failed`, or that reads an `active_job` in `job_markers` whose job sits in any other terminal state: decide — re-dispatch the same turn, escalate to the operator, or drop the turn and clear the marker. Deciding is mandatory: an uncleared marker never wakes on job-done again; a dead job never counts as having spoken.
+- Read the reason under `failed`, or the stuck job's `response.json`, before deciding: a job the sandbox blocked is the operator's (`${CLAUDE_PLUGIN_ROOT}/references/lazy-review.landing-playbook.md`).
 - The sandbox-blocked question, recognised by its two options' meanings in any language (the path is granted, run the turn again / drop the turn): the turn is dispatched again only on the operator's tick of the first; a wake that finds it unanswered dispatches nothing for the turn.
 
 **The operator wins over an in-flight pass.** The operator committed to the document after a job was dispatched: discard the pass — consume the stale jobs so they cannot re-fire — and re-plan against what the operator now says. For a main writer `collect-job` does this itself and reports it as a `failed` entry with `stale: true` (`${CLAUDE_PLUGIN_ROOT}/references/lazy-review.landing-playbook.md`, "A stale main answer").

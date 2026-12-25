@@ -76,7 +76,8 @@ import autoupdate_lock  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 from daemon_write_root import DaemonWriteRoot  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
-from sandbox_denial import find_check_denials, find_excluded_in_chain  # pylint: disable=import-error
+# pylint: disable-next=import-error
+from sandbox_denial import find_check_denials, find_excluded_in_chain, find_substitution_paths
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 import spawn_teardown  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
@@ -266,6 +267,14 @@ _ENVELOPE_VIOLATION_MESSAGE = (
 RATE_LIMIT_BLIND_TEMPLATE = (
   "rate-limit guard: no rate_limit_event frame in {expert}/{job} "
   "(exit={exit}) — guard blind for this run\n"
+)
+
+# The remedy a blocked job is given when the sandbox refused a process substitution its own command holds; filled
+# with that command
+_SUBSTITUTION_REMEDY = (
+  "a /dev/fd path is a process substitution `<(...)` or `>(...)` of the command `{command}`, which the sandbox "
+  "refuses; the job must run that command without it, writing the data to temporary files under $TMPDIR and passing "
+  "their paths; "
 )
 
 # Runtime bookkeeping files the dead-job record leaves out of the expert's partial output.
@@ -2256,6 +2265,12 @@ def _find_sandbox_denial(repo: Path, stdout: str, worktree_dir: Path | None) -> 
 
   # Domain(runtime.job-execution):
   # # The remedy a refused check is given
+  # A refused descriptor that the shell opened for a process substitution written in the job's own command is cured
+  # in the command: the job is told to run it without the substitution, passing the data through temporary files.
+  # Neither a tool's wrapper, nor a grant, nor running an excluded command alone cures it. When other places were
+  # refused too, their remedy is given as well, by the rules below. A descriptor refused inside a command that holds
+  # no substitution was opened by a script the command runs and is judged like any other place outside the project.
+  #
   # A refusal of a call that chained a command the operator excluded from the confinement is cured by running that
   # command on its own, so the job is told exactly that. Otherwise only a refused place inside the project is one
   # the operator may grant in the confinement settings; a place outside it belongs to a tool, whose plugin wrapper
@@ -2281,16 +2296,28 @@ def _find_sandbox_denial(repo: Path, stdout: str, worktree_dir: Path | None) -> 
   release = ("release this blocked job with the core cancel-job verb or /lazy-expert.cancel-job so its pipeline can "
              "dispatch the work again")
 
+  # a descriptor the command's own process substitution opened is cured in the command, not in a wrapper or a grant
+  others = [ (denial, rest) for denial in denials
+             if (rest := set(denial.paths).difference(find_substitution_paths(denial))) ]
+  substituted = next((denial for denial in denials if find_substitution_paths(denial)), None)
+  if substituted is not None:
+    head += _SUBSTITUTION_REMEDY.format(command = substituted.command)
+
+  # every refusal came from a process substitution, so no other remedy applies
+  if not others:
+    return f"{head}{release}"
+
   # a chained excluded command stayed confined: the job must run it as a call of its own
   excluded = sandbox_scope.load_excluded_commands(repo)
-  chained = next((found for denial in denials if (found := find_excluded_in_chain(denial.command, excluded))), None)
+  chained = next((found for denial, _ in others
+                  if (found := find_excluded_in_chain(denial.command, excluded))), None)
   if chained is not None:
     return (f"{head}`{chained}` matches sandbox.excludedCommands, but an excluded command leaves the sandbox "
             f"only as a Bash call of its own, never chained with `&&`, `;`, `|` or a newline, so it ran confined; "
             f"the job must run it alone; {release}")
 
   # only a place inside the project is the operator's to grant
-  if any(sandbox_scope.is_granted(path, project) for path in paths):
+  if any(sandbox_scope.is_granted(path, project) for _, rest in others for path in rest):
     return (f"{head}a project path goes into sandbox.filesystem.allowRead / allowWrite of the daemon checkout's "
             f".claude/lazy.settings.local.json; once the path is granted, {release}")
 
@@ -7215,12 +7242,12 @@ def _write_error(jdir: Path, category: str, message: str, *, budget: tuple[str, 
 
 def _close_retried_incident(repo: Path, jdir: Path) -> None:
   """
-  Close the incident a transient failure of an earlier attempt left open, once a later attempt succeeded.
+  Close the incident a transient failure or a death of an earlier attempt left open, once a later one succeeded.
 
   Notes:
     - Resolves the job's open incident in the error ledger as recovered by a retry.
-    - Writes nothing when the job's response reports no success, or when the job's open incident was last
-      recorded for any other cause.
+    - Writes nothing when the job's response reports no success, or when the job has no open incident for a
+      transient failure or a death.
 
   Args:
     repo: Repository root whose error ledger holds the job's incident.
@@ -7229,18 +7256,27 @@ def _close_retried_incident(repo: Path, jdir: Path) -> None:
 
   # Domain(runtime.incidents):
   # # A successful retry closes the failure at once
-  # A transient failure leaves the job queued for another attempt and its incident open. When a later attempt
-  # finishes with success, the failure is over, so its incident closes in the same moment, recorded as recovered
-  # by a retry, rather than when the job's folder is cleaned up days later. An incident whose last record is a
-  # warning of the successful run itself is not a failure of an earlier attempt and stays open.
+  # A transient failure leaves the job queued for another attempt and its incident open. A job that died and was
+  # then revived, by the hourly doctor or by the operator, gets another attempt too. When a later attempt
+  # finishes with success, the failure or the death is over, so its incident closes in the same moment, recorded
+  # as recovered by a retry, rather than when the job's folder is cleaned up days later. An incident whose last
+  # record is a warning of the successful run itself is not a failure of an earlier attempt and stays open. The
+  # operator may also revive a job whose death was already handed to them: reviving reopens the incident, and the
+  # next success closes it like any other. A death handed to the operator stays with them only while its job is
+  # not revived.
 
   # guard: only a run that reports success proves the retry worked
   if not is_success(read_response(jdir)):
     return
   key = f"job:{jdir.parent.name}/{jdir.name}"
   for row in error_ledger.read_incidents(repo, state = IncidentState.OPEN):
-    # the failure of an earlier attempt is the open incident last recorded as transient
-    if row.get(IncidentKey.INCIDENT) == key and row.get(IncidentKey.CAUSE) == JobErrorCategory.TRANSIENT:
+    # guard: an incident of another job is not this one
+    if row.get(IncidentKey.INCIDENT) != key:
+      continue
+
+    # the failure of an earlier attempt is a transient one, or a death the job was revived from
+    is_dead = row.get(IncidentKey.KIND) == IncidentKind.JOB_DEAD
+    if is_dead or row.get(IncidentKey.CAUSE) == JobErrorCategory.TRANSIENT:
       error_ledger.resolve(repo, key, resolution = IncidentResolution.RETRIED_OK, kind = row.get(IncidentKey.KIND),
                            actor = IncidentActor.PUMP, expert = jdir.parent.name, job_id = jdir.name)
       return

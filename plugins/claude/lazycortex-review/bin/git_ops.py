@@ -40,6 +40,7 @@ with the parsed trailer.
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -49,11 +50,15 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
+import atomic_io as _atomic_io  # pylint: disable=import-error
+# waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 from errors import GitOpsError  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 from keys import BotIdentity, JobKey, Paths, Phase, Plugin, Trailer  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 import review_locator  # pylint: disable=import-error
+# waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
+from review_termination_hold import TerminationHold, WorkerTerminated  # pylint: disable=import-error
 
 from typing import TYPE_CHECKING
 if TYPE_CHECKING:
@@ -275,16 +280,18 @@ def _add_and_commit(
 
   # stage the document, then commit under the explicit pathspec; every path is one literal name, never a pattern,
   # marked per path so the hooks these calls run see no global pathspec option in their environment
-  # waiver: git CLI vocabulary
-  _run_git(repo, "add", "--", _literal(path.relative_to(repo)))
-  _run_git(
-      repo, *author_flags(author),
-      # waiver: git CLI vocabulary
-      "commit", "-q", "-m", message_text,
-      "--", _literal(path.relative_to(repo)), *( _literal(extra) for extra in extra_paths ),
-  )
-  # waiver: git CLI vocabulary
-  return _run_git(repo, "rev-parse", "HEAD")
+  # a stop asked for meanwhile waits for git to finish, so git is never killed holding the index lock
+  with TerminationHold.hold():
+    # waiver: git CLI vocabulary
+    _run_git(repo, "add", "--", _literal(path.relative_to(repo)))
+    _run_git(
+        repo, *author_flags(author),
+        # waiver: git CLI vocabulary
+        "commit", "-q", "-m", message_text,
+        "--", _literal(path.relative_to(repo)), *( _literal(extra) for extra in extra_paths ),
+    )
+    # waiver: git CLI vocabulary
+    return _run_git(repo, "rev-parse", "HEAD")
 
 
 # ------------------------------------------------------- plugin resolution
@@ -473,9 +480,13 @@ def repaint_inline(repo: Path, paths: list[str]) -> list[str]:
   Lets the caller fold the repainted files into the commit it is about to make, so no separate icons
   commit and no operator-edit wake results from the repaint.
 
+  Guarantees:
+    - A stop the runtime asks for ends the repaint at once, unless the caller holds it back, and leaves the call
+      as `WorkerTerminated` after the temp files the cut-short repaint left beside the given notes are cleared.
+
   Notes:
     - Best-effort by design: a consumer without the obsidian plugin, an unset environment,
-      or a failing worker yields an empty list and never raises.
+      or a failing worker yields an empty list rather than an error.
 
   Args:
     repo: Absolute path to the repository root.
@@ -484,7 +495,16 @@ def repaint_inline(repo: Path, paths: list[str]) -> list[str]:
   Returns:
     Repo-relative paths whose frontmatter the repaint actually changed; empty when the
     repaint was unavailable, failed, or changed nothing.
+
+  Raises:
+    WorkerTerminated: When the runtime asked the worker to stop.
   """
+
+  # Contract:
+  # A stop the runtime asks for ends the repaint at once, unless the caller holds it back, and leaves the call as
+  # `WorkerTerminated`. Temporary files the cut-short repaint left beside the given notes MUST be cleared first,
+  # so the stop leaves no untracked file there.
+
   # guard: nothing to repaint — skip the subprocess entirely
   if not paths:
     return []
@@ -513,6 +533,12 @@ def repaint_inline(repo: Path, paths: list[str]) -> list[str]:
     touched = json.loads(proc.stdout.strip().splitlines()[-1]).get("touched", [])
   except (OSError, ValueError, IndexError):
     return []
+  except WorkerTerminated:
+    # the stop killed the repaint, which may have been between its temp file and the rename
+    for path in paths:
+      with contextlib.suppress(OSError):
+        _atomic_io.drop_leftovers(repo / path)
+    raise
   return [ path for path in touched if isinstance(path, str) ]
 
 
@@ -526,6 +552,7 @@ def commit_mechanical(
     author: Mapping[str, str],
     message: str,
     extra_paths: tuple[str, ...] = (),
+    is_repainted: bool = True,
 ) -> str:
   """
   Commit a mechanical edit made by the review system itself (bootstrap, banner repaint, scaffold strip).
@@ -546,6 +573,7 @@ def commit_mechanical(
     author: Mapping with `name` and `email` keys for the commit author identity.
     message: Commit subject, written verbatim.
     extra_paths: Repo-relative paths to commit alongside `path`; each is taken literally, never as a pattern.
+    is_repainted: Whether the icon repaint runs and rides the commit.
 
   Returns:
     Full SHA of the new commit.
@@ -566,19 +594,23 @@ def commit_mechanical(
 
   # fold the note's icon repaint and the landed attachments into this same commit so no
   # separate commit — and no operator-edit wake off a foreign identity — follows
-  repainted = repaint_inline(repo, [str(path.relative_to(repo)), *extra_paths])
+  repainted = repaint_inline(repo, [str(path.relative_to(repo)), *extra_paths]) if is_repainted else []
   extras = tuple(dict.fromkeys([*extra_paths, *repainted]))
-  for extra in extras:
-    # waiver: git CLI vocabulary
-    _run_git(repo, "add", "--", _literal(extra))
 
-  # the mechanical-phase trailer records which kind of review commit this is; whose commit it is follows its author
-  return _add_and_commit(
-      repo, path,
-      author = author,
-      message_text = _build_message(message, [ ( Trailer.PHASE, Phase.MECHANICAL ) ]),
-      extra_paths = extras,
-  )
+  # a stop asked for between the staging and the commit waits for both, so nothing is left staged
+  with TerminationHold.hold():
+    for extra in extras:
+      # waiver: git CLI vocabulary
+      _run_git(repo, "add", "--", _literal(extra))
+
+    # the mechanical-phase trailer records which kind of review commit this is; whose commit it is follows its
+    # author
+    return _add_and_commit(
+        repo, path,
+        author = author,
+        message_text = _build_message(message, [ ( Trailer.PHASE, Phase.MECHANICAL ) ]),
+        extra_paths = extras,
+    )
 
 
 def commit_final(

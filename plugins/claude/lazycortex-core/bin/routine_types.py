@@ -224,9 +224,14 @@ _ERRORS_REPORTED_MAX = 10
 # worker spawn raised; the text of the exception goes under the result's `errors` instead.
 _SPAWN_FAULT_ERROR_TEXT = "a worker spawn raised — that item and every item not yet attempted are owed next tick"
 
-# Seconds a git watch's command worker that outlived its timeout is given, after SIGTERM, to finish the write it is
-# in and exit on its own before it is killed.
-_WORKER_TERM_GRACE_SEC = 10
+# Seconds a routine's command worker that outlived its timeout is given, after SIGTERM, to finish the write it is in
+# and exit on its own before it is killed. A worker outlives its timeout mostly on a starved host, where one commit
+# takes many seconds, and a worker with nothing to finish exits at once, so the long wait costs nothing.
+_WORKER_TERM_GRACE_SEC = 60
+
+# Seconds between two looks at whether a worker asked to stop has exited, and the time its already written output is
+# given to arrive once it has.
+_WORKER_STOP_POLL_SEC = 0.1
 
 # How much of a timed-out worker's stderr tail a spawn fault's detail keeps: short enough that the whole detail fits
 # the stored reason's limit, so the stored reason keeps the end of the worker's stderr.
@@ -940,9 +945,13 @@ def dispatch_subprocess(repo_root: Path, name: str, cfg: dict) -> dict:
     - `expert + request`: queue one job for the named expert, deduplicated by the routine name, so a
       still-active job from a prior tick blocks re-queueing on the next tick.
 
+  Guarantees:
+    - A `command` routine still running at its wait limit is first sent SIGTERM and given a grace period to finish
+      or undo its write and exit on its own; only one still alive after the grace period is killed.
+
   Notes:
-    - A `command` routine still running at its wait limit is killed and reported with the error `timeout`. The pump
-      routine is waited for by the longest expert session limit plus the settle grace, every other routine by its own
+    - A `command` routine still running at its wait limit is reported with the error `timeout`. The pump routine
+      is waited for by the longest expert session limit plus the settle grace, every other routine by its own
       `timeout_sec`, else `DEFAULT_TIMEOUT_SEC`.
     - A malformed expert `timeout_sec` is left out of the pump routine's wait and named on stderr; it never fails
       the run.
@@ -957,6 +966,11 @@ def dispatch_subprocess(repo_root: Path, name: str, cfg: dict) -> dict:
     shape includes `stdout_tail` and `stderr_tail`; the `expert` shape includes `dispatched_count`.
     Failures populate an `error` field and set `exit` to `-1`.
   """
+
+  # Contract:
+  # A `command` routine still running at its wait limit is first sent SIGTERM and given a grace period to finish
+  # or undo its write and exit on its own; only one still alive after the grace period is killed.
+
   started = time.time()
 
   # an expert routine queues a job instead of running a subprocess
@@ -995,13 +1009,13 @@ def dispatch_subprocess(repo_root: Path, name: str, cfg: dict) -> dict:
       try:
         stdout, stderr = proc.communicate(timeout = _routine_wait_sec(Path(repo_root), name, cfg))
       except subprocess.TimeoutExpired:
-        # the timed-out routine is killed and reaped without draining its pipes: a grandchild that inherited them
-        # would hold them open past the timeout; the expert sessions it claimed are settled before the tick ends
-        proc.kill()
-        proc.wait()
+        # the timed-out routine is asked to stop before it is killed, so a write it is in the middle of is committed
+        # or put back; the expert sessions it claimed are settled before the tick ends
+        stdout, stderr = _stop_worker(proc)
         return {
           TickResultKey.NAME: name, TickResultKey.EXIT: -1,
           TickResultKey.DURATION_SEC: time.time() - started, TickResultKey.ERROR: "timeout",
+          "stdout_tail": stdout[-2000:], "stderr_tail": stderr[-2000:],
           # waiver: small internal subkey, not a reusable domain key
           "killed_spawns": spawn_teardown.settle_claims_of(
             Path(repo_root), proc.pid, grace_sec = spawn_teardown.SETTLE_GRACE_SEC),
@@ -2122,7 +2136,8 @@ def dispatch_git(repo: Path, name: str, cfg: dict) -> dict:
       item that cannot be rendered fails the tick as a defect of the routine's configuration, with
       the cursor left where it was.
     - When a worker reports the members of a multi-path unit it did not handle, the retry carries
-      only those members; without such a report the unit is retried whole. A narrowed rename unit
+      only those members, in the order the worker reported them, also when the worker was stopped at
+      its timeout; without such a report the unit is retried whole. A narrowed rename unit
       keeps `old_paths` aligned index by index with `paths`.
     - A fresh item is dispatched only when it passes the routine's composite `filter`: an absent or
       empty filter accepts every item, declared sub-conditions must all pass, and under `any_of`
@@ -2199,9 +2214,10 @@ def dispatch_git(repo: Path, name: str, cfg: dict) -> dict:
   # Contract:
   # When a command worker fails on a multi-path unit and reports the members it did not handle
   # under `failed_paths` in a JSON object on the last non-blank line of its stdout, only those
-  # members are retried. With no such report, or a report naming none of the unit's members, the
-  # unit is retried whole. A narrowed rename unit keeps `old_paths` aligned index by index with
-  # `paths`.
+  # members are retried, in the order the worker reported them. The same holds for a worker that
+  # was stopped at its timeout and reported before it ended. With no such report, or a report
+  # naming none of the unit's members, the unit is retried whole. A narrowed rename unit keeps
+  # `old_paths` aligned index by index with `paths`.
 
   # Contract:
   # A fresh item is dispatched only when it passes the routine's composite `filter`. An absent or
@@ -2405,8 +2421,12 @@ def dispatch_git(repo: Path, name: str, cfg: dict) -> dict:
         # the state write below still closes the range, so the work the earlier items of this
         # tick finished is not replayed and the range does not grow tick after tick
         spawn_fault = _describe_spawn_fault(error)
+
+        # a worker stopped at its timeout may have named the members it did not handle before it ended
+        stdout = getattr(error, "stdout", None)
+        owed_item = _narrow_failed_item(clean_item, stdout) if isinstance(stdout, str) else clean_item
         # waiver: this module's own FAILED_ITEMS entry key, not a reusable domain key
-        faulted_entry = { **clean_item, "reason": f"spawn failed: {spawn_fault}"[:_REASON_MAX_CHARS] }
+        faulted_entry = { **owed_item, "reason": f"spawn failed: {spawn_fault}"[:_REASON_MAX_CHARS] }
         continue
 
       # worker failed on this item — keep it for the next tick's retry pass; the cursor
@@ -2598,6 +2618,69 @@ def _ok(name: str, started: float, **extra: object) -> dict:
   }
 
 
+def _stop_worker(proc: subprocess.Popen[str]) -> tuple[str, str]:
+  """
+  Stop a worker that outlived its timeout, asking it first and killing it only when it does not exit.
+
+  The worker gets SIGTERM and `_WORKER_TERM_GRACE_SEC` seconds to exit on its own. The wait ends with the worker's
+  own exit, whether or not another process still holds its output open.
+
+  Args:
+    proc: The running worker, its output captured as UTF-8 text.
+
+  Returns:
+    What the worker wrote to its standard output and to its standard error, as far as it arrived.
+  """
+
+  # Domain(runtime.job-execution):
+  # # A routine that outlives its time is asked to stop before it is killed
+  # A routine may be caught between writing a tracked file and committing it. Killed there, it leaves the working
+  # copy changed with nobody to finish or undo the change, and the runtime halts every routine of the repository.
+  # So a routine past its time limit is first asked to stop and given a grace period to finish or undo what it
+  # began. Only a routine still running at the end of that period is killed. One that has nothing to finish ends at
+  # once, so the grace period delays the other routines only when it is needed.
+
+  # the output is drained while the worker finishes, so a full pipe never keeps it from exiting
+  proc.terminate()
+  deadline = time.monotonic() + _WORKER_TERM_GRACE_SEC
+  partial: subprocess.TimeoutExpired | None = None
+  while True:
+    has_exited = proc.poll() is not None
+    try:
+      return proc.communicate(timeout = _WORKER_STOP_POLL_SEC)
+    except subprocess.TimeoutExpired as error:
+      partial = error
+
+    # guard: the worker is gone and only another process holds its pipes, which must not hold the daemon
+    if has_exited:
+      break
+
+    # a worker that ignored the request is killed; the next round collects what it wrote
+    if time.monotonic() >= deadline:
+      proc.kill()
+      proc.wait()
+
+  # a drain cut short hands over the bytes read so far
+  return _decode_partial(partial.stdout), _decode_partial(partial.stderr)
+
+
+def _decode_partial(output: bytes | str | None) -> str:
+  """
+  Read the output an unfinished drain of a worker collected as text.
+
+  Args:
+    output: The output collected so far, or `None` when there was none.
+
+  Returns:
+    The output as text, undecodable bytes replaced.
+  """
+  # an unfinished drain reports raw bytes even for a worker captured as text
+  if isinstance(output, bytes):
+    # waiver: stdlib codec and decode-error mode names, not domain constants
+    return output.decode("utf-8", "replace")
+  return output or ""
+
+
 def _run_command_worker(argv: list[str], *, cwd: Path, timeout_sec: float,
                         env: dict[str, str]) -> subprocess.CompletedProcess[str]:
   """
@@ -2628,15 +2711,7 @@ def _run_command_worker(argv: list[str], *, cwd: Path, timeout_sec: float,
       stdout, stderr = proc.communicate(timeout = timeout_sec)
     except subprocess.TimeoutExpired:
       # the worker is asked to stop first, so a write it is in the middle of is committed or put back
-      proc.terminate()
-      try:
-        stdout, stderr = proc.communicate(timeout = _WORKER_TERM_GRACE_SEC)
-      except subprocess.TimeoutExpired:
-        # a worker that ignored the request is killed and reaped without draining its pipes: a grandchild that
-        # inherited them would hold them open and block the daemon
-        proc.kill()
-        proc.wait()
-        stdout, stderr = "", ""
+      stdout, stderr = _stop_worker(proc)
       raise subprocess.TimeoutExpired(argv, timeout_sec, output = stdout, stderr = stderr) from None
 
   # the worker ended within its timeout
@@ -3213,8 +3288,8 @@ def _narrow_failed_item(item: dict, stdout: str) -> dict:
     stdout: The worker's captured stdout.
 
   Returns:
-    The item narrowed to the reported paths (with `old_paths` narrowed index-aligned), or the
-    item unchanged.
+    The item narrowed to the reported paths, in the reported order (with `old_paths` narrowed
+    index-aligned), or the item unchanged.
   """
 
   # the last non-blank stdout line is where the protocol puts the object; anything else is noise
@@ -3243,9 +3318,11 @@ def _narrow_failed_item(item: dict, stdout: str) -> dict:
   if not isinstance(members, list):
     return item
 
-  # keep the members the worker named, in the unit's own order
-  unhandled = set(reported[FAILED_PATHS_KEY])
-  keep = [ index for index, member in enumerate(members) if member in unhandled ]
+  # keep the members the worker named, once each and in the order it named them, so a worker can put a member that
+  # keeps failing behind the ones it has not reached yet
+  positions = { member: index for index, member in enumerate(members) }
+  named = [ path for path in reported[FAILED_PATHS_KEY] if isinstance(path, str) and path in positions ]
+  keep = [ positions[path] for path in dict.fromkeys(named) ]
 
   # a report naming none of the unit's members leaves the whole unit failed as far as we know
   if not keep:

@@ -1,5 +1,5 @@
 """
-Coordinator wake-trigger worker for the `lazy-spec.coordinator-watch` and `lazy-spec.coordinator-deletes`
+Coordinator wake-trigger worker for the `lazy-spec.asset-coordinator-watch` and `lazy-spec.asset-coordinator-deletes`
 git-watch routines.
 
 Invoked once per tick, via a `type: git`, `watch: changed_files` routine (`lazycortex-core`'s
@@ -15,7 +15,7 @@ checkout until it is committed AND pushed AND pulled here
 (`.superpowers/sdd/2026-08-10-spec-coordinator/model-audit.md` § Step 0). Beyond that,
 detects a non-empty `# Coordinator commands` section or a ticked option under one of the
 coordinator's own `[!question]` callouts — and, when any of the three fires, dispatches one
-`spec.coordinator` expert job via the `lazycortex-core dispatch-job` CLI (the same § 1c
+`spec.asset-coordinator` expert job via the `lazycortex-core dispatch-job` CLI (the same § 1c
 boundary contract `gate_dispatch.py` uses for launch-checkbox jobs). The `coordinator_job`
 marker in `spec_job_markers.py`'s gitignored runtime sidecar enforces one active coordinator job per
 asset; the git-watch routine's own cursor (not a marker) is what keeps a repeat tick with
@@ -47,11 +47,12 @@ single-file item it would have been ungrouped. When one owner's or one orphan's 
 of the tick still runs, and the worker closes with the daemon's partial-failure line —
 `{"failed_paths": [...]}` last on stdout, exit 1 — so only those members are retried.
 
-The `lazy-spec.coordinator-deletes` routine (`watch: deleted_files`, no frontmatter filter) feeds the
+The `lazy-spec.asset-coordinator-deletes` routine (`watch: deleted_files`, no frontmatter filter) feeds the
 same worker, so an item may name paths that no longer exist. A deleted path wakes the note that still
 owns its place as an ordinary operator edit: the asset's status note while the asset folder stands,
 else the owning product's level note. A system document deleted from the spec content root wakes the
-catalog root's level note, and one deleted from a product root wakes that product's level note. A
+catalog root's level note, and one deleted from a product root wakes that product's level note. A product's release
+plan, `releases/plan.md`, changed or deleted, belongs to the product's level note as well. A
 deletion authored by a bot identity, or one no coordinated note owns, wakes nothing. In a grouped
 item, a deleted sibling of an asset still on disk joins that asset's one dispatch.
 """
@@ -104,6 +105,9 @@ import note_ops  # noqa: E402  # pylint: disable=import-error,wrong-import-posit
 import release_delta  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
+import requires_dispatch  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
 import resolve_product  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
@@ -136,6 +140,7 @@ from spec_keys import (  # noqa: E402  # pylint: disable=import-error,wrong-impo
     LevelDoc,
     PluginErrorCause,
     ReleaseKey,
+    ReleasePlanKey,
     ReviewResultValue,
     Section,
     SpecCascadeKey,
@@ -157,9 +162,9 @@ _DECODE_ERRORS = "replace"
 _TERMINATED_EXIT = 143
 
 # The fixed expert this worker ever dispatches — unlike `gate_dispatch`'s per-checkbox review-
-# class resolution, the coordinator is one persona for every asset (`spec.coordinator`,
+# class resolution, the coordinator is one persona for every asset (`spec.asset-coordinator`,
 # registered live per `lazy-spec.coordination-playbook.md` § 1), never resolved from a review class.
-_COORDINATOR_EXPERT = "spec.coordinator"
+_COORDINATOR_EXPERT = "spec.asset-coordinator"
 
 # The second persona this worker routes to, chosen by the woken folder-note's own `spec_role`
 # rather than by anything on the wire: a level note (`LEVEL_ROLES` — a product's own note or the
@@ -174,8 +179,8 @@ _GUIDELINES_KEY = "guidelines"
 # Bot identity for this worker's own commit (frontmatter stamps, warning lines) — the `@bot.`
 # substring is what the coordinator's own self-suppression check (playbook § 1) relies on to
 # never re-wake itself on this worker's writes.
-_DISPATCH_AUTHOR_NAME = "lazy-spec.coordinator-watch"
-_DISPATCH_AUTHOR_EMAIL = "lazy-spec.coordinator-watch@bot.invalid"
+_DISPATCH_AUTHOR_NAME = "lazy-spec.asset-coordinator-watch"
+_DISPATCH_AUTHOR_EMAIL = "lazy-spec.asset-coordinator-watch@bot.invalid"
 
 # This worker's own dispatch-cursor store beside the job-marker sidecar: one sha per note — the
 # last git-watch item dispatched on — bounding `_has_operator_authored_recently`'s scan so an
@@ -249,6 +254,11 @@ _RECHECK_ACCEPTED = frozenset({ TickAction.DISPATCHED, TickAction.NOOP })
 # Prefix of the error-ledger incident key a failed release-owner, release-member or materialized-asset wake opens,
 # followed by the woken note's path
 _WAKE_INCIDENT_PREFIX = "spec-wake:"
+
+# The prefix of the incident a search for needed assets that could not be queued is reported under
+_REQUIRES_INCIDENT_PREFIX = "spec-requires-dispatch:"
+# The prefix of the incident a failed lookup of the products waiting for an asset is reported under
+_WAITING_INCIDENT_PREFIX = "spec-waiting-owners:"
 # Prefix of the error-ledger incident key a failed lookup of the changes waiting for a target opens, followed by the
 # target's folder path; kept apart from the release-start wake's key on the same folder
 _CASCADE_LOOKUP_INCIDENT_PREFIX = "spec-cascade-lookup:"
@@ -281,12 +291,12 @@ _CALLOUT_HEAD_RE = re.compile(r"^>\s*\[!")
 _TICKED_OPTION_RE = re.compile(r"^>\s*-\s*\[x\]\s*(.*)$", re.IGNORECASE)
 
 # The closing lines both coordinator personas sign their own `[!question]` callouts with
-# (`lazy-spec.coordinator.md` "Your pen" + `lazy-spec.coordination-playbook.md` § 11) — each its LAST quoted line,
-# exactly. An expert-authored or operator-authored `[!question]` never carries either, so a ticked option under one
-# of THOSE blocks never satisfies `_find_ticked_question_block`'s attribution check below and never wakes the
-# ANSWER trigger. A level note's questions are signed by the catalog persona, so membership in this one set is what
-# lets one ladder serve both. The set is the one `note_ops` reads too, so the answer check and the tick clearing
-# recognise the same questions.
+# (`lazy-spec.asset-coordinator.md` "Your pen" + `lazy-spec.coordination-playbook.md` § 11) — each its LAST quoted
+# line, exactly. An expert-authored or operator-authored `[!question]` never carries either, so a ticked option
+# under one of THOSE blocks never satisfies `_find_ticked_question_block`'s attribution check below and never wakes
+# the ANSWER trigger. A level note's questions are signed by the catalog persona, so membership in this one set is
+# what lets one ladder serve both. The set is the one `note_ops` reads too, so the answer check and the tick
+# clearing recognise the same questions.
 _QUESTION_ATTRIBUTIONS = note_ops.QUESTION_SIGNATURES
 
 # ATX heading boundary: a line opening with one to six `#` and whitespace ends the section above it.
@@ -534,7 +544,7 @@ def _find_ticked_question_block(body: str, roots: Mapping[str, str] | None = Non
   return None
 
 
-def _compute_answer_fingerprint(block: str) -> str:
+def compute_answer_fingerprint(block: str) -> str:
   """
   Compute a content fingerprint for a ticked `[!question]` block.
 
@@ -1181,7 +1191,7 @@ def resolve_wake_trigger(repo_root: Path,
   # last time this worker dispatched on it (I1/I-D: retires the trigger so a destroyed removal
   # commit — the coordinator's own — can't resurrect an infinite re-dispatch loop)
   if (ticked_block := _find_ticked_question_block(body, note_ops.product_roots(repo_root))) is not None:
-    if frontmatter.get(AnsweredQuestionKey.FINGERPRINT) != _compute_answer_fingerprint(ticked_block):
+    if frontmatter.get(AnsweredQuestionKey.FINGERPRINT) != compute_answer_fingerprint(ticked_block):
       return CoordinatorTrigger.ANSWER
 
   # a launch-checkbox job finishing wakes the coordinator whoever authored the commit that
@@ -1253,7 +1263,7 @@ def _resolve_group_trigger(repo_root: Path,
   # a ticked question re-fires only when its content differs from the fingerprint stamped the
   # last time this worker dispatched on it
   if (ticked_block := _find_ticked_question_block(body, note_ops.product_roots(repo_root))) is not None:
-    if frontmatter.get(AnsweredQuestionKey.FINGERPRINT) != _compute_answer_fingerprint(ticked_block):
+    if frontmatter.get(AnsweredQuestionKey.FINGERPRINT) != compute_answer_fingerprint(ticked_block):
       return CoordinatorTrigger.ANSWER, {}
 
   # a launch-checkbox job finishing wakes the coordinator whoever authored this tick's commit
@@ -1600,7 +1610,7 @@ def _resolve_level_trigger(repo_root: Path,
 
   # a ticked question re-fires only when its content differs from the stamped fingerprint
   if (ticked_block := _find_ticked_question_block(body, note_ops.product_roots(repo_root))) is not None:
-    if frontmatter.get(AnsweredQuestionKey.FINGERPRINT) != _compute_answer_fingerprint(ticked_block):
+    if frontmatter.get(AnsweredQuestionKey.FINGERPRINT) != compute_answer_fingerprint(ticked_block):
       return CoordinatorTrigger.ANSWER, {}
 
   # one pass over every named level document — every transition found is kept, not just the first
@@ -1784,10 +1794,9 @@ def _resolve_owner_note(repo_root: Path, changed: Path) -> Path:
   """
   Resolve the folder-note that owns one changed document, by where the document lies.
 
-  Three placements answer to three owners: a file directly in the spec content root belongs to
-  the catalog root's level note, a file directly in a registered product's `spec_path` belongs
-  to that product's level note, and everything else follows the Obsidian folder-note convention
-  of its own directory.
+  A file directly in the spec content root belongs to the catalog root's level note. A file directly in a registered
+  product's `spec_path` belongs to that product's level note, and so does the product's release plan,
+  `releases/plan.md`. Everything else follows the Obsidian folder-note convention of its own directory.
 
   Args:
     repo_root: The repository root the content root and the product records resolve under.
@@ -1810,8 +1819,25 @@ def _resolve_owner_note(repo_root: Path, changed: Path) -> Path:
     if level_note is not None and level_note.parent.resolve() == changed_dir:
       return level_note
 
+  # the release plan is the product's own text, though it lies in the releases folder
+  if _is_release_plan(changed):
+    return _resolve_owner_note(repo_root, changed_dir)
+
   # every other document is owned by its own folder's note
   return changed_dir / f"{changed_dir.name}.md"
+
+
+def _is_release_plan(changed: Path) -> bool:
+  """
+  Tell whether a changed path is a product's release plan.
+
+  Args:
+    changed: The changed file's path, existing or deleted.
+
+  Returns:
+    True for `plan.md` directly in a releases folder.
+  """
+  return changed.name == ReleasePlanKey.FILE and changed.parent.name == ReleaseKey.FOLDER
 
 
 def _has_snapshot_changed(cur_ready: dict, prev_ready: dict) -> bool:
@@ -1988,7 +2014,8 @@ def _dispatch_asset_approved(level_note: Path, asset_dir: Path, today: str | Non
 
   Args:
     level_note: The release owner's level note.
-    asset_dir: The asset folder whose approval, or whose cancellation, just crossed.
+    asset_dir: The asset folder whose approval or cancellation just crossed, or whose search for needed assets
+      landed.
     today: Optional ISO date forwarded into the level note's own `# History` line.
   """
   coordinator_dispatch(level_note, {}, today = today,
@@ -1997,11 +2024,12 @@ def _dispatch_asset_approved(level_note: Path, asset_dir: Path, today: str | Non
 
 def _dispatch_release_published(level_note: Path, _release_dir: Path, today: str | None) -> None:
   """
-  Dispatch the `RELEASE_PUBLISHED` job; a published release names no asset.
+  Dispatch the `RELEASE_PUBLISHED` job; the job names no asset.
 
   Args:
     level_note: The release owner's level note.
-    _release_dir: The published release's folder; unused, the job carries no token.
+    _release_dir: The folder of the published release, or of the asset no longer awaited; unused, the job carries no
+      token.
     today: Optional ISO date forwarded into the level note's own `# History` line.
   """
   coordinator_dispatch(level_note, {}, today = today, release_published = True)
@@ -2168,6 +2196,9 @@ def _wake_resolved_owner(repo_root: Path, owner_note: Path | None, asset_dir: Pa
   """
   Tell an already resolved release owner that an asset's approval, or cancellation, changed, best-effort.
 
+  A release owner with a level note also gets the search for what the asset needs queued ahead of its wake, and the
+  owners waiting for a cancelled asset are told as well. Without such an owner nothing happens.
+
   Args:
     repo_root: The repository root the incident key is relative to.
     owner_note: The release owner's level note, resolved before the asset's own record was written; None when
@@ -2178,8 +2209,125 @@ def _wake_resolved_owner(repo_root: Path, owner_note: Path | None, asset_dir: Pa
   # guard: no owner, or an owner without a level note, wakes nothing
   if owner_note is None:
     return
+
+  # the search for what the asset needs is queued first, so the owner already sees it running
+  _queue_requires_search(repo_root, asset_dir / f"{asset_dir.name}.md")
   _dispatch_owner_wake(repo_root, owner_note, asset_dir, trigger = CoordinatorTrigger.ASSET_APPROVED,
                        dispatch = _dispatch_asset_approved, today = today)
+
+  # a cancelled asset is awaited no more, so the products whose features needed it are told as well
+  _wake_waiting_owners(repo_root, [ asset_dir / f"{asset_dir.name}.md" ], today = today)
+
+
+def _queue_requires_search(repo_root: Path, note: Path) -> None:
+  """
+  Queue the search for the assets of other products a feature needs, best-effort.
+
+  Notes:
+    - A failure is reported as a warning to the core error ledger, one incident per note, and never raised.
+
+  Args:
+    repo_root: The repository root the product records resolve under.
+    note: The asset's status note.
+  """
+  incident = f"{_REQUIRES_INCIDENT_PREFIX}{_to_rel_path(repo_root, note)}"
+  try:
+    requires_dispatch.dispatch(repo_root, note)
+  # waiver: best-effort boundary — the approval has landed, so a search that cannot be queued is reported, not raised
+  except Exception as error:
+    error_report.report_marked_warning(repo_root, cause = PluginErrorCause.REQUIRES_DISPATCH_FAILED,
+                                       incident = incident, detail = f"{error}")
+    return
+
+  # a call that went through proves an earlier failure cleared
+  error_report.resolve_marked(repo_root, incident)
+
+
+def _wake_waiting_owners(repo_root: Path, notes: list[Path], *, today: str | None) -> None:
+  """
+  Wake the release owners whose features need assets that stopped being awaited, best-effort.
+
+  Notes:
+    - A failed lookup or wake is reported as a warning to the core error ledger and never raised.
+
+  Args:
+    repo_root: The repository root the product records resolve under.
+    notes: The status notes of assets just released, or whose approval or cancellation just changed; only the
+      released and the cancelled ones among them wake anyone.
+    today: Optional ISO date forwarded into the level notes' own `# History` lines.
+  """
+
+  # Domain(spec.lifecycle):
+  # # A release that waited is told the moment it no longer waits
+  # A product whose feature needs a feature of another product is told as soon as that feature is released or
+  # abandoned, so its next release can be offered at once. Each waiting product is told once per change, and a
+  # failure to tell one never stops the others and never undoes the change.
+
+  # an asset still in play goes on being awaited
+  settled = [ note for note in notes if note.is_file() and any(
+      flip_gate.is_true(flip_gate.parse_frontmatter(spec_paths.read_text(note))[0], gate)
+      for gate in ( Gate.RELEASED, Gate.SPEC_CANCELLED )) ]
+
+  # guard: nobody is told about assets that are all still in play
+  if not settled:
+    return
+
+  # who waits; a lookup that fails is one incident per asset, closed by the next lookup that goes through
+  incident = f"{_WAITING_INCIDENT_PREFIX}{_to_rel_path(repo_root, settled[0])}"
+  try:
+    registry = resolve_product.read_runtime_products(repo_root)
+    owners = [ _resolve_product_note_path(repo_root, registry[key])
+               for key in release_delta.find_all_waiting_owners(repo_root, settled, products = registry) ]
+  # waiver: best-effort boundary — the change has landed, so a failed lookup is reported, not raised
+  except Exception as error:
+    error_report.report_marked_warning(repo_root, cause = PluginErrorCause.RELEASE_OWNER_WAKE_FAILED,
+                                       incident = incident, detail = f"{error}")
+    return
+  error_report.resolve_marked(repo_root, incident)
+
+  # one wake per waiting product, each with its own incident
+  for owner_note in owners:
+    if owner_note is not None and owner_note.is_file():
+      _dispatch_owner_wake(repo_root, owner_note, settled[0].parent, trigger = CoordinatorTrigger.RELEASE_PUBLISHED,
+                           dispatch = _dispatch_release_published, today = today)
+
+
+def wake_waiting_owners(repo_root: Path, released: list[Path], *, today: str | None) -> None:
+  """
+  Wake the release owners whose features need assets that were just released.
+
+  Notes:
+    - The caller invokes this only after its own commit has landed, never before.
+    - Each wake is best-effort: a failure is reported to the error ledger and never raised.
+
+  Args:
+    repo_root: The repository root the product records resolve under.
+    released: The status notes of the released assets.
+    today: Optional ISO date forwarded into the level notes' own `# History` lines.
+  """
+  _wake_waiting_owners(repo_root, released, today = today)
+
+
+def wake_asset_owner(repo_root: Path, asset_dir: Path, *, today: str | None) -> None:
+  """
+  Wake the release owner of an asset, so it judges its next release again.
+
+  Notes:
+    - A failed dispatch does not propagate; it is reported as a warning to the core error ledger.
+
+  Args:
+    repo_root: The repository root the product records resolve under.
+    asset_dir: The asset folder.
+    today: Optional ISO date forwarded into the level note's own `# History` line.
+
+  Raises:
+    ValueError: If the merged settings cannot be read.
+    VaultRootError: If the spec content root cannot be resolved.
+  """
+  _key, owner_note = _resolve_release_hops(repo_root, asset_dir)
+  if owner_note is not None:
+    _dispatch_owner_wake(repo_root, owner_note, asset_dir, trigger = CoordinatorTrigger.ASSET_APPROVED,
+                         dispatch = _dispatch_asset_approved, today = today)
 
 
 def _read_accepted_verdicts(repo_root: Path,
@@ -2922,7 +3070,7 @@ def _has_group_wake(frontmatter: dict,
   # a ticked coordinator question counts only when its answer differs from the recorded fingerprint,
   # so an answer the coordinator already consumed never wakes it again
   if (ticked_block := _find_ticked_question_block(body, roots)) is not None:
-    if frontmatter.get(AnsweredQuestionKey.FINGERPRINT) != _compute_answer_fingerprint(ticked_block):
+    if frontmatter.get(AnsweredQuestionKey.FINGERPRINT) != compute_answer_fingerprint(ticked_block):
       return True
 
   # a tracked member whose `review_result` moved since this worker last recorded it is a wake
@@ -2975,7 +3123,7 @@ def coordinator_dispatch(asset_note: Path,  # pylint: disable=too-many-branches
   Detect operator activity on one coordinated folder-note and dispatch its expert when it wakes.
 
   The note's own `spec_role` picks the persona: an asset's status note dispatches
-  `spec.coordinator`, a product's or the catalog root's level note dispatches
+  `spec.asset-coordinator`, a product's or the catalog root's level note dispatches
   `spec.catalog-coordinator` on the level ladder instead. Everything around the dispatch — the
   one-active-job guard, the dispatch cursor, the marker sidecar, the commit identity — is keyed
   by note path and behaves identically for both.
@@ -3931,7 +4079,7 @@ def coordinator_dispatch(asset_note: Path,  # pylint: disable=too-many-branches
   )
   if answered_block is not None:
     fm_text = note_ops.set_fm_scalar(
-        fm_text, AnsweredQuestionKey.FINGERPRINT, _compute_answer_fingerprint(answered_block),
+        fm_text, AnsweredQuestionKey.FINGERPRINT, compute_answer_fingerprint(answered_block),
     )
 
   # stamp the sibling's transitioned review_result so an unchanged re-tick never re-fires
@@ -4243,7 +4391,7 @@ def _dispatch_single_path(changed: Path, item: dict, today: str | None) -> dict:
   """
   Run the single-file dispatch for one changed path — a document or a folder-note.
 
-  A document basename resolves to the folder-note that owns it, by where the document lies;
+  A document basename, or a product's release plan, resolves to the folder-note that owns it, by where the file lies;
   every other match IS the folder-note the routine's own `any_of` member selected. The owner's
   own role then picks the ladder: an asset's status note runs the asset one, a product's or the
   catalog root's level note the level one, and a note carrying neither is nobody's object. A path
@@ -4267,7 +4415,7 @@ def _dispatch_single_path(changed: Path, item: dict, today: str | None) -> dict:
   # every other match IS the folder-note the routine's own `any_of` member selected
   repo_root = flip_gate.repo_root(changed.parent)
   is_document = spec_doc_types.is_ladder_document(changed) or changed.name in LevelDoc.BASENAMES
-  owner = _resolve_owner_note(repo_root, changed) if is_document else changed
+  owner = _resolve_owner_note(repo_root, changed) if is_document or _is_release_plan(changed) else changed
 
   # guard: no folder-note owns this path (a bare folder, or a race with a deletion) — nothing
   # this worker tracks a coordinator job against
@@ -4332,7 +4480,7 @@ def _run_tick(argv: list[str]) -> int:
   """
   Run one coordinator-dispatch tick for `main` and print its result as JSON.
 
-  Invoked by the `lazy-spec.coordinator-watch` git-watch routine as `coordinator-dispatch
+  Invoked by the `lazy-spec.asset-coordinator-watch` git-watch routine as `coordinator-dispatch
   <item-json>` — one call per tick under the routine's default `group: "all"`, per
   `routine_types.dispatch_git`'s `command:` sub-shape (`[*resolved_cmd, json.dumps(item)]`,
   spawned with `cwd = repo`). The item carries one of two shapes: a grouped

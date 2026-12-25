@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 
@@ -31,6 +32,8 @@ import runtime_state  # pylint: disable=import-error
 import rate_limit_flag  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 from runtime_daemon import check_working_tree  # pylint: disable=import-error
+# waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
+from frontmatter_parser import parse_frontmatter  # pylint: disable=import-error
 # waiver: bare-name sibling import (flat bin/), resolved at runtime via sys.path; not statically resolvable
 from constants import (  # pylint: disable=import-error
   HaltKey, HaltReason, IncidentActor, IncidentKey, IncidentKind, IncidentPhase, IncidentSeverity,
@@ -106,6 +109,22 @@ _LITERAL_MAGIC = ":(literal)"
 _QUOTE = '"'
 # The exit code of `git ls-files --error-unmatch` for a path git does not track; any other failure is fatal.
 _UNMATCHED_EXIT = 1
+# The status codes of a tracked file modified in the working tree with nothing staged for it.
+_MODIFIED_ENTRY = " M "
+# The suffix of the documents a review runs on.
+_DOCUMENT_SUFFIX = ".md"
+# The frontmatter key that puts a document under review, and the prefix every key of a review carries.
+_REVIEW_ACTIVE_KEY = "review_active"
+_REVIEW_KEY_PREFIX = "review_"
+# The line that opens and closes a document's frontmatter.
+_FRONTMATTER_FENCE = "---"
+# A line that opens a top-level frontmatter key; every other line continues the value above it.
+_TOP_KEY_RE = re.compile(r"^([^\s#:-][^:]*):")
+# The mark that opens a frontmatter comment.
+_COMMENT_MARK = "#"
+# A top-level heading, and the line that names the expert a section belongs to.
+_H1_RE = re.compile(r"^# +\S")
+_OWNER_TAG_RE = re.compile(r"^#expert/[^/\s]+/[^/\s]+$")
 
 
 def _mark_literal(paths: list[str]) -> list[str]:
@@ -584,16 +603,31 @@ def revert_files(repo: Path, paths: list[str]) -> None:
   # guard: nothing to revert — skip the subprocess call entirely
   if not paths:
     return
-  subprocess.run(
-    [ "git", "checkout", "HEAD", "--", *_mark_literal(paths) ],
-    cwd = str(repo), check = True, capture_output = True,
-  )
+  _restore_from_head(repo, paths)
 
   # spec § Emit points #7 — revert resolves the halt; resume after a revert overwrites with
   # `resumed` but either resolution alone yields a closed incident
   error_ledger.resolve(
     repo, f"halt:{repo.name}", resolution = IncidentResolution.REVERTED,
     kind = IncidentKind.DAEMON_HALT, actor = IncidentActor.DOCTOR, detail = f"reverted {len(paths)} path(s)",
+  )
+
+
+def _restore_from_head(repo: Path, paths: list[str]) -> None:
+  """
+  Put tracked paths back to their `HEAD` state, leaving every incident as it is.
+
+  Args:
+    repo: Absolute path to the repository root.
+    paths: Repository-relative paths to restore, taken literally and never as patterns; at least one.
+
+  Raises:
+    subprocess.CalledProcessError: If the underlying git command exits with a non-zero status.
+  """
+  # one command restores them all
+  subprocess.run(
+    [ "git", "checkout", "HEAD", "--", *_mark_literal(paths) ],
+    cwd = str(repo), check = True, capture_output = True,
   )
 
 
@@ -912,6 +946,175 @@ def delete_stray_result_copies(repo: Path, jdir: Path) -> list[str]:
     (repo / path).unlink()
   _delete_emptied_dirs(repo, removed)
   return removed
+
+
+def _split_document(text: str) -> tuple[list[str], list[str]]:
+  """
+  Split a document into its frontmatter lines and its body lines, blank lines left out.
+
+  Args:
+    text: The document text, whatever its line ending.
+
+  Returns:
+    The lines between the frontmatter fences and the lines after them, each as written but for its line feed; the
+    first list is empty when the document has no closed frontmatter.
+  """
+  # blank lines carry nothing a review step could be told by
+  lines = [ line for line in text.split("\n") if line.strip() ]
+  fences = [ index for index, line in enumerate(lines) if line.rstrip() == _FRONTMATTER_FENCE ][:2]
+
+  # guard: a document without a closed frontmatter is all body
+  if len(fences) < 2 or fences[0] != 0:
+    return [], lines
+  return lines[1:fences[1]], lines[fences[1] + 1:]
+
+
+def _drop_review_keys(frontmatter: list[str]) -> list[str]:
+  """
+  Leave the review's own keys out of a document's frontmatter.
+
+  Args:
+    frontmatter: The frontmatter lines, blank lines left out.
+
+  Returns:
+    The lines of every other key, continuation lines included, and every comment line of its own, in order.
+  """
+  # a continuation line shares the fate of the key it belongs to; a comment belongs to none
+  kept: list[str] = []
+  is_review = False
+  for line in frontmatter:
+    if match := _TOP_KEY_RE.match(line):
+      is_review = match.group(1).startswith(_REVIEW_KEY_PREFIX)
+    if not is_review or line.lstrip().startswith(_COMMENT_MARK):
+      kept.append(line)
+  return kept
+
+
+def _is_body_with_empty_sections(body: list[str], original: list[str]) -> bool:
+  """
+  Tell whether a body is the original with nothing but empty owned sections added to it.
+
+  Args:
+    body: The body lines to judge, blank lines left out.
+    original: The body lines it is compared against, blank lines left out.
+
+  Returns:
+    True when the bodies are equal, or differ only by added sections that hold a heading and an owner tag alone.
+  """
+  # the original's lines are met in order; a line that does not match may only open an added empty section
+  index = 0
+  met = 0
+  while index < len(body):
+    if met < len(original) and body[index] == original[met]:
+      index += 1
+      met += 1
+      continue
+    end = index + 2
+    is_owned = _H1_RE.match(body[index]) and end <= len(body) and _OWNER_TAG_RE.match(body[index + 1].rstrip())
+
+    # guard: anything but a heading and its owner tag, followed by the next section or the end, is content
+    if not is_owned or (end < len(body) and not _H1_RE.match(body[end])):
+      return False
+    index = end
+
+  # every line of the original must have been met
+  return met == len(original)
+
+
+def _is_review_leftover(repo: Path, path: str) -> bool:
+  """
+  Tell whether a modified document differs from `HEAD` only by what an interrupted review step writes.
+
+  Args:
+    repo: Absolute path to the repository root.
+    path: Repository-relative path of a tracked file modified in the working tree.
+
+  Returns:
+    True when the document is under review at `HEAD` and only its review keys changed or empty owned sections were
+    added; False otherwise, including for a file that is not a document or whose text cannot be read.
+
+  Raises:
+    subprocess.CalledProcessError: If git cannot give the `HEAD` version.
+  """
+  target = repo / path
+
+  # guard: only a regular document file is judged, never a link
+  if not path.endswith(_DOCUMENT_SUFFIX) or target.is_symlink() or not target.is_file():
+    return False
+
+  # the version the working copy is judged against
+  committed = subprocess.run(
+    [ "git", "show", f"HEAD:{path}" ], cwd = str(repo), capture_output = True, check = True,
+  ).stdout
+
+  # guard: a version that is not readable text is never judged a leftover
+  try:
+    # waiver: stdlib codec name, not a domain constant
+    before = committed.decode("utf-8")
+    # waiver: stdlib codec name, not a domain constant
+    after = target.read_bytes().decode("utf-8")
+  except (OSError, UnicodeDecodeError):
+    return False
+
+  # guard: a document that was not under review has no review step to leave anything behind
+  if parse_frontmatter(before).get(_REVIEW_ACTIVE_KEY) is not True:
+    return False
+
+  # the frontmatter and the body are judged apart
+  before_keys, before_body = _split_document(before)
+  after_keys, after_body = _split_document(after)
+
+  # guard: a change of blank lines alone is no trace of a review step
+  if before_keys == after_keys and before_body == after_body:
+    return False
+
+  # what is left once the review's own keys and the added empty sections are set aside must be the same
+  return (_drop_review_keys(before_keys) == _drop_review_keys(after_keys)
+          and _is_body_with_empty_sections(after_body, before_body))
+
+
+def revert_review_leftovers(repo: Path) -> list[str]:
+  """
+  Restore the review documents that an interrupted review step left half-written.
+
+  Guarantees:
+    - A file is restored only when it is a tracked, regular document modified in the working tree alone, is under
+      review at `HEAD`, and differs from `HEAD`, blank lines aside, only in its `review_` frontmatter keys and in
+      added owned sections that hold no content. Every other file is left untouched.
+
+  Args:
+    repo: Absolute path to the repository root.
+
+  Returns:
+    The restored repository-relative paths, sorted; empty when nothing matched.
+
+  Raises:
+    subprocess.CalledProcessError: If an invoked git command exits with a non-zero status.
+  """
+
+  # Contract:
+  # A file is restored only when it is a tracked, regular document modified in the working tree alone, is under
+  # review at `HEAD`, and differs from `HEAD`, blank lines aside, only in its `review_` frontmatter keys and in
+  # added owned sections that hold no content. Every other file is NEVER touched.
+
+  # Domain(runtime.incidents):
+  # # A half-written review step is the runtime's own litter
+  # A review step that is killed before it records its work can leave a document with nothing but changed review
+  # marks and an empty section of the expert that was to answer. Nothing of anyone's work is in such a change: the
+  # operator's edits reach the runtime's copy only as recorded commits, and an answer with content is never taken
+  # for litter. The change is therefore undone without asking, and the review goes on from its last recorded state.
+
+  # the listing names every dirty path exactly; only an unstaged modification of a tracked file is judged
+  listing = _read_status(repo, is_nul_separated = True)
+  modified = [
+    entry[_PORCELAIN_PREFIX_WIDTH:] for entry in listing.split("\0") if entry.startswith(_MODIFIED_ENTRY)
+  ]
+  leftovers = sorted(path for path in modified if _is_review_leftover(repo, path))
+
+  # the halt's incident stays open: other dirt may still hold the daemon, and lifting the halt is what closes it
+  if leftovers:
+    _restore_from_head(repo, leftovers)
+  return leftovers
 
 
 def clear_dead_job(jdir: Path) -> None:

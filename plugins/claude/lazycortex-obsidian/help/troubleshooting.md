@@ -1,7 +1,7 @@
 ---
 chapter_type: troubleshooting
-summary: Symptoms, likely causes, and fixes for lazycortex-obsidian — install, iconize, diagram render, plugin updates, tag pages, and vault manifest capture/deploy.
-last_regen: 2026-12-22
+summary: "Symptoms, likely causes, and fixes for lazycortex-obsidian — install, iconize, diagram render, plugin updates, tag pages, and vault manifest capture/deploy."
+last_regen: 2026-12-25
 diagram_spec:
   anchor: "Diagnostic flowchart"
   request: "Decision tree branching first on which skill aborted or misbehaved (install / iconize-install / iconize-config / iconize-sync / diagram-install / update-plugin / gen-tag-pages); each branch then splits on the specific symptom; each leaf names the troubleshooting entry that resolves it"
@@ -16,8 +16,8 @@ source_skills:
   - lazy-obsidian.audit
   - lazy-obsidian.capture
   - lazy-obsidian.deploy
-source_sha: 2dca0ca2831364f11500b80bdfbfec9ba205843f
-surface_sha: f19cfe49c6953c4f24acc2f46edbade2fae33a8a97e67a20b5827090a8235eca
+source_sha: d9416311f79fb35ac27c6a41e57afa2a54a9253d
+surface_sha: 1738c5e56b10bb3cc2174d861938d7c812b2b0bc667d154422a191a18011e54b
 ---
 # Troubleshooting
 
@@ -228,6 +228,16 @@ surface_sha: f19cfe49c6953c4f24acc2f46edbade2fae33a8a97e67a20b5827090a8235eca
 **Likely cause**: The plugin-install step for Dataview was refused (registry unreachable, release not fetchable with nothing cached, or `community-plugins.json` not a JSON array). A refused snippet row means `appearance.json` was left as it is rather than risk damaging it.
 
 **Fix**: Fix what the quoted reason names and re-run `/lazy-obsidian.install`, or run `/lazy-obsidian.update-plugin dataview` on its own once the network is available.
+
+---
+
+## A CSS snippet shows `failed` in the `/lazy-obsidian.install` report
+
+**Symptom**: The install report marks one or more snippet rows as `failed`. The install still goes on with the other snippets. A snippet whose file is missing from the vault also shows `deferred` for its `appearance.json` state, so its styling is not applied.
+
+**Likely cause**: The copy into `<repo-root>/.obsidian/snippets/<name>.css` did not land. Either the file system refused the write, or the copied file did not match the shipped one when it was checked afterwards.
+
+**Fix**: Check the permissions on `<repo-root>/.obsidian/snippets/` and the free disk space, then re-run `/lazy-obsidian.install`. Re-running is safe. When a snippet then shows `enabled`, reload Obsidian so that it takes effect.
 
 ---
 

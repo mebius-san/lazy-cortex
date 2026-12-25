@@ -656,7 +656,7 @@
     {
       "type": "table",
       "title": "Open incidents by group",
-      "description": "One row per group of not-yet-closed error-ledger incidents that share repo, kind, cause, source (the expert of a job, the routine of a routine, empty for a daemon halt), state and severity. The row colour shows the severity: info blue, warn yellow, error orange, crit red. Count is the number of incidents in the group; age is the time since the group's newest event. The 100 freshest groups are shown.",
+      "description": "One row per group of not-yet-closed error-ledger incidents that share repo, kind, cause, source (the expert of a job, the routine of a routine, empty for a daemon halt), state and severity. The colour of the Severity cell shows the level: info blue, warn yellow, error orange, crit red. Count is the number of incidents in the group; age is the time since the group's newest event. The 100 freshest groups are shown.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -775,8 +775,7 @@
                 "id": "custom.cellOptions",
                 "value": {
                   "type": "color-background",
-                  "mode": "basic",
-                  "applyToRow": true
+                  "mode": "basic"
                 }
               },
               {
@@ -786,19 +785,19 @@
                     "type": "value",
                     "options": {
                       "info": {
-                        "color": "blue",
+                        "color": "rgba(87, 148, 242, 0.14)",
                         "index": 0
                       },
                       "warn": {
-                        "color": "yellow",
+                        "color": "rgba(250, 222, 42, 0.14)",
                         "index": 1
                       },
                       "error": {
-                        "color": "orange",
+                        "color": "rgba(255, 152, 48, 0.16)",
                         "index": 2
                       },
                       "crit": {
-                        "color": "red",
+                        "color": "rgba(245, 54, 54, 0.22)",
                         "index": 3
                       }
                     }

@@ -51,6 +51,9 @@ import doc_class as _doc_class  # noqa: E402  # pylint: disable=import-error,wro
 import finalize as _finalize  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
+import git_ops as _git_ops  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
 import frontmatter as _fm  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
@@ -88,6 +91,10 @@ from keys import (  # noqa: E402
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
 from review_lockit import Lockit  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
+# pylint: disable-next=import-error,wrong-import-position
+from review_termination_hold import TerminationHold, WorkerTerminated  # noqa: E402
 
 
 # The triggers a mechanical move may settle.
@@ -626,6 +633,28 @@ class _Move:
 
     Returns:
       The record of the move made, or of the handover.
+
+    Raises:
+      WorkerTerminated: When the runtime asked the worker to stop; the document is committed or untouched by then,
+        unless settling it failed, which stderr names.
+    """
+    # a stop asked for in the middle of the move leaves the document committed or untouched, then ends the worker
+    try:
+      return self._run_or_hand_over(case, signer)
+    except WorkerTerminated:
+      self._settle_interrupted()
+      raise
+
+  def _run_or_hand_over(self, case: ContinuationKind, signer: str | None) -> dict:
+    """
+    Make one move, or undo it and hand the turn over when it fails.
+
+    Args:
+      case: The move to make.
+      signer: The writer a `writer-answer` move asks again.
+
+    Returns:
+      The record of the move made, or of the handover.
     """
     # the move either completes or goes back and leaves the turn to the coordinator
     try:
@@ -694,6 +723,33 @@ class _Move:
       return _continuation.build_model_record(reason)
     return _continuation.build_model_record(reason, is_handed_over = True)
 
+  def _settle_interrupted(self) -> None:
+    """
+    Leave no uncommitted text of a move the runtime stopped half way.
+
+    Notes:
+      - A failure is traced on stderr and never raised, so the stop itself still ends the worker.
+    """
+    # the clean-up runs whole, whatever other stop arrives meanwhile
+    with TerminationHold.hold():
+      try:
+        # guard: the move's commit landed, or nothing was written yet
+        if not _git_ops.read_status(self._repo, [ self._doc ]):
+          return
+
+        # nobody is queued, so the text goes back to what the operator left
+        if self._kept is None:
+          _atomic_io.write_text_atomic(self._doc, self._original)
+          return
+
+        # a writer stands in the queue, so the text naming it is committed for the coordinator to go on from; the
+        # icon repaint is skipped, because the grace the runtime gives is short
+        _atomic_io.write_text_atomic(self._doc, self._kept)
+        _commit_doc.commit_doc(self._repo, self._doc, _Subject.HANDOVER, is_repainted = False)
+      # waiver: whatever stops the clean-up, the worker still has to end on the stop it was asked for
+      except Exception as error:  # pylint: disable=broad-exception-caught
+        sys.stderr.write(f"coordinator-dispatch: {self._doc}: stop not settled: {type(error).__name__}: {error}\n")
+
   def _read(self) -> tuple[str, dict]:
     """
     Read the document and its review keys.
@@ -732,16 +788,19 @@ class _Move:
 
     Raises:
       _MoveRefusedError: When the dispatch is refused, fails, or answers with a warning.
+      WorkerTerminated: When the runtime asked the worker to stop meanwhile; the writer is queued by then.
     """
-    # a dispatch that does not go through cleanly is the coordinator's to judge
-    try:
-      answer = _writer_dispatch.dispatch_writer(self._repo, self._doc, expert, section_id = section_id)
-    except (DispatchRefusalError, DispatchQueueError, RuntimeError, OSError) as error:
-      sys.stderr.write(f"coordinator-dispatch: {self._doc}: dispatch of {expert} refused: {error}\n")
-      raise _MoveRefusedError(HandoverKind.DISPATCH_REFUSED) from error
+    # a stop asked for while the writer is queued waits until the text naming that writer is remembered
+    with TerminationHold.hold():
+      # a dispatch that does not go through cleanly is the coordinator's to judge
+      try:
+        answer = _writer_dispatch.dispatch_writer(self._repo, self._doc, expert, section_id = section_id)
+      except (DispatchRefusalError, DispatchQueueError, RuntimeError, OSError) as error:
+        sys.stderr.write(f"coordinator-dispatch: {self._doc}: dispatch of {expert} refused: {error}\n")
+        raise _MoveRefusedError(HandoverKind.DISPATCH_REFUSED) from error
 
-    # the text that names the queued writer is what a later failure commits
-    self._kept = _atomic_io.read_text(self._doc)
+      # the text that names the queued writer is what a later failure commits
+      self._kept = _atomic_io.read_text(self._doc)
 
     # guard: a warning of the dispatch is reported by the coordinator, never passed over
     if answer.get(JobKey.WARNINGS):
@@ -1080,11 +1139,13 @@ def settle_wake(repo: Path, note: Path, trigger: str, settings: dict) -> dict:
   Make the move a coordinator wake calls for without the coordinator, when the move is mechanical.
 
   Guarantees:
-    - Never raises; a failure of any kind is answered with a record that leaves the turn to the coordinator.
+    - No failure is raised; a failure of any kind is answered with a record that leaves the turn to the coordinator.
+    - A stop the runtime asked for is the one thing that leaves the call as an exception; the document is then
+      committed or as it was before the call, unless settling it failed, which stderr names.
     - A record whose `path` is `mechanical` means the move was made and committed.
     - Any other record means the coordinator takes the turn; `handed_over` is set only when the document was
       committed for it, and otherwise the document is untouched unless putting the operator's text back failed.
-    - Every call appends one line to the continuation journal.
+    - Every call that returns appends one line to the continuation journal.
 
   Notes:
     - Commits the document and queues expert jobs when a move is made, and journals every decision.
@@ -1101,18 +1162,23 @@ def settle_wake(repo: Path, note: Path, trigger: str, settings: dict) -> dict:
   Returns:
     A record with `path` set to `mechanical`, `case` the move made and `sha` its commit; or `path` set to `model`,
     `reason` why the wake is the coordinator's and `handed_over` whether a move was committed for it to go on from.
+
+  Raises:
+    WorkerTerminated: When the runtime asked the worker to stop.
   """
 
   # Contract:
-  # This function NEVER raises; whatever goes wrong while judging or making the move is answered with a record that
-  # leaves the turn to the coordinator.
+  # This function NEVER raises a failure; whatever goes wrong while judging or making the move is answered with a
+  # record that leaves the turn to the coordinator. Only a stop the runtime asked for leaves it as an exception,
+  # `WorkerTerminated`, and the document MUST then be committed or as it was before the call, unless settling it
+  # failed; a failed settling is named on stderr and never replaces the stop.
   # A record whose `path` is `mechanical` means the move was made and committed.
   # Any other record means the coordinator must take the turn; the record says `handed_over` only when the document
   # was committed for it, and otherwise the document is untouched unless putting the operator's text back failed.
 
   # Contract:
-  # Every call appends exactly one line to the continuation journal, whatever the outcome; a journal that cannot be
-  # written never changes the answer.
+  # Every call that returns appends exactly one line to the continuation journal, whatever the outcome; a journal
+  # that cannot be written never changes the answer.
 
   # whatever fails while judging leaves the document untouched and the turn to the coordinator
   incident = _error_report.build_incident(PluginErrorIncident.OPERATOR_MOVE, repo, note)
@@ -1134,7 +1200,8 @@ def settle_wake(repo: Path, note: Path, trigger: str, settings: dict) -> dict:
   # # Every settling decision is journaled
   # Each wake offered for a mechanical move leaves one journal line, whether the move was made or the turn went to
   # the coordinator, and a handover names its reason. A turn that did not reach the coordinator can therefore always
-  # be explained afterwards.
+  # be explained afterwards. A wake the runtime cut short was not decided and leaves no line; it is offered again on
+  # the next pass and journaled then.
 
   # one journal line per decision
   _continuation.write_journal(repo, {

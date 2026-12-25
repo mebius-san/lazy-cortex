@@ -4,7 +4,7 @@ description: "Use when the user has a raw idea, complaint, or ask they want writ
 ---
 # Create Request
 
-Capture a raw user idea into the vault-wide `requests/` inbox. The output is a body-only markdown file at `<vault-root>/requests/<slug>.md` — no frontmatter. The `lazy-spec.request-open` routine adds frontmatter on the next md-scan tick (per the new contract in `${CLAUDE_PLUGIN_ROOT}/references/lazy-spec.request-protocol.md` → "Lifecycle invariants" — the request-handling subsystem is the sole writer of frontmatter).
+Capture a raw user idea into the vault-wide `requests/` inbox. The output is a body-only markdown file at `<vault-root>/requests/<slug>.md` — no frontmatter. When the operator hands over files with the idea (pictures, PDFs, tables), the output is the folder `<vault-root>/requests/<slug>/`: the same body-only file as `<slug>.md` inside it, the files beside it. The `lazy-spec.request-open` routine adds frontmatter on the next md-scan tick (per the new contract in `${CLAUDE_PLUGIN_ROOT}/references/lazy-spec.request-protocol.md` → "Lifecycle invariants" — the request-handling subsystem is the sole writer of frontmatter).
 
 This skill is the human-facing intake helper. It wraps a 3–5 question wizard around the raw input so the saved body is clearer than the user's first phrasing. The agent then takes over (classify, find candidates, route via either clear-path action or ambiguous-path review cycle).
 
@@ -26,6 +26,7 @@ The user provides:
 
 - **Raw idea text** — one or more sentences describing what they want. May be vague.
 - **Optional title hint** — short label they want as the H1.
+- **Optional files** — paths of files the request comes with. Their presence picks the folder form; without them the request is a single file. Never ask for files that were not offered.
 
 ## Process
 
@@ -53,13 +54,13 @@ Generate a kebab-case slug from the raw idea (3–6 words, lowercase, hyphen-sep
 ```
 Context (print before asking):
 - Where: /lazy-spec.create-request · Step 1 — Resolve slug; target <vault-root>/requests/<slug>.md
-- Found: raw idea "<first line>"; generated slug <slug>; <no file of that name yet | <slug>.md exists, a numeric suffix will be appended>
+- Found: raw idea "<first line>"; generated slug <slug>; <no request of that name yet | <slug>.md or <slug>/ exists, a numeric suffix will be appended>
 - Why asking: the slug is the file's permanent identity and the wording is the operator's
 - Answers: `<slug>` — used as generated; `<shorter>` / `<longer>` — that variant becomes the filename; `let me type one` — free text via `Other`. Fixed at write, never re-asked
 AskUserQuestion: header "Slug", question "Which filename should the request '<first line>' take under requests/?", options: the generated slug, a shorter variant, a longer variant, `let me type one` (Other), each with a description.
 ```
 
-If the confirmed slug already exists at `<vault-root>/requests/<slug>.md`, append `-2`, `-3`, … until unique. Slug is the file's identity.
+The name is taken when `<vault-root>/requests/` holds the file `<slug>.md` or the folder `<slug>/`; `archive` and `requests` are reserved and always taken. When the confirmed slug is taken, append `-2`, `-3`, … until unique. Slug is the file's identity until the request is applied: the move to `requests/archive/` may rename it.
 
 ### 2. Wizard refinement (3–5 questions)
 
@@ -76,7 +77,9 @@ Each answer is appended to the body as a short prose paragraph. Keep it tight �
 
 ### 3. Write the body-only file
 
-Write `<vault-root>/requests/<slug>.md` with the following body shape (NO frontmatter — the agent owns frontmatter):
+**With files**: `Bash(mkdir -p <vault-root>/requests/<slug>)`, then copy each file into it under its own name with one `Bash(cp <file> <vault-root>/requests/<slug>/)` per file, and write the request as `<vault-root>/requests/<slug>/<slug>.md`. Two files of one name, or a file named `<slug>.md`, get a `-2` suffix before the extension. The originals stay where they were. **Without files**: write `<vault-root>/requests/<slug>.md`. Write the note last, so the request is opened with its attachments already in place.
+
+The note takes the following body shape (NO frontmatter — the agent owns frontmatter):
 
 ```markdown
 # <title>
@@ -97,9 +100,9 @@ If the user gave structured content (e.g. pasted a complete design doc, a `super
 
 ## Key Rules
 
-- **Body-only output.** This skill writes NO frontmatter. The request-handling subsystem (`lazy-spec.request-open` routine at open; `lazy-spec.request-apply` at apply) is the sole writer of `spec_role`, `request_status`, `request_class`, and the `request/<value>` mirror tag. (`spec.coordinator` runs during the review loop but writes only the body of its routing section, never frontmatter.) Adding frontmatter here would create a write-conflict.
+- **Body-only output.** This skill writes NO frontmatter. The request-handling subsystem (`lazy-spec.request-open` routine at open; `lazy-spec.request-apply` at apply) is the sole writer of `spec_role`, `request_status`, `request_class`, and the `request/<value>` mirror tag. (`spec.asset-coordinator` runs during the review loop but writes only the body of its routing section, never frontmatter.) Adding frontmatter here would create a write-conflict.
 - **Vault-wide inbox.** Files live at `<vault-root>/requests/`, NOT per-product `<spec_path>/requests/`. A request may target multiple products and per-product placement would require duplication.
 - **One `AskUserQuestion` per decision.** Slug confirmation and each wizard question are separate calls.
 - **Preserve structure.** When the user pastes structured content (plan / design / bug report), keep it intact — the agent's whole-doc detection benefits from it.
-- **Never classify.** This skill never sets `request_class`. The `lazy-spec.request-classify` primitive runs during the review loop (consumed in memory by `spec.coordinator`); the apply gate writes the field to frontmatter post-finalize, derived from the routing section the coordinator settled.
+- **Never classify.** This skill never sets `request_class`. The `lazy-spec.request-classify` primitive runs during the review loop (consumed in memory by `spec.asset-coordinator`); the apply gate writes the field to frontmatter post-finalize, derived from the routing section the coordinator settled.
 - **Never call `lazy-review.start`.** That is the agent's choice during the ambiguous path. This skill just writes the file and exits.

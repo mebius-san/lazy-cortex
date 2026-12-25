@@ -1,7 +1,7 @@
 ---
 chapter_type: block
 summary: "Eleven aspect files (eight domain, three cross-cutting) that layer knowledge and rigor onto experts, assigned per role through lazy.settings.json."
-last_regen: 2026-12-22
+last_regen: 2026-12-25
 diagram_spec:
   - anchor: "Domain aspects feed the composition entry"
     request: "Flow diagram: the eight domain aspect files — claude-plugin-aspect, game-dev-aspect, dotfiles-aspect, obsidian-plugin-aspect, data-pipeline-aspect, software-product-aspect, sci-fi-aspect, fantasy-aspect — each feed into a single lazy.settings.json[experts] composition entry node. The six technical domain aspects carry the edge label 'technical class'; the two genre aspects sci-fi-aspect and fantasy-aspect carry the edge label 'fiction class'. No other nodes."
@@ -24,8 +24,8 @@ source_skills:
   - lazy-experts.terms-aspect
   - lazy-experts.structure-aspect
   - lazy-experts.install
-source_sha: 5d9902bb28f58d2489e0d914adbe1f19c2c59447
-surface_sha: bc1c64535ad1915627f33c336d59c493bfdefc5d0d9fff4982d76f60bb98367f
+source_sha: 0007c75cde8be241660986ccf7a59f312283c7fd
+surface_sha: d2bd617f93fa958a13dc7a181a348910e1dc785afa06ecb646f55e368d639851
 ---
 # Domain aspects and the cross-cutting aspects
 

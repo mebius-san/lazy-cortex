@@ -214,6 +214,7 @@ class Outcome:
     READY_FOR_APPLY_SKIP: A no-op on a post-finalize file.
     TERMINAL_STATE_SKIP: A no-op on a terminal-status file.
     UNKNOWN_STATE_SKIP: A no-op on an unrecognised-status file.
+    NOT_A_REQUEST: A no-op on a file that is no request.
   """
 
   # A naked file brought to the canonical opt-in shape.
@@ -228,6 +229,8 @@ class Outcome:
   TERMINAL_STATE_SKIP = "terminal-state-skip"
   # A no-op on an unrecognised-status file.
   UNKNOWN_STATE_SKIP = "unknown-state-skip"
+  # A no-op on a file that is no request.
+  NOT_A_REQUEST = "not-a-request"
 
 
 # ----------------------------------------------------------------------------------------
@@ -1158,10 +1161,10 @@ class JobMarker:
 
   The names cover each marker's sub-fields and the wake token one carries. They name fields of
   `.runtime/lazy-specs.jobs.json`, not frontmatter: the markers are runtime state the spec system owns,
-  invisible in the folder-note and unreachable by a hand-edit (`spec_job_markers.py`). Each of the two
-  job fields carries a dict — `{trigger, expert, job_id}` for the coordinator's own one-job-per-asset
-  slot, `{checkbox, expert, job_id}` for the asset's launch-checkbox job slot — kept in separate fields
-  so a coordinator job never collides with a ladder job.
+  invisible in the folder-note and unreachable by a hand-edit (`spec_job_markers.py`). The coordinator and
+  launch-checkbox job fields each carry a dict — `{trigger, expert, job_id}` for the coordinator's own
+  one-job-per-asset slot, `{checkbox, expert, job_id}` for the asset's launch-checkbox job slot — kept in separate
+  fields so a coordinator job never collides with a ladder job.
 
   Attributes:
     COORDINATOR_JOB: The coordinator job currently in flight on the asset.
@@ -1178,13 +1181,15 @@ class JobMarker:
     TRIGGER: The wake-trigger-token field in the coordinator-job dict — the `CHECKBOX` analogue,
       naming what woke the coordinator (operator edit, command, question answer, routing)
       instead of which checkbox was ticked.
-    EXPERT: The expert-name field in both job dicts.
-    JOB_ID: The job-id field in both job dicts.
+    EXPERT: The expert-name field in the job dicts.
+    JOB_ID: The job-id field in the job dicts.
     KIND_COORDINATOR: The `mark-job` CLI token selecting `COORDINATOR_JOB`.
     KIND_ACTIVE: The `mark-job` CLI token selecting `ACTIVE_JOB`.
     KIND_WAKE: The `mark-job` CLI token selecting `PENDING_WAKE`.
     COHERENCE_JOBS: The coherence checks tracked for the note's documents: at most one unlanded check per document,
       plus any landed check still owing its History line.
+    REQUIRES_JOB: The search for the assets of other products a feature needs, `{doc, expert, job_id}`, in flight on
+      the feature.
     DOC: The checked-document field of one coherence-job member.
     DROPPED: The optional field of one coherence-job member counting the neighbours dropped over the text budget.
     HISTORY: The optional field of one coherence-job member holding the History line a landed check still owes
@@ -1218,9 +1223,9 @@ class JobMarker:
   # The wake-trigger-token field in the coordinator-job dict — the `CHECKBOX` analogue, naming what woke the
   # coordinator (operator edit, command, question answer, routing) instead of which checkbox was ticked.
   TRIGGER = "trigger"
-  # The expert-name field in both job dicts.
+  # The expert-name field in every job dict.
   EXPERT = "expert"
-  # The job-id field in both job dicts.
+  # The job-id field in every job dict.
   JOB_ID = "job_id"
   # The `mark-job` CLI token selecting `COORDINATOR_JOB`.
   KIND_COORDINATOR = "coordinator"
@@ -1231,6 +1236,8 @@ class JobMarker:
   # The coherence checks tracked for the note's documents: at most one unlanded check per document, plus any landed
   # check still owing its History line.
   COHERENCE_JOBS = "coherence_jobs"
+  # The search for the assets of other products a feature needs, in flight on the feature.
+  REQUIRES_JOB = "requires_job"
   # The checked-document field of one coherence-job member.
   DOC = "doc"
   # The optional field of one coherence-job member counting the neighbours dropped over the text budget.
@@ -1273,6 +1280,10 @@ class PluginErrorCause:
       after the commit that created or attributed it had already landed.
     COHERENCE_APPLY_FAILED: A finished coherence check's result could not be applied; its conflicts were not hung
       and the asset went on.
+    REQUIRES_DISPATCH_FAILED: The search for the assets a feature needs could not be queued after its approval
+      landed.
+    REQUIRES_APPLY_FAILED: A finished search for the assets a feature needs gave no usable result; the feature's list
+      was left as it was.
     UNCANCEL_STAMP_DROP_FAILED: The cancellation's stamp could not be dropped from an un-cancelled asset's last job
       after the un-cancel landed.
     UNCANCEL_WAKE_FAILED: A best-effort wake of an un-cancelled asset's own coordinator raised after the un-cancel
@@ -1309,6 +1320,10 @@ class PluginErrorCause:
   ASSET_MATERIALIZED_WAKE_FAILED = "asset-materialized-wake-failed"
   # A finished coherence check's result could not be applied; its conflicts were not hung and the asset went on.
   COHERENCE_APPLY_FAILED = "coherence-apply-failed"
+  # The search for the assets a feature needs could not be queued after its approval landed.
+  REQUIRES_DISPATCH_FAILED = "requires-dispatch-failed"
+  # A finished search for the assets a feature needs gave no usable result; the feature's list was left as it was.
+  REQUIRES_APPLY_FAILED = "requires-apply-failed"
   # The cancellation's stamp could not be dropped from an un-cancelled asset's last job after the un-cancel landed.
   UNCANCEL_STAMP_DROP_FAILED = "uncancel-stamp-drop-failed"
   # A best-effort wake of an un-cancelled asset's own coordinator raised after the un-cancel had already landed.
@@ -1328,7 +1343,7 @@ class CoordinatorTrigger:
     OPERATOR_EDIT: A non-`@bot.`-authored commit that changed the asset note, or — on a grouped
       tick — a sibling doc not carrying `review_active: true` (a review-active sibling's own
       edits are the review loop's business, not a wake signal, until `DOC_TRANSITION` covers its
-      review ending; operator decision 2026-08-15), as reported by the `lazy-spec.coordinator-watch`
+      review ending; operator decision 2026-08-15), as reported by the `lazy-spec.asset-coordinator-watch`
       git-watch routine's own item (no dirty-tree signal exists — the daemon runs in its own
       checkout, see `coordinator_dispatch.py`'s module docstring).
     COMMAND: A non-empty `# Coordinator commands` section.
@@ -1348,15 +1363,15 @@ class CoordinatorTrigger:
       it never fires this trigger without any author check needed (`lazy-spec.coordination-playbook.md`
       § 1 trigger 1's own scope only ever covered the status folder-note itself).
     ASSET_APPROVED: An asset's start document reached `approved` (or was re-approved, or the
-      asset was cancelled), dispatched one hop upward onto the level note of the product that
-      owns releases, so it can rehang `Start release` and rewrite its brief. Carries
+      asset was cancelled, or a search for the assets it needs landed), dispatched one hop upward onto the level note
+      of the product that owns releases, so it can rehang `Start release` and rewrite its brief. Carries
       `payload["asset"]` naming the asset's token relative to the root of the product that owns
       releases, not to the asset's own product. Synthetic, never derived from `item`; it creates
       and launches nothing.
     RELEASE_START: A release's own coordinator is woken one hop downward after `Start release`, and again when the
       product's `architecture.md` turns approved while a release is open. Synthetic, never derived from `item`.
-    RELEASE_PUBLISHED: A release was published; raised on the release owner's level note. Synthetic, never
-      derived from `item`.
+    RELEASE_PUBLISHED: A release was published, or an asset a feature needs was released or cancelled; raised on the
+      level note of the release owner concerned. Synthetic, never derived from `item`.
     DOC_LANDED: A level document entered review while the level note still hangs its `Write` row, regardless of
       the commit's author.
     RELEASE_MEMBER: A release painted the asset `in-release`, `awaiting-release` or done; raised on the asset's
@@ -1377,9 +1392,9 @@ class CoordinatorTrigger:
 
   # A non-`@bot.`-authored commit that changed the asset note, or — on a grouped tick — a sibling doc not carrying
   # `review_active: true` (a review-active sibling's own edits are the review loop's business, not a wake signal,
-  # until `DOC_TRANSITION` covers its review ending; operator decision 2026-08-15), as reported by the `lazy-
-  # spec.coordinator-watch` git-watch routine's own item (no dirty-tree signal exists — the daemon runs in its own
-  # checkout, see `coordinator_dispatch.py`'s module docstring).
+  # until `DOC_TRANSITION` covers its review ending; operator decision 2026-08-15), as reported by the
+  # `lazy-spec.asset-coordinator-watch` git-watch routine's own item (no dirty-tree signal exists — the daemon runs
+  # in its own checkout, see `coordinator_dispatch.py`'s module docstring).
   OPERATOR_EDIT = "operator-edit"
   # A non-empty `# Coordinator commands` section.
   COMMAND = "command"
@@ -1402,14 +1417,16 @@ class CoordinatorTrigger:
   # An asset's start document reached `approved` (or was re-approved, or the asset was cancelled), dispatched one hop
   # upward onto the level note of the product that owns releases, so it can rehang `Start release` and rewrite its
   # brief. Carries `payload["asset"]` naming the asset's token relative to the root of the product that owns
-  # releases, not to the asset's own product. Synthetic, never derived from `item`; it creates and launches nothing.
+  # releases, not to the asset's own product. Raised again once the search for what the asset needs has landed.
+  # Synthetic, never derived from `item`; it creates and launches nothing.
   ASSET_APPROVED = "asset-approved"
   # A release's own coordinator is woken one hop downward after `Start release`, and again when the product's
   # `architecture.md` turns approved while a release is open. Synthetic, never derived from `item`.
   RELEASE_START = "release-start"
   # A release of the product that owns releases was published, dispatched one hop upward onto that product's level
   # note after the publish commit, so it can recompute the delta, hang or take down `Start release` and rewrite its
-  # brief. Synthetic, never derived from `item`; it creates and launches nothing.
+  # brief. Also raised on the level note of another product once an asset its features need was released or
+  # cancelled. Synthetic, never derived from `item`; it creates and launches nothing.
   RELEASE_PUBLISHED = "release-published"
   # A level document entered review while the level note still hangs its `Write` row — a document put into review
   # from outside the level's own ladder. Wakes the level note whoever authored the commit; the coordinator takes
@@ -1477,7 +1494,7 @@ class CoordinatorPlaybook:
 class AnsweredQuestionKey:
   """
   Frontmatter key recording the content fingerprint of the last `[!question]` answer the
-  `lazy-spec.coordinator-watch` worker has already dispatched on.
+  `lazy-spec.asset-coordinator-watch` worker has already dispatched on.
 
   Worker-internal bookkeeping, not part of the coordinator persona's own writable schema — only
   `coordinator_dispatch.py`'s own direct write path ever sets it, so the persona can't clear or
@@ -1748,6 +1765,120 @@ class ReleaseKey:
   ARCHIVE = "archive"
   # Width of a release folder's zero-padded sequence number.
   SLUG_WIDTH = 5
+
+
+# ----------------------------------------------------------------------------------------
+class ReleasePlanText:
+  """
+  The lockit keys of the list of planned releases shown in a product's releases note.
+
+  Attributes:
+    RELEASE: The heading of one release.
+    CURRENT: The mark beside the current release's heading.
+    EMPTY: The line of a release that holds no asset yet.
+    NOT_READY: The remark on an asset that is not ready to ship yet.
+    WAITS: The line naming a needed asset and the release that carries it.
+    WAITS_UNPLANNED: The line naming a needed asset no release carries yet.
+    NOT_READ: The line shown while the edited plan has not been read.
+  """
+
+  # The heading of one release.
+  RELEASE = "release-plan.release"
+  # The mark beside the current release's heading.
+  CURRENT = "release-plan.current"
+  # The line of a release that holds no asset yet.
+  EMPTY = "release-plan.empty"
+  # The remark on an asset that is not ready to ship yet.
+  NOT_READY = "release-plan.not-ready"
+  # The line naming a needed asset and the release that carries it.
+  WAITS = "release-plan.waits"
+  # The line naming a needed asset no release carries yet.
+  WAITS_UNPLANNED = "release-plan.waits-unplanned"
+  # The line shown while the edited plan has not been read.
+  NOT_READ = "release-plan.not-read"
+
+
+# ----------------------------------------------------------------------------------------
+class ReleasePlanKey:
+  """
+  Names of a product's release plan: its file, its stored conditions and the keys of one rule.
+
+  Attributes:
+    FILE: The plan's file name inside the releases folder.
+    STATE_TEMPLATE: The name of the tracked state file, completed with the release owner's product key.
+    PRODUCT: The stored release owner's product key.
+    DIGEST: The stored digest of the text the conditions were translated from.
+    RELEASES: The stored list of described releases.
+    ANSWERS: The stored answers of the operator about single assets.
+    RELEASE: The release number of one described release.
+    LINES: The numbers of the plan's lines describing one release.
+    RULES: The rules of one described release.
+    RULE_ASSET: The rule condition naming one asset by its token.
+    RULE_TYPE: The rule condition naming an asset type.
+    RULE_UNDER: The rule condition naming a folder the asset lies under.
+    RULE_ALL: The rule condition that holds for any asset.
+    RULE_EXCEPT: The asset tokens a rule never takes.
+  """
+
+  # The plan's file name inside the releases folder.
+  FILE = "plan.md"
+  # The name of the tracked state file, completed with the release owner's product key.
+  STATE_TEMPLATE = "lazy-spec.release-plan.{product}.json"
+  # The stored release owner's product key.
+  PRODUCT = "product"
+  # The stored digest of the text the conditions were translated from.
+  DIGEST = "plan_digest"
+  # The stored list of described releases.
+  RELEASES = "releases"
+  # The stored answers of the operator about single assets.
+  ANSWERS = "answers"
+  # The release number of one described release.
+  RELEASE = "release"
+  # The numbers of the plan's lines describing one release.
+  LINES = "lines"
+  # The rules of one described release.
+  RULES = "rules"
+  # The rule condition naming one asset by its token.
+  RULE_ASSET = "asset"
+  # The rule condition naming an asset type.
+  RULE_TYPE = "type"
+  # The rule condition naming a folder the asset lies under.
+  RULE_UNDER = "under"
+  # The rule condition that holds for any asset.
+  RULE_ALL = "all"
+  # The asset tokens a rule never takes.
+  RULE_EXCEPT = "except"
+
+
+# ----------------------------------------------------------------------------------------
+class RequiresKey:
+  """
+  Frontmatter keys recording which assets of other products a feature cannot work without, and its job's pieces.
+
+  Attributes:
+    REQUIRES: The `spec_requires` key: wikilinks to the status notes of the needed assets.
+    CHECKED_TEXT: The `spec_requires_text` key: the digest of the start document's text the answer was found for.
+    EXPERT: The expert the search is dispatched to.
+    KIND: The request kind the search's payload carries.
+    PROTOCOL: The protocol reference the search's expert reads.
+    DEDUP_SUFFIX: The suffix the job's dedup key puts after the document's path.
+    RESULT: The result file the expert writes into its job's `result/`.
+  """
+
+  # The `spec_requires` key: wikilinks to the status notes of the needed assets.
+  REQUIRES = "spec_requires"
+  # The `spec_requires_text` key: the digest of the start document's text the answer was found for.
+  CHECKED_TEXT = "spec_requires_text"
+  # The expert the search is dispatched to.
+  EXPERT = "spec.coherence-checker"
+  # The request kind the search's payload carries.
+  KIND = "requires"
+  # The protocol reference the search's expert reads.
+  PROTOCOL = "lazycortex-specs:lazy-spec.requires-protocol"
+  # The suffix the job's dedup key puts after the document's path.
+  DEDUP_SUFFIX = ":requires"
+  # The result file the expert writes into its job's `result/`.
+  RESULT = "requires.json"
 
 
 # ----------------------------------------------------------------------------------------

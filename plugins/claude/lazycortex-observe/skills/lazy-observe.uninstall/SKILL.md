@@ -57,7 +57,7 @@ Outcome: `removed` (with file count) / `absent`.
 Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/install.py" remove-alerts)
 ```
 
-It prints `{"outcome", "dir", "file"}`. Grafana keeps a provisioned rule after its file is deleted and removes it only through a `deleteRules` entry, so the command rewrites the plugin's own `lazycortex-runtime.yaml` into `deleteRules` entries for the plugin's rules and leaves the file in place. The operator's own rule files are never touched. A later `/lazy-observe.install` overwrites the file with the rules again.
+It prints `{"outcome", "dir", "file"}`. Grafana keeps a provisioned rule after its file is deleted and removes it only through a `deleteRules` entry, so the command rewrites the plugin's own `lazycortex-runtime.yaml` into `deleteRules` entries for every rule the plugin ships or shipped before and leaves the file in place. The operator's own rule files are never touched. A later `/lazy-observe.install` overwrites the file with the rules again.
 
 On `removed`, tell the operator that the rules leave Grafana when it restarts.
 

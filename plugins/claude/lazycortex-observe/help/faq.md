@@ -1,14 +1,14 @@
 ---
 chapter_type: faq
 summary: "Common operator questions about installing, running, and maintaining the lazycortex-observe metrics shipper."
-last_regen: 2026-12-22
+last_regen: 2026-12-25
 no_diagram: true
 source_skills:
   - lazy-observe.install
   - lazy-observe.uninstall
   - lazy-observe.audit
-source_sha: 198142679f21325742a45f8a74b8c9fa6bd9b9be
-surface_sha: 72321abca5803d4c47d3fc88dc57d738e867b4759ee72b7d931b6ddf4f469a1a
+source_sha: 7a045082003fc81e6334a4db9c84ccaadd778734
+surface_sha: 675e036081678d4c1eced1f3854f92a6d7992700352ac810a598b961aa144904
 ---
 # Frequently asked questions
 
@@ -55,7 +55,7 @@ If this host has no local Grafana (or the probe can't find its provisioning tree
 
 ## Does the installer set up Grafana alert rules too?
 
-Yes, on the same hosts and in the same modes where it sets up dashboards, including the already-covered and integrate paths. After the dashboards, `/lazy-observe.install` writes one file, `lazycortex-runtime.yaml`, into Grafana's alerting provisioning directory, so a daemon halt, a failing expert, or a silent scrape target reaches you through Grafana. It writes no contact point and no notification policy: Grafana sends an alert only to the contact point its notification policy names, and setting that up is yours. Rule UIDs never change, so a re-run updates the rules instead of adding copies.
+Yes, on the same hosts and in the same modes where it sets up dashboards, including the already-covered and integrate paths. After the dashboards, `/lazy-observe.install` writes one file, `lazycortex-runtime.yaml`, into Grafana's alerting provisioning directory, so an open critical incident or a silent scrape target reaches you through Grafana. The file installs two rules. `LazyCortexCriticalIncident` fires once per open critical incident, such as a stopped daemon, a dead job, or a daemon error, and closes when the runtime's error ledger closes the incident. A daemon stopped by a subscription limit lifts the stop itself, so it raises no alert. `LazyCortexNoMetricsScraped` fires when Prometheus cannot read a daemon's metrics, which would leave the first rule blind. The file also tells Grafana to delete the rules that earlier versions of the plugin installed; that takes effect at the same restart. The installer writes no contact point and no notification policy: Grafana sends an alert only to the contact point its notification policy names, and setting that up is yours. Rule UIDs never change, so a re-run updates the rules instead of adding copies.
 
 The rules query your Prometheus data source by its UID, which the installer finds on its own and never asks for. If it cannot find exactly one Prometheus data source with a `uid` beside the alerting directory, the step reports `skipped-no-datasource`; the fix is to record the UID as `grafana_datasource_uid` in `${XDG_CONFIG_HOME:-~/.config}/lazycortex/observe.toml` and re-run. A host with no local Grafana reports `skipped-no-grafana`, which is expected, not a failure.
 
@@ -114,7 +114,7 @@ Nothing breaks. Every step treats an already-absent target as a silent no-op, ne
 
 ## How do I check whether the pipeline is working end-to-end?
 
-Run `/lazy-observe.audit`. It runs eight checks in sequence and writes nothing — it never restarts a service, edits a config, or touches WAL/answer-file contents, and its report is its only output. The checks: it reads your answer file (or, if that file is absent, checks whether collection is already working on this host anyway — see the next question), confirms the service unit is loaded and the agent process is up, verifies every local lazycortex-core daemon's `/metrics` endpoint contains `lazycortex_runtime_*` series, checks the agent's own self-metrics for a non-zero remote_write success rate (or, in integrate mode, that the scrape-targets file exists and matches the daemon count), reaches out to your observer URL to confirm it's reachable, reports the WAL directory size, and finally compares the Grafana alert rules installed on this host with the ones the installer would write now (`PASS current`, or `WARN missing` / `WARN stale` with the fix: run `/lazy-observe.install`, then restart Grafana; a host with no Grafana is `INFO skipped-no-grafana`). Each check resolves to `PASS`, `INFO`, `WARN`, or `FAIL` with a one-line suggested fix — `INFO` marks a check that found nothing actionable, such as a WAL directory that hasn't been written to yet. It is safe to run at any time.
+Run `/lazy-observe.audit`. It runs eight checks in sequence and writes nothing — it never restarts a service, edits a config, or touches WAL/answer-file contents, and its report is its only output. The checks: it reads your answer file (or, if that file is absent, checks whether collection is already working on this host anyway — see the next question), confirms the service unit is loaded and the agent process is up, verifies every local lazycortex-core daemon's `/metrics` endpoint contains `lazycortex_runtime_*` series, checks the agent's own self-metrics for a non-zero remote_write success rate (or, in integrate mode, that the scrape-targets file exists and matches the daemon count), reaches out to your observer URL to confirm it's reachable, reports the WAL directory size, and finally compares the Grafana alert rules installed on this host with the ones the installer would write now (`PASS current`, or `WARN missing` / `WARN stale` with the fix: run `/lazy-observe.install`, then restart Grafana; a host with no Grafana is `INFO skipped-no-grafana`; rules you retired with `/lazy-observe.uninstall` show as `INFO removed`, which needs no repair, and `/lazy-observe.install` brings them back; `WARN skipped-no-datasource` means no single Prometheus data source was found, so record its UID as `grafana_datasource_uid` in `observe.toml` and re-run the installer). Each check resolves to `PASS`, `INFO`, `WARN`, or `FAIL` with a one-line suggested fix — `INFO` marks a check that found nothing actionable, such as a WAL directory that hasn't been written to yet. It is safe to run at any time.
 
 ---
 
@@ -132,11 +132,11 @@ The `/metrics` endpoint is serving data from the lazycortex-core daemon, but no 
 
 ## What's the `lazycortex_runtime_incidents_total` series, and what do the new alerts watch?
 
-`lazycortex_runtime_incidents_total` (labeled by `repo`, `kind`, and `cause`) counts incidents opened in the runtime's error ledger — the same journal `"${LAZYCORTEX_PYTHON:-python3}" <core-cli> error-list` reads from. It ships alongside the job outcome series (`lazycortex_runtime_expert_jobs_total`) and queue-depth series (`lazycortex_runtime_queue_depth`) you already had; there's nothing to configure — `/lazy-observe.install` picks it up on the next install or re-render, and the dashboard and alert rule files ship it out of the box.
+`lazycortex_runtime_incidents_total` (labeled by `repo`, `kind`, and `cause`) counts incidents opened in the runtime's error ledger — the same journal `"${LAZYCORTEX_PYTHON:-python3}" <core-cli> error-list` reads from. It ships alongside the job outcome series (`lazycortex_runtime_expert_jobs_total`) and queue-depth series (`lazycortex_runtime_queue_depth`) you already had; there's nothing to configure — the shipper forwards it along with the other runtime series.
 
 This release also tightens what counts as a finished job: the runtime is fail-closed, so an expert response that's missing `outcome`, carries an unrecognized value, or otherwise doesn't prove the work completed is now counted `failed` rather than `done` in `expert_jobs_total`. Silence from an expert is a failure, not a free pass.
 
-Three alerts in `plugins/claude/lazycortex-observe/alerts/lazycortex-runtime.rules.yml` watch this: `LazyCortexExpertJobsFailing` fires when a job on a repo/expert finishes with any outcome other than `done` in the last 15 minutes; `LazyCortexDeadLetterQueueGrowing` fires when bundles sit parked in `failed`, `deferred`, or `dead` state for 30+ minutes; `LazyCortexIncidentsOpening` fires when the error ledger opens a new incident, by kind and cause, in the last 15 minutes. All three annotations point you at `"${LAZYCORTEX_PYTHON:-python3}" <core-cli> error-list --repo <repo>` to triage. On a host with local Grafana, `/lazy-observe.install` also provisions Grafana alert rules (see "Does the installer set up Grafana alert rules too?" above).
+The alerts do not count this series. Two alerts ship in `plugins/claude/lazycortex-observe/alerts/lazycortex-runtime.rules.yml`. `LazyCortexCriticalIncident` watches `lazycortex_runtime_critical_incident_opened_timestamp`, which carries one series for each critical incident that is still open, so you get one alert per incident and it goes away when the incident closes. `LazyCortexNoMetricsScraped` fires when a lazycortex scrape target has been unreachable for more than 5 minutes. Each alert's description tells you what to do next: for example, run `/lazy-runtime.recover` for a stopped daemon, or `/lazy-observe.audit` when no metrics arrive. On a host with local Grafana, `/lazy-observe.install` also provisions Grafana alert rules (see "Does the installer set up Grafana alert rules too?" above).
 
 ---
 

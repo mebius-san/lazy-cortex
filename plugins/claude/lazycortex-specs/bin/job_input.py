@@ -96,6 +96,7 @@ _NAMED_PROTOCOLS = {
 # The inline context files the verb computes.
 SPECIALISTS_FILE = "specialists.json"
 TYPE_GUIDELINES_FILE = "type-guidelines.json"
+CHECKERS_FILE = "checkers.json"
 CHANGE_LIST_FILE = "change-list.json"
 KNOWN_DEFECTS_FILE = "known-defects.json"
 
@@ -593,15 +594,17 @@ class JobInput:
       inline[KNOWN_DEFECTS_FILE] = self._embed_json({ _BUGS: self._find_all_deferred_bugs() })
       return inline
 
-    # a build is handed the product's specialists and the guidelines of each member's type
+    # a build is handed the product's specialists, the guidelines of each member's type and the project's checkers
     try:
       specialists = resolve_product.build_specialists(self.repo, self._key, settings = self._settings)
       type_guidelines = release_delta.read_type_guidelines(self.repo, self.note)
+      checkers = resolve_product.build_checkers(self.repo)
     except ValueError as error:
       raise JobInputRefusedError(str(error)) from error
     self.warnings.extend(type_guidelines.get(_WARNINGS) or [])
     inline[SPECIALISTS_FILE] = self._embed_json(specialists)
     inline[TYPE_GUIDELINES_FILE] = self._embed_json(type_guidelines)
+    inline[CHECKERS_FILE] = self._embed_json(checkers)
 
     # and, after the first build, the list of what changed since the build it starts from
     changes = self._build_change_list(record)
@@ -683,8 +686,8 @@ class JobInput:
 
     Raises:
       JobInputRefusedError: Where the job must not be dispatched: no expert, a plan that is not settled, a build
-        registry that refuses, specialists or type guidelines that cannot be computed, or a change list that cannot
-        be read.
+        registry that refuses, specialists, type guidelines or checkers that cannot be computed, or a change list
+        that cannot be read.
       ValueError: If the settings cannot be read.
     """
 

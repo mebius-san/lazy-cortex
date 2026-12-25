@@ -55,7 +55,7 @@ Right:
 - **Signed callouts**: every `[!question]`, `[!decision-candidate]`, `[!asset-proposal]`, `[!note]`, `[!info]` and `[!attention]` an agent writes, whatever its tag, carries a signature.
 - **Unsigned blocks**: operator blocks — a `[!todo]` command, a `# Coordinator commands` section — the review banner and every other callout type carry none.
 - **Shape**: the block ends with a blank quoted line `>`, then `> — <expert name>` as its last quoted line: an em dash (U+2014), one space, the name.
-- **The name**: the expert's registry name, the one its job prompt carries on the `- expert name:` line (`experts.designer`, `review.coordinator`). A coordinator signs with its own registry name: `review.coordinator`, `spec.coordinator`, `spec.catalog-coordinator`.
+- **The name**: the expert's registry name, the one its job prompt carries on the `- expert name:` line (`experts.designer`, `review.coordinator`). A coordinator signs with its own registry name: `review.coordinator`, `spec.asset-coordinator`, `spec.catalog-coordinator`.
 - **Readers**: review's `parse-note` lists every agent callout with its signer (`agent_callouts[].signer`, `null` when unsigned), and the review audit reports an unsigned one as `callout-unsigned` `WARN`. A move about an unsigned callout is left to the review coordinator's model.
 - **Spec coordinators' questions**: code compares their signature line verbatim (`note_ops.QUESTION_SIGNATURES`); a ticked block without it wakes no one.
 
@@ -90,8 +90,8 @@ Structure:
 ### Where a question callout stands
 
 - **Review writer or review coordinator**: `[!question] #review/question` inside the document under review.
-- **Spec coordinator** (`spec.coordinator`, `spec.catalog-coordinator`): a `[!question]` with no `#review/*` tag. The coordinator of an asset drops it on the asset's folder-note (`lazy-spec.coordination-playbook.md` § 11); the catalog coordinator drops its routing question into the `# Routing` section of the request it routes. Review's code ignores an untagged question, which is what keeps it out of the review loop.
-- **Signature**: every question callout is signed (§ Agent callout signatures); a spec coordinator's last quoted line is `> — spec.coordinator` or `> — spec.catalog-coordinator`, exactly.
+- **Spec coordinator** (`spec.asset-coordinator`, `spec.catalog-coordinator`): a `[!question]` with no `#review/*` tag. The coordinator of an asset drops it on the asset's folder-note (`lazy-spec.coordination-playbook.md` § 11); the catalog coordinator drops its routing question into the `# Routing` section of the request it routes. Review's code ignores an untagged question, which is what keeps it out of the review loop.
+- **Signature**: every question callout is signed (§ Agent callout signatures); a spec coordinator's last quoted line is `> — spec.asset-coordinator` or `> — spec.catalog-coordinator`, exactly.
 
 ```
 > [!question] Which asset does this request belong to?
@@ -208,7 +208,7 @@ There is no concern callout: a `[!attention]` carrying a `#review/concern` tag i
 
 | Role | Type + tag | Author | Mandatory elements |
 |---|---|---|---|
-| Operator question with answer options | `[!question]` with `- [ ]` options, no `#review/*` tag | `spec.coordinator`, `spec.catalog-coordinator` | a blank `>` line, then `> — spec.coordinator` or `> — spec.catalog-coordinator` as the block's last quoted line |
+| Operator question with answer options | `[!question]` with `- [ ]` options, no `#review/*` tag | `spec.asset-coordinator`, `spec.catalog-coordinator` | a blank `>` line, then `> — spec.asset-coordinator` or `> — spec.catalog-coordinator` as the block's last quoted line |
 | Notice to the operator | `[!attention]` | coordinator | the target it is about, and a link to it; the coordinator's signature; when it is used is the asset-type playbooks' |
 | Status brief | `# Status brief`, `#protected/spec/status-brief` its first content line | coordinator | the explainer line under the tag; the brief below it |
 | Operator rules | `# Coordinator rules`, `#protected/spec/coordinator-rules` its first content line | operator | — |

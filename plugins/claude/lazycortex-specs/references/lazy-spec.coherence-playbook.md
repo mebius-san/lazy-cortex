@@ -9,7 +9,7 @@ Extracted from `lazy-spec.coordination-playbook.md` chapter 19 ("Who runs it", "
 
 ## Who runs it
 
-- Runner: the coordinator of the note whose document just turned `approved` — `spec.coordinator` for an asset's document, `spec.catalog-coordinator` for a system document of a level.
+- Runner: the coordinator of the note whose document just turned `approved` — `spec.asset-coordinator` for an asset's document, `spec.catalog-coordinator` for a system document of a level.
 - Trigger: a `CoordinatorTrigger.DOC_TRANSITION` whose `review_result` turned approved — a first approval or a re-approval alike.
 - A document still at `draft`: promote it to `approved` first (Chapter 4).
 - A document already at `approved` (a re-approval): the same `promote-approved` call restamps it, its basename passed as `--transitioned`, so the approval moment the check compares is this one. No separate `set-stage` restamp follows.

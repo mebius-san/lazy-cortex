@@ -90,7 +90,7 @@ _TICKED = "[x]"
 _TAG_RE = re.compile(r"(?:^|\s)#\S+")
 
 # The closing lines that sign a question as one of the two coordinators' own.
-_ATTRIBUTIONS = frozenset({ "> — spec.coordinator", "> — spec.catalog-coordinator" })
+_ATTRIBUTIONS = frozenset({ "> — spec.asset-coordinator", "> — spec.catalog-coordinator" })
 
 # The commit subjects of the three writing gestures.
 _SUBJECT_TICK = "lazy-spec.drive: tick {label} on {slug}"

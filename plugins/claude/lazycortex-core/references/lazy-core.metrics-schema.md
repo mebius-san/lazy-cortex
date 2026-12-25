@@ -48,7 +48,7 @@ Several checkouts can each run their own daemon on one machine; every metrics-en
 
 ### Metric shape
 
-Closed label vocabulary — values come from a fixed enum, never from raw exception text, file paths, branch names, commit shas, hostnames, or any user-supplied string. The `repo` label disambiguates daemon instances; the constant `daemon_name` keeps operator identity out.
+Closed label vocabulary — values come from a fixed enum, never from raw exception text, file paths, branch names, commit shas, hostnames, or any user-supplied string. The one exception is the `incident` label of `lazycortex_runtime_critical_incident_opened_timestamp`: it names a single incident, and its series count is bounded by the critical incidents open at the moment. The `repo` label disambiguates daemon instances; the constant `daemon_name` keeps operator identity out.
 
 ```
 # Counters
@@ -73,6 +73,7 @@ lazycortex_runtime_dirty_tree{repo}
 lazycortex_runtime_rate_limit_deferred{repo}
 lazycortex_runtime_open_incidents{repo,kind,cause,source,state,severity}
 lazycortex_runtime_open_incidents_last_event_timestamp{repo,kind,cause,source,state,severity}
+lazycortex_runtime_critical_incident_opened_timestamp{repo,kind,cause,source,incident}
 lazycortex_runtime_up
 lazycortex_runtime_build_info{version,daemon_name,repo}
 ```
@@ -87,7 +88,9 @@ lazycortex_runtime_build_info{version,daemon_name,repo}
 
 `incidents_total` counts error-ledger incidents once each, at the event that opens them — triage and resolution events of the same incident are not counted again. It is aggregated at scrape time from the ledger journal. `kind` is one of the ledger's incident kinds (`{job_dead, job_error, routine_error, daemon_halt, daemon_error, worktree_task_error, unpinned_model, plugin_error}`); `cause` is the incident's stable cause constant, and an entry whose cause falls outside the label charset `[A-Za-z0-9._-]` is skipped rather than counted.
 
-`open_incidents` and `open_incidents_last_event_timestamp` describe the error-ledger incidents that are not closed yet, republished on every daemon iteration from the same fold `error-list` reads. One series is one group of incidents that share `repo`, `kind`, `cause`, `source`, `state` and `severity`: `open_incidents` is the number of incidents in the group, and the timestamp gauge is the Unix time of the newest event among them. `state` ∈ `{open, needs_operator}`; `severity` ∈ `{info, warn, error, crit}`, and an event written before levels existed carries the level its kind and cause give; a group whose incidents have all closed is dropped, never left at 0. `source` is the expert of an incident that names one, else its routine, else empty (a daemon halt). A `kind`, `cause` or `source` value outside the label charset `[A-Za-z0-9._-]` becomes `unlabelable`, so the incident is still counted. Incident keys and `detail` are not exported; `error-list` shows them.
+`open_incidents` and `open_incidents_last_event_timestamp` describe the error-ledger incidents that are not closed yet, republished on every daemon iteration from the same fold `error-list` reads. One series is one group of incidents that share `repo`, `kind`, `cause`, `source`, `state` and `severity`: `open_incidents` is the number of incidents in the group, and the timestamp gauge is the Unix time of the newest event among them. `state` ∈ `{open, needs_operator}`; `severity` ∈ `{info, warn, error, crit}`, and an event written before levels existed carries the level its kind and cause give; a group whose incidents have all closed is dropped, never left at 0. `source` is the expert of an incident that names one, else its routine, else empty (a daemon halt). A `kind`, `cause` or `source` value outside the label charset `[A-Za-z0-9._-]` becomes `unlabelable`, so the incident is still counted. Incident keys and `detail` are not exported by these two gauges; `error-list` shows them.
+
+`critical_incident_opened_timestamp` carries one series per not-yet-closed incident of severity `crit`, so an alert can report each one once. Its value is the Unix time at which the incident opened, and `cause` and `source` are the cause and the expert or routine it opened with: a later event of the incident changes none of them, and the series disappears when the incident closes. An incident reopened after a closing, or one whose kind changed (a failed job that later died), counts from that event. `incident` is the incident key with every character outside the label charset replaced by `.` (`job:software.editor/j1` reads `job.software.editor.j1`). A `rate_limit` halt is `info`, because the daemon lifts it itself, and never appears here.
 
 `routine_runs_total` counts only non-idle ticks: a tick whose routine type reports an explicit `dispatched_count` of 0 (an inbox / md-scan / git poll that matched nothing) increments `ticks_total` but not `runs_total`. Ticks from types that report no dispatch count always count as runs. `ticks_total` is the scheduler heartbeat; `runs_total` is the real-work rate.
 

@@ -4,7 +4,7 @@ description: When each gate of a release note closes and who writes it — `spec
 ---
 # Release gate rules
 
-Taken from `lazy-spec.gate-rules.md` § 3: the rows and clauses that only a release note reads. A `spec.coordinator` job woken on a release note carries this file in its input beside `lazy-spec.gate-rules.md`; `spec_released` and `spec_cancelled` of a release close as that file's § 3 says.
+Taken from `lazy-spec.gate-rules.md` § 3: the rows and clauses that only a release note reads. A `spec.asset-coordinator` job woken on a release note carries this file in its input beside `lazy-spec.gate-rules.md`; `spec_released` and `spec_cancelled` of a release close as that file's § 3 says.
 
 | Gate | Note | Closes when | Written by |
 |---|---|---|---|

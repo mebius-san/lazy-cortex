@@ -4,7 +4,7 @@ description: Type playbook for content assets — a design document describing o
 ---
 # Content type playbook — one content entity, zero planning
 
-This file is the law of the wake on which `spec.coordinator` works an asset whose status folder-note carries `spec_asset_type: content`. It covers the whole flow of the asset, which is design-only: what defines the asset, what closes `spec_design_done`, which checkboxes hang on the note, and how the entity's data reaches a product release. The data entry and its verification happen inside the release build and are declared by `lazy-spec.release-type.md`.
+This file is the law of the wake on which `spec.asset-coordinator` works an asset whose status folder-note carries `spec_asset_type: content`. It covers the whole flow of the asset, which is design-only: what defines the asset, what closes `spec_design_done`, which checkboxes hang on the note, and how the entity's data reaches a product release. The data entry and its verification happen inside the release build and are declared by `lazy-spec.release-type.md`.
 
 ## What this type is
 

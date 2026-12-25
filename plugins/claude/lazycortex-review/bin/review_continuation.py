@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from typing import NamedTuple
 
+import contextlib
 import json
 import re
 import subprocess
@@ -54,6 +55,9 @@ import finalize as _finalize  # noqa: E402  # pylint: disable=import-error,wrong
 import frontmatter as _fm  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
+import git_ops as _git_ops  # noqa: E402  # pylint: disable=import-error,wrong-import-position
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
 import job_markers as _job_markers  # noqa: E402  # pylint: disable=import-error,wrong-import-position
 # waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
 # sys.path
@@ -87,6 +91,10 @@ from keys import (  # noqa: E402
     DEFAULT_AUTORUN_MAX_CYCLES, AutorunState, Bucket, ContinuationKind, HandoverKind, JobFile, JobKey, JobMarker,
     Outcome, Paths, Phase, PluginErrorCause, PluginErrorIncident, ReviewKey,
 )
+# waiver: deferred sibling import follows the sys.path.insert above (ruff E402 by design); resolved at runtime via
+# sys.path
+# pylint: disable-next=import-error,wrong-import-position
+from review_termination_hold import TerminationHold, WorkerTerminated  # noqa: E402
 
 
 # The prefix a marketplace plugin's routine or expert name carries before its short name.
@@ -993,7 +1001,7 @@ def _is_barrier_closed(repo: Path, doc: Path, section_ids: Collection[str], job_
     `job_dirs` or consumed.
   """
   current = { jdir.resolve() for jdir in job_dirs }
-  spoken: set[str] = set()
+  newest: dict[str, tuple[int, bool]] = {}
   jobs_root = repo / JobFile.EXPERTS_DIR / JobFile.JOBS_DIR
 
   # Domain(review.jobs):
@@ -1002,6 +1010,8 @@ def _is_barrier_closed(repo: Path, doc: Path, section_ids: Collection[str], job_
   # at least once, and every job ever asked of those sections is either among the finished work being taken in now or
   # was taken in earlier. A job that has not been taken in keeps the barrier open, whether it is waiting, running,
   # dead or cancelled, because its section may still speak. A section nobody ever answered keeps it open as well.
+  # A validator whose newest job ended in error has not spoken, even though that job was taken in, so the barrier
+  # stays open. An earlier answer for the same section does not stand in for it.
   # Jobs of other documents, and of sections the class does not declare, are not part of the barrier.
 
   # every bundle of the queue is looked at, whatever its state: a queued, dead or cancelled job never shows up
@@ -1033,8 +1043,17 @@ def _is_barrier_closed(repo: Path, doc: Path, section_ids: Collection[str], job_
     # guard: a job of the barrier that is neither landing now nor landed before leaves the barrier open
     if jdir.resolve() not in current and _collect_ops.read_job_status(jdir) != Outcome.CONSUMED:
       return False
-    spoken.add(section_id)
-  return spoken == set(section_ids)
+
+    # a validator that ended in error said nothing about its section, though its job was taken in; the newest job
+    # of a section says whether the section has spoken
+    try:
+      queued_at = (jdir / JobFile.REQUEST).stat().st_mtime_ns
+    except OSError:
+      return False
+    response = _read_json(jdir / JobFile.RESPONSE)
+    has_spoken = response is None or response.get(JobKey.OUTCOME) != Outcome.ERROR
+    newest[section_id] = max(newest.get(section_id, ( queued_at, has_spoken )), ( queued_at, has_spoken ))
+  return newest.keys() == set(section_ids) and all(has_spoken for _queued_at, has_spoken in newest.values())
 
 
 def _match_barrier(
@@ -1250,6 +1269,13 @@ class _Turn:
     self._summary: dict = {}
     self._kept_text: str | None = None
 
+    # why the landing was not the one matched, whether the move reached its commit, whether the finalize still
+    # follows that commit, and whether the handover ran to its end
+    self._landing_reason: HandoverKind | None = None
+    self._is_move_committing = False
+    self._is_closing = False
+    self._is_handed_over = False
+
     # the writers this turn queued, as `<expert>/<job id>`
     self._dispatched: list[str] = []
 
@@ -1262,6 +1288,10 @@ class _Turn:
 
     Returns:
       The result record of the move made, or of the handover when the move was not made.
+
+    Raises:
+      JobConsumeError: When a consume was refused outside a landing, so nothing is reported as landed.
+      WorkerTerminated: When the runtime asked the worker to stop.
     """
     # what the writer answered is read before the landing consumes the job
     response = _read_json(self._job_dirs[0] / JobFile.RESPONSE) or {}
@@ -1277,10 +1307,108 @@ class _Turn:
 
     Returns:
       The result record of the move made, or of the handover when the move was not made.
+
+    Raises:
+      JobConsumeError: When a consume was refused outside a landing, so nothing is reported as landed.
+      WorkerTerminated: When the runtime asked the worker to stop.
     """
     return self._run(lambda: self._move_barrier(case))
 
   def _run(self, move: Callable[[], dict]) -> dict:
+    """
+    Land the jobs and run a move, leaving nothing uncommitted when the runtime stops the worker meanwhile.
+
+    Args:
+      move: The mechanical move to make on the landed document.
+
+    Returns:
+      The result record of the move made, or of the handover or the settled landing when it was not made.
+
+    Raises:
+      JobConsumeError: When a consume was refused outside a landing, so nothing is reported as landed.
+      WorkerTerminated: When the runtime asked the worker to stop; the document is committed or untouched by then,
+        unless settling it failed, which stderr names, or the landing itself could not be finished.
+    """
+    # a stop asked for in the middle of the turn settles the document first, then ends the worker
+    try:
+      return self._run_or_hand_over(move)
+    except WorkerTerminated:
+      self._settle_interrupted()
+      raise
+
+  def _settle_interrupted(self) -> None:
+    """
+    Leave no uncommitted text of a turn the runtime stopped, and nobody unaware of a landing it made.
+
+    Notes:
+      - A failure is traced on stderr and never raised, so the stop itself still ends the worker.
+
+    Raises:
+      WorkerTerminated: When another stop arrived during the clean-up; raised once the clean-up ended.
+    """
+
+    # Domain(review.jobs):
+    # # A stopped turn hands its landing over
+    # The runtime may stop the sweep while it makes a move on a document. Work not taken in yet stays waiting and
+    # the next sweep takes it. Work already taken in cannot be taken in again, so the document goes back to the last
+    # state worth keeping, that state is recorded, and the coordinator is woken to decide the turn. The state worth
+    # keeping is the one right after the landing, or the later one that records a writer already asked, an automatic
+    # approval or the closing begun. A move whose own record was already made stands as it is.
+
+    # the clean-up runs whole, whatever other stop arrives meanwhile
+    with TerminationHold.hold():
+      try:
+        # guard: nothing was taken in yet, or the landing is one that is never committed
+        if self._landing_reason is HandoverKind.LANDING_UNFINISHED or not (
+            self._summary.get(Wire.COLLECTED) or self._summary.get(Wire.FAILED)):
+          return
+
+        # guard: the move or the handover was already completed
+        if self._is_settled():
+          return
+
+        # the icon repaint is skipped, because the grace the runtime gives is limited
+        self._hand_over(HandoverKind.ERROR, is_repainted = False)
+      # waiver: whatever stops the clean-up, the worker still has to end on the stop it was asked for
+      except Exception as error:  # pylint: disable=broad-exception-caught
+        sys.stderr.write(f"collect-tick: {self._doc}: stop not settled: {type(error).__name__}: {error}\n")
+
+  def _is_settled(self) -> bool:
+    """
+    Tell whether a stopped turn had already come to its end.
+
+    Notes:
+      - Drops the kept text when the document is committed past it, so a handover does not put it back.
+
+    Returns:
+      True when the handover already ran to its end, or the move's own commit landed.
+
+    Raises:
+      GitOpsError: When git cannot say whether the document is committed.
+      OSError: When git cannot be started or the document cannot be read.
+      ValueError: When the document is not UTF-8 text.
+    """
+    # guard: a handover that ran to its end has settled the turn
+    if self._is_handed_over:
+      return True
+
+    # guard: anything uncommitted is still to be settled
+    paths = [ self._doc, *( self._repo / path for path in self._summary.get(Wire.LANDED) or () ) ]
+    if _git_ops.read_status(self._repo, paths):
+      return False
+
+    # guard: the clean tree is not the move's doing: it never reached its commit, or the turn is being handed over
+    if not self._is_move_committing:
+      return False
+
+    # guard: the state before the finalize is committed and the finalize is not; that state is the one to go on from
+    text = _atomic_io.to_lf(_atomic_io.read_text(self._doc))[0]
+    if self._is_closing and read_text_key(_fm.parse(text)[0], ReviewKey.ACTIVE) == _TRUE:
+      self._kept_text = None
+      return False
+    return True
+
+  def _run_or_hand_over(self, move: Callable[[], dict]) -> dict:
     """
     Run a move on the landed document and hand the turn over when anything after the landing fails.
 
@@ -1291,6 +1419,10 @@ class _Turn:
 
     Returns:
       The result record of the move made, or of the handover or the settled landing when it was not made.
+
+    Raises:
+      JobConsumeError: When a consume was refused outside a landing, so nothing is reported as landed.
+      WorkerTerminated: When the runtime asked the worker to stop.
     """
     # the landing comes first; what it could not do decides whether there is anything to hand over
     if (reason := self._land()) is not None:
@@ -1313,18 +1445,30 @@ class _Turn:
 
     Returns:
       `None` when every matched job landed; otherwise the reason the move is not made.
+
+    Raises:
+      JobConsumeError: When a consume was refused outside a landing, so nothing is reported as landed.
+      WorkerTerminated: When the runtime asked the worker to stop, before the landing wrote anything, once it
+        finished and its outcome is remembered, or once a landing that failed was undone as far as it could be.
     """
-    # a refused consume still reports what did land, and that part is a landing like any other
-    try:
-      self._summary = _collect_ops.collect_for_file(self._repo, self._doc)
-    except JobConsumeError as error:
-      # guard: a consume refused outside a landing reports nothing that landed
-      if error.summary is None:
-        raise
-      self._summary = dict(error.summary)
-      sys.stderr.write(f"collect-tick: {self._doc}: landing stopped: {error}\n")
-      return self._read_landing_reason() or HandoverKind.LANDING_FAILED
-    return self._read_landing_reason()
+    # from its first write the landing runs whole: the document, its attachments and the consumed jobs must agree
+    with contextlib.ExitStack() as stack:
+      # a refused consume still reports what did land, and that part is a landing like any other
+      try:
+        self._summary = _collect_ops.collect_for_file(
+            self._repo, self._doc, before_write = lambda: stack.enter_context(TerminationHold.hold()),
+        )
+        self._landing_reason = self._read_landing_reason()
+      except JobConsumeError as error:
+        # guard: a consume refused outside a landing reports nothing that landed
+        if error.summary is None:
+          raise
+        self._summary = dict(error.summary)
+        sys.stderr.write(f"collect-tick: {self._doc}: landing stopped: {error}\n")
+        self._landing_reason = self._read_landing_reason() or HandoverKind.LANDING_FAILED
+
+    # what the landing reported decides whether the move is made
+    return self._landing_reason
 
   def _read_landing_reason(self) -> HandoverKind | None:
     """
@@ -1367,6 +1511,9 @@ class _Turn:
 
     Returns:
       The turn's result record.
+
+    Raises:
+      WorkerTerminated: When the runtime asked the worker to stop during the handover.
     """
     # guard: such a landing is never committed; the dirty working tree stops the daemon, as it does for a wake
     if reason is HandoverKind.LANDING_UNFINISHED:
@@ -1377,34 +1524,47 @@ class _Turn:
       return build_model_record(reason)
     return self._hand_over(reason)
 
-  def _hand_over(self, reason: HandoverKind) -> dict:
+  def _hand_over(self, reason: HandoverKind, *, is_repainted: bool = True) -> dict:
     """
     Commit the landing as it stands and wake the coordinator with it.
 
     Args:
       reason: Why the turn goes to the coordinator.
+      is_repainted: Whether the document's icon repaint runs and rides the commit.
 
     Returns:
       The turn's result record.
+
+    Raises:
+      WorkerTerminated: When the runtime asked the worker to stop; the landing may still be uncommitted, and
+        queueing the coordinator, once begun, is finished first.
     """
 
     # Domain(review.jobs):
     # # A landing the postman could not continue is handed over whole
-    # When the postman has taken in finished work and then cannot make the move it set out to make, it does not leave
-    # the work half-settled. It puts the document back to the way it stood right after the landing, records that
-    # landing as one change of its own, and only then wakes the coordinator, telling it that the landing is already
-    # made and which jobs it took. The coordinator decides the turn from there as it would have after its own
-    # landing. When even that cannot be done, nothing more is tried: the document is left exactly as it is, nobody
-    # is woken, and the unrecorded change stops the daemon, which is how the operator learns of it.
+    # When the postman has taken in finished work and then cannot make the move it set out to make, it does not
+    # leave the work half-settled. It puts the document back to the last state worth keeping: the one right after
+    # the landing, or the later one that records a writer already asked, an automatic approval or the closing begun.
+    # It records that state as one change of its own, unless it is already recorded, and only then wakes the
+    # coordinator, telling it that the landing is already made and which jobs it took. The coordinator decides the
+    # turn from there as it would have after its own landing. When even that cannot be done, nothing more is tried:
+    # the document is left exactly as it is, nobody is woken, and the unrecorded change stops the daemon, which is
+    # how the operator learns of it.
+
+    # from here on a commit is the handover's, so a stop that follows it does not take the move for made
+    self._is_move_committing = False
 
     # the document goes back to the kept text, then the landing is committed with its attachments
     experts = ", ".join(dict.fromkeys(jdir.parent.name for jdir in self._job_dirs))
     try:
       if self._kept_text is not None and _atomic_io.read_text(self._doc) != self._kept_text:
         _atomic_io.write_text_atomic(self._doc, self._kept_text)
+
+      # once put back, whatever the commit adds stands: a handover repeated after a stop goes on from it
+      self._kept_text = None
       _commit_doc.commit_doc(
           self._repo, self._doc, _Subject.HANDOVER.format(expert = experts),
-          extra_paths = tuple(self._summary.get(Wire.LANDED) or ()),
+          extra_paths = tuple(self._summary.get(Wire.LANDED) or ()), is_repainted = is_repainted,
       )
     # waiver: whatever stops the put-back or the handover commit, the tree is left as it is and nothing is retried
     except Exception as error:  # pylint: disable=broad-exception-caught
@@ -1416,15 +1576,19 @@ class _Turn:
         **self._summary, JobKey.JOBS: [ _job_ref(jdir) for jdir in self._job_dirs ],
         **({ Wire.DISPATCHED: self._dispatched } if self._dispatched else {}),
     }
-    try:
-      _job_markers.update(self._repo, self._doc, { JobMarker.PENDING_WAKE: JobMarker.JOB_DONE })
-      answer = _coordinator_dispatch.dispatch_job_done(
-          self._repo, self._doc, _HINT_SEP.join(sorted(jdir.name for jdir in self._job_dirs)), landing = landing,
-      )
-    # waiver: the landing is committed, so a wake that cannot be queued here falls back to the plain wake
-    except Exception as error:  # pylint: disable=broad-exception-caught
-      sys.stderr.write(f"collect-tick: {self._doc}: handover wake failed: {type(error).__name__}: {error}\n")
-      return build_model_record(reason)
+
+    # a stop asked for while the coordinator is queued waits, so the landing is never handed over twice
+    with TerminationHold.hold():
+      self._is_handed_over = True
+      try:
+        _job_markers.update(self._repo, self._doc, { JobMarker.PENDING_WAKE: JobMarker.JOB_DONE })
+        answer = _coordinator_dispatch.dispatch_job_done(
+            self._repo, self._doc, _HINT_SEP.join(sorted(jdir.name for jdir in self._job_dirs)), landing = landing,
+        )
+      # waiver: the landing is committed, so a wake that cannot be queued here falls back to the plain wake
+      except Exception as error:  # pylint: disable=broad-exception-caught
+        sys.stderr.write(f"collect-tick: {self._doc}: handover wake failed: {type(error).__name__}: {error}\n")
+        return build_model_record(reason)
     return build_model_record(reason, is_handed_over = answer.get(Wire.ACTION) == Wire.ACTION_DISPATCHED)
 
   def _dispatch(self, expert: str, section_id: str | None, written: str) -> None:
@@ -1438,17 +1602,21 @@ class _Turn:
 
     Raises:
       _MoveRefusedError: When the dispatch is refused, fails, or answers with a warning.
+      WorkerTerminated: When the runtime asked the worker to stop meanwhile; the writer is queued by then, unless
+        its dispatch was refused or failed.
     """
-    # a dispatch that does not go through cleanly is the coordinator's to judge
-    try:
-      answer = _writer_dispatch.dispatch_writer(self._repo, self._doc, expert, section_id = section_id)
-    except (DispatchRefusalError, DispatchQueueError, RuntimeError, OSError) as error:
-      sys.stderr.write(f"collect-tick: {self._doc}: dispatch of {expert} refused: {error}\n")
-      raise _MoveRefusedError(HandoverKind.DISPATCH_REFUSED) from error
-    self._dispatched.append(f"{expert}/{answer[JobKey.JOB_ID]}")
+    # a stop asked for while the writer is queued waits until the text naming that writer is remembered
+    with TerminationHold.hold():
+      # a dispatch that does not go through cleanly is the coordinator's to judge
+      try:
+        answer = _writer_dispatch.dispatch_writer(self._repo, self._doc, expert, section_id = section_id)
+      except (DispatchRefusalError, DispatchQueueError, RuntimeError, OSError) as error:
+        sys.stderr.write(f"collect-tick: {self._doc}: dispatch of {expert} refused: {error}\n")
+        raise _MoveRefusedError(HandoverKind.DISPATCH_REFUSED) from error
+      self._dispatched.append(f"{expert}/{answer[JobKey.JOB_ID]}")
 
-    # the keys describe what now stands in the queue, so a later failure goes back to the text that holds them
-    self._kept_text = written
+      # the keys describe what now stands in the queue, so a later failure goes back to the text that holds them
+      self._kept_text = written
 
     # guard: a warning of the dispatch is reported by the coordinator, never passed over
     if answer.get(JobKey.WARNINGS):
@@ -1486,7 +1654,9 @@ class _Turn:
 
     Raises:
       _MoveRefusedError: When nothing was committed.
+      WorkerTerminated: When the runtime asked the worker to stop.
     """
+    self._is_move_committing = True
     result = _commit_doc.commit_doc(
         self._repo, self._doc, subject,
         extra_paths = tuple(self._summary.get(Wire.LANDED) or ()), history = history,
@@ -1539,6 +1709,7 @@ class _Turn:
 
     Raises:
       _MoveRefusedError: When the landed document no longer fits the move, or a step of the move is refused.
+      WorkerTerminated: When the runtime asked the worker to stop.
     """
     text, frontmatter = self._read_landed()
     autorun = read_text_key(frontmatter, ReviewKey.AUTORUN)
@@ -1630,6 +1801,7 @@ class _Turn:
 
     Raises:
       _MoveRefusedError: When the landed document no longer fits the move, or a step of the move is refused.
+      WorkerTerminated: When the runtime asked the worker to stop.
     """
     text, frontmatter = self._read_landed()
 
@@ -1662,6 +1834,7 @@ class _Turn:
         **({ ReviewKey.AUTORUN: None, ReviewKey.AUTORUN_CYCLES: None } if is_running else {}),
         ReviewKey.PHASE: None,
     })
+    self._is_closing = True
     self._commit(_Subject.CLEAN_FINALIZE)
 
     # from here on a failure goes back to the committed state, not past it
@@ -1767,6 +1940,11 @@ def run_main_case(
     The result record: `path` is `mechanical` with the `case` made and the `sha` of the move's commit, or `model`
     with the `reason` the turn is the coordinator's, whether it was `handed_over` and whether the landing was left
     `unfinished`.
+
+  Raises:
+    JobConsumeError: When a consume was refused outside a landing, so nothing is reported as landed.
+    WorkerTerminated: When the runtime asked the worker to stop; the document is committed or untouched by then,
+      unless settling it failed, which stderr names, or the landing itself could not be finished.
   """
 
   # Contract:
@@ -1891,6 +2069,11 @@ def run_barrier_case(
     The result record: `path` is `mechanical` with the `case` made and the `sha` of the move's commit, or `model`
     with the `reason` the turn is the coordinator's, whether it was `handed_over` and whether the landing was left
     `unfinished`.
+
+  Raises:
+    JobConsumeError: When a consume was refused outside a landing, so nothing is reported as landed.
+    WorkerTerminated: When the runtime asked the worker to stop; the document is committed or untouched by then,
+      unless settling it failed, which stderr names, or the landing itself could not be finished.
   """
 
   # Contract:
@@ -1956,9 +2139,14 @@ def continue_job_done(repo: Path, doc: Path, job_dirs: Sequence[Path]) -> dict:
 
   Guarantees:
     - Raises `OSError` only for a job-marker sidecar that cannot be read or is no store.
+    - A stop the runtime asked for leaves the call as `WorkerTerminated`; the document is then committed or as it
+      was before the call, unless settling it failed or the landing could not be finished. A landing already made
+      is committed, and handed to the coordinator unless the move's own commit was already made: then the move
+      stands.
     - Every other failure before a landing leaves the document untouched and is answered as a turn of the
       coordinator.
-    - One journal line is written per decision.
+    - Every call that returns writes one journal line, unless the journal cannot be written; a call the runtime
+      stopped may write none.
     - A journal that cannot be written never stops the work.
 
   Notes:
@@ -1979,6 +2167,7 @@ def continue_job_done(repo: Path, doc: Path, job_dirs: Sequence[Path]) -> dict:
 
   Raises:
     OSError: When the job-marker sidecar exists but cannot be read, or reads but is no store.
+    WorkerTerminated: When the runtime asked the worker to stop.
   """
 
   # Contract:
@@ -1989,7 +2178,14 @@ def continue_job_done(repo: Path, doc: Path, job_dirs: Sequence[Path]) -> dict:
   # coordinator.
 
   # Contract:
-  # One journal line is written per decision.
+  # Every call that returns writes one journal line, unless the journal cannot be written; a call the runtime
+  # stopped may write none.
+
+  # Contract:
+  # A stop the runtime asked for leaves the call as `WorkerTerminated`, and the document MUST then be committed or
+  # as it was before the call, unless settling it failed or the landing could not be finished. A landing already
+  # made is committed, and handed to the coordinator unless the move's own commit was already made: then the move
+  # stands.
 
   # Contract:
   # A journal that cannot be written NEVER stops the work.

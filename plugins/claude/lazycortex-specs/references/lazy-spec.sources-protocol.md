@@ -19,7 +19,7 @@ The pattern is cross-spec — every stage-bearing authored doc at every level (a
 
 ### Frontmatter — `spec_source_requests`
 
-A list of path-qualified wikilinks pointing at request files in the vault-root `requests/` inbox. Forward-only — the reverse link (request → asset) lives in the request's terminal status callout body, not as a separate field.
+A list of path-qualified wikilinks pointing at request files under the vault-root `requests/`; an applied request lies in `requests/archive/`. Forward-only — the reverse link (request → asset) lives in the request's terminal status callout body, not as a separate field.
 
 Lives on:
 - every stage-bearing authored spec doc (the full stage-bearing set of [file-roles](./lazy-spec.file-roles-protocol.md) § Frontmatter fields — `vision`, `system-vision`, `use-cases`, `system-use-cases`, `design`, `system-design`, `system-architecture`, `ui-design`, `system-ui-design`, `code-plan`, `test-plan`, `system-test-plan`, `bug`, `system-tech`, `content-design`, `research-design`, `research-report`) — the per-doc subset of requests that contributed to THIS doc;
@@ -27,7 +27,7 @@ Lives on:
 
 `[]` when the doc / asset was created directly (no request origin).
 
-`lazy-spec.audit` validates the forward link: every wikilink resolves to an existing request file under the vault-root `requests/` inbox. Unresolvable wikilinks are a FAIL finding.
+`lazy-spec.audit` validates the forward link: every wikilink resolves to an existing request file under the vault-root `requests/`, its `archive/` included. Unresolvable wikilinks are a FAIL finding.
 
 ### Frontmatter — `spec_source_docs`
 

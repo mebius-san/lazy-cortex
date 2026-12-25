@@ -24,6 +24,8 @@ if str(_BIN) not in sys.path:
 
 # waiver: subcommand name strings -- dispatch keys for the CLI router, one per registered subcommand
 _SUB_OPEN_REQUEST = "open-request"
+_SUB_REQUEST_ATTACHMENTS = "request-attachments"
+_SUB_LIST_REQUESTS = "list-requests"
 _SUB_APPLY_REQUEST = "apply-request"
 _SUB_RESOLVE_PRODUCT = "resolve-product"
 _SUB_RESOLVE_LANGUAGE = "resolve-language"
@@ -66,6 +68,8 @@ _SUB_JOB_INPUT = "job-input"
 _SUB_MIGRATE_RELEASE_RULES = "migrate-release-rules"
 _SUB_RELEASE_SCAFFOLD = "release-scaffold"
 _SUB_RELEASE_PUBLISH = "release-publish"
+_SUB_RELEASE_PLAN = "release-plan"
+_SUB_REQUIRES_APPLY = "requires-apply"
 _SUB_COHERENCE_APPLY = "coherence-apply"
 _SUB_COHERENCE_DISMISS = "coherence-dismiss"
 _SUB_COHERENCE_RESOLVE = "coherence-resolve"
@@ -85,6 +89,8 @@ _SUB_MIGRATE_READINESS = "migrate-readiness"
 _SUB_MIGRATE_NOTES = "migrate-notes"
 _SUB_MIGRATE_REVIEW_CLASS = "migrate-review-class"
 _SUB_MIGRATE_REQUESTS = "migrate-requests"
+_SUB_MIGRATE_REQUEST_FOLDERS = "migrate-request-folders"
+_SUB_MIGRATE_REQUEST_ARCHIVE = "migrate-request-archive"
 _SUB_MIGRATE_PLAN_VALIDATORS = "migrate-plan-validators"
 _SUB_MIGRATE_SPEC_TOOLS = "migrate-spec-tools"
 _SUB_MIGRATE_RELEASE_DEPLOY = "migrate-release-deploy"
@@ -115,11 +121,15 @@ _SUB_MIGRATE_ATTACHMENT_FOLDERS = "migrate-attachment-folders"
 _SUB_MATERIALIZE_PROPOSAL = "materialize-proposal"
 _SUB_MIGRATE_PROPOSAL_SOURCES = "migrate-proposal-sources"
 _SUB_MIGRATE_PRODUCT_SIGNALS = "migrate-product-signals"
+_SUB_MIGRATE_ASSET_COORDINATOR = "migrate-asset-coordinator"
 # waiver: usage string -- help text printed to stderr; not a domain constant
 _USAGE = (
     "usage: lazycortex-specs <subcommand> [args...]\n"
     "subcommands:\n"
     "  open-request <file>            mechanical opt-in for naked request file\n"
+    "  request-attachments <doc>      print the attachments of the requests a document is written from\n"
+    "  list-requests [--cwd DIR]      print the catalog's requests, the request folders without a note and the\n"
+    "                                 names held by a file and a folder at once\n"
     "  resolve-product <by-key|by-path|effective|effective-by-path|ancestor-chain|own-source-conflicts|\n"
     "                  release-implementer|specialists|specialists-by-path|runners-by-path|chain-by-path> ...\n"
     "                                  resolve a product from settings, raw or with inheritance merged\n"
@@ -144,8 +154,8 @@ _USAGE = (
     "  seed-doc --refresh-sources <release-plan>   re-derive a release plan's sources, no commit\n"
     "  apply-request <file>           deterministic post-finalize apply transition for a request file\n"
     "  render-container-stats <note>  recompute a container note's stats region\n"
-    "  coordinator-dispatch <asset_note> [--today YYYY-MM-DD]   wake spec.coordinator on activity\n"
-    "  recheck-state <asset> [--cwd DIR]  wake spec.coordinator to judge the asset's state afresh; exits 2 on\n"
+    "  coordinator-dispatch <asset_note> [--today YYYY-MM-DD]   wake spec.asset-coordinator on activity\n"
+    "  recheck-state <asset> [--cwd DIR]  wake spec.asset-coordinator to judge the asset's state afresh; exits 2 on\n"
     "                                  a refusal or an error\n"
     "  note-set-key <asset_dir> <key> <value>\n"
     "                                  validating frontmatter write from the coordinator's closed schema\n"
@@ -231,6 +241,13 @@ _USAGE = (
     "                                  check the known-defect marks of the release's current test run\n"
     "  release-publish <release-note>  the Publish tick: release the carried assets, tag them, write the\n"
     "                                  manifest, one commit\n"
+    "  release-plan lines <product-key>\n"
+    "  release-plan write <product-key> --digest <digest> --conditions <json>\n"
+    "  release-plan assign <product-key> <asset> --release N | --outside\n"
+    "  release-plan render             print a product's release plan line by line, store the conditions read from\n"
+    "                                  it, store the operator's answer about one asset, or list the planned\n"
+    "                                  releases in every releases.md; each writing form commits\n"
+    "  requires-apply <note>           land the finished search for what a feature needs from other products\n"
     "  coherence-apply <job_dir> [--history-note <note> --history-line <line> --history-date <day>]\n"
     "                                  hang a coherence check's conflicts as callouts on the folder-notes and,\n"
     "                                  when asked, record the check's history line in the note, one commit\n"
@@ -308,9 +325,22 @@ _USAGE = (
     "                                  rewrite the old keys of the renamed shipped playbooks in the settings to\n"
     "                                  their new keys (no commit); --check exits 0 when a value would change, 1\n"
     "                                  when none would, 2 on failure\n"
+    "  migrate-asset-coordinator [--dry-run | --check] [--cwd DIR]\n"
+    "                                  carry the settings, the signed callouts, the runtime state and the jobs of\n"
+    "                                  spec.coordinator over to spec.asset-coordinator (no commit); --check exits 0\n"
+    "                                  when anything would change, 1 when nothing would, 2 on failure\n"
     "  migrate-requests [--dry-run | --check] [--cwd DIR]\n"
     "                                  drop the retired experts= field from spawn-product lines of open requests\n"
     "                                  (no commit); --check exits 0 when a request would change, 1 when none\n"
+    "                                  would, 2 on failure\n"
+    "  migrate-request-folders [--dry-run | --check] [--cwd DIR]\n"
+    "                                  give the request routines and review classes the mask of folder requests and\n"
+    "                                  the classes that read requests the list of attachments (no commit); --check\n"
+    "                                  exits 0 when a routine or a class would change, 1 when none would, 2 on\n"
+    "                                  failure\n"
+    "  migrate-request-archive [--dry-run | --check] [--cwd DIR]\n"
+    "                                  move the applied requests to requests/archive/ and rewrite every link to\n"
+    "                                  them (no commit); --check exits 0 when a request would move, 1 when none\n"
     "                                  would, 2 on failure\n"
     "  migrate-source-links [--dry-run | --check] [--cwd DIR]\n"
     "                                  turn forge links into this repository's files into root links and drop\n"
@@ -401,6 +431,8 @@ _EXIT_REFUSED = 2
 # so one broken module never takes the whole entry down.
 _ROUTES: dict[str, tuple[str, str]] = {
     _SUB_OPEN_REQUEST: ( "open_request", _MAIN ),
+    _SUB_REQUEST_ATTACHMENTS: ( "request_attachments", _MAIN ),
+    _SUB_LIST_REQUESTS: ( "request_attachments", "main_list" ),
     _SUB_APPLY_REQUEST: ( "apply_request", _MAIN ),
     _SUB_RESOLVE_PRODUCT: ( "resolve_product", _MAIN ),
     _SUB_RESOLVE_LANGUAGE: ( "resolve_language", _MAIN ),
@@ -440,6 +472,8 @@ _ROUTES: dict[str, tuple[str, str]] = {
     _SUB_JOB_INPUT: ( "job_input", _MAIN ),
     _SUB_RELEASE_SCAFFOLD: ( "release_scaffold", _MAIN ),
     _SUB_RELEASE_PUBLISH: ( "release_publish", _MAIN ),
+    _SUB_RELEASE_PLAN: ( "release_plan_verb", _MAIN ),
+    _SUB_REQUIRES_APPLY: ( "requires_apply", _MAIN ),
     _SUB_COHERENCE_APPLY: ( "coherence", "main_apply" ),
     _SUB_COHERENCE_DISMISS: ( "coherence", "main_dismiss" ),
     _SUB_COHERENCE_RESOLVE: ( "coherence", "main_resolve" ),
@@ -459,6 +493,8 @@ _ROUTES: dict[str, tuple[str, str]] = {
     _SUB_MIGRATE_NOTES: ( "note_migrate", _MAIN ),
     _SUB_MIGRATE_REVIEW_CLASS: ( "review_class_migrate", _MAIN ),
     _SUB_MIGRATE_REQUESTS: ( "request_migrate", _MAIN ),
+    _SUB_MIGRATE_REQUEST_FOLDERS: ( "request_folders_migrate", _MAIN ),
+    _SUB_MIGRATE_REQUEST_ARCHIVE: ( "request_archive_migrate", _MAIN ),
     _SUB_MIGRATE_PLAN_VALIDATORS: ( "plan_validators_migrate", _MAIN ),
     _SUB_MIGRATE_SPEC_TOOLS: ( "spec_tools_migrate", _MAIN ),
     _SUB_MIGRATE_RELEASE_DEPLOY: ( "release_deploy_migrate", _MAIN ),
@@ -490,6 +526,7 @@ _ROUTES: dict[str, tuple[str, str]] = {
     _SUB_MATERIALIZE_PROPOSAL: ( "proposal_assets", "main_materialize" ),
     _SUB_MIGRATE_PROPOSAL_SOURCES: ( "proposal_assets", "main_migrate" ),
     _SUB_MIGRATE_PRODUCT_SIGNALS: ( "product_signal_migrate", _MAIN ),
+    _SUB_MIGRATE_ASSET_COORDINATOR: ( "asset_coordinator_migrate", _MAIN ),
 }
 
 

@@ -18,102 +18,9 @@ groups:
     folder: LazyCortex
     interval: 1m
     rules:
-      # a routine that has not ticked for an hour; a name starting with `_` is a daemon service record, never a routine
-      - uid: lazycortex-routine-stale-no-tick
-        title: LazyCortexRoutineStaleNoTick
-        condition: C
-        for: 5m
-        noDataState: OK
-        execErrState: Error
-        data:
-          - refId: A
-            datasourceUid: __LAZYCORTEX_DATASOURCE_UID__
-            relativeTimeRange:
-              from: 600
-              to: 0
-            model:
-              refId: A
-              expr: time() - lazycortex_runtime_routine_last_tick_timestamp{routine!~"_.*"} > 3600
-              instant: true
-          - refId: B
-            datasourceUid: __expr__
-            model:
-              refId: B
-              type: math
-              expression: 'is_number($A) || is_nan($A) || is_inf($A)'
-          - refId: C
-            datasourceUid: __expr__
-            model:
-              refId: C
-              type: threshold
-              expression: B
-              conditions:
-                - evaluator:
-                    type: gt
-                    params: [0]
-        labels:
-          severity: warning
-          component: lazycortex-runtime
-        annotations:
-          summary: "Routine {{ $labels.routine }} on {{ $labels.repo }} has not ticked in over 1h"
-          description: |
-            The runtime daemon has not run routine {{ $labels.routine }}
-            on repo {{ $labels.repo }} for at least one hour. Check the
-            daemon process is alive and the routine's interval / schedule
-            is configured correctly.
-
-      # a routine whose ticks fail more than one time in ten
-      - uid: lazycortex-routine-error-rate-high
-        title: LazyCortexRoutineErrorRateHigh
-        condition: C
-        for: 10m
-        noDataState: OK
-        execErrState: Error
-        data:
-          - refId: A
-            datasourceUid: __LAZYCORTEX_DATASOURCE_UID__
-            relativeTimeRange:
-              from: 600
-              to: 0
-            model:
-              refId: A
-              expr: |
-                (
-                  sum by (routine, repo, reason) (rate(lazycortex_runtime_routine_errors_total[5m]))
-                    / on (routine, repo) group_left
-                  sum by (routine, repo) (rate(lazycortex_runtime_routine_ticks_total[5m]))
-                ) > 0.1
-              instant: true
-          - refId: B
-            datasourceUid: __expr__
-            model:
-              refId: B
-              type: math
-              expression: 'is_number($A) || is_nan($A) || is_inf($A)'
-          - refId: C
-            datasourceUid: __expr__
-            model:
-              refId: C
-              type: threshold
-              expression: B
-              conditions:
-                - evaluator:
-                    type: gt
-                    params: [0]
-        labels:
-          severity: warning
-          component: lazycortex-runtime
-        annotations:
-          summary: "Routine {{ $labels.routine }} on {{ $labels.repo }} error rate > 10% for 10m"
-          description: |
-            More than 10% of {{ $labels.routine }} ticks on {{ $labels.repo }}
-            have failed (reason={{ $labels.reason }}) over the last 10
-            minutes. Inspect .logs/lazy-core/runtime/<date>.jsonl on the
-            host for stderr tails.
-
-      # a daemon halt that needs a human to clear it
-      - uid: lazycortex-daemon-halted
-        title: LazyCortexDaemonHalted
+      # an open critical incident of the error ledger, one alert per incident
+      - uid: lazycortex-critical-incident
+        title: LazyCortexCriticalIncident
         condition: C
         for: 1m
         noDataState: OK
@@ -127,7 +34,7 @@ groups:
             model:
               refId: A
               expr: |
-                lazycortex_runtime_daemon_halted{reason!~"rate_limit|git_remote_unavailable|git_local_failed"} == 1
+                max by (repo, kind, cause, source, incident) (lazycortex_runtime_critical_incident_opened_timestamp)
               instant: true
           - refId: B
             datasourceUid: __expr__
@@ -149,283 +56,32 @@ groups:
           severity: critical
           component: lazycortex-runtime
         annotations:
-          summary: "LazyCortex daemon halted on {{ $labels.repo }} — manual recovery required"
+          summary: >-
+            {{ if eq $labels.kind "daemon_halt" }}The daemon of {{ $labels.repo }} stopped:
+            {{ $labels.cause }}{{ else if eq $labels.kind "daemon_error" }}The daemon of
+            {{ $labels.repo }} failed: {{ $labels.cause }}{{ else if eq $labels.kind "job_dead" }}A
+            {{ $labels.source }} job died in {{ $labels.repo }}: {{ $labels.cause }}{{ else }}Critical
+            incident in {{ $labels.repo }}: {{ $labels.cause }}{{ end }}
           description: |
-            The runtime daemon stopped scheduling routines for a reason it
-            cannot clear on its own. The reason label says which condition
-            tripped it — the working tree left dirty by a tick, diverged or
-            unpushable history, the loop detector, or a routine entry that no
-            longer matches its config schema. A closed rate-limit window and an
-            unreachable remote are not here: those halts lift themselves and
-            raise LazyCortexDaemonRateLimited / LazyCortexDaemonOffline instead.
-
-            Triggered by: {{ $labels.triggered_by }}
-            Reason: {{ $labels.reason }}
-
-            uncommitted_changes    — a routine or expert left uncommitted work
-                                     behind; state.json lists `dirty_paths`,
-                                     and a pump-internal failure also names the
-                                     offending expert + job_id.
-            git_pull_diverged      — local and origin each carry commits the
-            git_push_failed          other lacks, a push kept being refused, or
-            git_remote_unavailable   the remote could not be reached.
-            git_rebase_not_started — origin moved ahead and git refused to
-                                     start the rebase onto it, usually an
-                                     untracked file in the way; clear it.
-            suspected_loop         — one file was committed over and over by the
-                                     same bot author; the halt block names the
-                                     (author, file) pair.
-            routine_config_invalid — the routine named above fails schema
-                                     validation and was dropped; the schema
-                                     error is in its own incident, readable via
-                                     `"${LAZYCORTEX_PYTHON:-python3}" <core-cli> error-list`.
-
-            Every reason listed here needs a human. Operator runs
-            `/lazy-runtime.recover` on the affected host, which branches on the
-            reason and clears the halt block in state.json.
-
-      # a daemon parked until the rate-limit window reopens
-      - uid: lazycortex-daemon-rate-limited
-        title: LazyCortexDaemonRateLimited
-        condition: C
-        for: 5m
-        noDataState: OK
-        execErrState: Error
-        data:
-          - refId: A
-            datasourceUid: __LAZYCORTEX_DATASOURCE_UID__
-            relativeTimeRange:
-              from: 600
-              to: 0
-            model:
-              refId: A
-              expr: lazycortex_runtime_daemon_halted{reason="rate_limit"} == 1
-              instant: true
-          - refId: B
-            datasourceUid: __expr__
-            model:
-              refId: B
-              type: math
-              expression: 'is_number($A) || is_nan($A) || is_inf($A)'
-          - refId: C
-            datasourceUid: __expr__
-            model:
-              refId: C
-              type: threshold
-              expression: B
-              conditions:
-                - evaluator:
-                    type: gt
-                    params: [0]
-        labels:
-          severity: warning
-          component: lazycortex-runtime
-        annotations:
-          summary: "LazyCortex daemon on {{ $labels.repo }} is waiting out a rate-limit window"
-          description: |
-            An expert spawn hit the subscription's closed rate-limit window and
-            the daemon parked itself until it reopens. Nothing is broken: the
-            halt block in state.json carries `resets_at`, the daemon sleeps
-            toward that moment (an hour at most per nap) and resumes on its
-            own. The queue keeps its bundles; the dashboard reads LIMIT.
-
-            Triggered by: {{ $labels.triggered_by }}
-
-            Act only if the wait outlives the window it names — then the
-            reopening was misread, and `/lazy-runtime.recover` clears the
-            block by hand.
-
-      # a daemon that cannot reach its git remote
-      - uid: lazycortex-daemon-offline
-        title: LazyCortexDaemonOffline
-        condition: C
-        for: 30m
-        noDataState: OK
-        execErrState: Error
-        data:
-          - refId: A
-            datasourceUid: __LAZYCORTEX_DATASOURCE_UID__
-            relativeTimeRange:
-              from: 600
-              to: 0
-            model:
-              refId: A
-              expr: lazycortex_runtime_daemon_halted{reason=~"git_remote_unavailable|git_local_failed"} == 1
-              instant: true
-          - refId: B
-            datasourceUid: __expr__
-            model:
-              refId: B
-              type: math
-              expression: 'is_number($A) || is_nan($A) || is_inf($A)'
-          - refId: C
-            datasourceUid: __expr__
-            model:
-              refId: C
-              type: threshold
-              expression: B
-              conditions:
-                - evaluator:
-                    type: gt
-                    params: [0]
-        labels:
-          severity: warning
-          component: lazycortex-runtime
-        annotations:
-          summary: "LazyCortex daemon on {{ $labels.repo }} cannot sync with its remote"
-          description: |
-            The pre- or post-tick git sync could not reach the remote, or a
-            local sync step failed with no remote involved. The daemon parks
-            until the hourly doctor tick probes the remote again and clears the
-            halt once it answers; the dashboard reads OFFLINE meanwhile.
-
-            Reason: {{ $labels.reason }}
-            Triggered by: {{ $labels.triggered_by }}
-
-            Act if the host has network and the alert still holds past the
-            next doctor tick: check the remote URL and credentials on that
-            host, then `/lazy-runtime.recover`.
-
-      # expert jobs that end without a finished outcome
-      - uid: lazycortex-expert-jobs-failing
-        title: LazyCortexExpertJobsFailing
-        condition: C
-        for: 5m
-        noDataState: OK
-        execErrState: Error
-        data:
-          - refId: A
-            datasourceUid: __LAZYCORTEX_DATASOURCE_UID__
-            relativeTimeRange:
-              from: 600
-              to: 0
-            model:
-              refId: A
-              expr: |
-                sum by (repo, expert) (increase(lazycortex_runtime_expert_jobs_total{outcome!="done"}[15m])) > 0
-              instant: true
-          - refId: B
-            datasourceUid: __expr__
-            model:
-              refId: B
-              type: math
-              expression: 'is_number($A) || is_nan($A) || is_inf($A)'
-          - refId: C
-            datasourceUid: __expr__
-            model:
-              refId: C
-              type: threshold
-              expression: B
-              conditions:
-                - evaluator:
-                    type: gt
-                    params: [0]
-        labels:
-          severity: warning
-          component: lazycortex-runtime
-        annotations:
-          summary: "Expert {{ $labels.expert }} on {{ $labels.repo }} finished a job without completing it"
-          description: |
-            At least one job of {{ $labels.expert }} ended in something other
-            than a finished outcome in the last 15 minutes — an error, a
-            deferral, a dead bundle, or a response that violated the runtime's
-            response envelope. An autonomous runtime fails silently otherwise:
-            the work stops, nothing tells anyone.
-
-            Inspect with `"${LAZYCORTEX_PYTHON:-python3}" <core-cli> error-list --repo <repo>` and the
-            bundles under .experts/.jobs/{{ $labels.expert }}/ on the host.
-
-      # bundles parked on disk and waiting for triage
-      - uid: lazycortex-dead-letter-queue-growing
-        title: LazyCortexDeadLetterQueueGrowing
-        condition: C
-        for: 30m
-        noDataState: OK
-        execErrState: Error
-        data:
-          - refId: A
-            datasourceUid: __LAZYCORTEX_DATASOURCE_UID__
-            relativeTimeRange:
-              from: 600
-              to: 0
-            model:
-              refId: A
-              expr: |
-                sum by (repo, expert) (lazycortex_runtime_queue_depth{state=~"failed|deferred|dead"}) > 0
-              instant: true
-          - refId: B
-            datasourceUid: __expr__
-            model:
-              refId: B
-              type: math
-              expression: 'is_number($A) || is_nan($A) || is_inf($A)'
-          - refId: C
-            datasourceUid: __expr__
-            model:
-              refId: C
-              type: threshold
-              expression: B
-              conditions:
-                - evaluator:
-                    type: gt
-                    params: [0]
-        labels:
-          severity: warning
-          component: lazycortex-runtime
-        annotations:
-          summary: "{{ $labels.expert }} on {{ $labels.repo }} has parked bundles waiting for triage"
-          description: |
-            Bundles in state {{ $labels.state }} stay on disk holding their
-            dedup key, so the input they own is never re-dispatched until an
-            operator consumes them. A deferral clears itself once its routine's
-            window elapses; a failed or dead bundle does not.
-
-            Triage with `/lazy-runtime.recover` or `"${LAZYCORTEX_PYTHON:-python3}" <core-cli> error-list`.
-
-      # new incidents in the error ledger
-      - uid: lazycortex-incidents-opening
-        title: LazyCortexIncidentsOpening
-        condition: C
-        for: 5m
-        noDataState: OK
-        execErrState: Error
-        data:
-          - refId: A
-            datasourceUid: __LAZYCORTEX_DATASOURCE_UID__
-            relativeTimeRange:
-              from: 600
-              to: 0
-            model:
-              refId: A
-              expr: |
-                sum by (repo, kind, cause) (increase(lazycortex_runtime_incidents_total[15m])) > 0
-              instant: true
-          - refId: B
-            datasourceUid: __expr__
-            model:
-              refId: B
-              type: math
-              expression: 'is_number($A) || is_nan($A) || is_inf($A)'
-          - refId: C
-            datasourceUid: __expr__
-            model:
-              refId: C
-              type: threshold
-              expression: B
-              conditions:
-                - evaluator:
-                    type: gt
-                    params: [0]
-        labels:
-          severity: warning
-          component: lazycortex-runtime
-        annotations:
-          summary: "New {{ $labels.kind }} incident ({{ $labels.cause }}) on {{ $labels.repo }}"
-          description: |
-            The error ledger opened at least one incident of kind
-            {{ $labels.kind }} with cause {{ $labels.cause }} in the last 15
-            minutes. Read the journal with
-            `"${LAZYCORTEX_PYTHON:-python3}" <core-cli> error-list --repo <repo>`.
+            Project: {{ $labels.repo }}
+            Since: {{ with $values.A }}{{ .Value | humanizeTimestamp }}{{ else }}the incident is closed{{ end }}
+            Incident: {{ $labels.incident }}
+            {{ if eq $labels.kind "daemon_halt" }}
+            The daemon runs no routine and no expert job until the stop is cleared.
+            Run `/lazy-runtime.recover` in the project on the daemon's host.
+            {{- else if eq $labels.kind "daemon_error" }}
+            The daemon hit an error of its own and may not be working.
+            Read it with `"${LAZYCORTEX_PYTHON:-python3}" <core-cli> error-list --kind daemon_error` in the
+            project on the daemon's host, then fix the cause it names.
+            {{- else if eq $labels.kind "job_dead" }}
+            The job's session died before it answered, so its work is not done.
+            The hourly doctor retries the job or writes `diagnosis.json` into its directory under
+            `.experts/.jobs/{{ $labels.source }}/`. If this alert outlives two hours, read that file and
+            requeue the job with `"${LAZYCORTEX_PYTHON:-python3}" <core-cli> recover clear-dead <job-dir>`.
+            {{- else }}
+            Read it with `"${LAZYCORTEX_PYTHON:-python3}" <core-cli> error-list` in the project on the
+            daemon's host, then fix the cause it names.
+            {{- end }}
 
       # a lazycortex-runtime scrape target that Prometheus cannot reach
       - uid: lazycortex-no-metrics-scraped
@@ -464,9 +120,30 @@ groups:
           severity: warning
           component: lazycortex-runtime
         annotations:
-          summary: "Prometheus is not scraping lazycortex-runtime on {{ $labels.instance }}"
+          summary: "No metrics from {{ $labels.instance }} for more than 5 minutes"
           description: |
-            The Prometheus `up` metric for lazycortex-runtime has been 0
-            for at least 5 minutes. Either the shipping agent (Alloy /
-            otelcol) is down, or the daemon's metrics endpoint is not
-            reachable. Check `/lazy-observe.audit` on the host.
+            Project: {{ or $labels.repo $labels.instance }}
+            Since: at least 5 minutes before this alert opened
+
+            Prometheus cannot read the daemon's metrics, so no other alert of this project can fire.
+            Either the daemon is not running or its metrics port does not answer.
+            Run `/lazy-observe.audit` on the daemon's host.
+
+# rules earlier versions of the plugin installed; Grafana drops a provisioned rule only through an entry here
+deleteRules:
+  - orgId: 1
+    uid: lazycortex-routine-stale-no-tick
+  - orgId: 1
+    uid: lazycortex-routine-error-rate-high
+  - orgId: 1
+    uid: lazycortex-daemon-halted
+  - orgId: 1
+    uid: lazycortex-daemon-rate-limited
+  - orgId: 1
+    uid: lazycortex-daemon-offline
+  - orgId: 1
+    uid: lazycortex-expert-jobs-failing
+  - orgId: 1
+    uid: lazycortex-dead-letter-queue-growing
+  - orgId: 1
+    uid: lazycortex-incidents-opening

@@ -859,7 +859,7 @@ def is_ladder_document(path: Path, basenames: frozenset[str] | None = None) -> b
   if path.suffix != _MD_SUFFIX or path.name == f"{path.parent.name}{_MD_SUFFIX}":
     return False
 
-  # Decision: mirror the `lazy-spec.coordinator-watch` routine's `filter.any_of` predicate (presence of a
+  # Decision: mirror the `lazy-spec.asset-coordinator-watch` routine's `filter.any_of` predicate (presence of a
   # non-null `spec_doc_type`), not a filename list or a review-tracked-kind list — the layout protocol gives an
   # authored document's basename no semantics, and a typed document with nothing to transition is harmless.
 
