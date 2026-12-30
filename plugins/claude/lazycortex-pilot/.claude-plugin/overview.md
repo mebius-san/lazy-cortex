@@ -1,6 +1,6 @@
 ## Why this plugin
 
-A spec catalog needs its input in a certain shape: a product, an asset type, a place in the tree. An idea arrives in none of that. `lazycortex-pilot` takes the idea as you wrote it and does the sorting. You drop a note into `pilot/requests/`; it goes through a review that clears up the text, a router works out what it means for the specs, and the approved request is applied through `lazycortex-specs`. Wherever the route is a real choice, such as revising a feature or opening a separate change for it, you get a question with checkboxes instead of a guess.
+A spec catalog needs its input in a certain shape: a product, an asset type, a place in the tree. An idea arrives in none of that. `lazycortex-pilot` takes the idea as you wrote it and does the sorting. You drop a note into `pilot/requests/`; once you start its review, the text is cleared up, a router works out what it means for the specs, and the approved request is applied through `lazycortex-specs`. Wherever the route is a real choice, such as revising a feature or opening a separate change for it, you get a question with checkboxes instead of a guess.
 
 Designs that other teams keep in their own git repositories come in the same way. The plugin mirrors them into `pilot/upstream/`, shows what is new or changed, and turns a unit you tick into a request.
 
@@ -11,7 +11,7 @@ Designs that other teams keep in their own git repositories come in the same way
 
 ## Scenarios
 
-- *"I had an idea on the way home and don't want to lose it."* — `/lazy-pilot.create-request` asks a few questions and writes the note; or create the file in `pilot/requests/` yourself, as `<name>/<name>.md` when it has attachments beside it. The review opens on its own once the file is committed.
+- *"I had an idea on the way home and don't want to lose it."* — `/lazy-pilot.create-request` asks a few questions and writes the note; or create the file in `pilot/requests/` yourself, as `<name>/<name>.md` when it has attachments beside it. Commit it and run the `open-request` command on it when you want its review to start.
 - *"This ask touches a feature we already have."* — the router finds the feature and offers both ways, revising its documents or a separate change, each with its consequence. The option you tick is the one that is applied.
 - *"Half of what they designed is already built."* — before proposing a new asset for a mirrored design the router checks the specs and the code, and names the existing asset, with its evidence, when one covers the request.
 

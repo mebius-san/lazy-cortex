@@ -7,7 +7,7 @@ description: Format contract for requests in pilot/requests/ — the file form a
 
 Contract for the files in `pilot/requests/`. Its writers are few:
 
-- The `lazy-pilot.request-open` and `lazy-pilot.request-apply` routines (deterministic Python primitives) are the sole writers of request frontmatter and of the terminal status callout.
+- The `open-request` command, run by hand, and the `lazy-pilot.request-apply` routine (deterministic Python primitives) are the sole writers of request frontmatter and of the terminal status callout.
 - The `pilot.router` expert writes the `# Routing` section and nothing else.
 - `lazy-pilot.create-request` writes the body-only initial file.
 - What a decision changes in the spec catalog is written by the `enact-decision` verb of `lazycortex-specs`. This plugin never writes there itself.
@@ -26,7 +26,7 @@ Nothing else there is a request: not the folder note `pilot/requests/requests.md
 - **One folder for the whole project.** A request may target several products, so there is no per-product request folder.
 - **Attachments belong to the operator.** An expert working from the request opens them and never edits, renames, moves or deletes one, and no routine writes to them. Hidden files (`.DS_Store`) are not attachments.
 - **The attachment list.** The expert receives it as `context/request-attachments.json`: `requests`, one entry per request that has attachments, each with `request` and `attachments` as repo-relative paths, and an `instruction` when the list is not empty. It arrives on the review of the request itself and on the review of every document whose `spec_source_requests` names the request.
-- **The folder note.** `/lazy-pilot.install` creates `pilot/requests/requests.md` together with the other notes of `pilot/`, so the folder is tracked before the first request is written. The two routines keep the request counts between its `<!-- spec:stats:start -->` and `<!-- spec:stats:end -->` markers, archived requests included; a note without the markers keeps no counts. Everything else in it is the operator's.
+- **The folder note.** `/lazy-pilot.install` creates `pilot/requests/requests.md` together with the other notes of `pilot/`, so the folder is tracked before the first request is written. The command and the routine keep the request counts between its `<!-- spec:stats:start -->` and `<!-- spec:stats:end -->` markers, archived requests included; a note without the markers keeps no counts. Everything else in it is the operator's.
 - **An earlier layout.** A project whose requests still lie in `<content-root>/requests/` (the `spec.vault_root` folder of `lazycortex-specs`) has them processed the same way there, with that folder's own archive. New requests always go to `pilot/requests/`.
 
 ### The archive
@@ -41,14 +41,14 @@ An applied request lives in `pilot/requests/archive/`, whatever its outcome: acc
 
 ## Frontmatter
 
-### After `lazy-pilot.request-open` touches the file
+### After `open-request` touches the file
 
 ```yaml
 ---
 spec_role: request                  # static; identifies file kind
 request_status: draft               # draft | accepted | rejected
 request_class: unknown              # see "Class taxonomy"
-review_active: true                 # review opens on first touch
+review_active: true                 # the command opens the review
 review_round: 1
 review_approved: false
 review_phase: main
@@ -60,7 +60,7 @@ tags:
 
 `<review-cli>` stands for the review plugin's `bin/lazycortex-review` file — the copy under `~/.claude/plugins/cache/lazycortex/lazycortex-review/<version>/` that `~/.claude/plugins/installed_plugins.json` records as installed, or `plugins/claude/lazycortex-review/` in a checkout that authors the plugin. Every verb runs through the interpreter, `"${LAZYCORTEX_PYTHON:-python3}" <review-cli> <verb>`: the file carries no exec bit and is not on `PATH`.
 
-**Two writers, not one.** `lazy-pilot.request-open` writes only the request half — `spec_role`, `request_status`, `request_class`, `tags` — and delegates the review half to `"${LAZYCORTEX_PYTHON:-python3}" <review-cli> start --no-commit`. The five `review_*` keys are that opener's output, and all five are required before the routine treats the file as opened: a file carrying only some of them is `partial`. The opener also puts the `> [!hint] Waiting …` banner above the body.
+**Two writers, not one.** `open-request` writes only the request half — `spec_role`, `request_status`, `request_class`, `tags` — and delegates the review half to `"${LAZYCORTEX_PYTHON:-python3}" <review-cli> start --no-commit`. The five `review_*` keys are that opener's output, and all five are required before the command treats the file as opened: a file carrying only some of them is `partial`. The opener also puts the `> [!hint] Waiting …` banner above the body.
 
 ### Inside review
 
@@ -102,7 +102,7 @@ The body keeps the original text as the record. A status callout above the title
 
 `request_status: <value>` means `tags: [..., request/<value>, ...]`. Obsidian finds `#request/draft`, `#request/accepted` and `#request/rejected` without parsing frontmatter values, and `#request` matches all three.
 
-- The two routines are the only writers of both the field and the tag.
+- `open-request` and `apply-request` are the only writers of both the field and the tag.
 - Every transition rewrites both in one edit. Every earlier `request/*` tag is removed first, then the new one is added.
 - Other tags are left untouched.
 - `lazy-pilot.audit` reports a tag that does not match the field.
@@ -180,9 +180,10 @@ The valid set is resolved on every run by `lazy-pilot.request-classify`: the clo
 
 ## Lifecycle invariants
 
-- A request file is created body-only. `lazy-pilot.request-open` adds the frontmatter on its first scan.
-- `spec_role`, `request_status`, `request_class` and the `request/<value>` tag have two writers, the two routines. No skill, agent or person changes them.
+- A request file is created body-only. It stays that way, and outside any review, until somebody runs `open-request` on it: no routine opens a review.
+- The call is `"${LAZYCORTEX_PYTHON:-python3}" <pilot-cli> open-request <note>`, where `<pilot-cli>` is this plugin's `bin/lazycortex-pilot` file. The note is committed first. The command adds the frontmatter, opens the review and commits both under the `lazy-pilot.request-open` identity.
+- `spec_role`, `request_status`, `request_class` and the `request/<value>` tag have two writers, `open-request` and `apply-request`. No skill, agent or person changes them.
 - `request_status` moves `draft → accepted` or `draft → rejected`. Both are terminal: such a file is a record.
 - The link between a target and its request runs forward only: the target names the request. The reverse direction is the status callout, not a body section.
 - The request stays in `pilot/requests/` until it is applied, and moves once.
-- `lazy-pilot.request-open` takes files where both `review_active` and `review_result` are absent. A file in a terminal status matches neither routine. Both routines also see attachments' `.md` files, the folder note and the single-file requests of the archive; the worker answers `not-a-request` on them and writes nothing.
+- `open-request` opens a request that is not under review and whose review is not over; on any other it changes nothing and says why. `lazy-pilot.request-apply` never matches a file in a terminal status. Its masks also reach attachments' `.md` files, the folder note and the single-file requests of the archive; the worker answers `not-a-request` on them and writes nothing.

@@ -38,6 +38,7 @@ _ROUTES: dict[str, tuple[str, str]] = {
     "upstream-tick": ( "pilot_upstream", "main" ),
     "upstream-doctor": ( "pilot_upstream_doctor", "main" ),
     "migrate-from-specs": ( "pilot_migrate", "main" ),
+    "migrate-request-open": ( "pilot_migrate", "main_request_open" ),
     "folder-plan": ( "pilot_folder", "main_plan" ),
     "folder-finish": ( "pilot_folder", "main_finish" ),
 }
@@ -64,6 +65,8 @@ subcommands:
       Report what is wrong with the upstream mirror; with --apply release units whose request is gone
   migrate-from-specs [--check] [--cwd DIR]
       Move requests, the upstream mirror and their settings here from lazycortex-specs
+  migrate-request-open [--check] [--cwd DIR]
+      Remove the routine that opened the review of every new request
   folder-plan [--cwd DIR]
       Name the notes of the operator folder an install has to create
   folder-finish [--cwd DIR]

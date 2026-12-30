@@ -8,7 +8,7 @@ Takes requests and external design sources into a project: reviews each request,
 
 ## Why this plugin
 
-A spec catalog needs its input in a certain shape: a product, an asset type, a place in the tree. An idea arrives in none of that. `lazycortex-pilot` takes the idea as you wrote it and does the sorting. You drop a note into `pilot/requests/`; it goes through a review that clears up the text, a router works out what it means for the specs, and the approved request is applied through `lazycortex-specs`. Wherever the route is a real choice, such as revising a feature or opening a separate change for it, you get a question with checkboxes instead of a guess.
+A spec catalog needs its input in a certain shape: a product, an asset type, a place in the tree. An idea arrives in none of that. `lazycortex-pilot` takes the idea as you wrote it and does the sorting. You drop a note into `pilot/requests/`; once you start its review, the text is cleared up, a router works out what it means for the specs, and the approved request is applied through `lazycortex-specs`. Wherever the route is a real choice, such as revising a feature or opening a separate change for it, you get a question with checkboxes instead of a guess.
 
 Designs that other teams keep in their own git repositories come in the same way. The plugin mirrors them into `pilot/upstream/`, shows what is new or changed, and turns a unit you tick into a request.
 
@@ -19,7 +19,7 @@ Designs that other teams keep in their own git repositories come in the same way
 
 ## Scenarios
 
-- *"I had an idea on the way home and don't want to lose it."* — `/lazy-pilot.create-request` asks a few questions and writes the note; or create the file in `pilot/requests/` yourself, as `<name>/<name>.md` when it has attachments beside it. The review opens on its own once the file is committed.
+- *"I had an idea on the way home and don't want to lose it."* — `/lazy-pilot.create-request` asks a few questions and writes the note; or create the file in `pilot/requests/` yourself, as `<name>/<name>.md` when it has attachments beside it. Commit it and run the `open-request` command on it when you want its review to start.
 - *"This ask touches a feature we already have."* — the router finds the feature and offers both ways, revising its documents or a separate change, each with its consequence. The option you tick is the one that is applied.
 - *"Half of what they designed is already built."* — before proposing a new asset for a mirrored design the router checks the specs and the code, and names the existing asset, with its evidence, when one covers the request.
 
@@ -57,9 +57,9 @@ Requires these plugins from the same marketplace:
 
 | Skill | Description |
 |---|---|
-| `lazy-pilot.audit` | Run when the operator asks whether the `pilot/` folder, requests or the upstream mirror are in order, when a request is never opened or applied, when a mirrored unit is stuck, or when the lazycortex-pilot setup misbehaves in a way that smells like config. Read-only; each finding names its repair route. |
-| `lazy-pilot.create-request` | Use when the user has a raw idea, complaint, or ask they want written down as a request in `pilot/requests/` rather than acted on now — 'note this down', 'file a request for X', 'I want this somewhere so it does not get lost'. Runs a 3-5 question wizard first, then writes a body-only file; the request routines take it from there. |
-| `lazy-pilot.install` | Run when the operator asks to set up lazycortex-pilot in a repo, after enabling or updating the plugin, when a note of the `pilot/` folder is missing, or when requests in `pilot/requests/` are never opened, routed or applied because a routine, the `pilot.router` expert or the `request` review class is missing. |
+| `lazy-pilot.audit` | Run when the operator asks whether the `pilot/` folder, requests or the upstream mirror are in order, when an approved request is never applied, when a mirrored unit is stuck, or when the lazycortex-pilot setup misbehaves in a way that smells like config. Read-only; each finding names its repair route. |
+| `lazy-pilot.create-request` | Use when the user has a raw idea, complaint, or ask they want written down as a request in `pilot/requests/` rather than acted on now — 'note this down', 'file a request for X', 'I want this somewhere so it does not get lost'. Runs a 3-5 question wizard first, then writes a body-only file and names the command that opens its review. |
+| `lazy-pilot.install` | Run when the operator asks to set up lazycortex-pilot in a repo, after enabling or updating the plugin, when a note of the `pilot/` folder is missing, or when requests in `pilot/requests/` are never routed or applied because the apply routine, the `pilot.router` expert or the `request` review class is missing. |
 | `lazy-pilot.request-classify` | Dispatched by the `lazy-pilot.router` agent to label a request with a `request_class`; not for direct use. |
 | `lazy-pilot.request-find-candidates` | Dispatched by the `lazy-pilot.router` agent to find assets a request could attach to; not for direct use. |
 | `lazy-pilot.upstream-run` | Run when the operator asks to fetch upstream sources now, check what changed in a configured `pilot.upstream` source, or force a pass without waiting for the next `lazy-pilot.upstream-tick` schedule tick. The manual counterpart of that routine, for a session without the daemon too — same verb, same result. |

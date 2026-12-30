@@ -8,11 +8,11 @@ Output the block below verbatim to the user. Do not summarize, rephrase, or add 
 
 **lazycortex-pilot** — requests and external design sources for Claude Code.
 
-You write what you want in your own words into `pilot/requests/`. The text is reviewed, a route into the spec catalog is chosen with you, and the approved request is applied through `lazycortex-specs`. Designs that live in other git repositories are mirrored into `pilot/upstream/` and reach the catalog the same way, through a request.
+You write what you want in your own words into `pilot/requests/`. Once you start its review, the text is worked through, a route into the spec catalog is chosen with you, and the approved request is applied through `lazycortex-specs`. Designs that live in other git repositories are mirrored into `pilot/upstream/` and reach the catalog the same way, through a request.
 
 ## Setup
 
-- `lazy-pilot.install` — Create the `pilot/` folder with its notes and wire request processing: the routines, the router expert, the `request` review class and the settings they need. Idempotent. This version keeps the deploy plan, product instructions, goals and rules you write in that folder, but does not act on them.
+- `lazy-pilot.install` — Create the `pilot/` folder with its notes and wire request processing: the routine that applies approved requests, the router expert, the `request` review class and the settings they need. Idempotent. This version keeps the deploy plan, product instructions, goals and rules you write in that folder, but does not act on them.
 - `lazy-pilot.audit` — Check the `pilot/` folder, the requests, the upstream mirror and the plugin's own artifacts. Read-only: every finding names its repair.
 
 ## Requests
@@ -21,7 +21,7 @@ You write what you want in your own words into `pilot/requests/`. The text is re
 - `pilot.router` (agent `lazy-pilot.router`) — Chooses what an approved request becomes: new assets, a new product, a revision of an existing asset, or nothing because it is already built. Asks you wherever the choice is yours.
 - `lazy-pilot.request-classify` — Primitive of the router: labels a request with its class.
 - `lazy-pilot.request-find-candidates` — Primitive of the router: finds the existing assets a request may concern.
-- `lazy-pilot.request-open` (routine) — Picks up a new request and opens its review.
+- `open-request <note>` (command of `bin/lazycortex-pilot`) — Opens the review of one committed request. Nothing opens it by itself; ask Claude to run the command on the note.
 - `lazy-pilot.request-apply` (routine) — Applies the route of an approved request and moves the request to `pilot/requests/archive/`.
 
 ## External design sources

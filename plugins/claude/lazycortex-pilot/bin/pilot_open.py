@@ -1,15 +1,16 @@
-"""Mechanical opt-in handler for request files.
+"""
+Mechanical opt-in handler for request files.
 
-Invoked by the `lazy-pilot.request-open` md-scan routine for markdown files in
-`pilot/requests/` and its direct subfolders that are not yet in the review loop
-(`review_active` missing or false-without-finalize). The handler writes only
+Run by hand as `lazycortex-pilot open-request <file>` on one request in `pilot/requests/`
+that is not yet in the review loop; no routine runs it, so a request nobody named stays
+outside review. The handler writes only
 the request-side frontmatter — `spec_role`, `request_status`, `request_class`,
 the `request/draft` tag, and clearing a stale `review_result` — then
 delegates the review-side opt-in shape (`review_active`, `review_round`,
 `review_approved`, `review_phase`, `review_main_done`, the Waiting banner,
 and the `# History` section) to lazycortex-review's own `start` verb. The
 atomic commit under the `lazy-pilot.request-open` identity is still owned
-here. No LLM dispatch.
+here, and it carries the requests folder's note when the note's counters change. No LLM dispatch.
 
 State table for the input file:
 
@@ -24,7 +25,7 @@ State table for the input file:
   → outcome `already-opted-in`, no-op.
 - **Ready-for-apply** (request_status: draft + review_result present)
   → outcome `ready-for-apply-skip`, no-op. Post-finalize state owned
-  by the apply-gate routine, not the open transition.
+  by the apply routine, not the open transition.
 - **Terminal status** (request_status in {accepted, rejected})
   → outcome `terminal-state-skip`, no-op.
 - **Has frontmatter but request_status is missing or set to a value that is
@@ -115,8 +116,7 @@ _BOT_EMAIL = f"{_BOT_NAME}@bot.invalid"
 # waiver: sibling-plugin CLI subcommand flag — no constants class in this module carries it
 _NO_COMMIT_FLAG = "--no-commit"
 
-# An inner subprocess bound only buys a diagnostic when it trips before the daemon kills the whole handler, so it
-# sits strictly below the 30 seconds the `lazy-pilot.request-open` routine gives this handler.
+# How long the review CLI may take before the opening is given up and undone.
 _BOOTSTRAP_TIMEOUT_S = 20
 
 # The mirror tag of a request nobody has decided on yet.
@@ -320,7 +320,7 @@ def _bootstrap_review(file_path: Path) -> None:
         cwd = str(file_path.parent), capture_output = True, text = True, check = False,
         timeout = _BOOTSTRAP_TIMEOUT_S, encoding = "utf-8", errors = pilot_keys.DECODE_ERRORS,
     )
-  # guard: a hung review CLI would otherwise stall every routine on the daemon's serial tick
+  # guard: a hung review CLI ends the opening instead of holding the caller
   except subprocess.TimeoutExpired:
     sys.stderr.write(
         f"{_REVIEW_CLI} start timed out after {_BOOTSTRAP_TIMEOUT_S}s "
@@ -328,7 +328,7 @@ def _bootstrap_review(file_path: Path) -> None:
     )
     raise SystemExit(_EXIT_REVIEW_FAILED) from None
 
-  # guard: a failed bootstrap leaves a half-shaped document — surface it as a routine error
+  # guard: a failed bootstrap leaves a half-shaped document — the opening fails with it
   if res.returncode != 0:
     sys.stderr.write(
         f"{_REVIEW_CLI} start failed on {file_path}: "
@@ -504,6 +504,8 @@ def main(argv: list[str]) -> int:
   """
   Apply the mechanical opt-in transition to a request file from the command line.
 
+  No routine runs this command, so a request stays outside review until somebody asks for its opening.
+
   Guarantees:
     - A failure that raises while the request is opened or committed leaves the request and the note of its
       requests folder byte for byte as they were, so the next call starts over.
@@ -529,6 +531,14 @@ def main(argv: list[str]) -> int:
     RuntimeError: When the project's language cannot be resolved.
     pilot_paths.VaultRootError: When the content root of the spec catalog cannot be resolved from the settings.
   """
+
+  # Domain(pilot.requests):
+  # # A request waits until its opening is asked for
+  # Nothing opens the review of a request by itself. A new request stays outside review, however long, until
+  # somebody asks by hand for it to be opened, and no scheduled job does it in their place. The appearance of a
+  # request is therefore no decision to take it into work: which request is opened, and when, is chosen by the
+  # one who asks.
+
   # waiver: argparse CLI signature -- program name shown in --help / usage
   parser = argparse.ArgumentParser(prog = "lazycortex-pilot open-request")
   # waiver: argparse CLI signature -- positional argument name
@@ -559,8 +569,7 @@ def main(argv: list[str]) -> int:
     sys.stderr.write(f"not a markdown file: {file_path}\n")
     return pilot_keys.EXIT_REFUSED
 
-  # guard: the routine's masks also reach attachments and the folder's own note; exit 0 keeps the daemon from
-  # running the command on the same file again
+  # guard: an attachment or the folder's own note named by mistake is no request, and nothing about it failed
   if not pilot_requests.is_request(file_path):
     print(f"open_request: {file_path} -> {Outcome.NOT_A_REQUEST}")
     return 0
@@ -570,16 +579,16 @@ def main(argv: list[str]) -> int:
   # Opening a request succeeds or fails as a whole. When any part of it fails, whether that is putting the
   # request under review, updating the counters of the requests folder or committing the result, the request
   # and the note of the requests folder are put back exactly as they were before. Nothing half-done stays, so
-  # the next pass opens the request from the start and no operator has to step in.
+  # opening the request again starts from the beginning.
   # A request can also be half opened for another reason, for example because an operator re-opened it by
-  # hand. The next pass completes such a request.
+  # hand. Opening such a request again completes it.
 
   # the bytes an opening that does not finish puts back, so a failure never leaves the worktree dirty and the next
   # call starts over
   note = _find_counted_note(file_path)
   before = { path: path.read_bytes() for path in ( file_path, note ) if path is not None }
 
-  # the runtime asks a worker that outlived its timeout to stop before it kills it
+  # a stop asked for halfway puts back what is not finished before the command ends
   TerminationHold.install()
 
   # open or repair the opt-in, then commit it unless the caller asked for an uncommitted run

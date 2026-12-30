@@ -12,9 +12,9 @@ source_skills:
   - lazy-pilot.request-find-candidates
   - lazy-pilot.upstream-run
 last_regen: 2026-12-30
-source_sha: a90645226138608409d90c6acca79b419bb60614
-surface_sha: d74ea84606f8a6f873d7fa1c41541f6738810fba21a05242603a564d667f49cd
-code_sha: 8dc6326b7728bd8d3ba0bcd5af3031f25ddd0b55836d38248583fe94f286b99f
+source_sha: 609b202da14ee0f1cb5e7624d24385d1a1834a0d
+surface_sha: 78df1cbf6b099abce62a47f6e2014485bb6118dc516ee25e0b0934a85e722448
+code_sha: 396f2b72be2265424d344e0bd5d26be11354d48cd53be11fbe599615cf867dc2
 ---
 # Troubleshooting lazycortex-pilot
 
@@ -87,19 +87,19 @@ You wrote a file into `pilot/requests/`, but it gets no frontmatter and no revie
 
 **Likely cause**
 
-1. The file is not committed. While the repository holds an uncommitted file, the daemon does not run the opening routine. `/lazy-pilot.create-request` leaves the commit to you.
-2. The daemon is not running, or the routines were never registered.
-3. The file is not in a request place. A request is `pilot/requests/<name>.md` or `pilot/requests/<name>/<name>.md`. A differently named note inside a folder, or a deeper one, is ignored.
-4. The file already has frontmatter of your own without `request_status`. The plugin treats it as yours and leaves it alone.
-5. The review plugin is missing, failed or timed out. The request then stays exactly as you wrote it.
+1. Nobody has run `open-request` on it. No routine opens a review, so a new request waits, committed or not, with or without a daemon. The audit does not report this as a fault.
+2. The file is not in a request place. A request is `pilot/requests/<name>.md` or `pilot/requests/<name>/<name>.md`. A differently named note inside a folder, or a deeper one, is ignored, and the command answers `not-a-request`.
+3. The file already has frontmatter of your own without `request_status`. The command answers `unknown-state-skip` and leaves it alone.
+4. The review plugin is missing, failed or timed out. The command prints the error, and the request stays exactly as you wrote it.
 
 **Fix**
 
-1. Commit the request with its attachments. Push it if the daemon works in its own checkout.
-2. Run `/lazy-pilot.install` to register the routines. Without a daemon, run `/lazy-runtime.tick`.
-3. Rename or move the file into one of the two request forms. The audit lists folders without a matching note.
-4. Remove your own frontmatter block and commit.
-5. Check that lazycortex-review is installed and enabled.
+1. Commit the request with its attachments.
+2. Run `"${LAZYCORTEX_PYTHON:-python3}" <path-to-cli> open-request pilot/requests/<name>.md`, where the path points at the pilot plugin's `bin/lazycortex-pilot` file. For a folder request, name the note inside the folder. The command opens the review and commits.
+3. If the daemon works in its own checkout, push that commit.
+4. For `not-a-request`, rename or move the file into one of the two request forms. The audit lists folders without a matching note.
+5. For `unknown-state-skip`, remove your own frontmatter block, commit and run the command again.
+6. For a review error, check that lazycortex-review is installed and enabled, then run the command again.
 
 ---
 
@@ -162,15 +162,18 @@ The review is approved, but the request stays in `pilot/requests/` with `request
 
 **Likely cause**
 
-A routing line was refused. Typical causes are an unregistered product key, an attach to a halted or cancelled asset, a path that does not resolve, or a new product on an occupied path. A refused decision changes nothing.
-
-A missing specs plugin or an unreadable settings file also stops the step.
+1. The apply routine is not registered, or the daemon is not running.
+2. The repository holds uncommitted files. The daemon holds the apply routine back until the tree is clean.
+3. A routing line was refused. Typical causes are an unregistered product key, an attach to a halted or cancelled asset, a path that does not resolve, or a new product on an occupied path. A refused decision changes nothing.
+4. The specs plugin is missing, or the settings file cannot be read.
 
 **Fix**
 
-1. Read the cause. You can run the apply step by hand with `"${LAZYCORTEX_PYTHON:-python3}" <path-to-cli> apply-request pilot/requests/<name>.md`, where the path points at the pilot plugin's `bin/lazycortex-pilot` file. It prints the reason. If nothing is wrong any more, it applies and commits the request.
-2. Fix the cause. For a missing product, use `/lazy-spec.product-config`.
-3. If the line itself is wrong, correct it in the routing block of the `# Routing` section and commit.
+1. Run `/lazy-pilot.install` to register the routine. Without a daemon, run `/lazy-runtime.tick`.
+2. Commit your pending changes.
+3. Read the cause of a refusal. You can run the apply step by hand with `"${LAZYCORTEX_PYTHON:-python3}" <path-to-cli> apply-request pilot/requests/<name>.md`, where the path points at the pilot plugin's `bin/lazycortex-pilot` file. It prints the reason. If nothing is wrong any more, it applies and commits the request.
+4. Fix the cause. For a missing product, use `/lazy-spec.product-config`.
+5. If the line itself is wrong, correct it in the routing block of the `# Routing` section and commit.
 
 ---
 
@@ -190,7 +193,8 @@ The callout tells you how to reopen it.
 
 1. Move the request back to `pilot/requests/`.
 2. Set `request_status: draft` and delete `review_result`.
-3. Add the missing detail to the text and commit. The review opens again.
+3. Add the missing detail to the text and commit.
+4. Run `"${LAZYCORTEX_PYTHON:-python3}" <path-to-cli> open-request pilot/requests/<name>.md`. The review does not reopen until you do.
 
 ---
 
@@ -275,12 +279,17 @@ The unit does not move on after you ticked it.
 
 **Likely cause**
 
-Its request is still under review or waiting to be applied, which is normal. If the linked request was deleted or the link is gone, the unit cannot release itself.
+1. The review of its request was never opened. The upstream pass writes the request and never opens a review.
+2. The request is still under review or waiting to be applied, which is normal.
+3. The request is finished, but no upstream pass has run since.
+4. The linked request was deleted or the link is gone, so the unit cannot release itself.
 
 **Fix**
 
-1. Finish the request.
-2. For a missing request, run `/lazy-pilot.audit`. For a `dangling-request-link` finding, run `"${LAZYCORTEX_PYTHON:-python3}" <path-to-cli> upstream-doctor --apply` yourself. It returns the unit to `new` or `drifted`.
+1. Follow the request link on the unit's note. If the request has no frontmatter, run `"${LAZYCORTEX_PYTHON:-python3}" <path-to-cli> open-request <request-file>`, where the path points at the pilot plugin's `bin/lazycortex-pilot` file.
+2. Finish the request.
+3. Run `/lazy-pilot.upstream-run` to move the unit on without waiting for the schedule.
+4. For a missing request, run `/lazy-pilot.audit`. For a `dangling-request-link` finding, run `"${LAZYCORTEX_PYTHON:-python3}" <path-to-cli> upstream-doctor --apply` yourself. It returns the unit to `new` or `drifted`.
 
 ---
 

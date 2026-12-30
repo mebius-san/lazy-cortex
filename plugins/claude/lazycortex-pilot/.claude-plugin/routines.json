@@ -1,6 +1,5 @@
 {
   "commands": [
-    ["open-request"],
     ["apply-request"],
     ["upstream-tick"]
   ]

@@ -10,25 +10,31 @@ source_skills:
   - lazy-pilot.request-find-candidates
   - lazy-pilot.upstream-run
 last_regen: 2026-12-30
-source_sha: a90645226138608409d90c6acca79b419bb60614
-surface_sha: d74ea84606f8a6f873d7fa1c41541f6738810fba21a05242603a564d667f49cd
-code_sha: 8dc6326b7728bd8d3ba0bcd5af3031f25ddd0b55836d38248583fe94f286b99f
+source_sha: 609b202da14ee0f1cb5e7624d24385d1a1834a0d
+surface_sha: 78df1cbf6b099abce62a47f6e2014485bb6118dc516ee25e0b0934a85e722448
+code_sha: 396f2b72be2265424d344e0bd5d26be11354d48cd53be11fbe599615cf867dc2
 ---
 # Frequently asked questions
 
 ## Do I have to use `/lazy-pilot.create-request` to file a request?
 
-No. You can write the file yourself, either as `pilot/requests/<name>.md` or as `pilot/requests/<name>/<name>.md` with attachments in the same folder. Write the body only, because the frontmatter is added for you. The names `archive` and `requests` are reserved.
+No. You can write the file yourself, either as `pilot/requests/<name>.md` or as `pilot/requests/<name>/<name>.md` with attachments in the same folder. Write the body only, because the frontmatter is added when you open the request's review with the `open-request` command. The names `archive` and `requests` are reserved.
 
-The skill is useful when your idea is still rough. It asks three to five questions and keeps your original words as you typed them. It does not commit the file.
+The skill is useful when your idea is still rough. It asks three to five questions and keeps your original words as you typed them. It does not commit the file, and it does not start the review. It prints the `open-request` command for you to run after you commit.
 
 ---
 
 ## Why has nothing happened to my new request?
 
-Check that you committed the file, and pushed it if your daemon works in its own checkout. While the working tree has uncommitted changes, the daemon does not run the routines that open and apply requests. Without a daemon, run `/lazy-runtime.tick` yourself.
+A new request stays outside review until you open it. No routine does that for you, and `/lazy-runtime.tick` does not do it either. Commit the request with its attachments, then run the `open-request` command of `lazycortex-pilot` on the note:
 
-In the folder form, the note must carry the folder's name. A markdown file with another name is treated as an attachment or ignored. If the request still stays closed, run `/lazy-pilot.audit`. It changes nothing and names the repair for each finding.
+```
+"${LAZYCORTEX_PYTHON:-python3}" <path-to-cli> open-request <note>
+```
+
+`/lazy-pilot.create-request` prints this command with every value filled in, and you can also ask Claude to run it. The command commits the opened request. If your daemon works in its own checkout, push that commit.
+
+If the command does not open the request, check where the file lies. In the folder form, the note must carry the folder's name. A file that already has your own frontmatter without `request_status` is left alone. `/lazy-pilot.audit` reports nothing for a request that is simply not opened yet.
 
 ---
 
@@ -68,7 +74,7 @@ It moved to `pilot/requests/archive/`, whether it was accepted or rejected. It m
 
 ## My request was rejected. How do I open it again?
 
-A request is rejected when the routing decision names no target. The callout in the archived file tells you how to reopen it. Move the request back to `pilot/requests/`, set `request_status: draft`, delete `review_result`, and commit. The review opens again.
+A request is rejected when the routing decision names no target. The callout in the archived file tells you how to reopen it. Move the request back to `pilot/requests/`, set `request_status: draft`, delete `review_result`, and commit. Then run the `open-request` command of `lazycortex-pilot` on it. The review does not reopen until you do.
 
 ---
 
@@ -76,7 +82,7 @@ A request is rejected when the routing decision names no target. The callout in 
 
 Applying a request creates the asset's folder and its status note only. You launch each document from the checkboxes on that status note, and its writer reads your request directly.
 
-If nothing was created at all and the request is still in `pilot/requests/`, the decision could not be applied. A halted or cancelled target is one cause. Nothing has changed in that case, so resolve the cause that the error names.
+If nothing was created at all and an approved request is still in `pilot/requests/`, the decision could not be applied. A halted or cancelled target is one cause. Nothing has changed in that case, so resolve the cause that the error names.
 
 ---
 
@@ -110,7 +116,9 @@ The mirror lands in `pilot/upstream/`. It only becomes part of your spec catalog
 
 ## How do I turn a mirrored unit into work?
 
-A new unit offers `Take into work`, and a changed one offers `Process update`. The checkbox is on the unit's own note under `pilot/upstream/`. Tick it, then run `/lazy-pilot.upstream-run` or wait for the next pass. The pass opens a request, and the unit reads `in-review` until that request is closed.
+A new unit offers `Take into work`, and a changed one offers `Process update`. The checkbox is on the unit's own note under `pilot/upstream/`. Tick it, then run `/lazy-pilot.upstream-run` or wait for the next pass. The pass creates a request in `pilot/requests/`, and the unit reads `in-review` until that request is closed.
+
+The new request is not under review yet, and no later pass changes that. Run the `open-request` command of `lazycortex-pilot` on its note to start the review.
 
 If the request is rejected, or you stop its review without a verdict, the unit goes back to `new` or `drifted`. You can tick it again.
 

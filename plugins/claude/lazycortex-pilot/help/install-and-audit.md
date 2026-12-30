@@ -9,24 +9,24 @@ source_skills:
   - lazy-pilot.audit
   - lazy-pilot.help
 last_regen: 2026-12-30
-source_sha: 93f1ea27d3784fea61b1b20b14f9848287594c7b
-surface_sha: e0555137b1ef93127bcf56c3212439cc11d18bbefc42226c3390e5b57a7ed2bd
-code_sha: e003adfd7b41eb51c831c8f6724307f375078bf7e4e4fd2f2a8af1d6b2046490
+source_sha: 609b202da14ee0f1cb5e7624d24385d1a1834a0d
+surface_sha: eb1d1aeb833ae57bf11986e35cba733b8830517d35f14a14f11b9048d48f7181
+code_sha: 92559e65fb00e4b599591deb616d7d9955928a68218bd76ae5b85fbe8d8e0c23
 ---
 # Install and audit
 
-Before you can file a request, the repository needs a `pilot/` folder and the wiring that opens, routes and applies what you put there. One command sets that up. A second one tells you whether it is still in order, and a third reminds you what the plugin can do.
+Before you can file a request, the repository needs a `pilot/` folder and the wiring that routes and applies your requests. One command sets that up. Opening a request for review stays in your hands. A second one tells you whether it is still in order, and a third reminds you what the plugin can do.
 
 ## What's in this block
 
 ### `/lazy-pilot.install`: set the repository up
 
-Run it after you enable or update the plugin, when a note of the `pilot/` folder is missing, or when requests are never opened, routed or applied. It asks no questions, and you can safely run it again. It needs a git repository, and `lazycortex-core` and `lazycortex-specs` must be installed. The plugin also needs `lazycortex-review` for the review every request goes through.
+Run it after you enable or update the plugin, when a note of the `pilot/` folder is missing, or when requests are never routed or applied. It asks no questions, and you can safely run it again. It needs a git repository, and `lazycortex-core` and `lazycortex-specs` must be installed. The plugin also needs `lazycortex-review` for the review every request goes through.
 
 A run sets up the following:
 
 1. The `pilot/` folder with eight notes, written in your project's language.
-2. Two routines that open a new request for review and apply an approved one.
+2. The routine `lazy-pilot.request-apply`, which applies an approved request.
 3. The router, which chooses what an approved request becomes, and the `request` review class.
 4. The setting that lets links in requests follow an asset when it moves.
 5. The model tier of the router.
@@ -35,6 +35,16 @@ A run sets up the following:
 8. A Bash allow-pattern, `Bash("${LAZYCORTEX_PYTHON:-python3}" *)`, so that the router can run without permission prompts.
 
 The last item goes into `.claude/settings.local.json`, or into `~/.claude/settings.local.json` when the plugin is enabled only globally.
+
+No routine opens a review. A new request waits, however long, until you run the `open-request` command on it. Commit the note first, then ask Claude to run the command on it, or run it yourself with the path to the plugin's command-line file filled in:
+
+```
+"${LAZYCORTEX_PYTHON:-python3}" <path-to-cli> open-request <note>
+```
+
+The command puts the request under review and commits the change.
+
+An earlier version of the plugin registered a routine, `lazy-pilot.request-open`, that opened every new request. The install leaves that routine alone. The plugin's migration step, `migrate-request-open`, removes it when you run `/lazy-core.setup`. Reviews that are already open go on.
 
 The notes are these:
 
@@ -59,7 +69,7 @@ The install commits nothing. Commit the new and changed files yourself, includin
 
 ### `/lazy-pilot.audit`: check that it is all in order
 
-Run it when you want to know whether the folder, the requests or the upstream mirror are healthy, when a request is never opened or applied, or when a mirrored unit is stuck. It changes nothing and asks nothing, and each finding names its repair.
+Run it when you want to know whether the folder, the requests or the upstream mirror are healthy, when an approved request is never applied, or when a mirrored unit is stuck. It changes nothing and asks nothing, and each finding names its repair.
 
 It covers these areas:
 
@@ -68,7 +78,7 @@ It covers these areas:
 3. The requests, open and archived. It reports a request folder without a note of the same name (`WARN`), a file and a folder sharing one name, and wrong frontmatter, tags or status callouts (`FAIL`).
 4. The upstream mirror. With no source configured, it is skipped without any finding.
 
-A request you have only just written has no frontmatter yet. That is normal, because the open routine has not reached it.
+A request you have written but not opened has no frontmatter. That is normal and not a finding. It stays that way until you run `open-request` on it.
 
 Each finding reads as a severity, the file, what is wrong and how to repair it. The report ends with `audit: PASS`, `WARN` or `FAIL` and the number of findings.
 
@@ -116,7 +126,7 @@ It returns each such unit to `drifted` if it has a saved snapshot, and to `new` 
 
 `/lazy-core.setup` runs the install of every enabled plugin in one pass. If an earlier `lazycortex-specs` left requests or settings in the old layout, this install leaves them untouched and reports `left-to-migration`. `/lazy-core.setup` then moves them.
 
-The routines run on the daemon from `lazycortex-core`. Without a daemon, `/lazy-runtime.tick` runs them by hand. The install registers them either way.
+The plugin's routines, the apply routine and the upstream schedule, run on the daemon from `lazycortex-core`. Without a daemon, `/lazy-runtime.tick` runs them by hand. The install registers them either way. Neither of them opens a review.
 
 ## How setup and checking fit together
 

@@ -6,7 +6,7 @@ description: "Run when the operator asks to fetch upstream sources now, check wh
 
 Run one full upstream tick over every source configured under the `upstream` key of the `pilot` settings section, and report what it found. The `lazy-pilot.upstream-tick` routine `/lazy-pilot.install` registers calls the same verb on a schedule, so running this skill and waiting for the routine give the same result.
 
-One tick runs three phases. It mirrors and diffs each unit and derives its status, hanging an operator checkbox on `new` and `drifted`; it opens a body-only request for every unit whose checkbox was ticked in an earlier commit; it releases an `in-review` unit once the review of its request has concluded. It never dispatches an expert job: a request that landed enters the ordinary review.
+One tick runs three phases. It mirrors and diffs each unit and derives its status, hanging an operator checkbox on `new` and `drifted`; it opens a body-only request for every unit whose checkbox was ticked in an earlier commit; it releases an `in-review` unit once the review of its request has concluded. It never dispatches an expert job and never opens a review: a request that landed waits until the `open-request` command is run on it by hand.
 
 ## Execution discipline (MANDATORY — read before any action)
 
@@ -44,7 +44,7 @@ Outcome: `ran:<units_touched>/<units_ordered>`.
 
 Below the table, list `statuses`, one line per status present: `new`, `drifted`, `processed`, `orphaned`, `invalid`, `excluded`, `postponed`, `in-review`.
 
-- `units_touched` is above `0` → say which units now carry a checkbox: a unit that turned `new` or `drifted` has a `Take into work` / `Process update` row on its own note under `pilot/upstream/<repo-key>/<mount>/<unit-path>/`. Ticking it and running this pass again, or waiting for the next tick, opens a request in `pilot/requests/` and moves the unit to `in-review`.
+- `units_touched` is above `0` → say which units now carry a checkbox: a unit that turned `new` or `drifted` has a `Take into work` / `Process update` row on its own note under `pilot/upstream/<repo-key>/<mount>/<unit-path>/`. Ticking it and running this pass again, or waiting for the next tick, opens a request in `pilot/requests/` and moves the unit to `in-review`. The review of that request starts only when `open-request` is run on its note.
 - `units_visited` is below `units_ordered` → the pass spent its `max_units_per_tick` budget; the next run goes on from where this one stopped.
 - `errors` is not empty → list each message. The units of that source stand as the last successful fetch left them.
 - `units_failed`, `sources_failed` or `writes_failed` is present → say that the pass failed and list each key with its entries. Everything not named there was handled normally.

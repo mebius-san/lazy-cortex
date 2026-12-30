@@ -1,5 +1,8 @@
 """
-The settings of a project whose requests and upstream mirror move from the spec catalog to this plugin.
+The settings changes of this plugin's migrations.
+
+They cover a project whose requests and upstream mirror move from the spec catalog to this plugin, and the removal of
+the routine that opened the review of every new request.
 """
 from __future__ import annotations
 
@@ -73,13 +76,6 @@ _SCOPE_SEP = "@"
 
 # The settings this plugin owns on each routine, by the routine's old name; a value here replaces the recorded one.
 _SHIPPED: dict[str, tuple[str, dict]] = {
-    "lazy-spec.request-open": ( "lazy-pilot.request-open", {
-        "type": "md-scan", _PATHS: list(_MASKS),
-        "filter": { "frontmatter": {
-            "review_active": { "in": [ None ], "not_in": [] }, "review_result": { "in": [ None ], "not_in": [] },
-        } },
-        _COMMAND: [ _NEW_PLUGIN, "open-request" ],
-    } ),
     "lazy-spec.request-apply": ( "lazy-pilot.request-apply", {
         "type": "md-scan", _PATHS: list(_MASKS),
         "filter": { "frontmatter": {
@@ -92,6 +88,10 @@ _SHIPPED: dict[str, tuple[str, dict]] = {
         "type": "schedule", _COMMAND: [ _NEW_PLUGIN, "upstream-tick" ],
     } ),
 }
+
+# The routine that opened the review of every new request, by its name in the specs plugin and by its name here.
+_OLD_OPENING = "lazy-spec.request-open"
+_OPENING = "lazy-pilot.request-open"
 
 # The expert that routes a request, its shipped entry, and the experts the specs plugin routed one with.
 _ROUTER = "pilot.router"
@@ -210,15 +210,74 @@ def plan(settings_root: Path, checkout: Path, other_checkout: Path | None) -> Se
   vault = pilot_paths.spec_content_root(settings_root).relative_to(settings_root).as_posix()
   move = _Transform(vault = vault, prefix = "" if prefix == "." else f"{prefix}/")
 
-  # the tracked file first, then the overlay beside it, then the overlay the daemon reads elsewhere
+  # the settings left alone are known only once every layer has been worked out
+  return SettingsPlan(_plan_layers(settings_root, checkout, other_checkout, move), move.kept)
+
+
+def plan_opening_removal(settings_root: Path, checkout: Path, other_checkout: Path | None) -> SettingsPlan:
+  """
+  Work out what the settings of a project become without the routine that opened reviews, writing nothing.
+
+  Guarantees:
+    - Every settings file is read before the answer is given, so a broken one stops the migration with nothing
+      written.
+    - The tracked settings of the daemon's other checkout are never among the writes.
+    - A settings file that does not exist is never among the writes.
+
+  Args:
+    settings_root: The settings root of the project, resolved.
+    checkout: The root of the project's checkout, resolved.
+    other_checkout: Another checkout on this host the project's daemon runs from; None when there is none.
+
+  Returns:
+    The sections that change, with nothing reported as left for the operator.
+
+  Raises:
+    pilot_paths.SettingsError: When a settings file does not read as a JSON object.
+  """
+
+  # Contract:
+  # Every settings file MUST be read before the answer is given, so a broken one stops the migration with nothing
+  # written.
+
+  # Contract:
+  # The tracked settings of the daemon's other checkout are NEVER among the writes: a tracked write dirties the
+  # daemon's tree and halts it, and the change reaches it through git. A settings file that does not exist is never
+  # among the writes either.
+
+  return SettingsPlan(_plan_layers(settings_root, checkout, other_checkout, _OpeningRemoval()), [])
+
+
+def _plan_layers(settings_root: Path, checkout: Path, other_checkout: Path | None,
+                 move: _Transform | _OpeningRemoval) -> list[SectionWrite]:
+  """
+  Work out the changes of every layer of settings a migration may write.
+
+  Args:
+    settings_root: The settings root of the project.
+    checkout: The root of the project's checkout.
+    other_checkout: Another checkout on this host the project's daemon runs from; None when there is none.
+    move: The transformation.
+
+  Returns:
+    The changed sections in the order they are written.
+
+  Raises:
+    pilot_paths.SettingsError: When a settings file does not read as a JSON object.
+  """
+  # the tracked file first, then the overlay beside it
   writes = _plan_layer(settings_root, checkout, is_local = False, move = move)
   writes += _plan_layer(settings_root, checkout, is_local = True, move = move)
+
+  # then the overlay the daemon reads elsewhere, whose tracked file gets the change through git
   if other_checkout is not None:
-    writes += _plan_layer(other_checkout / prefix, other_checkout, is_local = True, move = move)
-  return SettingsPlan(writes, move.kept)
+    home = other_checkout / settings_root.relative_to(checkout)
+    writes += _plan_layer(home, other_checkout, is_local = True, move = move)
+  return writes
 
 
-def _plan_layer(home: Path, checkout: Path, *, is_local: bool, move: _Transform) -> list[SectionWrite]:
+def _plan_layer(home: Path, checkout: Path, *, is_local: bool,
+                move: _Transform | _OpeningRemoval) -> list[SectionWrite]:
   """
   Work out the changes of one layer of settings.
 
@@ -300,6 +359,9 @@ class _Transform:
     # stays. A reviewer the operator chose for the routing of requests stays too; only the former owner's reviewer
     # is replaced. The shared settings and the ones kept on one machine are changed each on its own, so a personal
     # choice never reaches the shared file.
+    # The schedule that put every new request under review is the exception. It is removed together with the
+    # operator's tuning of it, and nothing takes its place. A project whose requests had already changed their owner
+    # loses that schedule too, and keeps every other schedule as it was.
 
     if _ROUTINES in sections:
       sections[_ROUTINES] = self._routines(sections[_ROUTINES], is_local = is_local)
@@ -316,7 +378,7 @@ class _Transform:
 
   def _routines(self, routines: dict, *, is_local: bool) -> dict:
     """
-    Rename the request and upstream routines where they stand.
+    Rename the apply and upstream routines where they stand, and drop the specs plugin's one that opened reviews.
 
     Args:
       routines: The routines by name.
@@ -328,8 +390,9 @@ class _Transform:
     seeded = { new for old, ( new, _shape ) in _SHIPPED.items() if old in routines }
     renamed: dict = {}
     for name, entry in routines.items():
-      # guard: an entry install added beside the old one is folded into the old one's place
-      if name in seeded:
+      # guard: an entry install added beside the old one is folded into the old one's place, and the routine that
+      # opened reviews has no successor
+      if name in seeded or name == _OLD_OPENING:
         continue
 
       # any other routine stays as it is
@@ -476,6 +539,31 @@ class _Transform:
     # another command in the slot is the operator's
     if sections[_SPEC].setdefault(_LINKED, list(_LINKED_COMMAND)) != _LINKED_COMMAND:
       self.kept.append(( f"{_TRACKED_REL.as_posix()}: {_SPEC}.{_LINKED}", _LINKED_KEPT ))
+
+
+# ----------------------------------------------------------------------------------------
+class _OpeningRemoval:
+  """
+  The removal of the routine that opened reviews, applied to one layer of settings at a time.
+  """
+
+  @staticmethod
+  def apply(sections: dict[str, dict], *, is_local: bool) -> dict[str, dict]:
+    """
+    Take the routine out of one layer of settings.
+
+    Args:
+      sections: The layer's sections by name, changed in place.
+      is_local: Whether the layer is a local overlay, which loses the routine as the tracked file does.
+
+    Returns:
+      The sections.
+    """
+    del is_local
+
+    # every other routine keeps its place and its values
+    sections.get(_ROUTINES, {}).pop(_OPENING, None)
+    return sections
 
 
 # waiver: `value` is any node of operator-edited JSON; the body narrows it

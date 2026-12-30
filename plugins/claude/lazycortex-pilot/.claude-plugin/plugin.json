@@ -1,6 +1,6 @@
 {
   "name": "lazycortex-pilot",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Takes requests and external design sources into a project: reviews each request, picks its route and applies it to the spec catalog through lazycortex-specs.",
   "author": {
     "name": "Mebius-san"

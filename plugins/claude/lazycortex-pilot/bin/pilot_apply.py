@@ -70,8 +70,8 @@ _CALLOUT_HEAD_RE = re.compile(r"^>\s*\[!")
 # Why a request is rejected, and how the operator gets it back; the hint names the requests folder.
 _REJECT_REASON = "> Routing prose named no resolvable target."
 _REJECT_HINT = (
-    "> To re-open: move the request back to {folder}/, set request_status: draft and delete review_result; the "
-    "request-open routine re-opens the review."
+    "> To re-open: move the request back to {folder}/, set request_status: draft and delete review_result, "
+    "then run the `open-request` command of lazycortex-pilot on it."
 )
 
 # An H1 line; captures its title.

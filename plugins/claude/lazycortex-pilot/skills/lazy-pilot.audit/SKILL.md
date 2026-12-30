@@ -1,6 +1,6 @@
 ---
 name: lazy-pilot.audit
-description: "Run when the operator asks whether the `pilot/` folder, requests or the upstream mirror are in order, when a request is never opened or applied, when a mirrored unit is stuck, or when the lazycortex-pilot setup misbehaves in a way that smells like config. Read-only; each finding names its repair route."
+description: "Run when the operator asks whether the `pilot/` folder, requests or the upstream mirror are in order, when an approved request is never applied, when a mirrored unit is stuck, or when the lazycortex-pilot setup misbehaves in a way that smells like config. Read-only; each finding names its repair route."
 allowed-tools: Read, Glob, Grep, Bash, Agent
 ---
 # lazy-pilot.audit
@@ -51,7 +51,7 @@ Per `${CLAUDE_PLUGIN_ROOT}/references/lazy-pilot.request-protocol.md`. Never enu
 
 - **`folders_without_note`** — a folder with no note of its own name inside, so nobody opens it as a request → `WARN`; the repair is naming the note after the folder.
 - **`duplicate_names`** — a file and a folder hold one name → `FAIL`; the repair is renaming one of them.
-- **Schema**, for each listed request that carries frontmatter: `spec_role: request`; `request_status` one of `draft`, `accepted`, `rejected`; `request_class` one of the closed meta classes, the shipped asset types or a type a registered product declares. A missing key or a value outside the set → `FAIL`; the repair is correcting the key by hand to a value the protocol names. A request with no frontmatter has just been written and waits for the open routine: no finding.
+- **Schema**, for each listed request that carries frontmatter: `spec_role: request`; `request_status` one of `draft`, `accepted`, `rejected`; `request_class` one of the closed meta classes, the shipped asset types or a type a registered product declares. A missing key or a value outside the set → `FAIL`; the repair is correcting the key by hand to a value the protocol names. A request with no frontmatter waits until `open-request` is run on it by hand: no finding.
 - **Mirror tag** — `tags` holds exactly one `request/<value>`, equal to `request_status` → otherwise `FAIL`; the repair is correcting the tag by hand.
 - **Terminal callout** — an `accepted` or `rejected` request carries the status callout above its title, and an `accepted` one links at least one target in it → otherwise `FAIL`; the repair is restoring the callout from the file's git history.
 

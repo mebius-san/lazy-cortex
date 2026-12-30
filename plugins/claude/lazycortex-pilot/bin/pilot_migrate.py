@@ -1,6 +1,8 @@
 """
-Logic behind the `migrate-from-specs` verb: requests, the upstream mirror and their settings move from the specs
-plugin to this one.
+Logic behind the migration verbs.
+
+`migrate-from-specs` moves requests, the upstream mirror and their settings from the specs plugin to this one;
+`migrate-request-open` removes the routine that opened the review of every new request.
 """
 from __future__ import annotations
 
@@ -14,7 +16,7 @@ from pathlib import Path
 
 from typing import TYPE_CHECKING
 if TYPE_CHECKING:
-  from collections.abc import Iterator
+  from collections.abc import Callable, Iterator
 
 
 _BIN = Path(__file__).resolve().parent
@@ -91,6 +93,10 @@ _BLOCKED_TEXT = (
     "the review of these requests is at work, so nothing was moved: {names}; let the daemon finish and commit it, or "
     "cancel its job, then run the migration again"
 )
+
+# The two verbs.
+_FROM_SPECS_VERB = "migrate-from-specs"
+_REQUEST_OPEN_VERB = "migrate-request-open"
 
 # The exit codes of a check.
 _EXIT_PENDING = 0
@@ -171,6 +177,51 @@ def migrate(start: Path, *, is_check: bool = False) -> tuple[dict, bool]:
     result[_RELINKED] = files.run()
   pilot_migrate_settings.write(settings)
   return result, is_pending
+
+
+def drop_request_open(start: Path, *, is_check: bool = False) -> tuple[dict, bool]:
+  """
+  Remove the routine that opened the review of every new request from a project's settings.
+
+  Guarantees:
+    - Every other routine, schedule and section stays as it is.
+    - A check writes nothing, a second run changes nothing, and nothing is ever committed.
+
+  Notes:
+    - A run other than a check writes the settings through the core plugin, one section at a time; when a write
+      fails, the sections written before it stay written.
+
+  Args:
+    start: The settings root of the project.
+    is_check: Whether to report what a run would do and write nothing.
+
+  Returns:
+    The answer: `settings`, the changed sections, and `daemon`, core's verdict on where the daemon runs; and whether
+    anything was left to remove.
+
+  Raises:
+    RuntimeError: When the core plugin cannot be found, refuses, fails or gives no readable answer.
+    pilot_paths.SettingsError: When a settings file does not read as a JSON object.
+    WorkerTerminated: When the worker was asked to stop.
+  """
+
+  # Contract:
+  # Only the routine that opens the review of new requests is removed; every other routine, schedule and section of
+  # the project's settings MUST stay as it is.
+
+  # Contract:
+  # A check MUST write nothing and a second run MUST change nothing; a migration step's `applies_when` predicate and
+  # its rerun rely on that. NOTHING is ever committed.
+
+  settings_root = start.resolve()
+  checkout = pilot_locator.query_checkout_toplevel(settings_root).resolve()
+  verdict, other = _find_daemon_checkout(settings_root)
+
+  # everything is worked out before the first write, so a broken settings file changes nothing
+  settings = pilot_migrate_settings.plan_opening_removal(settings_root, checkout, other)
+  if not is_check:
+    pilot_migrate_settings.write(settings)
+  return { _SETTINGS: settings.labels(settings_root, checkout), _DAEMON: verdict }, bool(settings.writes)
 
 
 def _rel(path: Path, root: Path) -> str:
@@ -373,8 +424,60 @@ def main(argv: list[str]) -> int:
   # failure and every refusal MUST exit 2 under every flag and print no answer, so a migration step's `applies_when`
   # predicate never reads a failure as an answer, and the step never counts as done.
 
+  return _run_verb(_FROM_SPECS_VERB, migrate, argv)
+
+
+def main_request_open(argv: list[str]) -> int:
+  """
+  Run the `migrate-request-open` verb and print its answer as one JSON line.
+
+  Guarantees:
+    - With `--check` the verb writes nothing and exits 0 when the routine is still there, 1 when it is gone.
+    - Every failure exits 2 under every flag and prints no answer, so it is never read as an answer of a check.
+
+  Args:
+    argv: The verb's arguments: `--check`, and `--cwd` naming a directory inside the repository (falling back to the
+      `LAZY_REPO_ROOT` environment variable, then the process working directory).
+
+  Returns:
+    With `--check`, 0 when something is left to remove and 1 when nothing is; 0 without it; 2 when the migration
+    failed; 143 when the worker was asked to stop.
+
+  Raises:
+    SystemExit: With code 2, when an argument is unknown or malformed.
+  """
+
+  # Contract:
+  # With `--check` the verb MUST write nothing and exit 0 when anything is left to remove, 1 when nothing is. Every
+  # failure MUST exit 2 under every flag and print no answer, so a migration step's `applies_when` predicate never
+  # reads a failure as an answer, and the step never counts as done.
+
+  return _run_verb(_REQUEST_OPEN_VERB, drop_request_open, argv)
+
+
+def _run_verb(verb: str, work: Callable[..., tuple[dict, bool]], argv: list[str]) -> int:
+  """
+  Run one migration verb from its command-line arguments to its exit code.
+
+  Notes:
+    - The answer goes to standard output as one JSON line; a refusal, a failure or a stop goes to standard error
+      instead.
+    - Installs the handling of a termination request for the process.
+
+  Args:
+    verb: The verb's name.
+    work: The migration; takes the settings root and `is_check`, returns the answer and whether anything was left.
+    argv: The verb's arguments.
+
+  Returns:
+    With `--check`, 0 when something is left and 1 when nothing is; 0 without it; 2 when the migration was refused or
+    failed; 143 when the worker was asked to stop.
+
+  Raises:
+    SystemExit: With code 2, when an argument is unknown or malformed.
+  """
   # waiver: argparse CLI signature, not a domain key
-  parser = argparse.ArgumentParser(prog = "lazycortex-pilot migrate-from-specs")
+  parser = argparse.ArgumentParser(prog = f"lazycortex-pilot {verb}")
   # waiver: argparse CLI signature, not a domain key
   parser.add_argument("--check", action = "store_true")
   # waiver: argparse CLI signature, not a domain key
@@ -384,18 +487,18 @@ def main(argv: list[str]) -> int:
   # a stop puts back what is not finished before the verb ends
   TerminationHold.install()
   try:
-    result, is_pending = migrate(pilot_locator.query_settings_root(args.cwd), is_check = args.check)
+    result, is_pending = work(pilot_locator.query_settings_root(args.cwd), is_check = args.check)
   except WorkerTerminated as stop:
-    sys.stderr.write(f"migrate-from-specs: {stop}; run it again to finish\n")
+    sys.stderr.write(f"{verb}: {stop}; run it again to finish\n")
     return pilot_keys.EXIT_TERMINATED
   # a refused content root is a `BaseException`, which the broad catch below lets through
   except pilot_paths.VaultRootError as error:
-    sys.stderr.write(f"migrate-from-specs: {error}\n")
+    sys.stderr.write(f"{verb}: {error}\n")
     return pilot_keys.EXIT_REFUSED
   # waiver: broad catch is the boundary of the migration step's `applies_when` predicate, which reads exit 1 as
   # "nothing to do"; an uncaught error would exit 1 too, so every failure must leave as exit 2
   except Exception as error:  # pylint: disable=broad-exception-caught
-    sys.stderr.write(f"migrate-from-specs: {error}\n")
+    sys.stderr.write(f"{verb}: {error}\n")
     return pilot_keys.EXIT_REFUSED
 
   # only a check answers through its exit code

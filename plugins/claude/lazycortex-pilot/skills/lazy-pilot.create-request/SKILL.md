@@ -1,13 +1,13 @@
 ---
 name: lazy-pilot.create-request
-description: "Use when the user has a raw idea, complaint, or ask they want written down as a request in `pilot/requests/` rather than acted on now — 'note this down', 'file a request for X', 'I want this somewhere so it does not get lost'. Runs a 3-5 question wizard first, then writes a body-only file; the request routines take it from there."
-dirty-tree-waiver: "writes one new request file and leaves the commit to the operator — the report of Step 3 says that the request is opened only after it is committed"
+description: "Use when the user has a raw idea, complaint, or ask they want written down as a request in `pilot/requests/` rather than acted on now — 'note this down', 'file a request for X', 'I want this somewhere so it does not get lost'. Runs a 3-5 question wizard first, then writes a body-only file and names the command that opens its review."
+dirty-tree-waiver: "writes one new request file and leaves the commit to the operator — the report of Step 3 says that the request is committed before its review is opened"
 ---
 # Create Request
 
-Capture a raw user idea as a request. The output is a body-only markdown file `pilot/requests/<slug>.md` — no frontmatter. When the operator hands over files with the idea (pictures, PDFs, tables), the output is the folder `pilot/requests/<slug>/`: the same body-only file as `<slug>.md` inside it, the files beside it. Once the file is committed, the `lazy-pilot.request-open` routine adds the frontmatter and opens the review on its next pass; while the repository holds an uncommitted file, the daemon runs no such routine (`${CLAUDE_PLUGIN_ROOT}/references/lazy-pilot.request-protocol.md` § Lifecycle invariants).
+Capture a raw user idea as a request. The output is a body-only markdown file `pilot/requests/<slug>.md` — no frontmatter. When the operator hands over files with the idea (pictures, PDFs, tables), the output is the folder `pilot/requests/<slug>/`: the same body-only file as `<slug>.md` inside it, the files beside it. The request then waits: nothing opens its review by itself. Once the file is committed, the `open-request` command, run by hand, adds the frontmatter and opens the review (`${CLAUDE_PLUGIN_ROOT}/references/lazy-pilot.request-protocol.md` § Lifecycle invariants).
 
-The wizard asks 3–5 questions around the raw input so the saved body is clearer than the user's first phrasing. The review, the route and its application follow without this skill.
+The wizard asks 3–5 questions around the raw input so the saved body is clearer than the user's first phrasing. The review, the route and its application are not this skill's work.
 
 `pilot/` lies at the root of the repository: `Bash("${LAZYCORTEX_PYTHON:-python3}" "${CLAUDE_PLUGIN_ROOT}/bin/pilot_locator.py" toplevel)` prints it, as `<repo-root>`. Every `pilot/` path of this skill starts from `<repo-root>/`.
 
@@ -85,7 +85,7 @@ Outcome: `refined:<n>`.
 - **With files**: `Bash(mkdir -p <repo-root>/pilot/requests/<slug>)`, then copy each file into it under its own name with one `Bash(cp <file> <repo-root>/pilot/requests/<slug>/)` per file, and write the request as `<repo-root>/pilot/requests/<slug>/<slug>.md`. Two files of one name, or a file named `<slug>.md`, get a `-2` suffix before the extension. The originals stay where they were.
 - **Without files**: write `<repo-root>/pilot/requests/<slug>.md`.
 
-Write the note last, so the request is opened with its attachments already in place. The body:
+Write the note last, so it never stands without its attachments. The body:
 
 ```markdown
 # <title>
@@ -99,19 +99,19 @@ Write the note last, so the request is opened with its attachments already in pl
 
 If the user gave structured content (a complete design document, an implementation plan, a bug report with steps), keep its structure as is, sections like `## Plan`, `## Design`, `## Repro` included. Never flatten or paraphrase it: the classifier and the documents' writers read that structure.
 
-Then tell the operator that the request is written but not committed, and that its review opens after they commit it, and push it when the daemon works in a checkout of its own. List every path to commit, attachments included. Never commit it yourself.
+Then tell the operator that the request is written but not committed, and that its review does not open by itself. After committing, they start it with the `open-request` command: print `"${LAZYCORTEX_PYTHON:-python3}" <pilot-cli> open-request <repo-root>/<path of the note>` with every placeholder filled in, where `<pilot-cli>` is the absolute path of `${CLAUDE_PLUGIN_ROOT}/bin/lazycortex-pilot`. The command commits the opened request; when the daemon works in a checkout of its own, that commit has to be pushed. List every path to commit, attachments included. Never commit it yourself.
 
 Outcome: `written:<path>`.
 
 ## Failure modes
 
-- **`pilot/requests/` does not exist** — the plugin was not installed in this project → create the folder and go on, and tell the operator to run `/lazy-pilot.install`, since nothing opens the request until the routines are registered.
+- **`pilot/requests/` does not exist** — the plugin was not installed in this project → create the folder and go on, and tell the operator to run `/lazy-pilot.install`, since a request is neither reviewed nor applied until the review class and the apply routine are registered.
 - **No raw idea and no answer** — nothing to write → abort with a clear message; an empty request cannot be created.
 
 ## Key Rules
 
-- **Body-only output.** The request routines are the only writers of `spec_role`, `request_status`, `request_class` and the `request/<value>` tag, so this skill writes no frontmatter.
+- **Body-only output.** The `open-request` and `apply-request` commands are the only writers of `spec_role`, `request_status`, `request_class` and the `request/<value>` tag, so this skill writes no frontmatter.
 - **One folder for the whole project**, never one per product: a request may target several products.
 - **One `AskUserQuestion` per decision.**
 - **Never classify and never route.** Both are the router's, during the review.
-- **Never start a review.** The open routine does that.
+- **Never start a review.** Name the `open-request` command and leave the choice of when to run it to the operator.

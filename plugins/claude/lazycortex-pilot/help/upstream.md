@@ -5,13 +5,13 @@ no_diagram: true
 source_skills:
   - lazy-pilot.upstream-run
 last_regen: 2026-12-30
-source_sha: ad2b8c61beb9f4b89212af32384acce91747436b
-surface_sha: f4a7aa85fabb5def1e6d8b53a90e7a0ba13b34e12c304986c69395ffb93b164c
-code_sha: ca9824f39c92a1ce077226122217f3cdd9460143389614ec64da1c2475df3501
+source_sha: 609b202da14ee0f1cb5e7624d24385d1a1834a0d
+surface_sha: a45fed1a2e8ceeca97d6c60e9fd1a04c6dbf6590ea1bd7e0adb09e79121a07d9
+code_sha: bd0cab15a303dccfd825ebac5d8f166c6383375d3226a965c1a4a91741c85b58
 ---
 # Upstream sources
 
-Another team keeps its designs in its own git repository, and you build from them. This block mirrors those designs into `pilot/upstream/`, shows what is new or changed since you last took it in, and opens a request for whatever you choose. Nothing from a source reaches your spec catalog until you accept it through that request.
+Another team keeps its designs in its own git repository, and you build from them. This block mirrors those designs into `pilot/upstream/`, shows what is new or changed since you last took it in, and writes a request for whatever you choose. Nothing from a source reaches your spec catalog until you accept it through that request.
 
 ## What's in this block
 
@@ -19,7 +19,7 @@ Another team keeps its designs in its own git repository, and you build from the
 
 1. fetches each source and brings the mirrored files of its units up to date;
 2. marks each unit's status and hangs checkboxes on the units that are new or changed;
-3. opens a request for each unit whose checkbox you have ticked;
+3. writes a request note for each unit whose checkbox you have ticked, without starting its review;
 4. releases a unit whose request has been decided.
 
 A **unit** is one whole directory of a source, such as one feature's folder. You decide which directories count as units.
@@ -93,8 +93,17 @@ A `new` unit carries `Take into work` and a `drifted` unit carries `Process upda
 
 1. Tick the box you want and commit the note.
 2. Run `/lazy-pilot.upstream-run`, or wait for the next scheduled pass.
-3. The pass opens a request in `pilot/requests/` and moves the unit to `in-review`.
-4. Review the request as you review any other.
+3. The pass writes a request note in `pilot/requests/`, commits it, and moves the unit to `in-review`.
+4. Start the review yourself by running the `open-request` command on that note. The unit note links to it.
+5. Review the request as you review any other.
+
+The new request is not under review yet. No scheduled routine and no upstream pass starts a review, so the request waits until you run the command:
+
+```
+"${LAZYCORTEX_PYTHON:-python3}" <path-to-cli> open-request pilot/requests/<name>.md
+```
+
+Here `<path-to-cli>` is the `bin/lazycortex-pilot` file of the installed plugin. Until the review has run and the request is decided, the unit stays `in-review`.
 
 The request does not copy the files. It names the unit and lists what was added, modified, removed, or changed among the files not mirrored. While it is open, the unit's mirror is not refreshed.
 
@@ -127,7 +136,7 @@ A few cases look odd until you know the reason:
 
 ## Where this fits
 
-The requests opened here go through the same review and routing as the requests you write yourself. For a changed unit, the router first looks at the assets that earlier requests from that unit produced. An orphaned unit opens no request, and nothing you built from it is cancelled or removed because of it.
+Once you run `open-request` on them, the requests written here go through the same review and routing as the requests you write yourself. For a changed unit, the router first looks at the assets that earlier requests from that unit produced. An orphaned unit opens no request, and nothing you built from it is cancelled or removed because of it.
 
 `/lazy-pilot.install` sets up the scheduled routine, and `/lazy-pilot.audit` checks the health of the mirror.
 

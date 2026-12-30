@@ -4260,6 +4260,15 @@ User-visible changes per plugin release. Each plugin in this marketplace is vers
 
 ## lazycortex-pilot
 
+### 0.1.1 — 2026-12-30 UTC
+
+- **Breaking:** The update removes the `lazy-pilot.request-open` routine from `.claude/lazy.settings.json` and `.claude/lazy.settings.local.json`, including the local file of another checkout on the same machine that `daemon.run_here` names; other routines and reviews already open stay as they are, and `/lazy-core.setup` applies the change.
+- A new request now waits until you start its review: commit the note, then run the `open-request` command on it or ask Claude to. This also applies to requests created from upstream units.
+- `lazy-pilot.create-request` now names the command that opens the new request's review, and its description says so.
+- `lazy-pilot.install` now answers to requests that are never routed or applied, no longer to requests that are never opened.
+- `lazy-pilot.audit` now answers to an approved request that is never applied, no longer to a request that is never opened.
+- After updating, run `/lazy-core.setup` in every project that uses this plugin.
+
 ### 0.1.0 — 2026-12-30 UTC
 
 - **Breaking:** If your project already keeps requests and an upstream mirror from `lazycortex-specs`, `/lazy-core.setup` moves them into `pilot/requests/` and `pilot/upstream/`, including archived requests and attachments. It rewrites links to them and moves their routines, review settings and upstream sources to the new plugin's names, keeping your routine schedules.

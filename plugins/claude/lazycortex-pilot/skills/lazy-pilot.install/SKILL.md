@@ -1,12 +1,12 @@
 ---
 name: lazy-pilot.install
-description: "Run when the operator asks to set up lazycortex-pilot in a repo, after enabling or updating the plugin, when a note of the `pilot/` folder is missing, or when requests in `pilot/requests/` are never opened, routed or applied because a routine, the `pilot.router` expert or the `request` review class is missing."
+description: "Run when the operator asks to set up lazycortex-pilot in a repo, after enabling or updating the plugin, when a note of the `pilot/` folder is missing, or when requests in `pilot/requests/` are never routed or applied because the apply routine, the `pilot.router` expert or the `request` review class is missing."
 allowed-tools: Read, Write, Edit, Skill, Bash(mkdir -p *), Bash(ls *), Bash(rm *), Bash("${LAZYCORTEX_PYTHON:-python3}" *), Agent
 dirty-tree-waiver: "writes lazy.settings.json, the eight notes of the pilot/ folder and .state/lazy-pilot.install.json — whoever drives the install commits them, as with /lazy-core.install"
 ---
 # Install lazycortex-pilot
 
-Bootstrap the plugin in the repository: the operator folder `pilot/` with its eight notes, the two request routines, the `pilot.router` expert, the `request` review class, the setting that keeps links in requests current, the router's model tier, the upstream schedule, and the terms exclusion for request texts. Idempotent and quiet on re-run. Upstream sources are configured by hand in the `pilot` settings section; this skill then wires their schedule.
+Bootstrap the plugin in the repository: the operator folder `pilot/` with its eight notes, the routine that applies approved requests, the `pilot.router` expert, the `request` review class, the setting that keeps links in requests current, the router's model tier, the upstream schedule, and the terms exclusion for request texts. Idempotent and quiet on re-run. Upstream sources are configured by hand in the `pilot` settings section; this skill then wires their schedule.
 
 ## Install philosophy (read before any action)
 
@@ -44,7 +44,7 @@ This skill has 12 ordered steps. The executing agent MUST NOT skip, merge, reord
    - `Step 1 — Detect install scope`
    - `Step 2 — Determine paths`
    - `Step 3 — Create the operator folder and its notes`
-   - `Step 4 — Register the request routines`
+   - `Step 4 — Register the request routine`
    - `Step 5 — Register the router expert`
    - `Step 6 — Wire the request review class`
    - `Step 7 — Name the linked-documents command`
@@ -115,22 +115,11 @@ No file outside `create` is written, and neither an `archive/` nor an `upstream/
 
 Outcome: `created:<n>` / `unchanged` / `partial:<n>-failed`.
 
-## Step 4 — Register the request routines
+## Step 4 — Register the request routine
 
-A request is the file `pilot/requests/<name>.md`, or the folder `pilot/requests/<name>/` holding the note `<name>.md` with attachments beside it (`${CLAUDE_PLUGIN_ROOT}/references/lazy-pilot.request-protocol.md` § Location). Two routines, both plain commands with no language model, process it. Register each through `reconcile-routine` with `--managed type,paths,filter,command`:
+A request is the file `pilot/requests/<name>.md`, or the folder `pilot/requests/<name>/` holding the note `<name>.md` with attachments beside it (`${CLAUDE_PLUGIN_ROOT}/references/lazy-pilot.request-protocol.md` § Location). One routine, a plain command with no language model, applies it once its review ended in an approval. Register it through `reconcile-routine` with `--managed type,paths,filter,command`:
 
 ```yaml
-lazy-pilot.request-open:
-  type: md-scan
-  interval_sec: 60
-  timeout_sec: 30
-  priority: 30
-  paths: ["pilot/requests/*.md", "pilot/requests/*/*.md"]
-  filter:
-    frontmatter:
-      review_active: {in: [null], not_in: []}
-      review_result: {in: [null], not_in: []}
-  command: ["lazycortex-pilot", "open-request"]
 lazy-pilot.request-apply:
   type: md-scan
   interval_sec: 60
@@ -144,11 +133,11 @@ lazy-pilot.request-apply:
   command: ["lazycortex-pilot", "apply-request"]
 ```
 
-- **Open** takes a file that has not entered the review: it writes the request frontmatter and opens the review. The `review_result` clause leaves out a file whose review is over, which belongs to apply.
+- **No routine opens a review.** A new request waits until `open-request` is run on it by hand (`${CLAUDE_PLUGIN_ROOT}/references/lazy-pilot.request-protocol.md` § Lifecycle invariants). Never register a routine with that command. One an earlier version registered belongs to the plugin's migration step: leave it.
 - **Apply** takes a file whose review ended in an approval and whose status is still `draft`. A stopped or running review does not match.
 - **The masks are wider than the set of requests**, and the worker decides: it answers `not-a-request` with exit 0 on the folder note, an attachment or an archived request, and writes nothing. No `folder_note` clause stands in the filter, because it would reject the note of a folder request.
 
-Outcome: one word per routine, `registered` / `refreshed` / `unchanged` / `shape-kept-local`.
+Outcome: `registered` / `refreshed` / `unchanged` / `shape-kept-local`.
 
 ## Step 5 — Register the router expert
 
@@ -268,7 +257,7 @@ Bash("${LAZYCORTEX_PYTHON:-python3}" <core-cli> permission-allow <settings-local
 
 At either scope confirm, each through its own `settings-get <section> --key <key> --cwd <repo-root>` call:
 
-- `routines` holds `lazy-pilot.request-open` and `lazy-pilot.request-apply` with both masks under `pilot/requests/`;
+- `routines` holds `lazy-pilot.request-apply` with both masks under `pilot/requests/`;
 - `experts` holds `pilot.router`;
 - `review` holds the `request` class with `pilot.router` in `terminal.routing`, unless Step 6 ended in `left-to-migration`;
 - `spec` holds `linked_documents`;
@@ -285,7 +274,7 @@ Report the folder, each list with its paths:
 - **Not restored** — `not_restored` of `<plan>`: notes the operator deleted.
 - **Failed** — each path with its error text.
 
-When `<plan>`'s `create` was empty, add the line "no changes to the `pilot/` folder". Then always add the line that this version processes requests only, and keeps the deploy plan, product instructions, goals and rules without acting on them. When this run wrote any file, add the line that the new files are not committed.
+When `<plan>`'s `create` was empty, add the line "no changes to the `pilot/` folder". Then always add the line that a new request waits until its review is opened with the `open-request` command of `bin/lazycortex-pilot`, and the line that this version processes requests only, and keeps the deploy plan, product instructions, goals and rules without acting on them. When this run wrote any file, add the line that the new files are not committed.
 
 Icons need no step: the obsidian plugin reads `${CLAUDE_PLUGIN_ROOT}/references/lazy-pilot.iconize-registry.json` from every enabled plugin by itself. Report `icons: <n> matchers shipped` from that file.
 
